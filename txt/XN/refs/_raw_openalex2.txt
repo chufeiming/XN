@@ -1,0 +1,72 @@
+﻿
+=== steepest-despill
+  (0 results)
+
+=== Ernhout-Sorensen
+  (0 results)
+
+=== Koren-smooth
+  [1999] cites:3 Optimal Tool Selection for Interference-free Sculptured Surface Machining
+     AUTH: Zhonglin Han; Daniel Z. Yang
+     SRC: IFIP advances in information and communication technology | DOI:https://doi.org/10.1007/978-0-387-35392-0_27
+  [1997] cites:4 Multi-point machining of sculptured surfaces
+     AUTH: Andrew Warkentin
+     SRC: Library and Archives Canada (Government of Canada) | DOI:
+  [2014] cites:78 Iso-level tool path planning for free-form surfaces
+     AUTH: Qiang Zou; Juyong Zhang; Bailin Deng; Jibin Zhao
+     SRC: Computer-Aided Design | DOI:https://doi.org/10.1016/j.cad.2014.04.006
+  [2019] cites:43 Toolpath Interpolation and Smoothing for Computer Numerical Control Machining of Freeform Surfaces: A Review
+     AUTH: Wenbin Zhong; Xichun Luo; Wenlong Chang; Yukui Cai; Fei Ding; Haitao Liu; Ya-Zhou Sun
+     SRC: Machine Intelligence Research | DOI:https://doi.org/10.1007/s11633-019-1190-y
+  [2008] cites:8 Smooth and Time-Optimal Trajectory Generation for High Speed Machine Tools
+     AUTH: Michele Heng
+     SRC: UWSpace (University of Waterloo) | DOI:
+  [1995] cites:1 The prediction of dimensional errors and machining planning for sculptured surface productions using ball-end milling /
+     AUTH: Ee Meng Lim
+     SRC: OhioLink ETD Center (Ohio Library and Information Network) | DOI:
+
+=== Dutter-Yding
+  (0 results)
+
+=== Myers-scallop
+  (0 results)
+
+=== Feng-Li
+  [2005] cites:40 Fast tool path generation by the iso-scallop height method for ball-end milling of sculptured surfaces
+     AUTH: Joung‐Hahn Yoon
+     SRC: International Journal of Production Research | DOI:https://doi.org/10.1080/00207540500218884
+  [2024] cites:11 Surface quality enhancement by constant scallop-height in three-axis milling operations
+     AUTH: Mohsen Soori; Fooad Karımı Ghaleh Jough; Behrooz Arezoo
+     SRC: Results in Surfaces and Interfaces | DOI:https://doi.org/10.1016/j.rsurfi.2024.100208
+  [2017] cites:10 Constant Scallop-Height Tool Path Generation for Ball-End Mill Cutters and Three-Axis CNC Milling Machines
+     AUTH: И. А. Щуров; L.H. Al-Taie
+     SRC: Procedia Engineering | DOI:https://doi.org/10.1016/j.proeng.2017.10.607
+  [2005] cites:2 Robust tool path generation for three-axis ball-end milling of sculptured surfaces
+     AUTH: Joung‐Hahn Yoon
+     SRC: 한국산업응용수학회 학술대회 논문집 | DOI:
+  [2019] cites:30 Optimization of Tool Path for Uniform Scallop-Height in Ultra-precision Grinding of Free-form Surfaces
+     AUTH: Shanshan Chen; Chi Fai Cheung; Feihu Zhang; Mingyu Liu
+     SRC: Nanomanufacturing and Metrology | DOI:https://doi.org/10.1007/s41871-019-00048-0
+  [2011] cites:0 Development of Algorithms to Represent Intermediate Layers for Machining Sculptured Surfaces
+     AUTH: Tahseen A. Jawad; Tahseen Fadhil Abbas
+     SRC: Engineering and Technology Journal | DOI:https://doi.org/10.30684/etj.29.11.13
+
+=== Tournier-5axis
+  [2020] cites:12 Energy Prediction in Process Planning of Five-axis Machining by Data-driven Modelling
+     AUTH: V.S. Vishnu; Kiran George Varghese; B. Gurumoorthy
+     SRC: Procedia CIRP | DOI:https://doi.org/10.1016/j.procir.2020.04.087
+  [2015] cites:0 Compensation of Relevant and Compensable Volumetric Errors for Five-Axis Machine Tools Based on Differential Kinematics
+     AUTH: Mehrdad Givi
+     SRC: PolyPublie (École Polytechnique de Montréal) | DOI:
+  [2023] cites:6 Rotation-Angle Solution and Singularity Handling of Five-Axis Machine Tools for Dual NURBS Interpolation
+     AUTH: Pengpeng Sun; Qiang Liu; Jian Wang; Zhenshuo Yin; Liuquan Wang
+     SRC: Machines | DOI:https://doi.org/10.3390/machines11020281
+  [2016] cites:80 Towards efficient 5-axis flank CNC machining of free-form surfaces via fitting envelopes of surfaces of revolution
+     AUTH: Pengbo Bo; Michael Bartoň; Denys Plakhotnik; Helmut Pottmann
+     SRC: Computer-Aided Design | DOI:https://doi.org/10.1016/j.cad.2016.04.004
+  [2025] cites:2 Dynamic modelling for the family of 5-axis CNC milling machines with application to feed-rate optimization
+     AUTH: Chu Anh My; Van-Cong Nguyen; Chi Hieu Le; James Xiaoyu Gao; Michael Packianather; Shwe Pyi Soe
+     SRC: Engineering Science and Technology an International Journal | DOI:https://doi.org/10.1016/j.jestch.2025.102015
+  [2023] cites:6 A framework for practically effective creation of postprocessors for 5-axis CNC machines with all possible configurations and working mechanisms
+     AUTH: Chu Anh My; Minh-Thai Le; Ngoc Ha Hoang; Chi Hieu Le; Uyi-osa Egbe; James Xiaoyu Gao; Nikolay Zlatov; Michael Packianather
+     SRC: Proceedings of the Institution of Mechanical Engineers Part B Journal of Engineering Manufacture | DOI:https://doi.org/10.1177/09544054231179314

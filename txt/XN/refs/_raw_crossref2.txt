@@ -1,0 +1,22 @@
+﻿  ERR 远程服务器返回错误: (429) Too Many Requests。
+  ERR 远程服务器返回错误: (429) Too Many Requests。
+  ERR 远程服务器返回错误: (429) Too Many Requests。
+  ERR 远程服务器返回错误: (429) Too Many Requests。
+  ERR 远程服务器返回错误: (429) Too Many Requests。
+
+=== CR Dutter-Yding-book
+  [1996] High-Speed Machining in Die and Mold Manufacturing
+     AUTHORS: H. Schulz
+     VENUE: CISM International Centre for Mechanical Sciences vol: page:37-46 | DOI:10.1007/978-3-7091-2678-3_4
+  [1999] High Speed Machining (HSC) of Sculptured Surfaces in Die and Mold Manufacturing
+     AUTHORS: Thorsten Finzer
+     VENUE: IFIP Advances in Information and Communication Technology vol: page:333-341 | DOI:10.1007/978-0-387-35392-0_34
+  [2000] High-speed machining of cast iron and alloy steels for die and mold manufacturing
+     AUTHORS: P. Fallböhmer; C.A. Rodrı́guez; T. Özel; T. Altan
+     VENUE: Journal of Materials Processing Technology vol:98 page:104-115 | DOI:10.1016/s0924-0136(99)00311-8
+  [1999] High Performance Machining for Die/Mold Manufacturing — R&amp;D in Progress
+     AUTHORS: Taylan Altan; Mahmoud Shatla; Yung-Chang Yen; Nuri Akgerman
+     VENUE: IFIP Advances in Information and Communication Technology vol: page:293-314 | DOI:10.1007/978-0-387-35392-0_31
+  ERR 远程服务器返回错误: (429) Too Many Requests。
+  ERR 远程服务器返回错误: (429) Too Many Requests。
+  ERR 远程服务器返回错误: (429) Too Many Requests。

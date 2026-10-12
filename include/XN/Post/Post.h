@@ -1,0 +1,177 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Post.h
+ *  模块:   post（L10 后处理） / post（NC 生成、方言与宏）
+ *  职责:   Move IR → NC 代码的状态机、控制器方言与用户宏接口
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **后处理是 CAM 的真正工业痛点**（研究资料 §2.2：Post 调试耗时 ≈ 建模 +
+ *      编程之和；三轴 Post 1–5 天，五轴通用 1–3 周，"完美"的要数月 + 实测）。
+ *      本层的架构目标只有一个：**让 Post 从"每个用户重写一遍"变成"一次编写、
+ *      多机复用、可持续演进"**。
+ *
+ *      **三段式架构**（ADR-6）：
+ *
+ *          ┌─ Dialect（方言表）─┐  控制器差异：G/M 码映射、刀库格式、圆弧格式
+ *          ├─ Emitter（状态机）─┤  通用块生成、模态压缩、块合并
+ *          └─ Macro（用户宏）───┘  Lua 脚本：自定义循环/攻丝/测量/车间惯例
+ *
+ *      **事件驱动而非状态机遍历**：本层按"事件"消费 IR（换刀、切削起止、圆弧、
+ *      抬刀、子程序），而非遍历 Move 逐条翻译。事件模型让方言表可以只声明
+ *      "遇到 G02 圆弧时怎么写"，而无需关心上下文完整性——这与 Mastercam 的
+ *      MPL、hyperMILL 的 Post Processor 事件模型同源，但本层把它做成稳定 C ABI。
+ *
+ *      **为什么宏选 Lua 而不是 TCL/私有语言**（ADR-6 的超越点）：
+ *      NX 的 TCL 与 Mastercam 的 MPL 都是**宿主语言**——用户被迫学一门为某个
+ *      产品定制的语言，且随版本演化。Lua 是 MIT、~250 KB、语法稳定十年、
+ *      可沙箱（禁 os/io 库即可）。本层把 Lua 限定在 `xn_post` 可选组件内，
+ *      **核心保持零第三方依赖**（ADR-7）；未链接 Lua 时宏能力优雅降级，
+ *      不是致命缺失。
+ *
+ *      **模态压缩是"语义等价"而非"文本等价"**：删掉一行冗余的 `G01` 之前必须
+ *      确认当前控制器确实处于该模态下，且不在子程序边界/换刀点之后。本层保守
+ *      策略：**任何状态可能被外部改变的位置（子程序入口、换刀、G28/M30）强制
+ *      全量输出**。宁可多几行，不可让程序行为依赖隐含状态。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、core/mem、math/pos、machine/machine、
+ *           motion/toolpath
+ *  导出:   XnDialect、XnPostFault、XnPostEvent、XnPostOpts、XnPostResult、
+ *          XnPost_Run、XnPost_RegisterDialect、XnPost_LoadMacro
+ *  不变量: 输出块数 >= Move 数；模态压缩后程序与未压缩程序语义等价；
+ *          所有已声明方言均须产出可被目标控制器解析的代码
+ *  线程:   ctx-confined
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-12  rev1  初版（阶段一：L10 后处理契约冻结）
+ *============================================================================*/
+#ifndef XN_POST_POST_H
+#define XN_POST_POST_H
+
+#include <stdint.h>
+
+#include "XN/Core/Handle.h"
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 控制器方言标识 [STABLE]
+typedef enum XnDialect {
+    XN_DIALECT_GENERIC   = 0,  ///< 通用 ISO 6983 / RS-274
+    XN_DIALECT_FANUC     = 1,  ///< FANUC（0i/30i；国内机床主流）
+    XN_DIALECT_HEIDENHAIN= 2,  ///< HEIDENHAIN 对话式（iTNC/TNC；L/CC/C 块 + Q 参数）
+    XN_DIALECT_SINUMERIK = 3,  ///< Siemens 840D / 828D
+    XN_DIALECT_MAZAK     = 4,  ///< Mazak（MAZATROL 兼容 + G 代码）
+    XN_DIALECT_HAAS      = 5,  ///< Haas（紧凑型 5 轴）
+    XN_DIALECT_OKUMA     = 6,  ///< Okuma（OSP-P）
+    XN_DIALECT_CUSTOM    = 7   ///< 用户自定义方言（经 Lua 宏或表文件定义）
+} XnDialect;
+
+/// 后处理结构化失败分类 [STABLE]
+typedef enum XnPostFault {
+    XN_POST_OK            = 0,  ///< 无失败
+    XN_POST_DIALECT       = 1,  ///< 方言缺失或不支持所需特性
+    XN_POST_LIMIT         = 2,  ///< 运动超出控制器表达/行程能力
+    XN_POST_ARC           = 3,  ///< 圆弧不可表达（平面/半径/跨度不合法）
+    XN_POST_CYCLE         = 4,  ///< 固定循环参数超出控制器支持范围
+    XN_POST_MACRO         = 5,  ///< 用户宏错误
+    XN_POST_OTHER         = 6   ///< 其它
+} XnPostFault;
+
+/// 宏事件（消费 IR 的触发点，供 Lua 挂接）[STABLE]
+typedef enum XnPostEvent {
+    XN_EV_PROGRAM_BEGIN = 0,  ///< 程序头
+    XN_EV_PROGRAM_END   = 1,  ///< 程序尾
+    XN_EV_TOOL_CHANGE   = 2,  ///< 换刀
+    XN_EV_CUT_BEGIN     = 3,  ///< 切削段开始
+    XN_EV_CUT_END       = 4,  ///< 切削段结束
+    XN_EV_ARC           = 5,  ///< 圆弧块
+    XN_EV_LEAD          = 6,  ///< 进/退刀
+    XN_EV_CYCLE         = 7,  ///< 固定循环
+    XN_EV_DWELL         = 8,  ///< 停留
+    XN_EV_SUB_BEGIN     = 9,  ///< 子程序开始
+    XN_EV_SUB_END       = 10,  ///< 子程序结束
+    XN_EV_COMMENT       = 11  ///< 注释/工序头
+} XnPostEvent;
+
+/// 后处理选项（版本化）[EVOLVING]
+typedef struct XnPostOpts {
+    int32_t    structSize;  ///< 必须为 `sizeof(XnPostOpts)`
+    XnDialect  dialect;     ///< 控制器方言
+    XnHandle   machine;     ///< 机床句柄（供 IK 与限位；0 表示不做 IK）
+    int32_t    programNo;   ///< 程序号（O 号；<= 0 用 1）
+    int32_t    modal;       ///< 非 0 = 启用模态压缩（默认建议开启）
+    int32_t    blockJoin;   ///< 非 0 = 合并单运动块行（block joining）
+    int32_t    metric;      ///< 非 0 = 公制（否则英制）
+    int32_t    decimals;    ///< 小数位数（2..6；超出控制器能力将报错）
+    int32_t    safetyLine;  ///< 安全起始行（G 代码，0 = 用方言默认）
+    const char* headerTpl;  ///< 程序头模板（可空）
+    const char* footerTpl;  ///< 程序尾模板（可空）
+    const char* macroPath;  ///< 用户宏脚本路径（可空；无 Lua 时降级为忽略）
+} XnPostOpts;
+
+/// 后处理结果 [STABLE]
+typedef struct XnPostResult {
+    int32_t     structSize; ///< 必须为 `sizeof(XnPostResult)`
+    XnPostFault fault;      ///< 结构化失败分类
+    int32_t     nBlocks;    ///< 输出代码块数
+    int32_t     nLines;     ///< 输出物理行数
+    int32_t     nModalSaved;///< 模态压缩节省的块数（可作为门禁指标）
+    const char* text;       ///< NC 文本（借用视图，随 arena 生命周期）
+    int64_t     bytes;      ///< `text` 字节数（不含结尾 NUL）
+} XnPostResult;
+
+/**
+ * @brief 把刀路翻译为目标控制器的 NC 代码。[STABLE]
+ * @param[in]  mach   机床句柄（可空 = 不做 IK 与限位；此时 `opts.machine` 也应为空）。
+ * @param[in]  tp     刀路（只读）。
+ * @param[in]  opts   后处理选项（`opts->structSize` 必须为 `sizeof(XnPostOpts)`）。
+ * @param[in]  arena  Arena（NC 文本在其中分配）。
+ * @param[out] res    接收结果（`res->structSize` 必须为 `sizeof(XnPostResult)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_POST_DIALECT_UNKNOWN 方言未登记或不支持所需五轴能力。
+ * @retval XN_POST_UNREPRESENTABLE 控制器无法表达某段运动（详见 `res->fault`）。
+ * @retval XN_POST_MACRO_ERROR 用户宏运行期错误（详见 `res->fault`）。
+ * @warning **不过滤超限运动**：`XN_POST_UNREPRESENTABLE` 是**报告**而非修正。
+ *          自动裁剪会让程序与刀路不一致，而程序不一致的过切责任在软件侧。
+ *          本引擎把裁量权交给人——这是与"自动修正"路线的显式分歧（见 ADR 决议）。
+ */
+XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp, const XnPostOpts* opts,
+                    XnArena* arena, XnPostResult* res);
+
+/**
+ * @brief 注册自定义控制器方言。[STABLE]
+ * @param[in] name  方言名（ASCII，<= 32 字符；全局唯一）。
+ * @param[in] table 方言表（生命周期须覆盖本引擎进程的运行期）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法。
+ * @retval XN_OVERFLOW 同名方言已注册。
+ * @note 方言表是**纯数据**（码映射/格式串/能力位），不含回调。含回调的扩展
+ *       走 Lua 宏——保持 C ABI 无函数指针跨模块调用，便于静态分析与审计。
+ */
+XnStatus XnPost_RegisterDialect(const char* name, const void* table);
+
+/**
+ * @brief 加载用户宏脚本（Lua）。[STABLE]
+ * @param[in] path  脚本路径。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_POST_DIALECT_UNKNOWN 引擎未链接 Lua（**优雅降级**，非致命）。
+ * @retval XN_POST_MACRO_ERROR 脚本编译或语法错误。
+ * @note 未链接 Lua 时返回 `XN_POST_DIALECT_UNKNOWN` 而非崩溃：宏是增强能力，
+ *       不应是硬依赖（ADR-7 的直接体现）。
+ */
+XnStatus XnPost_LoadMacro(const char* path);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XN_POST_POST_H */

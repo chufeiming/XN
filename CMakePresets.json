@@ -1,0 +1,113 @@
+{
+  "//": "XN 构建预设（01 篇 §1.1）。dev 日常 / debug 断言 / release 为 G6 性能门禁唯一有效构型。",
+  "//sanitize": "消毒器仅在 Linux 可用：Windows 本机 MSYS2/ucrt64 不提供 libasan，ASan 须在 CI 的 ubuntu 上跑（XK 已踩过此坑）。",
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
+
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "XN_BUILD_TESTS": "ON",
+        "XN_BUILD_BENCH": "ON"
+      }
+    },
+    {
+      "name": "dev",
+      "displayName": "Dev（日常构建）",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Dev",
+        "XN_WITH_XK": "ON"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug（断言全开）",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "XN_WITH_XK": "ON"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release（-O3 + LTO，G6 唯一有效构型）",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "ON",
+        "XN_WITH_XK": "ON"
+      }
+    },
+    {
+      "name": "asan",
+      "displayName": "ASan（地址消毒器；仅 Linux）",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Dev",
+        "XN_SANITIZE": "address",
+        "XN_WITH_XK": "ON"
+      }
+    },
+    {
+      "name": "ubsan",
+      "displayName": "UBSan（未定义行为消毒器）",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Dev",
+        "XN_SANITIZE": "undefined",
+        "XN_WITH_XK": "ON"
+      }
+    },
+    {
+      "name": "tsan",
+      "displayName": "TSan（线程消毒器）",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Dev",
+        "XN_SANITIZE": "thread",
+        "XN_WITH_XK": "ON"
+      }
+    },
+    {
+      "name": "fuzz",
+      "displayName": "Fuzz（libFuzzer + ASan；仅 clang）",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Dev",
+        "XN_SANITIZE": "address",
+        "XN_ENABLE_FUZZ": "ON"
+      }
+    }
+  ],
+
+  "buildPresets": [
+    { "name": "dev", "configurePreset": "dev", "parallel": true },
+    { "name": "debug", "configurePreset": "debug", "parallel": true },
+    { "name": "release", "configurePreset": "release", "parallel": true },
+    { "name": "asan", "configurePreset": "asan", "parallel": true },
+    { "name": "ubsan", "configurePreset": "ubsan", "parallel": true },
+    { "name": "tsan", "configurePreset": "tsan", "parallel": true },
+    { "name": "fuzz", "configurePreset": "fuzz", "parallel": true }
+  ],
+
+  "testPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "output": { "outputOnFailure": true },
+      "execution": { "stopOnFailure": false, "noTestsAction": "error" }
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": { "outputOnFailure": true },
+      "execution": { "stopOnFailure": false }
+    }
+  ]
+}

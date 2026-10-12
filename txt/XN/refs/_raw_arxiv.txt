@@ -1,0 +1,118 @@
+﻿
+=== AX-toolpath  (n=10)
+  [2022-11-12] http://arxiv.org/abs/2212.07941v1
+     Brief on tool path generation/optimization methods for multi-axis CNC machining
+     AUTH: Qiang Zou
+     ABS: The quality of tool paths is a dominant factor in CNC machining, determining its efficiency and accuracy. This paper provides a brief review (in Chinese) on tool path planning methods reported in the literature, focusing on their categorization, motivating problems/issues, and historical development
+  [2020-04-20] http://arxiv.org/abs/2004.09136v1
+     Robust and efficient tool path generation for poor-quality triangular mesh surface machining
+     AUTH: Qiang Zou
+     ABS: This paper presents a new method to generate iso-scallop tool paths for triangular mesh surfaces. With the popularity of 3D scanning techniques, scanning-derived mesh surfaces have seen a significant increase in their application to machining. Quite often, such mesh surfaces exhibit defects such as 
+  [2011-07-16] http://arxiv.org/abs/1107.3229v1
+     Feed drive modelling for the simulation of tool path tracking in multi-axis High Speed Machining
+     AUTH: David Prévost; Sylvain Lavernhe; Claire Lartigue; Didier Dumur
+     ABS: Within the context of High Speed Machining, it is essential to manage the trajectory generation to achieve both high surface quality and high productivity. As feed drives are one part of the set Machine tool - Numerical Controller, it is necessary to improve their performances to optimize feed drive
+  [2010-04-27] http://arxiv.org/abs/1004.4722v1
+     Feed drive simulation for the prediction of the tool path follow up in High Speed Machining
+     AUTH: David Prévost; Sylvain Lavernhe; Claire Lartigue
+     ABS: This paper deals with an advanced modeling of the feed drives of a five axis machine tool within the context of High Speed Machining. The management of the multi axes as well as high velocities causes problems to the set machine tool - Numerical Controller throughout the trajectory execution process
+  [2009-10-09] http://arxiv.org/abs/0910.1760v1
+     Machining strategy choice: performance VIEWER
+     AUTH: Laurent Tapie; Kwamiwi Mawussi; Bernard Anselmetti
+     ABS: Nowadays high speed machining (HSM) machine tool combines productivity and part quality. So mould and die maker invested in HSM. Die and mould features are more and more complex shaped. Thus, it is difficult to choose the best machining strategy according to part shape. Geometrical analysis of machi
+  [2013-07-04] http://arxiv.org/abs/1307.1215v1
+     Machining of complex-shaped parts with guidance curves
+     AUTH: Laurent Tapie; Bernardin Mawussi; Walter Rubio; Benoît Furet
+     ABS: Nowadays, high-speed machining is usually used for production of hardened material parts with complex shapes such as dies and molds. In such parts, tool paths generated for bottom machining feature with the conventional parallel plane strategy induced many feed rate reductions, especially when bound
+  [2023-01-09] http://arxiv.org/abs/2301.03167v1
+     Machining feature recognition using descriptors with range constraints for mechanical 3D models
+     AUTH: Seungeun Lim; Changmo Yeo; Fazhi He; Jinwon Lee; Duhwan Mun
+     ABS: In machining feature recognition, geometric elements generated in a three-dimensional computer-aided design model are identified. This technique is used in manufacturability evaluation, process planning, and tool path generation. Here, we propose a method of recognizing 16 types of machining feature
+  [2017-03-16] http://arxiv.org/abs/1703.05457v1
+     Machining of Spherical Component Fabricated by Selected Laser Melting: Strategies and Equipment
+     AUTH: Amir Mahyar Khorasani
+     ABS: The machining process is the most common method for metal cutting, and especially in the finishing of machined parts. In modern industry the goal of production is to manufacture products at a low cost, with high quality in the shortest time. In this research different biomaterials, machinability pro
+  [2009-04-07] http://arxiv.org/abs/0904.1076v1
+     Optimisation of tool axis orientation in 5 axis machining taking into account kinematical constraints
+     AUTH: Sylvain Lavernhe; Christophe Tournier; Claire Lartigue
+     ABS: After presenting the main difficulties related to machining 5 axes machining within the context of HSM, we present a surface model of 5-axis trajectories allowing taking into account geometrical and kinematical constraints. This model is integrated in an optimization scheme in order to maximize the 
+  [2021-02-03] http://arxiv.org/abs/2102.02062v1
+     Accurate Prediction Of Machining Feedrate And Cycle Time Prediction Considering Interpolator Dynamics
+     AUTH: Rob Ward; Burak Sencer; Bryn Jones; Erdem Ozturk
+     ABS: This paper presents an accurate machining feedrate prediction technique by modeling the trajectory generation behaviour of modern CNC machine tools. Typically, CAM systems simulate machines motion based on the commanded feedrate and the path geometry. Such approach does not consider the feed plannin
+
+=== AX-fiveaxis  (n=7)
+  [2007-05-10] http://arxiv.org/abs/0705.1399v1
+     A New Concept of Modular Parallel Mechanism for Machining Applications
+     AUTH: Damien Chablat; Philippe Wenger
+     ABS: The subject of this paper is the design of a new concept of modular parallel mechanisms for three, four or five-axis machining applications. Most parallel mechanisms are designed for three- or six-axis machining applications. In the last case, the position and the orientation of the tool are coupled
+  [2010-04-27] http://arxiv.org/abs/1004.4722v1
+     Feed drive simulation for the prediction of the tool path follow up in High Speed Machining
+     AUTH: David Prévost; Sylvain Lavernhe; Claire Lartigue
+     ABS: This paper deals with an advanced modeling of the feed drives of a five axis machine tool within the context of High Speed Machining. The management of the multi axes as well as high velocities causes problems to the set machine tool - Numerical Controller throughout the trajectory execution process
+  [2011-06-16] http://arxiv.org/abs/1106.3326v1
+     Adaptive Monte Carlo applied to uncertainty estimation in a five axis machine tool link errors identification
+     AUTH: Loïc Andolfatto; René Mayer; Sylvain Lavernhe
+     ABS: Knowledge of a machine tool axis to axis location errors allows compensation and correcting actions to be taken to enhance its volumetric accuracy. Several procedures exist, involving either lengthy individual test for each geometric error or faster single tests to identify all errors at once. This 
+  [2011-07-18] http://arxiv.org/abs/1107.3541v1
+     Evaluation of servo, geometric and dynamic error sources on five axis high-speed machine tool
+     AUTH: Loïc Andolfatto; Sylvain Lavernhe; René Mayer
+     ABS: Many sources of errors exist in the manufacturing process of complex shapes. Some approximations occur at each step from the design geometry to the machined part. The aim of the paper is to present a method to evaluate the effect of high speed and high dynamic load on volumetric errors at the tool c
+  [2026-06-10] http://arxiv.org/abs/2606.12151v1
+     Lexicographic optimization for real-time CNC feedrate planning with coupled orientation handling
+     AUTH: Haijia Xu; Alexander Verl
+     ABS: Optimization-based feedrate planning offers the potential to significantly increase machining productivity, but its industrial adoption has been limited by high computational cost and extensive tuning effort. This paper proposes a lexicographic feedrate optimization principle that adaptively balance
+  [2020-05-15] http://arxiv.org/abs/2005.07823v1
+     Optimal Path Planning for Automated Dimensional Inspection of Free-Form Surfaces
+     AUTH: Yinhua Liu; Wenzheng Zhao; Rui Sun; Xiaowei Yue
+     ABS: Structural dimensional inspection is vital for the process monitoring, quality control, and fault diagnosis in the mass production of auto bodies. Comparing with the non-contact measurement, the high-precision five-axis measuring machine with the touch-trigger probe is a preferred choice for data co
+  [2019-10-10] http://arxiv.org/abs/1910.04810v1
+     Variational Path Optimization of Linear Pentapods with a Simple Singularity Variety
+     AUTH: Arvin Rasoulzadeh; Georg Nawratil
+     ABS: The class of linear pentapods with a simple singularity variety is obtained by imposing architectural restrictions on the design in such a way that the manipulators singularity variety is linear in orientation position variables. It turns out that such simplification leads to crucial computational a
+
+=== AX-gcode-post EMPTY
+
+=== AX-mill-sim  (n=2)
+  [2023-04-03] http://arxiv.org/abs/2304.01000v2
+     Learning robotic milling strategies based on passive variable operational space interaction control
+     AUTH: Jamie Hathaway; Alireza Rastegarpanah; Rustam Stolkin
+     ABS: This paper addresses the problem of robotic cutting during disassembly of products for materials separation and recycling. Waste handling applications differ from milling in manufacturing processes, as they engender considerable variety and uncertainty in the parameters (e.g. hardness) of materials 
+  [2011-06-10] http://arxiv.org/abs/1106.2077v1
+     Characterization of 3D surface topography in 5-axis milling
+     AUTH: Yann Quinsat; Sylvain Lavernhe; Claire Lartigue
+     ABS: Within the context of 5-axis free-form machining, CAM software offers various ways of tool-path generation, depending on the geometry of the surface to be machined. Therefore, as the manufactured surface quality results from the choice of the machining strategy and machining parameters, the predicti
+
+=== AX-AAG  (n=3)
+  [2026-02-26] http://arxiv.org/abs/2602.22701v1
+     BRepMAE: Self-Supervised Masked BRep Autoencoders for Machining Feature Recognition
+     AUTH: Can Yao; Kang Wu; Zuheng Zheng; Siyuan Xing; Xiao-Ming Fu
+     ABS: We propose a masked self-supervised learning framework, called BRepMAE, for automatically extracting a valuable representation of the input computer-aided design (CAD) model to recognize its machining features. Representation learning is conducted on a large-scale, unlabeled CAD model dataset using 
+  [2024-05-22] http://arxiv.org/abs/2406.18543v1
+     A Set-based Approach for Feature Extraction of 3D CAD Models
+     AUTH: Peng Xu; Qi Gao; Ying-Jie Wu
+     ABS: Feature extraction is a critical technology to realize the automatic transmission of feature information throughout product life cycles. As CAD models primarily capture the 3D geometry of products, feature extraction heavily relies on geometric information. However, existing feature extraction metho
+  [2026-05-12] http://arxiv.org/abs/2605.12266v1
+     CAD-feature enhanced machine learning for manufacturing effort estimation on sheet metal bending parts
+     AUTH: Matteo Ballegeer; Toon Van Camp; Willem Jaspers; Alp Bayar; Aung Nyein Soe; Martin Roelfs; Dries F. Benoit; Bieke Decraemer; Joost R. Duflou
+     ABS: Graph-based machine learning has emerged as a promising approach for manufacturability analysis by learning directly from CAD models represented as Boundary Representations (B-reps), exploiting both surface geometry and topological connectivity. However, purely geometric representations often lack t
+
+=== AX-CAM-toolpath  (n=2)
+  [2021-06-18] http://arxiv.org/abs/2106.09719v2
+     Machining Cycle Time Prediction: Data-driven Modelling of Machine Tool Feedrate Behavior with Neural Networks
+     AUTH: Chao Sun; Javier Dominguez-Caballero; Rob Ward; Sabino Ayvar-Soberanis; David Curtis
+     ABS: Accurate prediction of machining cycle times is important in the manufacturing industry. Usually, Computer Aided Manufacturing (CAM) software estimates the machining times using the commanded feedrate from the toolpath file using basic kinematic settings. Typically, the methods do not account for to
+  [2016-03-07] http://arxiv.org/abs/1603.02080v3
+     How to Cut Corners and Get Bounded Convex Curvature
+     AUTH: Mikkel Abrahamsen; Mikkel Thorup
+     ABS: We describe an algorithm for solving an important geometric problem arising in computer-aided manufacturing. When cutting away a region from a solid piece of material -- such as steel, wood, ceramics, or plastic -- using a rough tool in a milling machine, sharp convex corners of the region cannot be
+
+=== AX-scallop  (n=2)
+  [2025-04-08] http://arxiv.org/abs/2504.06310v2
+     Conformal Slit Mapping Based Spiral Tool Trajectory Planning for Ball-end Milling on Complex Freeform Surfaces
+     AUTH: Changqing Shen; BingZhou Xu; Xiaojian Zhang; Sijie Yan; Han Ding
+     ABS: This study presents a spiral-based complete coverage strategy for ball-end milling on freeform surfaces, utilizing conformal slit mapping to generate milling trajectories that are more compact, smoother, and evenly distributed when machining 2D cavities with islands. This approach, an upgrade from t
+  [2025-12-27] http://arxiv.org/abs/2512.22502v3
+     Topology-Preserving Scalar Field Optimization for Boundary-Conforming Spiral Toolpaths on Multiply Connected Freeform Surfaces
+     AUTH: Shen Changqing; Xu Bingzhou; Qi Bosong; Zhang Xiaojian; Yan Sijie; Ding Han
+     ABS: Multiply connected freeform surface features are widely encountered in industrial components, where toolpath generation often suffers from discontinuities, sharp turns, non-uniform scallop heights, and incomplete boundary coverage. This paper proposes a scalar-field variational optimization method f

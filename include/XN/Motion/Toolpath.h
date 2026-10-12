@@ -1,0 +1,245 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Toolpath.h
+ *  模块:   motion（L7 运动合成） / toolpath（刀路中间表示 IR）
+ *  职责:   刀路 IR 的 Move 记录、Move 流容器与写入契约（`00 篇 §5` ADR-1/ADR-2）
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **本头是整个引擎的架构枢纽。** 引擎采用"编译器三段式"（ADR-2）：
+ *
+ *          策略（前端，L6）──▶ Move IR（中端，本头）──▶ 后处理（后端，L10）
+ *
+ *      L8 运动学与 L9 仿真**只认 IR、不认策略**。由此得到四条关键性质：
+ *      ① 新增一个加工策略**不需要改动后处理与仿真**；② 更换机床**不需要重算
+ *      刀路**（刀轨与机床解耦，ADR-5）；③ 后处理缺陷可单独回归；④ 刀路可导出
+ *      可 diff，是 G6 黄金快照的天然基线。
+ *
+ *      **为什么 IR 必须是"扁平记录数组"而不是图**（ADR-1 否决理由）：
+ *      NC 控制器的插补是严格顺序的——机器不知道"分支"。图结构利于并行，却让
+ *      下游无法流式消费。折中做法是：**数据是扁平数组，跳转用显式索引表达**
+ *      （子程序/循环用 `XnLinkKind` 标记），既保顺序语义，又不丢跳转能力。
+ *
+ *      **Move 与"机床指令"的距离**：一条 `XnMove` 表达的是**加工意图**
+ *      （到某点、用某刀轴、以某进给切削），不是某控制器的某行代码。G 代码的
+ *      方言差异全部由 L10 承担。这条边界是"一条刀轨多机复用"的前提。
+ *
+ *      **关节角字段为何内嵌而非外置**（ADR-5）：IK 算出的 A/B/C 与刀轨点一一
+ *      对应，若外置到并行数组，遍历时要多一次间接寻址且两者可能失步；内嵌则
+ *      移动整条 Move 时角度自动跟随。代价是每条 Move 多 24 字节——对千万级
+ *      刀路是 240 MB，故以 `jointValid` 标记按需填充，三轴刀路完全不承担此开销。
+ *
+ *      **rev2 勘误（2026-10-12，交叉校验发现并当场修正，两处均为初版埋下的错）**：
+ *
+ *      ① `XN_MOVE_DRILL` 初版注记写"次数由 `cycleCount` 给出"，但 `XnMove` **并无
+ *         该字段**——注释承诺了一个不存在的契约。现改为与 ADR-1 一致的表达：
+ *         **连续若干条 `XN_MOVE_DRILL` 构成一个循环，分组边界由 `link` 标记**，
+ *         后处理负责聚合成一次循环调用。
+ *         **为何不加 `cycleCount` 字段**：`XnMove` 在千万级刀路里是内存主体，
+ *         多一个字段就是多 40 MB；而"循环"在 IR 里本就是**顺序片段**而非**数量**，
+ *         加了反而要维护"数量与实际条数一致"这条会漂移的不变量。
+ *      ② "导出"字段曾列出 `XnToolpath_Mark`，但**无对应原型**。已移除——
+ *         回滚粒度由 **Arena 整体重置**承担（见 `Mem.h`），不需要刀路级 Mark。
+ *         真要细粒度回滚，应在阶段二随 Session/Delta 层一并落地（见 20 篇），
+ *         而不是现在占一个名字。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/mem、math/pos
+ *  导出:   XnMoveKind、XnArcPlane、XnArcSense、XnCompMode、XnSpeedMode、
+ *          XnLinkKind、XnMove、XnToolpath、XnToolpathStats、
+ *          XnToolpath_Create / _Reserve / _Push / _Count / _At / _Stats
+ *  不变量: XnMove.structSize == sizeof(XnMove)；axis 为单位向量；
+ *          kind >= ARC 时 center/radius/arcPlane/arcSense 有效；
+ *          feed > 0 当且仅当该 Move 参与切削（kind != RAPID/DWELL）
+ *  线程:   ctx-confined（Toolpath 归属创建它的 Arena 与 Context）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-12  rev2  交叉校验修正（见下方"rev2 勘误"段）
+ *      2026-10-12  rev1  初版（阶段一：IR 契约冻结，架构枢纽）
+ *============================================================================*/
+#ifndef XN_MOTION_TOOLPATH_H
+#define XN_MOTION_TOOLPATH_H
+
+#include <stdint.h>
+
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// Move 类型（IR 的指令集）[STABLE]
+typedef enum XnMoveKind {
+    XN_MOVE_RAPID    = 0,  ///< 快移（非切削；feed 不参与）
+    XN_MOVE_FEED     = 1,  ///< 直线切削（刀尖直线插补到 pt）
+    XN_MOVE_ARC      = 2,  ///< 圆弧切削（受 arcPlane/arcSense/center/radius 控制）
+    XN_MOVE_HELIX    = 3,  ///< 螺旋切削（圆弧 + Z 同步推进）
+    XN_MOVE_TROCHOID = 4,  ///< 摆线切削（沿 path 行进并叠加圆周摆动）
+    XN_MOVE_LEAD_IN  = 5,  ///< 进刀段（切入材料前的过渡）
+    XN_MOVE_LEAD_OUT = 6,  ///< 退刀段（切出材料后的过渡）
+    XN_MOVE_DRILL    = 7,  ///< 钻削循环（连续若干条 DRILL 构成一个循环；分组边界由 `link` 标记）
+    XN_MOVE_DWELL    = 8,  ///< 停留（无运动；feed 不参与）
+    XN_MOVE_ARC_MORPH= 9   ///< 刀轴渐变过渡（5 轴定向段；只动 axis 不动 pt）
+} XnMoveKind;
+
+/// 圆弧所在平面 [STABLE]
+typedef enum XnArcPlane {
+    XN_ARC_NONE = 0,  ///< 非圆弧（占位）
+    XN_ARC_XY   = 1,  ///< XY 平面（机床 G17）
+    XN_ARC_XZ   = 2,  ///< XZ 平面（机床 G18）
+    XN_ARC_YZ   = 3   ///< YZ 平面（机床 G19）
+} XnArcPlane;
+
+/// 圆弧旋向 [STABLE]
+typedef enum XnArcSense {
+    XN_ARC_CCW = 0,  ///< 逆时针（机床 G03）
+    XN_ARC_CW  = 1   ///< 顺时针（机床 G02）
+} XnArcSense;
+
+/// 刀具半径补偿模式 [STABLE]
+typedef enum XnCompMode {
+    XN_COMP_OFF   = 0,  ///< 无补偿（刀心轨迹即编程轨迹）
+    XN_COMP_LEFT  = 1,  ///< 左补偿（顺铣方向外侧；机床 G41）
+    XN_COMP_RIGHT = 2   ///< 右补偿（逆铣方向外侧；机床 G42）
+} XnCompMode;
+
+/// 转速模式 [STABLE]
+typedef enum XnSpeedMode {
+    XN_SPEED_RPM     = 0,  ///< 恒转速（rpm 直接取用）
+    XN_SPEED_SURFACE = 1   ///< 恒线速（rpm 由刀径与线速反算；遇 `rpmMax` 封顶）
+} XnSpeedMode;
+
+/// Move 上的连接标记（IR 的"跳转"表达，见文件头 ADR-1 折中说明）[STABLE]
+typedef enum XnLinkKind {
+    XN_LINK_NONE     = 0,  ///< 无标记
+    XN_LINK_CUT      = 1,  ///< 切削段起点（用于模态压缩与仿真分段）
+    XN_LINK_RETRACT  = 2,  ///< 抬刀段起点（安全平面）
+    XN_LINK_SUB_BEGIN= 3,  ///< 子程序/工序段开始
+    XN_LINK_SUB_END  = 4   ///< 子程序/工序段结束
+} XnLinkKind;
+
+/** 刀路 IR 记录（引擎的中端表示）[EVOLVING]
+ *
+ *  @invariant axis 恒为单位向量（策略生成时经 `XnAxis_Normalize` 强制）。
+ *  @invariant `kind >= XN_MOVE_ARC` 时 center/radius/arcPlane/arcSense 均有效。
+ *  @note 结构体以 `structSize` 打头并参与版本演进；**新增字段只能追加到末尾**，
+ *       且必须同步提高 `XN_MOVE_VERSION`。
+ */
+typedef struct XnMove {
+    int32_t     structSize; ///< 必须为 `sizeof(XnMove)`；版本化打头（ABI 契约）
+    XnMoveKind  kind;       ///< Move 类型
+    int32_t     tool;       ///< 刀具号（1 起，0 = 不换刀）
+    XnVec3      pt;         ///< 刀尖位置（工件坐标系，mm）
+    XnAxis      axis;       ///< 刀轴单位向量（工件坐标系）
+    double      feed;       ///< 进给（mm/min）；RAPID/DWELL 不参与
+    XnSpeedMode speedMode;  ///< 转速模式
+    double      rpm;        ///< 转速（rpm）
+    double      rpmMax;     ///< 恒线速封顶转速（speedMode=SURFACE 时有效）
+    XnArcPlane  arcPlane;   ///< 圆弧平面（kind >= ARC 时有效）
+    XnArcSense  arcSense;   ///< 圆弧旋向（kind >= ARC 时有效）
+    int32_t     arcFull;    ///< 非 0 = 整圆（终点与起点重合）
+    XnVec3      center;     ///< 圆弧圆心（kind >= ARC 时有效）
+    double      radius;     ///< 圆弧半径（kind >= ARC 时有效，> 0）
+    XnCompMode  comp;       ///< 刀具半径补偿模式
+    XnLinkKind  link;       ///< 连接标记
+    int32_t     jointValid; ///< 非 0 = 下列 A/B/C 有效（IK 产物）
+    int32_t     pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    double      a;          ///< A 轴角（度；jointValid 时有效）
+    double      b;          ///< B 轴角（度；jointValid 时有效）
+    double      c;          ///< C 轴角（度；jointValid 时有效）
+} XnMove;
+
+/// Move IR 版本号（`XnMove.structSize` 与之配套，用于版本协商）[STABLE]
+#define XN_MOVE_VERSION 1  ///< 当前 Move 记录版本（属 ABI）
+
+/** 刀路流容器（不透明；驻留于宿主提供的 Arena）[STABLE] */
+typedef struct XnToolpath XnToolpath;
+
+/// 刀路统计（供工时估算、报表与门禁基准）[STABLE]
+typedef struct XnToolpathStats {
+    int32_t structSize;    ///< 必须为 `sizeof(XnToolpathStats)`
+    int32_t nMoves;        ///< Move 总数
+    int32_t nCut;          ///< 参与切削的 Move 数（含 LEAD_IN/OUT）
+    double  cutLength;     ///< 切削总长（mm，含近似弧长）
+    double  rapidLength;   ///< 快移总长（mm）
+    double  cutTime;       ///< 估算切削时间（s）
+    double  rapidTime;     ///< 估算快移时间（s）
+    XnVec3  bbMin;         ///< 包围盒最小角
+    XnVec3  bbMax;         ///< 包围盒最大角
+    double  minFeed;       ///< 最小切削进给（mm/min）
+    double  maxFeed;       ///< 最大切削进给（mm/min）
+    double  maxAxisTurn;   ///< 相邻 Move 刀轴最大夹角（度）——机床平稳性关键指标
+} XnToolpathStats;
+
+/**
+ * @brief 在 Arena 中创建空的刀路流。[STABLE]
+ * @param[in]  arena Arena（容器本体在 Arena 中分配，无独立销毁入口）。
+ * @param[out] out   接收刀路指针。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `arena` 或 `out` 为 NULL。
+ * @retval XN_OOM Arena 配额不足。
+ * @note **无 Destroy 是刻意的**（见 `Mem.h` 文件头：只有整体释放一种纪律）。
+ *       需要中途释放请 `XnArena_Reset` 或改用子 Arena。
+ */
+XnStatus XnToolpath_Create(XnArena* arena, XnToolpath** out);
+
+/**
+ * @brief 预留容量，避免逐条 Push 的反复扩容。[STABLE]
+ * @param[in] tp     刀路。
+ * @param[in] nMoves 预计 Move 数（必须 > 0）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法。
+ * @note 预留**只增不减**：后续 Push 超过预留量会自动扩容，不会失败。
+ */
+XnStatus XnToolpath_Reserve(XnToolpath* tp, int32_t nMoves);
+
+/**
+ * @brief 追加一条 Move。[STABLE]
+ * @param[in] tp  刀路。
+ * @param[in] mv  待追加记录（`mv->structSize` 必须为 `sizeof(XnMove)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `tp`/`mv` 为空、`structSize` 不符，或 `axis` 长度非 1。
+ * @retval XN_MATH_DEGENERATE `kind >= ARC` 但 `radius <= 0`。
+ * @note 本入口**校验而不修正**：不替调用方归一化 axis，也不替它补圆心。
+ *       静默修正会掩盖策略层的 bug——那类 bug 在五轴阶段才会以"角度突变"的形式
+ *       暴露，届时定位成本远高于此刻的显式失败。
+ */
+XnStatus XnToolpath_Push(XnToolpath* tp, const XnMove* mv);
+
+/**
+ * @brief 取第 i 条 Move 的只读视图。[STABLE]
+ * @param[in]  tp 刀路。
+ * @param[in]  i  序号（须在 `[0, XnToolpath_Count)` 内）。
+ * @param[out] mv 接收视图指针（**借用**，生命周期随刀路，调用方不得释放或改写）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 越界或空指针。
+ * @note 借用视图是本引擎出参的通例；需要长期持有请自行深拷贝到宿主内存。
+ */
+XnStatus XnToolpath_At(const XnToolpath* tp, int32_t i, const XnMove** mv);
+
+/**
+ * @brief 查 Move 总数。[STABLE]
+ * @param[in] tp 刀路（可空 ⇒ 返回 0）。
+ * @return Move 总数。
+ */
+int32_t XnToolpath_Count(const XnToolpath* tp);
+
+/**
+ * @brief 汇总刀路统计。[STABLE]
+ * @param[in]  tp    刀路。
+ * @param[out] stats 接收统计（`stats->structSize` 必须为 `sizeof(XnToolpathStats)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @note `maxAxisTurn` 是五轴机床平稳性的**先行指标**：该值过大说明刀轴未做
+ *       平滑（见《08_运动合成与刀路IR设计.md》§5"刀轴平滑"），应在生成阶段修，
+ *       而非上机后靠伺服调参。
+ */
+XnStatus XnToolpath_Stats(const XnToolpath* tp, XnToolpathStats* stats);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XN_MOTION_TOOLPATH_H */

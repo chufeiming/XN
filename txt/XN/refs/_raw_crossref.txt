@@ -1,0 +1,92 @@
+﻿
+=== QUERY: Steepest and Despill new approach to NC area filling
+  [1963] A NEW APPROACH TO STEEPEST-ASCENT TRAJECTORY OPTIMIZATION | R. STANCIL | Summer Meeting | proceedings-article | DOI:10.2514/6.1963-223 | 
+  [2009] Crack Detection and Filling, Using Steepest Descent Method | I. A. Ismail; E. A. Rakh; S. I. Zaki; M. A. Ashabrawy; M. K. Shaat | International Journal of Computer and Electrical Engineering | journal-article | DOI:10.7763/ijcee.2009.v1.80 | 
+  ERROR: 无法对 Null 数组进行索引。
+
+=== QUERY: recursive algorithm programming tool path three dimensional milling
+  ERROR: 无法对 Null 数组进行索引。
+
+=== QUERY: tool path generation constant scallop freeform surface milling
+  [2017] Constant Scallop-Height Tool Path Generation for Ball-End Mill Cutters and Three-Axis CNC Milling Machines | I.A. Shchurov; L.H. Al-Taie | Procedia Engineering | journal-article | DOI:10.1016/j.proeng.2017.10.607 | 
+  [2014] A generic uniform scallop tool path generation method for five-axis machining of freeform surface | Zhiwei Lin; Jianzhong Fu; Hongyao Shen; Wenfeng Gan | Computer-Aided Design | journal-article | DOI:10.1016/j.cad.2014.06.010 | 
+  [2002] Constant scallop-height tool path generation for three-axis sculptured surface machining | Hsi-Yung Feng; Huiwen Li | Computer-Aided Design | journal-article | DOI:10.1016/s0010-4485(01)00136-1 | 
+  [2010] Constant Scallop Tool Path for Triangular Surface Machining | Jinting XU | Journal of Mechanical Engineering | journal-article | DOI:10.3901/jme.2010.11.193 | 
+
+=== QUERY: Minkowski sum mechanical face milling tool path generation
+  ERROR: 无法对 Null 数组进行索引。
+
+=== QUERY: smooth tool paths for machining Koren
+  [2011] Tool Positioning Algorithm Based on Smooth Tool Paths for 5-axis Machining of Sculptured Surfaces | Rufeng XU | Chinese Journal of Mechanical Engineering | journal-article | DOI:10.3901/cjme.2011.05.851 | 
+  [2012] Milling Tool-Paths Generation in Adequacy with Machining Equipment Capabilities and Behavior | Matthieu Rauch; Jean-Yves Hascoët | Machining of Complex Sculptured Surfaces | book-chapter | DOI:10.1007/978-1-4471-2356-9_4 | 
+  [2026] Spiral Paths for Pocket Machining with Limited Tool Engagement Angle | Martin Held; Josef Pfeiffer | CAD'26 Proceedings | proceedings-article | DOI:10.14733/cadconfp.2026.106-111 | 
+  [1996] Efficient Tool-Path Planning for Machining Free-Form Surfaces | Rong-Shine Lin; Y. Koren | Journal of Engineering for Industry | journal-article | DOI:10.1115/1.2803642 | 
+
+=== QUERY: high speed machining manufacturing die and mold Dutter
+  [1996] High-Speed Machining in Die and Mold Manufacturing | H. Schulz | CISM International Centre for Mechanical Sciences | book-chapter | DOI:10.1007/978-3-7091-2678-3_4 | 
+  [1999] High Speed Machining (HSC) of Sculptured Surfaces in Die and Mold Manufacturing | Thorsten Finzer | IFIP Advances in Information and Communication Technology | book-chapter | DOI:10.1007/978-0-387-35392-0_34 | 
+  ERROR: 无法对 Null 数组进行索引。
+
+=== QUERY: ball end mill tool path away toward swarm machining
+  [2011] 3282 Efficient Tool Path Generation for Five-Axis Controlled Machining by Use of Square End Mill | Noriyuki Natsume; Keiichi Nakamoto; Yoshimi Takeuchi | Proceedings of International Conference on Leading Edge Manufacturing in 21st century : LEM21 | journal-article | DOI:10.1299/jsmelem.2011.6._3282-1_ | 
+  [2005] Experimental Study on Machining Characteristics due to Tool Path Patterns in Small-size Ball End Milling(Analytical advancement of machining process) | Osamu INTOU; Koichi KIKKAWA; Yoshio MIZUGAKI | Proceedings of International Conference on Leading Edge Manufacturing in 21st century : LEM21 | journal-article | DOI:10.1299/jsmelem.2005.3.1105 | 
+  [2020] Influence of Tool Path When Groove Shape Machining Using Ceramic End Mill on Tool Cutting Edge | Masanobu Hasegawa; Kohei Ichikawa | JSME 2020 Conference on Leading Edge Manufacturing/Materials and Processing | proceedings-article | DOI:10.1115/lemp2020-8547 | 
+  [2015] 0304 Tool Path Generation for Five-Axis Controlled Machining by Using Square and Radius End Mill with Consideration of Cutting Load Change | Masanori Ishii; Koichi Morishige | Proceedings of International Conference on Leading Edge Manufacturing in 21st century : LEM21 | journal-article | DOI:10.1299/jsmelem.2015.8._0304-1_ | 
+
+=== QUERY: rest machining in-process stock corner region
+  [2024] Investigation of Machining Parameters for Turning Process |  | REST Journal on Advances in Mechanical Engineering | journal-article | DOI:10.46632/jame/3/1/5 | 
+  [2022] Machining Process Analysis for Machine Tool Selection Based on Form-Shaping Motions Using Statistical Analysis |  | REST Journal on Advances in Mechanical Engineering | journal-article | DOI:10.46632/jame/1/1/7 | 
+  ERROR: 无法对 Null 数组进行索引。
+
+=== QUERY: five axis machining inverse kinematics singularity rollover
+  [2015] 0218 Kinematics analysis on machining model of posihtion-attitude for machining test of cone frustum by five-axis machining centers | Shigehiko SAKAMOTO; Hiroaki NAGANO | Proceedings of International Conference on Leading Edge Manufacturing in 21st century : LEM21 | journal-article | DOI:10.1299/jsmelem.2015.8._0218-1_ | 
+  ERROR: 无法对 Null 数组进行索引。
+
+=== QUERY: material removal simulation gouge detection machining
+  [2022] Simulation and Experimental Study on Material Removal Mechanism and Removal Characters of Ultrasonic Machining | Jingsi Wang; Keita Shimada; Masayoshi Mizutani; Tsunemoto Kuriyagawa | Proceedings of the 38th International MATADOR Conference | book-chapter | DOI:10.1007/978-3-319-64943-6_19 | 
+  [2006] Material Removal Mechanisms |  | Handbook of Machining with Grinding Wheels | book-chapter | DOI:10.1201/9781420017649-7 | 
+  [2016] - Material Removal Mechanisms |  | Handbook of Machining with Grinding Wheels | book-chapter | DOI:10.1201/b19462-7 | 
+  [2019] Molecular dynamics simulation of single discharge and dimensionless correlation with actual material removal in micro electrical discharge machining | T. Roy; A. Sharma; D. Datta; R. Balasubramaniam | Molecular Simulation | journal-article | DOI:10.1080/08927022.2019.1626988 | 
+
+=== QUERY: automatic feature recognition manufacturing process planning STEP-NC
+  [2009] SEMI-AUTOMATIC MANUFACTURING FEATURE RECOGNITION FOR FEATURE INTERACTION PROBLEM IN PROCESS PLANNING | DEEPALI TATKAR; VENKATESH KAMAT | Mechanical and Electronics Engineering | proceedings-article | DOI:10.1142/9789814289795_0015 | 
+  [] STEP into Distributed Manufacturing with STEP-NC | Xun Xu | Springer Series in Advanced Manufacturing | book-chapter | DOI:10.1007/978-1-84628-752-7_16 | 
+  [2006] Feature-Based process planning for interoperable STEP-NC manufacture | Riliang Liu; Aydin Nassehi; Richard Allen; Stephen T. Newman | Information Control Problems in Manufacturing 2006 | book-chapter | DOI:10.1016/b978-008044654-7/50262-4 | 
+  ERROR: 无法对 Null 数组进行索引。
+
+=== QUERY: post processor NC code generation modal compression
+  [2002] Retargetable Code Generation for Parallel, Pipelined Processor Structures | Wolfgang Schenk | Code Generation for Embedded Processors | book-chapter | DOI:10.1007/978-1-4615-2323-9_7 | 
+  [1983] NC post processor |  | Computer-Aided Design | journal-article | DOI:10.1016/0010-4485(83)90202-6 | 
+  ERROR: 无法对 Null 数组进行索引。
+
+=== QUERY: scallop height ball end milling compensation
+  [2017] Constant Scallop-Height Tool Path Generation for Ball-End Mill Cutters and Three-Axis CNC Milling Machines | I.A. Shchurov; L.H. Al-Taie | Procedia Engineering | journal-article | DOI:10.1016/j.proeng.2017.10.607 | 
+  [2005] Fast tool path generation by the iso-scallop height method for ball-end milling of sculptured surfaces | Joung-Hahn Yoon | International Journal of Production Research | journal-article | DOI:10.1080/00207540500218884 | 
+  ERROR: 无法对 Null 数组进行索引。
+
+=== QUERY: parallel computing tool path generation multi-core CAM
+  [2009] What the parallel-processing community has (failed) to offer the multi/many-core generation | Jesper Larsson Träff | Journal of Parallel and Distributed Computing | journal-article | DOI:10.1016/j.jpdc.2009.04.003 | 
+  [2025] Contour-Parallel Tool Path Generation Method for Efficient Machining of Multi-Island Cavities | Bing Jiang; Yuwen Sun; Shuoxue Sun | Machines | journal-article | DOI:10.3390/machines13040286 | 
+  [2009] A2 Tool Path Generation to Protect Soft Tissue with Multi-axis Milling Machine(Digital design and digital manufacturing(CAD/CAM)) | Taiga NAKANO; Naohiko SUGITA; Yoshikazu NAKAJIMA; Takeharu KATO; Kazuo FUJIWARA; Nobuhiro ABE; Toshifumi OZAKI; Masahiko SUZUKI; Mamoru MITSUISHI | Proceedings of International Conference on Leading Edge Manufacturing in 21st century : LEM21 | journal-article | DOI:10.1299/jsmelem.2009.5.9 | 
+  [2015] CNC Tool Path Generation on Multi-Core Processors | Benjamin Kaiser; Matthias Keinert; Armin Lechler; Alexander Verl | Applied Mechanics and Materials | journal-article | DOI:10.4028/www.scientific.net/amm.794.339 | 
+
+=== QUERY: five axis machine tool configuration kinematics analysis
+  ERROR: 无法对 Null 数组进行索引。
+
+=== QUERY: corner smoothing machining tool path rounding
+  [2022] Asymmetrical transition-based corner rounding method driven by overlap elimination for CNC machining of short-segmented tool path | Guangwen Yan; Yuning Zhang; Chengpeng Li; Jinting Xu | Journal of Manufacturing Processes | journal-article | DOI:10.1016/j.jmapro.2022.02.022 | 
+  [2022] A G3 continuous five-axis tool path corner smoothing method with improved machining efficiency and accurately controlled deviation of tool axis orientation | Shujie Sun | The International Journal of Advanced Manufacturing Technology | journal-article | DOI:10.1007/s00170-021-08227-4 | 
+  [2016] Corner Smoothing Transition Algorithm for Five-axis Linear Tool Path | YeCui Yan; LiQiang Zhang; Kai Zhang | Procedia CIRP | journal-article | DOI:10.1016/j.procir.2016.10.119 | 
+  [2013] 5-axis local corner rounding of linear tool path discontinuities | Xavier Beudaert; Sylvain Lavernhe; Christophe Tournier | International Journal of Machine Tools and Manufacture | journal-article | DOI:10.1016/j.ijmachtools.2013.05.008 | 
+
+=== QUERY: polyhedral approach milling region filling triangulation
+  [2011] On a proper acute triangulation of a polyhedral surface | H. Maehara | Discrete Mathematics | journal-article | DOI:10.1016/j.disc.2011.05.012 | 
+  [2022] Variable Density Filling Algorithm Based on Delaunay Triangulation | Yujing Qiao; Ning Lv; Xuefeng Ouyang | Micromachines | journal-article | DOI:10.3390/mi13081262 | 
+  [2016] Effects of load filling, slurry concentration and feed flowrate on the attainable region path of an open milling circuit | François K. Mulenga; Akhona A. Mkonde; Murray M. Bwalya | Minerals Engineering | journal-article | DOI:10.1016/j.mineng.2016.01.002 | 
+  ERROR: 无法对 Null 数组进行索引。
+
+=== QUERY: GPU acceleration computational geometry machining simulation
+  [2018] Simulation of ring polymer melts with GPU acceleration | R.D. Schram; G.T. Barkema | Journal of Computational Physics | journal-article | DOI:10.1016/j.jcp.2018.02.027 | 
+  [2023] GPU Acceleration of Compressive Holography | Yutaka Endo | Hardware Acceleration of Computational Holography | book-chapter | DOI:10.1007/978-981-99-1938-3_15 | 
+  [2018] Acceleration of a Computational Simulation Application for Radiofrequency Ablation Procedure Using GPU | Marcelo Miletto; Claudio Schepke | 2018 Symposium on High Performance Computing Systems (WSCAD) | proceedings-article | DOI:10.1109/wscad.2018.00054 | 
+  ERROR: 无法对 Null 数组进行索引。

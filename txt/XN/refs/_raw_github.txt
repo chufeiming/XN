@@ -1,0 +1,53 @@
+﻿
+=== GH SEARCH: OpenCAMLib
+  aewallin/opencamlib | stars:542 | lang:C++ | open source computer aided manufacturing algorithms library
+     https://github.com/aewallin/opencamlib
+  imyangq/OpenCamLibUI | stars:1 | lang:C++ | A UI for opencamlib
+     https://github.com/imyangq/OpenCamLibUI
+  conda-forge/opencamlib-feedstock | stars:0 | lang:Shell | A conda-smithy repository for opencamlib.
+     https://github.com/conda-forge/opencamlib-feedstock
+  oscilococcinum/opencamlib-nix | stars:0 | lang:Nix | opencamlib-nix
+     https://github.com/oscilococcinum/opencamlib-nix
+  davidwusea/opencamlib | stars:0 | lang:C++ | Automatically exported from code.google.com/p/opencamlib
+     https://github.com/davidwusea/opencamlib
+  Matty-Downing2169/opencamlib | stars:0 | lang:C++ | Automatically exported from code.google.com/p/opencamlib
+     https://github.com/Matty-Downing2169/opencamlib
+
+=== GH SEARCH: CAM-DEV milling
+
+=== GH SEARCH: Clipper2
+  AngusJohnson/Clipper2 | stars:2502 | lang:C++ | Polygon Clipping, Offsetting & Triangulation in  C++, C# and Delphi
+     https://github.com/AngusJohnson/Clipper2
+  ErikSom/Clipper2-WASM | stars:112 | lang:HTML | WASM port of Clipper 2 for Polygon Clipping and Offsetting
+     https://github.com/ErikSom/Clipper2-WASM
+  micycle1/Clipper2-java | stars:53 | lang:Java | Java port of Clipper2, a Polygon Clipping and Offsetting Library
+     https://github.com/micycle1/Clipper2-java
+  IRobot1/clipper2-ts | stars:50 | lang:TypeScript | A native Typescript/Javascript port of Clipper2
+     https://github.com/IRobot1/clipper2-ts
+  countertype/clipper2-ts | stars:41 | lang:TypeScript | TypeScript port of Clipper2 polygon clipping, offsetting, and triangulation library by Angus Johnson
+     https://github.com/countertype/clipper2-ts
+  drlukeparry/pyclipr | stars:36 | lang:C++ | Python Polygon Clipping and Offsetting based on Clipper2 Library
+     https://github.com/drlukeparry/pyclipr
+
+=== GH SEARCH: pocket machining toolpath
+  aalarchiv/ivacam | stars:5 | lang:Rust | Open-source CAM for hobby CNC: DXF/SVG to G-code for mills, lasers, plasma cutters & drag knives. Profile, pocket, drill, V-carve, engrave, chamfer, thread, tabs; 2D/3D toolpath & material-removal simulation; tool library. Rust core, Tauri desktop (Linux/macOS/Windows) + Android, in-browser WebAssembly. GRBL/LinuxCNC compatible,GPL-3.
+     https://github.com/aalarchiv/ivacam
+  SNEHA1603/9-Ways-Mechanical-Engineering-software-list-Can-Make-You-Invincible | stars:1 | lang: | There are mechanical engineering companies many in number particularly in developing countries, have started to integrate computer-aided enginnering (CAE) programs into their current style and research procedures, such as 2D and 3D strong modelling mechanical design software computer-aided style (CAD). This method has many benefits, such as easier and more comprehensive creation of products, the ability to create exclusive devices of parts, and the benefit of use in developing propagation connections and specifications.  Autodesk became best known for AutoCAD but now produces a wide variety of application for style, technological innovation, and enjoyment as well as a line of application for customers, such as Sketchbook, Homestyler, and Pixlr. The organization makes academic editions of its application available free to certified learners and staff through the Autodesk  AutoCAD Electric: If you have not observed by now, AutoCAD Electric 2017 has been launched. We are very thrilled about the functions that are part of this launch, especially since the functions were all client demands. If you are to sign up the client, you may have seen some of these up-dates in the AutoCAD Electric 2016 Registration Benefits features and it is the Best mechanical software.  Autodesk 3ds Max, formerly 3D Studio , then 3D Studio room Max is a professional 3D computer design system for making 3D animated design, activities and pictures. It is designed and created by Autodesk Press and Entertainment. It has modelling abilities, a versatile plug-in structure and can be used on the Microsoft windows system.  Inventor contains a movement simulator and set up pressure research atmosphere. Customers can give feedback generating plenty, friction features, and powerful elements, then run powerful simulator assessments to see how an item will work under real-world circumstances. The simulator resources can help users improve durability and weight, recognize high-stress places, recognize and decrease undesirable oscillations, and size engines and actuators to lessen energy consumption  CATIA provides the exclusive capability not only to design any item, but to do so while its real-life behavior: style in the age of experience. Techniques designers, technicians, developers and all members can determine, think about and form the linked globe.  SketchUp was created by start-up organization @Last Software of Boulder, Denver, co-founded in 1999 by Kaira Schell and Joe Esch. SketchUp came out in Aug 2000 as a general-purpose 3D article writing device, and was imagined as an application software “that would allow design experts to attract the way they want by copying the feel and independence of working with pen and document in a simple and beautiful customer interface, that would be fun to use and easy to learn, and that would be used by developers to play with their styles in a way that is not possible with conventional style application. It also has simply to use control buttons to help you to use it.”  KOMPAS-3D makes associative three-dimensional styles of individual areas and devices. The styles can be made from unique styles and/or standard aspect collections. Its parametric technology allows you to quickly produce varies of item styles based on single prototypes. Numerous application features help you fix reliable design and manufacturing problems.  Mastercam’s extensive set of predetermined toolpaths—including shape, routine, pocketing, face, remove work, inscribing, surface high-speed, innovative multiaxis, and many more—enable machinists to cut areas effectively and perfectly. Mastercam users can make and cut areas using one of many provided machine and control explanations, or they can use Mastercam’s innovative tools to develop their own personalized explanations.  NX: With new and enhanced abilities, the latest launch of NX enhances rate and performance throughout service. See how NX CAD, CAM and CAE can help you speed up your style, technological innovation and manufacturing procedures.  NX provides key abilities for fast, efficient and versatile item development:  Advanced alternatives for conceptual style, 3D modelling and documentation.  Multi-discipline simulator for architectural, movement, heat, flow and multi-physics applications.  Complete aspect manufacturing alternatives for pedaling, machining and quality inspection.
+     https://github.com/SNEHA1603/9-Ways-Mechanical-Engineering-software-list-Can-Make-You-Invincible
+  olsen842/SpiralPocket | stars:0 | lang:Python | A beginner-friendly G-code generator for LinuxCNC — turns stock and part dimensions into a square spiral pocketing toolpath, with a GUI to preview, generate, and simulate the cut before you run it on your machine.
+     https://github.com/olsen842/SpiralPocket
+
+=== GH SEARCH: five axis toolpath g-code post processor
+
+=== REPO: AngusJohnson/Clipper2  [Polygon Clipping, Offsetting & Triangulation in  C++, C# and Delphi] stars=2502 lang=C++ pushed=2026-04-20T01:18:06Z
+  https://github.com/AngusJohnson/Clipper2
+
+=== REPO: aurick/OpenCAMLib  NOT FOUND (远程服务器返回错误: (404) 未找到。)
+
+=== REPO: FreeCAD/FreeCAD  [Official source code of FreeCAD, a free and opensource multiplatform 3D parametric modeler.] stars=34195 lang=C++ pushed=2026-10-12T07:53:30Z
+  https://github.com/FreeCAD/FreeCAD
+
+=== REPO: bluescarni/geometry  NOT FOUND (远程服务器返回错误: (404) 未找到。)
+
+=== REPO: cncjs/cncjs  [A web-based interface for CNC milling controller running Grbl, Marlin, Smoothieware, or TinyG.] stars=2655 lang=JavaScript pushed=2026-09-21T16:26:31Z
+  https://github.com/cncjs/cncjs

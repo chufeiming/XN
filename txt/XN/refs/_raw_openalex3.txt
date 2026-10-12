@@ -1,0 +1,110 @@
+﻿
+=== rest-machining
+  [1957] cites:0 Chemical Processing Department monthly report, June 1957
+     AUTHORS: General Electric Co., Richland, WA (United States). Hanford Atomic Products Operation; USDOE, Washington, DC (United States)
+     VENUE:  | DOI:https://doi.org/10.2172/10183336
+  [2002] cites:0 Starting to entrepreneur : processes of becoming self-employed
+     AUTHORS: Jillian Tidmarsh
+     VENUE: Durham e-Theses (Durham University) | DOI:
+  [2025] cites:0 Designing and Manufacturing Efficient Injection Mold
+     AUTHORS: Mohamed Gaber; Ahmed Gabr; Amr Nounou
+     VENUE:  | DOI:https://doi.org/10.46254/af6.20250047
+  [1975] cites:38 Hydrology of the Albemarle-Pamlico region, North Carolina : A preliminary report on the impact of agricultural developments
+     AUTHORS: Ralph C. Heath
+     VENUE:  | DOI:https://doi.org/10.3133/wri759
+  [1916] cites:0 Soil Survey of Morgan and Owen Counties
+     AUTHORS: J. B. Edmonson
+     VENUE: IUScholarWorks (Indiana University) | DOI:
+  [1909] cites:1 The cultivation and preparation of Para rubber / W.H. Johnson.
+     AUTHORS: William Henry Johnson
+     VENUE: Crosby Lockwood eBooks | DOI:https://doi.org/10.5962/bhl.title.20735
+
+=== ball-axis-control
+  [2021] cites:53 Data to Physicalization: A Survey of the Physical Rendering Process
+     AUTHORS: Hessam Djavaherpour; Faramarz Famil Samavati; Ali Mahdavi Amiri; Fatemeh Yazdanbakhsh; Samuel Huron; Richard Levy; Yvonne Jansen; Lora Oehlberg
+     VENUE: Computer Graphics Forum | DOI:https://doi.org/10.1111/cgf.14330
+  [2012] cites:0 Emily Dickinson's poetic mapping of the world
+     AUTHORS: Li-hsin Hsu
+     VENUE: ERA | DOI:
+
+=== BVH-collision
+  [2023] cites:4 ASIC Design and Implementation of the Real-Time Collision Detection for Machine Tool Automation
+     AUTHORS: Tsung‐Hsien Liu; Po-Yi Chen; An-Hong Li; Yu-Yang Fang; Rong-Shine Lin; Yuan‐Sun Chu
+     VENUE: IEEE Access | DOI:https://doi.org/10.1109/access.2023.3249182
+  [2008] cites:8 Cutter-workpiece engagement identification in multi-axis milling
+     AUTHORS: Eyyup Aras
+     VENUE: cIRcle (University of British Columbia) | DOI:https://doi.org/10.14288/1.0066472
+  [2021] cites:1 Research on Collision Detection Method of Contact On-line Measurement
+     AUTHORS: QI Hong-fang; Runqi Guo
+     VENUE: Journal of Physics Conference Series | DOI:https://doi.org/10.1088/1742-6596/2095/1/012079
+  [2016] cites:80 Towards efficient 5-axis flank CNC machining of free-form surfaces via fitting envelopes of surfaces of revolution
+     AUTHORS: Pengbo Bo; Michael Bartoň; Denys Plakhotnik; Helmut Pottmann
+     VENUE: Computer-Aided Design | DOI:https://doi.org/10.1016/j.cad.2016.04.004
+  [2021] cites:0 Collision Detection Algorithm of Belt Grinding of the Blisk Based on Improved Octree Segmentation Method
+     AUTHORS: Zhi Huang; Xing Yang; Jie Min; Hongyan Wang; Pengxuan Wei
+     VENUE: Research Square | DOI:https://doi.org/10.21203/rs.3.rs-582123/v1
+  [2010] cites:4 Optimal choice of machine tool for a machining job in a CAE environment
+     AUTHORS: E. Anand Kumar
+     VENUE: Brunel University Research Archive (BURA) (Brunel University London) | DOI:
+
+=== parallel-toolpath
+  [2019] cites:3 A method for parallel scheduling of multi-rate co-simulation on multi-core platforms
+     AUTHORS: Salah Eddine Saidi; Nicolas Pernet; Yves Sorel
+     VENUE: Oil & Gas Science and Technology – Revue d’IFP Energies nouvelles | DOI:https://doi.org/10.2516/ogst/2019009
+  [2019] cites:0 Parallel zigzag generation method for additive manufacturing
+     AUTHORS: Ricardo Casagrande Faust
+     VENUE: LA Referencia (Red Federada de Repositorios Institucionales de Publicaciones Científicas) | DOI:
+  [2016] cites:0 Abstractions for Performance Programming on Multi-Core Architectures with Hierarchical Memory
+     AUTHORS: Christian Terboven; Mathias S. Müller; Barbara Chapman; Christian H Bischof
+     VENUE: RWTH Publications (RWTH Aachen) | DOI:
+  [2015] cites:25 Efficient Parallel Discrete Event Simulation on Cloud/Virtual Machine Platforms
+     AUTHORS: Srikanth B. Yoginath; Kalyan S. Perumalla
+     VENUE: ACM Transactions on Modeling and Computer Simulation | DOI:https://doi.org/10.1145/2746232
+  [2010] cites:29 A highly efficient multi-core algorithm for clustering extremely large datasets
+     AUTHORS: Johann Michael Kraus; Hans Armin Kestler
+     VENUE: BMC Bioinformatics | DOI:https://doi.org/10.1186/1471-2105-11-169
+  [2012] cites:1 Parallel Machine Learning Algorithms In Bioinformatics And Global Optimization
+     AUTHORS: Scott Clark
+     VENUE: eCommons (Cornell University) | DOI:
+
+=== digital-twin
+  [2026] cites:0 An Investigative Approach Leveraging Digital Twin Technology for a CNC Machine
+     AUTHORS: Anand Valiavalappil
+     VENUE: Yanbu Journal of Engineering and Science | DOI:https://doi.org/10.53370/3122-3303.1219
+  [2023] cites:1 A Review of Research of Digital Twin Technology for CNC Machine Tools
+     AUTHORS: Weichong Ye; Cong Geng; Han Zhang; Jinjie Wang; Dehao Meng
+     VENUE: International Conference on Industrial Artificial Intelligence (IAI) | DOI:https://doi.org/10.1109/iai59504.2023.10327582
+  [2025] cites:6 Development of a Small CNC Machining Center for Physical Implementation and a Digital Twin
+     AUTHORS: Claudiu-Damian Petru; Fineas Morariu; Radu-Eugen Breaz; Mihai Crenganiș; Sever‐Gabriel Racz; Claudia–Emilia Gîrjob; Alexandru Bârsan; Cristina–Maria Biriș
+     VENUE: Applied Sciences | DOI:https://doi.org/10.3390/app15105549
+  [2024] cites:25 Extending the Digital Twin Ecosystem: A real-time Digital Twin of a LinuxCNC-controlled subtractive manufacturing machine
+     AUTHORS: Minas Pantelidakis; Konstantinos Mykoniatis
+     VENUE: Journal of Manufacturing Systems | DOI:https://doi.org/10.1016/j.jmsy.2024.05.012
+  [2020] cites:18 Digital twin control of multi-axis wood CNC machining center based on LinuxCNC
+     AUTHORS: Aleksandar Rakić; Sasa T. Zivanovic; Zoran Dimić; Mladen Knezevic
+     VENUE: BioResources | DOI:https://doi.org/10.15376/biores.16.1.1115-1130
+  [2023] cites:325 Digital twin for smart manufacturing, A review
+     AUTHORS: Mohsen Soori; Behrooz Arezoo; Roza Dastres
+     VENUE: Sustainable Manufacturing and Service Economics | DOI:https://doi.org/10.1016/j.smse.2023.100017
+
+=== hsm-engagement NONE
+
+=== pocket-strategies
+  [2018] cites:0 Alternative Milling Path Planning Strategies and Force Modeling for Nickel-Based Superalloys
+     AUTHORS: Abram Pleta
+     VENUE: TigerPrints (Clemson University) | DOI:
+  [2024] cites:0 Development of a CNC Milling machine DIY kit for a vertical desktop milling machine
+     AUTHORS: Miguel Filipe Estevão da Cruz
+     VENUE: Portuguese National Funding Agency for Science, Research and Technology (RCAAP Project by FCT) | DOI:
+  [2015] cites:34 Evolutionary algorithms for generation and optimization of tool paths
+     AUTHORS: Aydin Nassehi; Wesley P. Essink; Jack Barclay
+     VENUE: CIRP Annals | DOI:https://doi.org/10.1016/j.cirp.2015.04.125
+  [2021] cites:0 Neighbourhood [Re] formation: envisioning a future for Don Mills.
+     AUTHORS: Talayeh Rad
+     VENUE:  | DOI:https://doi.org/10.32920/ryerson.14648064.v1
+  [2018] cites:0 A Preliminary Feasibility Study for the Development of a Mixed-Use Project at the Pendleton Oil Mill Site
+     AUTHORS: Shelley Smith Pelliccione
+     VENUE: TigerPrints (Clemson University) | DOI:
+  [2023] cites:26 Light-Based Anti-Biofilm and Antibacterial Strategies
+     AUTHORS: Ambreen Kauser; Emilio Parisini; Giulia Suarato; Rossella Castagna
+     VENUE: Pharmaceutics | DOI:https://doi.org/10.3390/pharmaceutics15082106

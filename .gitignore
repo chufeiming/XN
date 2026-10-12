@@ -1,0 +1,74 @@
+# ── XN 忽略规则 ─────────────────────────────────────────────────────────────
+# 设计纪律（01 篇 §1.1）：所有构建产物收敛到 build/ 之下，故单条 `build/`
+# 即覆盖全部层级；根目录只保留 5 个规范文件（.gitignore / CMakeLists.txt /
+# CMakePresets.json / .clang-format / README.md），这是本仓的不变式。
+
+# ── 构建产物 ───────────────────────────────────────────────────────────────
+build/
+build-*/
+out/
+_deps/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+install_manifest.txt
+
+# ── 门禁生成的临时件（基线本身入库，临时对比件不入库）─────────────────────
+tools/__pycache__/
+tools/*.pyc
+*.tmp-abi
+*.tmp-bench
+probe/
+.probe/
+.probe-*/
+
+# ── 测试与基准产物 ─────────────────────────────────────────────────────────
+tests/golden/*.actual
+tests/golden/*.new
+test-results/
+Testing/
+*.gcda
+*.gcno
+*.gcov
+coverage/
+
+# ── 工艺数据（体积大且多为客户资产，一律不入库）────────────────────────────
+# NC 程序、后处理产物、刀路存档可能包含客户图样信息与工艺参数（商业机密）。
+*.nc
+*.tap
+*.mpf
+*.cnc
+*.xnpath
+!.gitkeep
+
+# ⚠️ **故意不写 `*.h`**：本仓的核心资产就是 `include/XN/**/*.h` 契约头。
+# 早期版本误把 `*.h` 当作 HEIDENHAIN 对话式 NC 程序扩展名（该控制器确实用 `.h`）
+# 而写入忽略规则，结果会在提交时被 Git **静默丢弃全部契约头**——
+# 编译器/lint 都发现不了，只有 `git ls-files` 才看得见。
+# ⇒ 教训：忽略规则必须逐条自问"它会不会命中我的源码"。
+# 确需拦截 HEIDENHAIN 程序时，用显式路径规则（`artifacts/heidenhain/*.h`），
+# 或改用 `.hcnc` / `.nc` 后缀承载，不要用全局扩展名。
+# 自检命令：git ls-files include/ | Measure-Object  （应返回 13）
+
+# ── 编辑器与操作系统 ───────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*~
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ── 依赖缓存 ───────────────────────────────────────────────────────────────
+vcpkg_installed/
+conan/
+.conda/
+
+# ── 明确要入库的例外 ───────────────────────────────────────────────────────
+# 门禁基线与黄金快照是**回归资产**，必须入库，否则门禁无法在 CI 复现。
+!docs/ABI/*.txt
+!docs/BENCH/*.txt
+!tests/golden/*.expected
+!tools/*-baseline.txt
+!tools/lint-bless.txt

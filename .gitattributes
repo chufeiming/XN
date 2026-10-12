@@ -1,0 +1,37 @@
+# XN 行尾与编码规则
+#
+# 契约头（C ABI 面）与文档的编码方式不同，必须分开规定：
+#  · 公共头 .h —— **UTF-8 无 BOM**，LF 行尾。理由：BOM 会被某些 C 预处理器
+#    粘到首行 token 上（MSVC 与 GCC 的容忍度不同），对 ABI 冻结面是风险。
+#  · 文档 .md —— **UTF-8 无 BOM**，LF 行尾。理由同上，但无编译风险；
+#    统一 LF 是为了让 ABI 快照 diff 不掺入行尾噪声。
+#  · 快照基线 —— **强制 LF**。若基线含 CRLF，逐字节 diff 会被行尾淹没，
+#    G5/G6 会报出成百上千条假漂移。
+
+* text=auto eol=lf
+
+*.h    text eol=lf working-tree-encoding=UTF-8
+*.cpp  text eol=lf working-tree-encoding=UTF-8
+*.hpp  text eol=lf working-tree-encoding=UTF-8
+*.c    text eol=lf working-tree-encoding=UTF-8
+*.md   text eol=lf working-tree-encoding=UTF-8
+*.txt  text eol=lf working-tree-encoding=UTF-8
+*.py   text eol=lf working-tree-encoding=UTF-8
+*.json text eol=lf working-tree-encoding=UTF-8
+*.yml  text eol=lf working-tree-encoding=UTF-8
+*.yaml text eol=lf working-tree-encoding=UTF-8
+CMakeLists.txt text eol=lf working-tree-encoding=UTF-8
+*.cmake text eol=lf working-tree-encoding=UTF-8
+
+# ── 二进制资产：禁止行尾转换 ──────────────────────────────────────────────
+# 刀路存档、工程文件、黄金模型集是**字节级基线**，任何换行转换都会
+# 破坏 N-04（往返逐字节一致）与 P6（逐位可复现）两条断言。
+*.xnf    binary
+*.xnpath binary
+*.golden binary
+*.blend  binary
+
+# ── 派生文件不入库（与 .gitignore 呼应）─────────────────────────────────
+docs/ABI/*.actual  binary
+docs/BENCH/*.tmp   binary
+compile_commands.json text eol=lf working-tree-encoding=UTF-8 linguist-generated

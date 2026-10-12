@@ -1,0 +1,67 @@
+# XN 代码格式基准
+# 与 txt/XN/01_工程与代码规范.md §7 配套；任何偏离必须在 PR 中显式说明理由。
+# 母版：XK / XF 同族工程的 .clang-format（保持套件内一致）。
+
+Language: Cpp
+BasedOnStyle: LLVM
+
+AccessModifierOffset: -4
+AlignAfterOpenBracket: Align
+AlignConsecutiveAssignments: true
+AlignConsecutiveDeclarations: true
+AlignEscapedNewlines: Right
+AlignOperands: true
+AlignTrailingComments: true
+AllowAllParametersOfDeclarationOnNextLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: false
+AlwaysBreakAfterReturnType: None
+AlwaysBreakTemplateDeclarations: true
+BinPackArguments: true
+BinPackParameters: true
+BreakBeforeBraces: Attach
+BreakConstructorInitializers: BeforeColon
+ColumnLimit: 100
+ContinuationIndentWidth: 4
+Cpp11BracedListStyle: true
+DerivePointerAlignment: false
+DisableFormat: false
+FixNamespaceComments: true
+IncludeBlocks: Regroup
+IndentCaseLabels: true
+IndentPPDirectives: AfterHash
+IndentWidth: 4
+IndentWrappedFunctionNames: false
+KeepEmptyLinesAtTheStartOfBlocks: false
+MaxEmptyLinesToKeep: 1
+NamespaceIndentation: None
+PointerAlignment: Right
+SortIncludes: CaseSensitive
+SortUsingDeclarations: true
+SpaceAfterCStyleCast: false
+SpaceAfterTemplateKeyword: true
+SpaceBeforeAssignmentOperators: true
+SpaceBeforeParens: ControlStatements
+SpaceInEmptyParentheses: false
+SpacesBeforeTrailingComments: 1
+SpacesInAngles: false
+Standard: c++20
+TabWidth: 4
+UseTab: Never
+
+# ── XN 专属约束（三条，均有工程理由，改动需走 PR 评审）──────────────────────
+
+# 关键一：盒式文件头是定长对齐的，自动重排会破坏其星号纵向对齐
+# （01 篇 §3.1 要求星号顶格对齐）。
+ReflowComments: false
+
+# 关键二：格式化器不得重排 include 顺序。XN 的 include 顺序是**架构契约**
+# （本模块头 → XN 内部头按层升序 → XK 头 → 标准库 → 其余，见 17 篇 §1），
+# 字母排序会破坏分层语义、掩盖违规依赖、并让 depscan 的诊断位置失真。
+SortIncludes: Never
+
+# 关键三：中文注释不做宽度折行——折行会在中文与标识符之间插入空格，破坏可读性。
+# 行宽违规由 tools/lint.py 的 L003 规则在 CI 强制，人工换行。

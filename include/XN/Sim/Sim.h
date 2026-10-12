@@ -1,0 +1,172 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Sim.h
+ *  模块:   sim（L9 仿真与验证） / sim（材料去除、过切与碰撞检测）
+ *  职责:   毛坯逐步去除仿真、Gouge 过切检测、碰撞检测与工时/材料核算
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **仿真不是可选的"检查按钮"，而是工业 CAM 的交付前提**（研究资料 §2.1
+ *      Step 7：干涉检查不通过就要回到参数重来）。出���不敢上机的程序等于没做。
+ *      故本层在 `00 篇 §4` 的主干管线中占据**闭环位置**——它的输出回写残料模型，
+ *      而非只输出一份报告。
+ *
+ *      **两级精度策略**：Gouge 检测用**网格近似**（BVH + 刀具包络求交，快）；
+ *      工件边界与残差分析用**B-Rep 精确**（慢）。这是工业界的通行折中——
+ *      过切是**安全性**问题，宁可保守（假阳性）不可漏检；而成品表面精度是
+ *      **质量**问题，可由后续工序或手工修整兜底。
+ *
+ *      **检测对象分层**：刀具刃口（切过）vs 刀具刀柄（碰过）vs 主轴头（撞过）
+ *      是三件不同的事，处置也不同——刃口过切通常可接受（留量设计），
+ *      刀柄干涉不可接受，主轴头碰撞是安全事故。本层三者分别报告，不合并成
+ *      一个布尔值。
+ *
+ *      **检测结果的"可审计"要求**：过切报告必须能定位到**具体 Move 序号**，
+ *      否则使用者无法据此改参数。本层出参一律带 `moveIndex`。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、core/mem、math/pos、tool/tool、
+ *           machine/machine、motion/toolpath、setup/setup
+ *  导出:   XnSimFault、XnSimTarget、XnSimHitKind、XnSimHit、XnSimReport、
+ *          XnSimOpts、XnSim_Run、XnSim_CheckGouge、XnSim_CheckClash
+ *  不变量: 每个 hit 的 moveIndex 在 `[0, XnToolpath_Count)` 内；
+ *          检出碰撞时绝不修改刀路（只报告）
+ *  线程:   ctx-confined；内部可并行只读阶段（结果与串行逐位一致，见 P6）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-12  rev1  初版（阶段一：L9 仿真契约冻结）
+ *============================================================================*/
+#ifndef XN_SIM_SIM_H
+#define XN_SIM_SIM_H
+
+#include <stdint.h>
+
+#include "XN/Core/Handle.h"
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Tool/Tool.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Setup/Setup.h"
+#include "XN/Motion/Toolpath.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 检测对象 [STABLE]
+typedef enum XnSimTarget {
+    XN_SIM_WORKPIECE = 0,  ///< 工件（叶片 / 模具型腔 / 毛坯）
+    XN_SIM_FIXTURE  = 1,  ///< 夹具（虎钳 / 卡盘 / 真空吸盘）
+    XN_SIM_STOCK    = 2,  ///< 毛坯（未切除部分）
+    XN_SIM_HOLDER   = 3   ///< 刀柄与夹头
+} XnSimTarget;
+
+/// 命中部位 [STABLE]
+typedef enum XnSimHitKind {
+    XN_HIT_CUTTING_EDGE = 0,  ///< 切削刃口（通常在设计留量内，可接受）
+    XN_HIT_FLANK        = 1,  ///< 刃侧 / 刀刃圆柱面
+    XN_HIT_HOLDER       = 2,  ///< 刀柄或夹头（不可接受）
+    XN_HIT_SPINDLE_HEAD = 3   ///< 主轴头（严重安全事故）
+} XnSimHitKind;
+
+/// 仿真执行失败分类 [STABLE]
+typedef enum XnSimFault {
+    XN_SIM_OK          = 0,  ///< 无失败
+    XN_SIM_BVH_FAIL    = 1,  ///< 加速结构构建失败
+    XN_SIM_MEMORY      = 2,  ///< 内存不足（体素分辨率过高）
+    XN_SIM_INPUT       = 3,  ///< 输入数据非法（空刀路 / 无残料模型）
+    XN_SIM_OTHER       = 4   ///< 其它
+} XnSimFault;
+
+/// 单个命中记录 [STABLE]
+typedef struct XnSimHit {
+    XnSimTarget target;  ///< 命中对象
+    XnSimHitKind kind;   ///< 命中部位
+    int32_t     moveIndex;///< 命中的 Move 序号（**可审计性要求**，见文件头）
+    XnVec3      pt;      ///< 命中位置（工件系，mm）
+    double      depth;   ///< 过切深度（mm；对 HOLDER/HEAD 表示侵入量）
+} XnSimHit;
+
+/// 仿真报告 [STABLE]
+typedef struct XnSimReport {
+    int32_t   structSize; ///< 必须为 `sizeof(XnSimReport)`
+    XnSimFault fault;     ///< 执行失败分类
+    int32_t   nHits;      ///< 命中总数
+    int32_t   nGouge;     ///< 过切命中数（刃口 + 刃侧）
+    int32_t   nClash;     ///< 碰撞命中数（刀柄 + 主轴头）
+    double    maxGouge;   ///< 最大过切深度（mm）
+    double    cutTimeSec; ///< 切削工时（s）
+    double    totalTimeSec;///< 含快移的总工时（s）
+    double    removedVol; ///< 去除材料体积（mm³）
+    double    stockLeft;  ///< 剩余材料体积（mm³）
+    double    toolLifePct;///< 刀具寿命消耗估计（0..1；> 1 表示过载）
+} XnSimReport;
+
+/// 仿真选项（版本化）[EVOLVING]
+typedef struct XnSimOpts {
+    int32_t structSize;   ///< 必须为 `sizeof(XnSimOpts)`
+    int32_t  voxel;       ///< 体素边长（mm；0 = 按模型自动选分辨率）
+    int32_t  checkHolder; ///< 非 0 = 检查刀柄/主轴头碰撞（默认建议开）
+    int32_t  updateStock; ///< 非 0 = 就地更新残料模型（仿真为权威源，见 Setup.h）
+    int32_t  parallel;    ///< 并行度（<= 1 为串行；结果与串行逐位一致，见 P6）
+    double   feedOverride;///< 进给倍率（0 = 用机床默认）
+    XnSimHit*    hits;     ///< 命中数组（**由调用方预分配**）
+    int32_t  capHits;     ///< `hits` 容量（超出时截断并置 `fault = XN_SIM_MEMORY`）
+} XnSimOpts;
+
+/**
+ * @brief 对一条刀路执行完整仿真（材料去除 + 过切 + 碰撞）。[STABLE]
+ * @param[in]     part  所属分区号。
+ * @param[in]     op    工序句柄（提供策略上下文与残料模型归属）。
+ * @param[in]     tp    刀路（只读）。
+ * @param[in]     mach  机床句柄（可空 = 跳过碰撞检查，只做过切与材料）。
+ * @param[in]     opts  仿真选项（可空 = 默认：自动分辨率 + 不更新残料）。
+ * @param[in,out] stock 残料模型（可空；非空且 `opts->updateStock` 时就地更新）。
+ * @param[out]    rep   接收报告（`rep->structSize` 必须为 `sizeof(XnSimReport)`）。
+ * @return XnStatus 仿真成功返回 `XN_OK`（**含检出过切**：检测成功才是成功）。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_SIM_FAULT 执行失败（原因见 `rep->fault`）。
+ * @note 检出过切时**不返回错误码**：调用方应据 `rep->nGouge` 决策。
+ *       返回错误码会把"检查成功且发现问题"与"检查本身失败"混为一谈——
+ *       这正是本引擎把 Gouge 归入 `XN_SIM_*` 段而非错误路径的原因（见 Status.h）。
+ */
+XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
+                   XnHandle mach, const XnSimOpts* opts, XnStockModel* stock,
+                   XnSimReport* rep);
+
+/**
+ * @brief 仅做过切检测（跳过材料去除与碰撞；最快的安全检查）。[STABLE]
+ * @param[in]  part  所属分区号。
+ * @param[in]  tp    刀路（只读）。
+ * @param[in]  opts  仿真选项（`hits`/`capHits` 生效；其余字段忽略）。
+ * @param[out] hits  接收命中记录数组（借用视图，指向 `opts->hits`）。
+ * @param[out] rep   接收报告（可空）。
+ * @return XnStatus 返回 `XN_OK` 或 `XN_SIM_GOUGE_FOUND`。
+ * @note 与 `XnSim_Run` 的区别：本入口**不做材料更新**，因此可在刀路生成的
+ *       早期反复调用做参数扫描（幂等）。这是策略层"自检预判"（`XN_STRAT_GOUGE_PREDICT`）
+ *       的实现出口。
+ */
+XnStatus XnSim_CheckGouge(int32_t part, const XnToolpath* tp,
+                          const XnSimOpts* opts, XnSimHit* hits, XnSimReport* rep);
+
+/**
+ * @brief 仅做碰撞检测（刀柄 / 主轴头 / 夹具）。[STABLE]
+ * @param[in]  part  所属分区号。
+ * @param[in]  mach  机床句柄（**必填**——无机床无从定义主轴头与行程）。
+ * @param[in]  tp    刀路（只读）。
+ * @param[in]  fixture 夹具句柄（0 = 不检查夹具）。
+ * @param[in]  opts  仿真选项（`hits`/`capHits` 生效）。
+ * @param[out] hits  接收命中记录数组（可空）。
+ * @param[out] nHits 接收命中数（可空）。
+ * @return XnStatus 返回 `XN_OK` 或 `XN_SIM_CLASH_FOUND`。
+ */
+XnStatus XnSim_CheckClash(int32_t part, XnHandle mach, const XnToolpath* tp,
+                          XnHandle fixture, const XnSimOpts* opts,
+                          XnSimHit* hits, int32_t* nHits);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XN_SIM_SIM_H */

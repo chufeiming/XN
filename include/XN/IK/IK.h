@@ -1,0 +1,139 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   IK.h
+ *  模块:   ik（L8 机床运动学） / ik（正逆运动学与解选择）
+ *  职责:   FK/IK 求解、奇异处理、多解选择与机床坐标变换
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **IK 是 ADR-5 的落点**：刀路里存的是刀尖位置 + 刀轴向量（工件系），
+ *      关节角 A/B/C 是**在选定机床后**才解出来的。因此一条刀轨可以先算好、
+ *      存档、再按不同机床分别出程序——这是复用工装、多机床生产的刚需。
+ *
+ *      **奇异不是异常，是需要建模的状态**。当刀轴与某旋转轴共线时，该旋转轴
+ *      的角不唯一（可绕自身任意转），此时正确行为是**固定该轴取上一刀位的值**
+ *      并保持连续，而不是报错。用错误码表达奇异会导致大量本可加工的刀位被
+ *      拒——研究资料 §4.1 已指出 IK 解不唯一是常态而非例外。
+ *
+ *      **解选择策略是五轴平滑的关键**。同一个刀轴方向对应多个 (A,B,C) 组合，
+ *      选哪个直接决定机床是否抖动。工业惯例是 **nearest-pose（就近连续）**：
+ *      每次取距上一刀位最近的解。本引擎把它做成显式策略枚举而非硬编码，
+ *      因为部分零件（如整体叶盘）需要"锁定 A 轴只摆 C 轴"的策略。
+ *
+ *      **奇异退化必须"退化到可用"而不是"退化到无穷"**：轴锁死时，若下游按
+ *      正常插补算角速度会得到 0 或无穷。故本层在锁轴时返回
+ *      `XnIkStatus.AXIS_LOCKED` 标记而非改变数值，上层据此在输出端用固定值。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、math/pos、machine/machine
+ *  导出:   XnIkStatus、XnIkSolveMode、XnIkResult、XnIk_Solve、XnIk_Forward
+ *  不变量: 输出关节角数 == chain.nJoints；非 AXIS_LOCKED 时刀轴方向与目标
+ *          的夹角 <= opts.tolDeg
+ *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-12  rev1  初版（阶段一：L8 运动学契约冻结）
+ *============================================================================*/
+#ifndef XN_IK_IK_H
+#define XN_IK_IK_H
+
+#include <stdint.h>
+
+#include "XN/Core/Handle.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// IK 求解结果分类 [STABLE]
+typedef enum XnIkStatus {
+    XN_IK_OK          = 0,  ///< 解出且未退化
+    XN_IK_AXIS_LOCKED = 1,  ///< 奇异：该轴被锁死，角度由上游固定（不是失败）
+    XN_IK_NO_SOLUTION = 2,  ///< 无解（该刀位不可达）
+    XN_IK_OUT_LIMIT   = 3,  ///< 有解但超出行程限位
+    XN_IK_SWAPPED     = 4   ///< 经头/台等效替换后的解（机床构型等价变换）
+} XnIkStatus;
+
+/// 多解选择策略 [STABLE]
+typedef enum XnIkSolveMode {
+    XN_IK_NEAREST = 0,  ///< 就近连续（工业默认；机床抖动最小）
+    XN_IK_FIXED   = 1,  ///< 锁定指定轴（如叶盘锁 A 只摆 C）
+    XN_IK_MIN_TURN= 2,  ///< 总转角最小（跳加工/换面用）[EVOLVING]
+    XN_IK_FIXED_AXIS= 3 ///< 指定轴固定，其余就近（需 opts.lockAxis 有效）[EVOLVING]
+} XnIkSolveMode;
+
+/// IK 选项（版本化）[EVOLVING]
+typedef struct XnIkOpts {
+    int32_t        structSize; ///< 必须为 `sizeof(XnIkOpts)`
+    XnIkSolveMode  mode;       ///< 多解选择策略
+    int32_t        lockAxis;   ///< FIXED_AXIS 模式下要锁定的轴号（>=0）
+    XnFrame        work;       ///< 工件坐标系（刀轨点所在系；NULL 用机床默认）
+    double         prev[6];    ///< 上一刀位的关节角（NEAREST 用；首刀位填 0）
+    int32_t        nPrev;      ///< `prev` 有效长度（须 == chain.nJoints）
+    double         tolDeg;     ///< 刀轴方向允许的角误差（度；<=0 用默认 0.01）
+} XnIkOpts;
+
+/// 单点 IK 结果 [STABLE]
+typedef struct XnIkResult {
+    int32_t structSize; ///< 必须为 `sizeof(XnIkResult)`
+    XnIkStatus status;  ///< 求解分类
+    double    joints[6];///< 关节角（平移 mm、旋转 度）
+    int32_t   nJoints;  ///< 有效关节数（== 机床链关节数）
+    double    axisErr;  ///< 实际刀轴与目标刀轴的夹角误差（度）
+} XnIkResult;
+
+/**
+ * @brief 逆运动学求解（刀尖 + 刀轴 → 关节角）。[STABLE]
+ * @param[in]  mach 机床句柄。
+ * @param[in]  tip  刀尖位置（工件坐标系，mm）。
+ * @param[in]  axis 刀轴单位向量（工件坐标系）。
+ * @param[in]  opts IK 选项（可空 ⇒ 取默认 NEAREST + 机床默认坐标系）。
+ * @param[out] res  接收解（`res->structSize` 必须为 `sizeof(XnIkResult)`）。
+ * @return XnStatus 成功返回 `XN_OK`（**含 AXIS_LOCKED**：奇异是可解的）。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_MACH_AXIS_LOCK 机床处于禁止运动的奇异构型（如双轴锁死）。
+ * @retval XN_MACH_LIMIT    解超出全部行程（须由上层改策略，本层不裁剪）。
+ * @warning **不裁剪超限解**：把超限解裁剪到边界会让刀尖偏离目标位置，产生
+ *          实际过切。正确处置是报错让上层改刀路——这也是 PowerMill/NX 的做法。
+ */
+XnStatus XnIk_Solve(XnHandle mach, const XnVec3* tip, const XnAxis* axis,
+                    const XnIkOpts* opts, XnIkResult* res);
+
+/**
+ * @brief 正运动学求解（关节角 → 刀尖 + 刀轴）。[STABLE]
+ * @param[in]  mach   机床句柄。
+ * @param[in]  joints 关节角（长度须 == `chain.nJoints`）。
+ * @param[in]  n      关节数。
+ * @param[out] tip    接收刀尖位置（机床坐标系）。
+ * @param[out] axis   接收刀轴单位向量（机床坐标系）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或关节数不匹配。
+ * @note 与 IK 互为验证工具；后处理的仿真实例依赖它做"程序回放校验"。
+ */
+XnStatus XnIk_Forward(XnHandle mach, const double* joints, int32_t n,
+                      XnVec3* tip, XnAxis* axis);
+
+/**
+ * @brief 批量求解整条刀路（就地回填 Move 的 A/B/C 与 jointValid）。[STABLE]
+ * @param[in]  mach 机床句柄。
+ * @param[in]  tp   刀路（**可写**；本函数就地修改 `joint*` 字段）。
+ * @param[in]  opts IK 选项（可空）。
+ * @param[out] nOk  接收求解成功（含 AXIS_LOCKED）的 Move 数（可空）。
+ * @param[out] nBad 接收无解/超限的 Move 数（可空）。
+ * @return XnStatus 成功返回 `XN_OK`；`nBad > 0` 时返回 `XN_MACH_LIMIT`。
+ * @note **就地回填而非另出数组**（ADR-5）：角度与刀位一一对应，内嵌可避免
+ *       两者失步。`jointValid = 0` 的 Move 表示该刀位未解出，下游必须回退到
+ *       固定姿态而**不得**沿用上一组角度（那会造成跳变）。
+ */
+XnStatus XnIk_SolvePath(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
+                        int32_t* nOk, int32_t* nBad);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XN_IK_IK_H */

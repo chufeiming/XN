@@ -1,0 +1,156 @@
+﻿
+=== OA: steepest and despill NC area filling
+  (none)
+
+=== OA: Cullum recursive algorithm tool path milling area
+  [1999] cites:0 Minimal Orderings Revisited
+     AUTH: Barry W. Peyton
+     SRC:  | DOI:https://doi.org/10.2172/9844 | URL:https://openalex.org/W2600999671
+  [2023] cites:31 Predicting clinical progression trajectories of early Alzheimer's disease patients
+     AUTH: Viswanath Devanarayan; Yuanqing Ye; Arnaud Charil; Erica M. Andreozzi; Pallavi Sachdev; Daniel A. Llano; Lü Tian; Liang Zhu; Harald Juergen Hampel; Lynn Darden Kramer; Shobha Dhadda; Michael C. Irizarry; for the Alzheimer's Disease Neuroimaging Initiative (ADNI)
+     SRC: Alzheimer s & Dementia | DOI:https://doi.org/10.1002/alz.13565 | URL:https://openalex.org/W4389682623
+  [2016] cites:42 Bioreceptive design: a novel approach to biodigital materiality
+     AUTH: Marcos Cruz; Richard Beckett
+     SRC: Architectural Research Quarterly | DOI:https://doi.org/10.1017/s1359135516000130 | URL:https://openalex.org/W2495948894
+  [2020] cites:0 Information Retrieval-Based Optimization Approaches for Requirement Traceability Recovery
+     AUTH: Danissa Rodriguez Caraballo
+     SRC:  | DOI:https://doi.org/10.31390/gradschool_dissertations.5242 | URL:https://openalex.org/W4281933338
+  [2019] cites:0 On numerical methods in quantum spin systems
+     AUTH: Dmitrii Kochkov
+     SRC: Illinois Digital Environment for Access to Learning and Scholarship (University of Illinois at Urbana-Champaign) | DOI: | URL:https://openalex.org/W2995486582
+
+=== OA: Minkowski sum pocketing tool path generation
+  [2022] cites:8 A Non-Uniform Offset Algorithm for Milling Toolpath Generation Based on Boolean Operations
+     AUTH: Giuseppe Venturini; Niccolò Grossi; Lorenzo Morelli; Antonio Scippa
+     SRC: Applied Sciences | DOI:https://doi.org/10.3390/app13010208 | URL:https://openalex.org/W4313246353
+  [1998] cites:10 Automated fabrication of shape models of free-form objects with a sculpturing robot.
+     AUTH: Johan W. H. Tangelder
+     SRC: Research Repository (Delft University of Technology) | DOI: | URL:https://openalex.org/W1571001146
+  [2003] cites:0 Optimal Covering Tours with Turn Costs
+     AUTH: Esther M. Arkin; Michael A. Bender; Erik D. Demaine; Sándor P. Fekete; Joseph S. B. Mitchell; Saurabh Sethia
+     SRC: arXiv (Cornell University) | DOI:https://doi.org/10.48550/arxiv.cs/0309014 | URL:https://openalex.org/W2952916333
+  [2020] cites:6 A novel method for solving shortest tool length based on compressing 3D check surfaces relative to tool postures
+     AUTH: Xiangyu Li; Junxue Ren; Ximing Lv; Yuke Zhou; Congle Liu
+     SRC: Chinese Journal of Aeronautics | DOI:https://doi.org/10.1016/j.cja.2020.05.024 | URL:https://openalex.org/W3034440801
+  [1990] cites:12 Inspection plan and code generation for coordinate measuring machines in a product modelling environment
+     AUTH: Michael J. Corrigall
+     SRC: Loughborough University Institutional Repository (Loughborough University) | DOI: | URL:https://openalex.org/W1783798913
+
+=== OA: constant scallop height machining free-form surfaces
+  [1994] cites:283 Constant Scallop-height Machining of Free-form Surfaces
+     AUTH: K. Suresh; Daniel C. H. Yang
+     SRC: Journal of Engineering for Industry | DOI:https://doi.org/10.1115/1.2901938 | URL:https://openalex.org/W2012978469
+  [2004] cites:60 Efficient five-axis machining of free-form surfaces with constant scallop height tool paths
+     AUTH: H. Li; Hsi-Yung Feng
+     SRC: International Journal of Production Research | DOI:https://doi.org/10.1080/00207540310001652905 | URL:https://openalex.org/W2030972310
+  [2015] cites:1 An Adaptive Constant Scallop-height Tool-Path Planning Method For Turn-Milling Machining of NURBS free-form surfaces
+     AUTH: Xusheng Shi; Lihong Qiao; P. Chinna Sreenivas Rao
+     SRC: Advances in intelligent systems research/Advances in Intelligent Systems Research | DOI:https://doi.org/10.2991/icismme-15.2015.234 | URL:https://openalex.org/W745518769
+  [2008] cites:0 Tool-path Planning for Three-axis NC Machining of Free-form Surfaces Based on Constant Scallop Height
+     AUTH: Liu Shun-fang
+     SRC: Coal Mine Machinery | DOI: | URL:https://openalex.org/W2384344454
+  [2019] cites:30 Optimization of Tool Path for Uniform Scallop-Height in Ultra-precision Grinding of Free-form Surfaces
+     AUTH: Shanshan Chen; Chi Fai Cheung; Feihu Zhang; Mingyu Liu
+     SRC: Nanomanufacturing and Metrology | DOI:https://doi.org/10.1007/s41871-019-00048-0 | URL:https://openalex.org/W2978866891
+
+=== OA: ball end mill tool axis control away toward swarm machining
+  [2002] cites:1425 An analysis of particle swarm optimizers
+     AUTH: F. van den Bergh; Andries Petrus Engelbrecht
+     SRC: UpSpace Institutional Repository (University of Pretoria) | DOI: | URL:https://openalex.org/W2117595234
+  [2025] cites:15 Optimization of End Mill Geometry for Machining 1.2379 Cold-Work Tool Steel Through Hybrid RSM-ANN-GA Coupled FEA Approach
+     AUTH: Tolga ŞİRİN; Oğuzhan Der; H Kuś; Çağla Gökbulut; Ş. Yüksel; Ayhan Etyemez; Mustafa Ay
+     SRC: Machines | DOI:https://doi.org/10.3390/machines14010015 | URL:https://openalex.org/W7116662311
+  [2023] cites:24 A local toolpath smoothing method for a five-axis hybrid machining robot
+     AUTH: Zikang Shi; Weijia Zhang; Ye Ding
+     SRC: Science China Technological Sciences | DOI:https://doi.org/10.1007/s11431-022-2315-7 | URL:https://openalex.org/W4322490216
+  [2018] cites:1 Toolpath strategy for cutter life improvement in plunge milling of AISI H13 tool steel
+     AUTH: Erry Yulian Triblas Adesta; Avicenna; Irfan Hilmy; Md Razak Daud
+     SRC: IOP Conference Series Materials Science and Engineering | DOI:https://doi.org/10.1088/1757-899x/290/1/012040 | URL:https://openalex.org/W2793087356
+  [2025] cites:2 End-to-end Surface Optimization for Light Control
+     AUTH: Yuou Sun; Bailin Deng; Juyong Zhang
+     SRC: ACM Transactions on Graphics | DOI:https://doi.org/10.1145/3732284 | URL:https://openalex.org/W4410039970
+
+=== OA: corner rounding tool path machining five-axis
+  [2014] cites:109 Corner rounding of linear five-axis tool path by dual PH curves blending
+     AUTH: Jing Shi; Qingzhen Bi; LiMin Zhu; Yuhan Wang
+     SRC: International Journal of Machine Tools and Manufacture | DOI:https://doi.org/10.1016/j.ijmachtools.2014.09.007 | URL:https://openalex.org/W2062505186
+  [2017] cites:30 A circumscribed corner rounding method based on double cubic B-splines for a five-axis linear tool path
+     AUTH: Fuyang Xu; Yuwen Sun
+     SRC: The International Journal of Advanced Manufacturing Technology | DOI:https://doi.org/10.1007/s00170-017-0869-x | URL:https://openalex.org/W2742422579
+  [2023] cites:4 A C3 continuous double circumscribed corner rounding method for five-axis linear tool path with improved kinematics performance
+     AUTH: Guangwen Yan; Desheng Zhang; Jinting Xu; Yuwen Sun
+     SRC: Journal of Computational Design and Engineering | DOI:https://doi.org/10.1093/jcde/qwad066 | URL:https://openalex.org/W4382602710
+  [2015] cites:25 Dual-Bézier path smoothing and interpolation for five-axis linear tool path in workpiece coordinate system
+     AUTH: Yongqiao Jin; Qingzhen Bi; Yuhan Wang
+     SRC: Advances in Mechanical Engineering | DOI:https://doi.org/10.1177/1687814015595211 | URL:https://openalex.org/W2278785299
+  [2019] cites:18 An Analytical Decoupled Corner Smoothing Method for Five-Axis Linear Tool Paths
+     AUTH: Xin Zhao; Huan Zhao; Shaohua Wan; Xiangfei Li; Han Ding
+     SRC: IEEE Access | DOI:https://doi.org/10.1109/access.2019.2898703 | URL:https://openalex.org/W2916776349
+
+=== OA: high speed milling stability minimum cutting arc
+  [2023] cites:48 Machinability characterization in end milling of Invar 36 fabricated by wire arc additive manufacturing
+     AUTH: A. Gil; Xabier Cearsolo; Alfredo Suárez; Fernando Veiga; Iker Altuna; Mikel Ortiz
+     SRC: Journal of Materials Research and Technology | DOI:https://doi.org/10.1016/j.jmrt.2022.12.182 | URL:https://openalex.org/W4313478797
+  [2019] cites:31 Cutting Performance Evaluation of the Coated Tools in High-Speed Milling of AISI 4340 Steel
+     AUTH: Yuan Li; Guangming Zheng; Xiang Wen Cheng; Xianhai Yang; Rufeng Xu; Huaqiang Zhang
+     SRC: Materials | DOI:https://doi.org/10.3390/ma12193266 | URL:https://openalex.org/W2978938555
+  [2021] cites:0 Evaluation of Cutting Stability and Electronic Accuracy of CNC Milling Machines
+     AUTH: Mailis Zimmermann; Marten Madissoo; Tõnu Leemet
+     SRC: Annals of DAAAM for ... & proceedings of the ... International DAAAM Symposium | DOI:https://doi.org/10.2507/32nd.daaam.proceedings.040 | URL:https://openalex.org/W4206674566
+  [2022] cites:46 Optimization of Plasma Arc Cutting Parameters on Machining of Inconel 718 Superalloy
+     AUTH: Manjunathan Karthick; Palanivel Anand; Meikandan Megaraj; Santhanam Sekar; L. Natrayan; Ketema Bobe
+     SRC: Journal of Nanomaterials | DOI:https://doi.org/10.1155/2022/7181075 | URL:https://openalex.org/W4283213237
+  [2012] cites:28 General Milling Stability Model for Cylindrical Tools
+     AUTH: Zoltán Dombóvári; Jokin Muñoa; Gábor Stépàn
+     SRC: Procedia CIRP | DOI:https://doi.org/10.1016/j.procir.2012.10.017 | URL:https://openalex.org/W2019315453
+
+=== OA: five-axis machining kinematics singularity tool orientation rollover
+  [2013] cites:0 Roof Deformation in Vehicle Rollover: The Case for Including an Energy Criterion in Vehicle Crashworthiness Evaluation
+     AUTH: Jack Lockerby
+     SRC:  | DOI:https://doi.org/10.18130/v3xq0x | URL:https://openalex.org/W4234256765
+  [2026] cites:0 A six-degree-of-freedom dynamic framework for blast-induced vehicle rollover with shock-tube validation of dominant roll...translation responses
+     AUTH: Binghang Ye; Zhen Qiang Liao; Shuai Cheng; Binbin Liao; Fandong Lu; Junyi Guan; Wenxiang Liu; Dezhi Zhang
+     SRC: Results in Engineering | DOI:https://doi.org/10.1016/j.rineng.2026.112658 | URL:https://openalex.org/W7204243016
+  [2011] cites:2 Design of a Bio-Inspired 3D Orientation Coordinate System and Application in Robotised Tele-Sonography
+     AUTH: Courreges Fabien
+     SRC: InTech eBooks | DOI:https://doi.org/10.5772/16264 | URL:https://openalex.org/W1485920705
+  [2015] cites:1 Synthesis and Control of Reconfigurable mechanisms
+     AUTH: Marie Fidèle Aimedee
+     SRC: HAL (Le Centre pour la Communication Scientifique Directe) | DOI: | URL:https://openalex.org/W2187626702
+  [2015] cites:0 Formulation of a Path-Following Joint for Multibody System Dynamics
+     AUTH: Andrew J. Hall
+     SRC: UWSpace (University of Waterloo) | DOI: | URL:https://openalex.org/W2530237440
+
+=== OA: machining simulation material removal gouge detection voxel
+  [2025] cites:6 High-Accuracy and Efficient Simulation of Numerical Control Machining Using Tri-Level Grid and Envelope Theory
+     AUTH: Zhengwen Nie; Yanzheng Zhao
+     SRC: Machines | DOI:https://doi.org/10.3390/machines13010069 | URL:https://openalex.org/W4406614979
+  [2026] cites:0 Conceptual Framework for AI-Assisted Ultrasonic Scaling: A Voxel-Based Approach to Subgingival Instrumentation
+     AUTH: Hee-Ja Na; Na-Hee Kim
+     SRC: International Journal of Clinical Preventive Dentistry | DOI:https://doi.org/10.15236/ijcpd.2026.22.2.61 | URL:https://openalex.org/W7168297736
+  [2024] cites:0 Enhanced Dual Contouring for Continuous Surface Reconstruction: A Novel Method in Real-Time Geometric Visualization for CNC Machining Simulation
+     AUTH: Chang Su; Yong Han; Guoxian Song; Qingchen He
+     SRC: Research Square | DOI:https://doi.org/10.21203/rs.3.rs-4120831/v1 | URL:https://openalex.org/W4394618248
+  [2011] cites:1 Automated Digital Machining for Parallel Processors
+     AUTH: Joshua A. Tarbutton
+     SRC: TigerPrints (Clemson University) | DOI: | URL:https://openalex.org/W3315409
+  [2024] cites:0 A comparison of six voxel-based data structures for part geometry and cutter-workpiece engagement computations in multi-axis virtual milling
+     AUTH: Zhengwen Nie; Jiabin Cao; Yiyang Zhao; Lin Zhang; Xun Liu; Yan Xu; Yanzheng Zhao
+     SRC: Research Square | DOI:https://doi.org/10.21203/rs.3.rs-4922052/v1 | URL:https://openalex.org/W4402525690
+
+=== OA: automatic feature recognition manufacturing feature machining process planning
+  [1994] cites:155 Advances in Feature Based Manufacturing
+     AUTH: 
+     SRC: Manufacturing research and technology | DOI:https://doi.org/10.1016/c2009-0-13161-6 | URL:https://openalex.org/W1584015101
+  [2018] cites:276 FeatureNet: Machining feature recognition based on 3D Convolution Neural Network
+     AUTH: Zhibo Zhang; Prakhar Jaiswal; Rahul Rai
+     SRC: Computer-Aided Design | DOI:https://doi.org/10.1016/j.cad.2018.03.006 | URL:https://openalex.org/W2797161036
+  [2014] cites:47 Automatic process planning of mold components with integration of feature recognition and group technology
+     AUTH: Wen‐Ren Jong; Po-Jung Lai; Yuwei Chen; Yu-Hung Ting
+     SRC: The International Journal of Advanced Manufacturing Technology | DOI:https://doi.org/10.1007/s00170-014-6627-4 | URL:https://openalex.org/W1973828587
+  [2014] cites:2 3D Machining Process Planning Based on Machining Feature Recognition Technique
+     AUTH: Chao Lun Liang; Xu Zhang; Qing Zhang
+     SRC: Advanced materials research | DOI:https://doi.org/10.4028/www.scientific.net/amr.945-949.127 | URL:https://openalex.org/W2013898988
+  [2020] cites:0 Graph-Based Feature Recognition and Combination Method for Automatic Process Planning System
+     AUTH: Da Gang Xie; Jiang Miao Zhu; Tomohisa Tanaka
+     SRC:  | DOI:https://doi.org/10.1115/lemp2020-8516 | URL:https://openalex.org/W3125243613

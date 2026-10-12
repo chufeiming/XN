@@ -1,0 +1,52 @@
+﻿
+=== CROSSREF: Steepest and Despill new approach NC area filling Freud Weinreich
+  [1963] A NEW APPROACH TO STEEPEST-ASCENT TRAJECTORY OPTIMIZATION | R. STANCIL | Summer Meeting | proceedings-article | DOI:10.2514/6.1963-223
+  [2009] Crack Detection and Filling, Using Steepest Descent Method | I. A. Ismail; E. A. Rakh; S. I. Zaki; M. A. Ashabrawy; M. K. Shaat | International Journal of Computer and Electrical Engineering | journal-article | DOI:10.7763/ijcee.2009.v1.80
+  [1964] Max Weinreich's Translation of Freud | Mordkhe Schaechter | For Max Weinreich on His Seventieth Birthday | book-chapter | DOI:10.1515/9783112415160-025
+
+=== CROSSREF: Cullum recursive algorithm programming tool path milling
+  [] Tool path generation for protrusion milling | Kin-shing Tsui |  | dissertation | DOI:10.5353/th_b3689133
+  [2001] Tool Path Planning Algorithm of Normal Curvature Approach Milling Model for Freeform Surfaces | Xianzhong Yi | Volume 1: 21st Computers and Information in Engineering Conference | proceedings-article | DOI:10.1115/detc2001/cie-21297
+  [2004] Research of Uncut Free Pocketing Tool-Path Generation Algorithm for High-Speed Milling | Q.P. Sun; W.H. Liao | Key Engineering Materials | journal-article | DOI:10.4028/www.scientific.net/kem.259-260.819
+
+=== CROSSREF: Ernhout Sorensen Minkowski sum mechanical face milling
+  [2008] The Minkowski Sum of Two Triangles |  | Wolfram Demonstrations Project | dataset | DOI:10.3840/08003233
+  [2008] The Minkowski Sum of Two Triangles |  | Wolfram Demonstrations Project | dataset | DOI:10.3840/003233
+  [1996] An algorithm to compute the Minkowski sum outer-face of two simple polygons | G. D. Ramkumar | Proceedings of the twelfth annual symposium on Computational geometry  - SCG '96 | proceedings-article | DOI:10.1145/237218.237374
+  ERR 远程服务器返回错误: (429) Too Many Requests。
+
+=== CROSSREF: Dutter Yding high speed machining manufacturing die mold
+  [1996] High-Speed Machining in Die and Mold Manufacturing | H. Schulz | CISM International Centre for Mechanical Sciences | book-chapter | DOI:10.1007/978-3-7091-2678-3_4
+  [1999] High Speed Machining (HSC) of Sculptured Surfaces in Die and Mold Manufacturing | Thorsten Finzer | IFIP Advances in Information and Communication Technology | book-chapter | DOI:10.1007/978-0-387-35392-0_34
+  [2002] Final Report: PSP No.14402-10-02 Improved Manufacturing of MC4531 Mold Bodies Using High-Speed Machining | BERNHARD JOKIEL, JR |  | report | DOI:10.2172/803296
+
+=== CROSSREF: Koren smooth tool paths machining 1985 IFIP
+  [2011] Tool Positioning Algorithm Based on Smooth Tool Paths for 5-axis Machining of Sculptured Surfaces | Rufeng XU | Chinese Journal of Mechanical Engineering | journal-article | DOI:10.3901/cjme.2011.05.851
+  [2012] Milling Tool-Paths Generation in Adequacy with Machining Equipment Capabilities and Behavior | Matthieu Rauch; Jean-Yves Hascoët | Machining of Complex Sculptured Surfaces | book-chapter | DOI:10.1007/978-1-4471-2356-9_4
+  [2026] Spiral Paths for Pocket Machining with Limited Tool Engagement Angle | Martin Held; Josef Pfeiffer | CAD'26 Proceedings | proceedings-article | DOI:10.14733/cadconfp.2026.106-111
+
+=== CROSSREF: Chiasson Sela Erevelles constant scallop height ball-end tool freeform
+  [2017] Constant Scallop-Height Tool Path Generation for Ball-End Mill Cutters and Three-Axis CNC Milling Machines | I.A. Shchurov; L.H. Al-Taie | Procedia Engineering | journal-article | DOI:10.1016/j.proeng.2017.10.607
+  [2005] Fast tool path generation by the iso-scallop height method for ball-end milling of sculptured surfaces | Joung-Hahn Yoon | International Journal of Production Research | journal-article | DOI:10.1080/00207540500218884
+  [2012] A New Constant Scallop-Height Smooth Tool-Path Planning Algorithm | Xia Wang; Zhan J. Li; Jun Ye | Recent Patents on Mechanical Engineeringe | journal-article | DOI:10.2174/2212797611205020096
+
+=== CROSSREF: powerline Thomas Chamulluri constant scallop machining freeform surfaces
+  [2018] Finishing of freeform surfaces with an optimized Z-Constant machining strategy | Mohamed Bey; Abdelhak Cherfi | Procedia CIRP | journal-article | DOI:10.1016/j.procir.2018.09.013
+  [1994] Constant Scallop-height Machining of Free-form Surfaces | K. Suresh; D. C. H. Yang | Journal of Engineering for Industry | journal-article | DOI:10.1115/1.2901938
+  [2015] Corrective Machining of Freeform Surfaces Using an Ultra-Precision Machining Center | Frank Niehaus; Stephan Huttenhuis; Alex Pisarski | Imaging and Applied Optics 2015 | proceedings-article | DOI:10.1364/freeform.2015.fth1b.2
+
+=== CROSSREF: Vanderbogert toolpath surface finish tool path planning CAM
+  [2022] Toolpath planning method with constraint of cutting force fluctuation in slow tool servo turning for complex curved surface parts | Fengze Qin; Zhenyuan Jia; Jiawei Li; Jianwei Ma; Guanlin Li |  | posted-content | DOI:10.21203/rs.3.rs-2112697/v1
+  [2009] A1 Optimal Tool Path Generation Method for Freeform Surface Machining(Digital design and digital manufacturing(CAD/CAM)) | Zuanshi HARANUD; Jiang ZHU; Tomohisa TANAKA; Yoshio SAITO | Proceedings of International Conference on Leading Edge Manufacturing in 21st century : LEM21 | journal-article | DOI:10.1299/jsmelem.2009.5.3
+  [2013] Dynamic In-Process Stock Based Tool Path Generation for High Surface Finish Rough Machining | Song Lin Ding; John P.T. Mo; Daniel Yang | Key Engineering Materials | journal-article | DOI:10.4028/www.scientific.net/kem.567.59
+
+=== CROSSREF: corner rounding five axis machining Tournier Lavernhe Beudaert
+  [2013] 5-axis local corner rounding of linear tool path discontinuities | Xavier Beudaert; Sylvain Lavernhe; Christophe Tournier | International Journal of Machine Tools and Manufacture | journal-article | DOI:10.1016/j.ijmachtools.2013.05.008
+  [2012] Feedrate interpolation with axis jerk constraints on 5-axis NURBS and G1 tool path | Xavier Beudaert; Sylvain Lavernhe; Christophe Tournier | International Journal of Machine Tools and Manufacture | journal-article | DOI:10.1016/j.ijmachtools.2012.02.005
+  [2007] Kinematic Performances in 5-Axis Machining | Sylvain Lavernhe; Christophe Tournier; Claire Lartigue | Advances in Integrated Design and Manufacturing in Mechanical Engineering II | book-chapter | DOI:10.1007/978-1-4020-6761-7_33
+  ERR 操作超时。
+
+=== ARXIV: all:%22CAM%22+AND+all:%22five-axis%22
+  ERR 操作超时。
+  ERR 远程服务器返回错误: (429) Unknown Error。
+  ERR 远程服务器返回错误: (429) Too Many Requests。

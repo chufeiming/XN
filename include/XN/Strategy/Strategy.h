@@ -1,0 +1,167 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Strategy.h
+ *  模块:   strategy（L6 刀路策略） / registry（策略注册表与通用入口）
+ *  职责:   刀路策略的注册、参数描述与统一生成入口
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **策略是数据，不是代码分支**（ADR-2 的前端一侧）。每种加工策略向注册表
+ *      登记一份"参数描述 + 生成函数"，上层便能**按名**创建与调用，而无需在
+ *      编译期知道具体有哪些策略——这让第三方策略与内置策略获得同等待遇，
+ *      也是 hyperMILL "Machining Strategy 模板"模型的技术底座。
+ *
+ *      **统一入口的意义**：`XnStrategy_Run` 是 L6 对上层的**唯一**公开入口
+ *      （与 `XnOperation_Generate` 配合）。新增一个策略时：
+ *      上层调用代码**零改动**、后处理与仿真**零改动**、公共头**零改动**。
+ *      这正是 ADR-2"编译器三段式"想要买到的东西，必须在契约层面锁死——
+ *      否则一旦某个策略"图省事"直接定义自己的生成函数，边界就破了。
+ *
+ *      **参数描述与参数分离**：参数以 `XnParamDesc[]` 表描述（名字/类型/范围/
+ *      默认值/单位/分组），而不是靠一堆函数重载。这样参数面板、模板继承、
+ *      批处理变量替换都能自动从表派生，不必为每个策略手写 UI。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、core/mem、math/pos、motion/toolpath、
+ *           setup/setup
+ *  导出:   XnStratFamily、XnParamType、XnParamDesc、XnStrategyDesc、
+ *          XnStrategy_Register、XnStrategy_Run、XnStrategy_Find、
+ *          XnStrategy_AskParams
+ *  不变量: 策略键全局唯一；参数描述中的 offset 落在宿主选项结构体范围内；
+ *          同一策略在同版本下参数布局不变
+ *  线程:   ctx-confined（注册须在引擎初始化期完成，运行期只读）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-12  rev1  初版（阶段一：L6 策略契约冻结）
+ *============================================================================*/
+#ifndef XN_STRATEGY_STRATEGY_H
+#define XN_STRATEGY_STRATEGY_H
+
+#include <stdint.h>
+
+#include "XN/Core/Handle.h"
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Setup/Setup.h"
+#include "XN/Motion/Toolpath.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 策略族（用于分组与默认参数选择）[STABLE]
+typedef enum XnStratFamily {
+    XN_FAM_ROUGH    = 0,  ///< 粗加工（等高/平行/区域清除/摆线）
+    XN_FAM_SEMI     = 1,  ///< 半精加工（均匀留量）
+    XN_FAM_FINISH   = 2,  ///< 精加工（流线/等距/曲面投影）
+    XN_FAM_REST     = 3,  ///< 清根（前刀未到区域）
+    XN_FAM_DRILL    = 4,  ///< 钻孔/攻丝/镗孔
+    XN_FAM_TURN     = 5,  ///< 车削
+    XN_FAM_CONTOUR  = 6,  ///< 轮廓/型腔侧铣
+    XN_FAM_SW       = 7   ///< 五轴联动（刀轴驱动）
+} XnStratFamily;
+
+/// 参数类型 [STABLE]
+typedef enum XnParamType {
+    XN_PARAM_DOUBLE = 0,  ///< 双精度实数
+    XN_PARAM_INT    = 1,  ///< 整数
+    XN_PARAM_BOOL   = 2,  ///< 布尔
+    XN_PARAM_ENUM   = 3,  ///< 枚举
+    XN_PARAM_VEC3   = 4,  ///< 三维向量
+    XN_PARAM_GEOMREF= 5   ///< 几何引用（面/边/曲线集）
+} XnParamType;
+
+/// 参数描述（参数面板与模板的自动来源）[STABLE]
+typedef struct XnParamDesc {
+    const char*   name;     ///< 参数键名（ASCII，<= 32，全局唯一于本策略）
+    XnParamType   type;     ///< 类型
+    int32_t       offset;   ///< 在宿主选项结构体中的字节偏移（由构建期校验）
+    double        minVal;   ///< 下界（BOOL/GEOMREF 忽略）
+    double        maxVal;   ///< 上界（BOOL/GEOMREF 忽略）
+    double        defVal;   ///< 默认值
+    int32_t       group;    ///< 分组号（0 = 基础；1 = 几何；2 = 进给；3 = 高级）
+    const char*   unit;     ///< 单位字符串（可空；如 "mm"、"mm/min"、"deg"）
+    const char*   label;    ///< 显示名（可空）
+} XnParamDesc;
+
+/// 策略描述符（注册时提供）[STABLE]
+typedef struct XnStrategyDesc {
+    const char*     key;        ///< 策略键（如 "rough_zlevel"；ASCII，<= 48）
+    const char*     name;       ///< 显示名
+    XnStratFamily   family;     ///< 策略族
+    uint32_t        version;    ///< 参数布局版本（**变更布局必须递增**）
+    int32_t         optsSize;   ///< 宿主选项结构体字节数（偏移校验用）
+    const XnParamDesc* params;  ///< 参数描述表（以 name == NULL 结尾）
+    int32_t         nParams;    ///< 参数个数（>= 0）
+    const char*     requires;   ///< 前置条件描述（可空；如"需圆角刀具"）
+} XnStrategyDesc;
+
+/**
+ * @brief 向策略注册表登记一个策略。[STABLE]
+ * @param[in] part 所属分区号（注册表在引擎级共享，part 仅用于诊断路由）。
+ * @param[in] desc 策略描述符（`desc->params` 生命周期须覆盖运行期）。
+ * @param[out] out 接收策略句柄。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法（如 `key` 为空、params 无 NULL 结尾）。
+ * @retval XN_OVERFLOW 同名策略已注册（**不覆盖**：静默覆盖会让已存档的工艺
+ *         文件指向错误的实现）。
+ * @note **注册只在引擎初始化期允许**。运行期注册会使"策略键 → 实现"的映射
+ *       在进程生命周期内漂移，破坏工艺存档的可复现性。
+ */
+XnStatus XnStrategy_Register(int32_t part, const XnStrategyDesc* desc,
+                             XnHandle* out);
+
+/**
+ * @brief 按键查找策略句柄。[STABLE]
+ * @param[in]  key 策略键。
+ * @param[out] out 接收策略句柄。
+ * @return XnStatus 成功返回 `XN_OK`；未登记返回 `XN_STRAT_FAULT`。
+ * @note 提供此入口是为了让**存档/工艺模板**在加载时能校验所引用的策略仍然
+ *       存在，而不是等到生成刀路时才失败。
+ */
+XnStatus XnStrategy_Find(const char* key, XnHandle* out);
+
+/**
+ * @brief 生成刀路（**L6 统一入口**）。[STABLE]
+ * @param[in]     part  所属分区号。
+ * @param[in]     strat 策略句柄。
+ * @param[in]     op    工序句柄（提供几何、刀具、留量与 Setup 上下文）。
+ * @param[in]     opts  策略选项（结构体布局由策略描述符的 `optsSize` 决定；
+ *                       首字段须为 `structSize`，等于 `optsSize`）。
+ * @param[in]     arena Arena（刀路在其中分配）。
+ * @param[in,out] stock 残料模型（可空；非空时按预测结果就地更新，
+ *                       **更新后 `predicted` 置 1**，见 Setup.h 更新纪律）。
+ * @param[out]    out   接收刀路（借用视图，随 Arena 生命周期）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 与策略 `optsSize` 不符。
+ * @retval XN_STRAT_EMPTY_REGION 加工区域为空。
+ * @retval XN_STRAT_UNREACHABLE 区域不可达（刀具过小/余量不足/夹具阻挡）。
+ * @retval XN_STRAT_TOL_NOT_MET  离散公差严于几何能力。
+ * @retval XN_STRAT_GOUGE_PREDICT 自检预判过切（**MILD，可继续**，可生成刀路）。
+ * @note `opts` 的实际类型由策略决定，故本入口取 `const void*` 语义
+ *       （以 `const XnStratOptsBase*` 传入）。**布局由 `structSize` 自证**，
+ *       不做静默重解释——传错布局必须显式失败。
+ */
+XnStatus XnStrategy_Run(int32_t part, XnHandle strat, XnHandle op,
+                        const void* opts, XnArena* arena,
+                        XnStockModel* stock, XnToolpath** out);
+
+/**
+ * @brief 查询策略的参数描述表。[STABLE]
+ * @param[in]  strat  策略句柄。
+ * @param[out] params 接收参数描述数组指针（**借用视图**，指向注册时的表）。
+ * @param[out] n      接收参数个数。
+ * @param[out] optsSize 接收选项结构体字节数（可空）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 空指针。
+ * @note 借用视图——注册表的描述符生命周期由注册方保证为进程级。
+ */
+XnStatus XnStrategy_AskParams(XnHandle strat, const XnParamDesc** params,
+                              int32_t* n, int32_t* optsSize);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XN_STRATEGY_STRATEGY_H */
