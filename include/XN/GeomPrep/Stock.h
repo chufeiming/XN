@@ -1,0 +1,233 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Stock.h
+ *  模块:   geomprep（L4 几何准备） / stock（毛坯构造、余量与棒料夹持）
+ *  职责:   毛坯实体的构造与校验、逐面余量分配、棒料装夹可行性判定与夹持段建模
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **`XnStock` / `XnStockType` 的定义权在 L5 `Setup/Setup.h`，本头不重复定义**
+ *      ——毛坯是"装夹方案"的一部分，与 Setup/夹具/工序同属一次装夹的描述，放在
+ *      L5 才与它的消费方同层。但**构造与校验的职责在本层**：L5 声明"毛坯包围盒
+ *      体积 > 0"这条不变量（`Setup.h` 不变量段），真正执行校验的入口在这里。
+ *
+ *      **前置声明而非 include**：本层（L4）需要 `XnStock` 类型，却不能 include
+ *      L5 的头——依赖方向只允许向下（`00 篇 §3`），L4 → L5 是**向上依赖**，
+ *      会被 G4 门禁（depscan 层间向下）判红。故此处只前置声明类型名
+ *      `typedef struct XnStock XnStock;`，与 `Setup.h` 的定义不冲突
+ *      （同名重复 typedef 在 C11 与 C++ 中均合法）。**代价**：需要填字段的调用方
+ *      必须自行 include `XN/Setup/Setup.h`——这是正确方向的成本，
+ *      不该用一层向上 include 去消除它。
+ *
+ *      **"过细特征"报 `XN_PREP_TOO_FINE` 而不是 `XN_MACH_NO_TOOL`**：余量分配时
+ *      若某面的余量只能靠比 `R_eff` 更小的刀才做得出来，那是**几何准备阶段**的
+ *      判据，与 `Tool.h` 的 `XnTool_CheckFeature` 同一归属；而"刀库里根本没有那把
+ *      刀"才是机床段的 `XN_MACH_NO_TOOL`。两者的处置动作不同——前者改余量方案，
+ *      后者换机床排刀，故码必须分开。
+ *
+ *      **棒料装夹必须在出刀路前拦下**（《04 篇》§5.1）：棒料直径小于零件最大截面
+ *      外接圆，或中心偏心量超过夹持壁厚 `t_chuck`，都是**装夹方案不成立**，不是
+ *      几何问题。若放过去，它会以策略失败的形式在几百秒后才暴露，且错误信息指向
+ *      错误的层——这是本层存在的最硬的现实理由（五轴车铣复合）。
+ *
+ *      **`XN_HAVE_XK` 降级契约**：本头不 `#ifdef`，条件只约束实现。未链接 XK 时
+ *      `XnStock_Build` / `XnStock_BuildClamp` / `XnStock_AskAllowance` /
+ *      `XnStock_CheckBarFit` 返回 `XN_NOT_IMPLEMENTED`（Core 段、MILD 级）；
+ *      `XnStock_Validate` 是纯值校验（只看 `XnStock` 的标量字段与包围盒），
+ *      **完全不受影响**，可在无几何内核时照常做导入期拦截。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、core/mem、math/pos
+ *  导出:   XnAllowOpts、XnFaceAllow、XnClampMode、XnBarClamp、XnBarFit、
+ *          XnStock_Validate / _Build / _AskAllowance / _CheckBarFit / _BuildClamp
+ *  不变量: 毛坯包围盒体积 > 0（与 `Setup.h` 不变量段同一条）；`size` 各分量 > 0；
+ *          `XnFaceAllow.thetaMin` 与 `faceAllow`/`toolREff` 同源（同一三角关系）；
+ *          棒料直径 >= 零件最大截面外接圆直径，否则判定为装不下
+ *  线程:   partition-confined（`XnStock_Validate` 为 immutable 纯函数）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-13  rev1  初版（阶段一：L4 几何准备契约冻结；`XnStock`/`XnStockType`
+ *                    由 Setup.h 持有，本头以前置声明引用，避免 L4 → L5 向上依赖）
+ *============================================================================*/
+#ifndef XN_GEOMPREP_STOCK_H
+#define XN_GEOMPREP_STOCK_H
+
+#include <stdint.h>
+
+#include "XN/Core/Handle.h"
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** 毛坯（**属性视图**，定义在 L5 `Setup/Setup.h`，此处仅前置声明）。[STABLE]
+ *
+ *  @note 本层用 `const XnStock*` 引用毛坯定义，**不重新定义**该类型：它的归属在
+ *        L5（毛坯与 Setup/夹具/工序同属"一次装夹"的描述）。需要读字段的调用方
+ *        请 include `XN/Setup/Setup.h`；本头保证不因向上 include 而违反层序
+ *        （`00 篇 §3`：依赖只允许向下）。
+ */
+typedef struct XnStock XnStock;
+
+/// 余量分配选项（版本化）[EVOLVING]
+typedef struct XnAllowOpts {
+    int32_t        structSize;   ///< 必须为 `sizeof(XnAllowOpts)`；版本化打头
+    int32_t        nFaceWeight;  ///< `faceWeight` 的元素数（0 = 等权）
+    int32_t        nFaces;       ///< `faces` 的元素数（0 = 几何集全部面）
+    int32_t        pad0;         ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    double         toolREff;     ///< 刀具有效半径 R_eff（mm；> 0）
+    double         apMin;        ///< 最小切深 A_p_min（mm；<= 0 = 取引擎默认）
+    double         tSurface;     ///< 表面质量公差（mm；<= 0 = 取引擎默认）
+    const int32_t* faces;        ///< 参与分配的面下标（借用视图，可空 = 全部面）
+    const double*  faceWeight;   ///< 逐面重要性权重（借用视图，可空 = 等权）
+    XnHandle       stock;        ///< 毛坯模型引用（0 = 由毛坯包围盒推得总余量）
+} XnAllowOpts;
+
+/// 逐面余量分配结果 [STABLE]
+typedef struct XnFaceAllow {
+    int32_t face;         ///< 面下标（几何集内下标域）
+    int32_t unlayerable;  ///< 非 0 = 该面余量 < A_p_min，不可分层（颤振源）
+    double  total;        ///< 该方向的总余量 Δ = 毛坯尺寸 − 零件尺寸（mm）
+    double  faceAllow;    ///< 分配到该面的余量 δ_face（mm；按 `faceWeight` 加权）
+    double  thetaMin;     ///< 最小可加工主轴倾角 atan(δ_face / R_eff)（度）
+    double  tolEff;       ///< 判定所用有效容差（mm；复现性关键）
+} XnFaceAllow;
+
+/// 棒料夹持方式 [STABLE]
+typedef enum XnClampMode {
+    XN_CLAMP_CHUCK     = 0,  ///< 卡盘三爪（最常见；夹持段为圆柱面）
+    XN_CLAMP_COLLET    = 1,  ///< 夹头/弹簧夹（精密小件；夹持段可带锥度）
+    XN_CLAMP_TAILSTOCK = 2,  ///< 顶尖 + 尾座（长轴类；夹持段在尾座端）
+    XN_CLAMP_SOFT      = 3,  ///< 软爪/夹持镶块（薄壁易变形件；须加大夹持壁厚）
+    XN_CLAMP_NONE      = 4   ///< 不建模夹持（工件装第二主轴，或工艺要求固定装夹）
+} XnClampMode;
+
+/// 棒料夹持建模参数（版本化）[EVOLVING]
+typedef struct XnBarClamp {
+    int32_t     structSize;   ///< 必须为 `sizeof(XnBarClamp)`；版本化打头
+    XnClampMode mode;         ///< 夹持方式
+    int32_t     pad0;         ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    double      chuckDia;     ///< 夹头/卡盘夹持直径（mm）
+    double      chuckLen;     ///< 夹持段长度（mm）
+    double      jawWidth;     ///< 卡爪宽度（mm）
+    double      tChuck;       ///< 夹持壁厚 t_chuck（mm；中心偏心量的判据上限）
+    double      overhang[2];  ///< 双端余量/悬伸长度（mm；索引 0 = 主轴端、1 = 尾座端）
+    double      eccentricity; ///< 中心偏心量（mm；> `tChuck` 判为夹头夹不住）
+} XnBarClamp;
+
+/// 棒料装夹可行性结果 [STABLE]
+typedef struct XnBarFit {
+    int32_t    structSize;   ///< 必须为 `sizeof(XnBarFit)`；版本化打头
+    XnPrepFault fault;       ///< 失败分类（装得下时为 `XN_PREP_OK`）
+    int32_t    fits;         ///< 非 0 = 装得下
+    int32_t    pad0;         ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    double     barDia;       ///< 棒料直径（mm）
+    double     maxSectionDia;///< 零件最大截面外接圆直径（mm）
+    double     eccentricity; ///< 实际中心偏心量（mm）
+    double     tChuck;       ///< 允许偏心上限 t_chuck（mm）
+} XnBarFit;
+
+/**
+ * @brief 校验毛坯定义的几何自洽性（纯值校验，不依赖几何内核）。[STABLE]
+ * @param[in]  def   毛坯定义（`XnStock`，字段定义见 `XN/Setup/Setup.h`）。
+ * @param[out] fault 接收失败分类（可空）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `def` 为空指针。
+ * @note 这是 `Setup.h` 不变量"毛坯包围盒体积 > 0"的**执行点**：把荒谬毛坯拦在
+ *       导入期（毫秒级），而不是等到策略跑一半才以 `XN_STRAT_EMPTY_REGION` 暴露。
+ * @note `XN_STOCK_NONE`（钣金/增材/线切割）恒通过——它没有包围盒可校验。
+ * @warning 本入口是 `immutable` 纯函数：可在任意分区、任意线程调用，不触碰实体表。
+ */
+XnStatus XnStock_Validate(const XnStock* def, XnPrepFault* fault);
+
+/**
+ * @brief 由毛坯定义构造毛坯实体。[STABLE]
+ * @param[in]  part  所属分区号。
+ * @param[in]  def   毛坯定义（`type` 为 BLOCK/CYLINDER 时由 `frame`/`size` 解析构造；
+ *                    为 SOLID/MESH 时由 `def->solid` 解引用）。
+ * @param[in]  arena Arena（构造过程中的临时体在其中分配）。
+ * @param[out] out   接收毛坯体的外部引用句柄。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或毛坯自洽性校验失败（原因见 `XnStock_Validate`）。
+ * @retval XN_STALE_HANDLE `def->solid` 句柄悬空。
+ * @retval XN_WRONG_PARTITION `def->solid` 属其它分区。
+ * @retval XN_OOM Arena 配额不足。
+ * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**。
+ * @note BLOCK/CYLINDER 走**解析体**而非网格化：残料模型（`XnStockModel_Create`）
+ *       与 L9 仿真都直接消费体，做成解析体可省掉一次"网格近似 → 体积误差"传导。
+ */
+XnStatus XnStock_Build(int32_t part, const XnStock* def, XnArena* arena,
+                       XnHandle* out);
+
+/**
+ * @brief 逐面余量分配（两段式）。[STABLE]
+ * @param[in]  part   所属分区号。
+ * @param[in]  geomSet 几何集合句柄（提供面下标域与面面积）。
+ * @param[in]  opts   分配选项（`opts->structSize` 必须为 `sizeof(XnAllowOpts)`）。
+ * @param[out] buf    接收逐面余量（**由调用方提供**的缓冲，容量 `cap`）。
+ * @param[in]  cap    `buf` 的容量（元素数）。
+ * @param[out] n      接收面数（`XN_OK` 时为已写入数；`XN_OVERFLOW` 时为**需求数**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容调用方**不得依赖**。
+ * @retval XN_BAD_PARAM 空指针、`cap < 0` 或 `opts->toolREff <= 0`。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @retval XN_PREP_TOO_FINE 存在余量小于 `A_p_min` 的面，无法按该方案分层加工。
+ * @note **失败契约**（《17 篇》§3.1 主表）：除 `XN_OVERFLOW` 外的一切失败
+ *       **必须不写** `*n` 与 `buf`；**判码在前、读 `*n` 在后**。
+ * @note `XN_PREP_TOO_FINE` 与"不可分层"是**两件事**：前者整体失败，后者由
+ *       `XnFaceAllow.unlayerable` **逐面**标记并照常返回——某一面余量太薄不该
+ *       让整个余量方案失败，L11 可以据此把该层与相邻层合并（《04 篇》§2.2）。
+ * @note 计算式见《04 篇》§5.2：`δ_face = Δ · w_face / Σw_i`，
+ *       `θ_min = atan(δ_face / R_eff)`。
+ */
+XnStatus XnStock_AskAllowance(int32_t part, XnHandle geomSet,
+                              const XnAllowOpts* opts, XnFaceAllow* buf,
+                              int32_t cap, int32_t* n);
+
+/**
+ * @brief 校核棒料装夹方案是否成立。[STABLE]
+ * @param[in]  part   所属分区号。
+ * @param[in]  geomSet 几何集合句柄（提供零件最大截面外接圆直径）。
+ * @param[in]  clamp  夹持建模参数（`clamp->structSize` 必须为 `sizeof(XnBarClamp)`）。
+ * @param[out] out    接收可行性结果（`out->structSize` 必须为 `sizeof(XnBarFit)`）。
+ * @return XnStatus 成功返回 `XN_OK`（含"装不下"：**判定成功但结论为否**）。
+ * @retval XN_BAD_PARAM 空指针或 `structSize` 不符。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**。
+ * @note 装不下时**不返回错误码**，而是 `XN_OK` + `out->fits = 0` +
+ *       `out->fault = XN_PREP_STOCK_SMALL`：这是一个**成功的判定结论**，
+ *       不是执行失败（对照 `Status.h` 对 `XN_SIM_GOUGE_FOUND` 的同类处置）。
+ * @note 两条判据（《04 篇》§5.1）：① 棒料直径 < 零件最大截面外接圆直径；
+ *       ② 中心偏心量 > `t_chuck`（夹头夹不住）。任一成立即 `fits = 0`。
+ */
+XnStatus XnStock_CheckBarFit(int32_t part, XnHandle geomSet,
+                             const XnBarClamp* clamp, XnBarFit* out);
+
+/**
+ * @brief 构造棒料夹持段实体（供 L9 碰撞检查作夹具用）。[STABLE]
+ * @param[in]  part   所属分区号。
+ * @param[in]  stock  毛坯定义（提供棒料直径与坐标系）。
+ * @param[in]  clamp  夹持建模参数（`XN_CLAMP_NONE` 时返回 `XN_PREP_STOCK_SMALL`）。
+ * @param[in]  arena  Arena（夹持段实体在其中分配）。
+ * @param[out] out    接收夹持段体的外部引用句柄。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_PREP_STOCK_SMALL 夹持方式为 `XN_CLAMP_NONE`（不建模夹持）。
+ * @retval XN_OOM Arena 配额不足。
+ * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**。
+ * @note 夹持段是**刀路不可进入区**：车削策略读它来限制 Z 向起点，碰撞检查读它
+ *       判断刀柄是否撞夹爪。建模它的收益来自五轴车铣复合——该场景下夹爪与
+ *       刀尖轨迹的空间关系会直接决定一次撞刀。
+ */
+XnStatus XnStock_BuildClamp(int32_t part, const XnStock* stock,
+                            const XnBarClamp* clamp, XnArena* arena,
+                            XnHandle* out);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XN_GEOMPREP_STOCK_H */

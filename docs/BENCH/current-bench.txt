@@ -1,0 +1,85 @@
+# XN 性能基准基线（G6 —— docs/BENCH/current-bench.txt）
+#
+# ============================================================================
+#  ⚠️ 空基线模板：不参与判红
+# ============================================================================
+#  本文件目前**不含任何真实基准值**，因此 `benchgate.py` 对它一律判"未建立基线"
+#  并在 Release 构型下显式报 SKIPPED（01 篇 §2.6：跳过必须显式，不得静默通过）。
+#  在第一份真实 Release 基准落盘之前，**任何性能回退都不可判定**——
+#  此时把 G6 标绿等同于"没有测过"，那正是 01 篇 §2.7 列为最危险假绿的那一类。
+#
+#  **构型唯一性**：只有 `release` 预设（`-O3` + LTO + `-DNDEBUG`）的数值可入本表。
+#  dev 构型带断言与插桩，其耗时与分配行为与交付件不可比（01 篇 §1.2）。
+#
+#  **判红线**：任一指标相对本表回退 **> 15%** 即判红（01 篇 §2.6）。
+#  回退必须归因（算法改动 / 缓存失效 / 消毒器未关），不得以"再跑一次"消解。
+#
+#  **填表规则**：
+#    · 一行一条指标；**基线值留空即表示"尚未建立"**，该行不参与回退判定。
+#    · 基线值填实测数值（带单位），由 `benchgate.py --accept` 写入，不得手改数值。
+#    · 目标量级一栏抄《13 篇》的验收目标，**不是**判红线；两者不可混用。
+#    · 新增场景须先在《13 篇》§2 登记编号，再在本表加行。
+#
+#  **格式**：<编号> | <套件> | <指标> | <单位> | <基线值> | <目标量级> | <备注>
+#            （`|` 分隔，与 tools/lint-bless.txt 的台账格式同源，便于统一解析）
+# ============================================================================
+
+# ── 2.1 几何准备与残料（L4/L5）────────────────────────────────────────────
+P-01 | GeomPrep.Defeature | 去特征耗时 | ms |  | < 20000 | 100 万面模型剔除 R<2mm 圆角
+P-02 | GeomPrep.SewMerge | 缝合+简化耗时 | ms |  | < 30000 | 简化至 5 万面
+P-02 | GeomPrep.SewMerge | 弦高误差 | mm |  | <= tol | 误差须不超过输入容差
+P-03 | GeomPrep.FaceGroup | 加工面识别耗时 | ms |  | < 10000 | 法向聚类 + 连通性
+P-03 | GeomPrep.FaceGroup | 识别准确率 | ratio |  | >= 0.98 |
+P-04 | GeomPrep.StockBoolean | 毛坯−零件布尔耗时 | ms |  | < 5000 | 10 万面
+P-05 | GeomPrep.StockModel | 残料模型初始化耗时 | ms |  | < 15000 | 体素 0.2mm
+P-05 | GeomPrep.StockModel | 残料模型初始化内存 | MB |  | < 1536 |
+
+# ── 2.2 刀路生成（L6）—— 核心竞争力基准 ────────────────────────────────────
+T-01 | Strategy.ZLevel | 生成耗时 | ms |  | < 8000 | 10 万面腔体 D20 Δz=2
+T-01 | Strategy.ZLevel | Move 数 | count |  | -
+T-02 | Strategy.PocketSteeple | 生成耗时 | ms |  | < 10000 | 留角残留体积另立一行
+T-02 | Strategy.PocketSteeple | 留角残留体积 | ratio |  | < 0.05
+T-03 | Strategy.PocketVoronoi | 生成耗时 | ms |  | < 15000 | 残留 < 2%
+T-03 | Strategy.PocketVoronoi | 残留体积 | ratio |  | < 0.02
+T-04 | Strategy.Flowline | 生成耗时 | ms |  | < 12000 | D6 0.01mm 公差
+T-04 | Strategy.Flowline | Move 数 | count |  | -
+T-05 | Strategy.Swarf | 生成耗时 | ms |  | < 15000 | D10 Rc=D/3 步距 0.5mm
+T-06 | Strategy.Rest | 生成耗时 | ms |  | < 20000 | D20→D6 三级接力
+T-06 | Strategy.Rest | 过切数 | count |  | = 0 | **硬门禁**：黄金模型集上过切恒为 0
+T-07 | Strategy.SideHSM | 生成耗时 | ms |  | < 20000 | 叶片型腔 3D HSM
+T-07 | Strategy.SideHSM | 残留 | mm3 |  | -
+T-08 | Strategy.Axis5 | 生成耗时 | ms |  | < 45000 | 整体叶盘 D10 0.005mm
+T-08 | Strategy.Axis5 | 最大刀轴转角 | deg/Move |  | < 2.0 | **先行指标**：五轴机床平稳性
+T-09 | Strategy.Drill | 生成耗时 | ms |  | < 3000 | 10000 孔 G83
+T-10 | Strategy.ParamScan | 参数扫描总耗时 | ms |  | - | 100 组参数 × T-01
+T-10 | Strategy.ParamScan | 并行加速比 | ratio |  | >= 0.8×核数 | 加速比判据
+
+# ── 2.3 运动学与仿真（L8/L9）──────────────────────────────────────────────
+K-01 | IK.Batch | 批量 IK 耗时 | ms |  | < 3000 | 100 万 Move T-H 五轴
+K-02 | IK.Incremental | 近邻增量求解耗时 | ms |  | < 500
+K-03 | Sim.Gouge | Gouge 检测耗时 | ms |  | < 25000 | 100 万 Move 网格法
+K-04 | Sim.MaterialRemoval | 完整材料去除耗时 | ms |  | < 60000
+K-04 | Sim.MaterialRemoval | 峰值内存 | MB |  | < 2048
+K-05 | Sim.Collision | 碰撞检测耗时 | ms |  | < 30000 | 含刀柄 + 主轴头
+K-06 | Sim.Determinism | 8线程 vs 1线程逐位差异 | count |  | = 0 | **硬门禁**：P6 确定性
+
+# ── 2.4 后处理与 IO（L10/L12）─────────────────────────────────────────────
+N-01 | Post.Run | 100 万 Move → FANUC NC 耗时 | ms |  | < 4000 |
+N-01 | Post.Run | 模态压缩率 | ratio |  | >= 0.35 |
+N-02 | Post.ModalEquiv | 压缩前后语义等价性 | pass/fail |  | 必须通过 | 归 G8，本表只记录结论
+N-03 | Post.MultiDialect | 6 种方言总耗时 | ms |  | < 12000 |
+N-04 | IO.ToolpathRoundTrip | 刀路存档往返耗时 | ms |  | < 5000 | 100 万 Move
+N-04 | IO.ToolpathRoundTrip | 往返逐字节差异 | count |  | = 0 | **硬门禁**：存档格式稳定性
+N-05 | IO.ProjectFile | 工程文件读写耗时 | ms |  | < 3000 | 100 工序 + 100 面
+
+# ── 3 微基准锚点（`PERF:` 标注点必须达标）────────────────────────────────
+# 锚点是**硬目标**（PERF 标注点），回退判定同样按 15% 线执行。
+M-01 | Math.NurbsCurve | NURBS 曲线求值 | ns |  | < 100 | 经 XK，与 XK 同锚点
+M-02 | Math.NurbsSurface | NURBS 曲面求值 | ns |  | < 300 | 经 XK
+M-03 | Math.BvhRay | BVH 射线查询 | QPS |  | = XK 同级 | 不重实现，只调优
+M-04 | Math.AxisNormalize | 刀轴归一化 | ns |  | < 15 | 含分支预测友好路径
+M-05 | Stock.VoxelQuery | 残料模型体素查询 | ns |  | < 50 | 热路径，O(1) 索引，禁止下钻 BVH
+M-06 | Math.Offset2D | 边界曲线偏移（100 段） | us |  | < 2 | 等高铣热点
+M-07 | Toolpath.Push | XnMove 追加 | ns |  | < 20 | 预留充足时零扩容
+M-08 | Post.BlockGen | NC 单块生成 | us |  | < 1 | N-01 反推
+M-09 | IK.SinglePoint | 批量 IK 单点 | us |  | < 3 | T-01 反推

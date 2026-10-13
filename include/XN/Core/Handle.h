@@ -52,36 +52,54 @@ extern "C" {
 typedef int64_t XnHandle;
 
 /// 空句柄（唯一无效值）[STABLE]
-#define XN_HANDLE_NULL           ((XnHandle)0)
+#define XN_HANDLE_NULL           (XN_CAST(XnHandle, 0))
 
 #define XN_HANDLE_PART_SHIFT     0   ///< 分区位起始 bit
 #define XN_HANDLE_SLOT_SHIFT     16  ///< 槽区位起始 bit
 #define XN_HANDLE_GEN_SHIFT      52  ///< 世代区位起始 bit
 
-#define XN_HANDLE_PART_MASK      ((int64_t)0xFFFF)  ///< 分区位掩码（16 位）
-#define XN_HANDLE_SLOT_MASK      ((int64_t)0xFFFFFFFFF)  ///< 槽区位掩码（36 位）
-#define XN_HANDLE_GEN_MASK       ((int64_t)0xFFF)  ///< 世代区位掩码（12 位）
+#define XN_HANDLE_PART_MASK      (XN_CAST(int64_t, 0xFFFF))      ///< 分区位掩码（16 位）
+#define XN_HANDLE_SLOT_MASK      (XN_CAST(int64_t, 0xFFFFFFFFF)) ///< 槽区位掩码（36 位）
+#define XN_HANDLE_GEN_MASK       (XN_CAST(int64_t, 0xFFF))       ///< 世代区位掩码（12 位）
+
+/* ⚠️ 以下全部经 `XN_CAST`（见 Status.h）而非裸 C 风格转换。
+ * 2026-10-13 实测：契约测试 `TestMacros.cpp` 真的去组装句柄时，裸 C 风格转换
+ * 命中 `-Wold-style-cast -Werror` 而编译失败。此前库层从不使用这些宏、
+ * 宏不展开 ⇒ 缺陷不显形。教训同 `XN_MAKE_STATUS`：**宏体里的问题，
+ * 在没人用它之前不会存在**。 */
 
 /// 组装句柄（供引擎内部实体表使用；外部不应手工调用）
-#define XN_MAKE_HANDLE(part, slot, gen)                                       \
-    ((((int64_t)(uint16_t)(part)) << XN_HANDLE_PART_SHIFT) &                  \
-     (XN_HANDLE_PART_MASK << XN_HANDLE_PART_SHIFT)) |                         \
-    ((((int64_t)(uint64_t)(uint32_t)(slot)) << XN_HANDLE_SLOT_SHIFT) &        \
-     (XN_HANDLE_SLOT_MASK << XN_HANDLE_SLOT_SHIFT)) |                         \
-    ((((int64_t)(uint16_t)(gen)) << XN_HANDLE_GEN_SHIFT) &                    \
-     (XN_HANDLE_GEN_MASK << XN_HANDLE_GEN_SHIFT)))
+///
+/// ⚠️ **rev2：slot 不再截断为 `uint32`**（2026-10-13，契约测试 `Macros.HandleSlotWidth`
+/// 实测发现）。初版写作 `XN_CAST(uint64_t, XN_CAST(uint32_t, slot))`，与本头
+/// 声明的 `slot:36` **直接矛盾**：`XN_MAKE_HANDLE(1, 2^32, 7)` 会被截成 slot=0，
+/// 即两个不同实体拿到**同一个句柄**。这不是"取值边界差异"，是**实体寻址失效**。
+/// 现改为不截断，掩码自然承担位宽收敛（slot 上界由 `XN_HANDLE_SLOT_MASK` 界定）。
+#define XN_MAKE_HANDLE(part, slot, gen)                                            \
+    (((XN_CAST(int64_t, XN_CAST(uint16_t, part)) << XN_HANDLE_PART_SHIFT) &        \
+      (XN_HANDLE_PART_MASK << XN_HANDLE_PART_SHIFT)) |                             \
+     ((XN_CAST(int64_t, XN_CAST(uint64_t, slot)) << XN_HANDLE_SLOT_SHIFT) &        \
+      (XN_HANDLE_SLOT_MASK << XN_HANDLE_SLOT_SHIFT)) |                             \
+     ((XN_CAST(int64_t, XN_CAST(uint16_t, gen)) << XN_HANDLE_GEN_SHIFT) &          \
+      (XN_HANDLE_GEN_MASK << XN_HANDLE_GEN_SHIFT)))
 
 /// 取分区号（[0, 65535]）[STABLE]
-#define XN_HANDLE_PARTITION(h) \
-    ((int32_t)((((uint64_t)(h)) >> XN_HANDLE_PART_SHIFT) & (uint64_t)XN_HANDLE_PART_MASK))
+#define XN_HANDLE_PARTITION(h)                                                     \
+    (XN_CAST(int32_t,                                                              \
+             ((XN_CAST(uint64_t, h) >> XN_HANDLE_PART_SHIFT) &                     \
+              XN_CAST(uint64_t, XN_HANDLE_PART_MASK))))
 
 /// 取槽位号（[0, 68719476735]）[STABLE]
-#define XN_HANDLE_SLOT(h) \
-    ((int64_t)((((uint64_t)(h)) >> XN_HANDLE_SLOT_SHIFT) & (uint64_t)XN_HANDLE_SLOT_MASK))
+#define XN_HANDLE_SLOT(h)                                                          \
+    (XN_CAST(int64_t,                                                             \
+             ((XN_CAST(uint64_t, h) >> XN_HANDLE_SLOT_SHIFT) &                    \
+              XN_CAST(uint64_t, XN_HANDLE_SLOT_MASK))))
 
 /// 取世代号（[1, 4095]；0 属非法，仅空句柄所有）[STABLE]
-#define XN_HANDLE_GEN(h) \
-    ((int32_t)((((uint64_t)(h)) >> XN_HANDLE_GEN_SHIFT) & (uint64_t)XN_HANDLE_GEN_MASK))
+#define XN_HANDLE_GEN(h)                                                          \
+    (XN_CAST(int32_t,                                                             \
+             ((XN_CAST(uint64_t, h) >> XN_HANDLE_GEN_SHIFT) &                     \
+              XN_CAST(uint64_t, XN_HANDLE_GEN_MASK))))
 
 /**
  * @brief 判定句柄是否形如一个**可能的**有效句柄（结构性检查）。[STABLE]

@@ -52,6 +52,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 include(cmake/XNPlatform.cmake)
 
 # ── 编译选项：零告警是 G1 的定义 ────────────────────────────────────────────
+#
+# ⚠️ **拆成两个接口库**（2026-10-13 修正）：原先只有一个 `xn_flags`，它 PUBLIC 地
+# 同时带"告警开关"与"-fno-exceptions/-fno-rtti"。测试层需要异常（01 篇 §1.3 的
+# 唯一例外条款），于是尝试在 `xn_tests` 上追加 `-fexceptions` —— **无效**：
+# CMake 把**接口库（INTERFACE）的选项排在目标自身选项之后**，`-fno-exceptions`
+# 后到并生效，追加的 `-fexceptions` 被覆盖。
+# ⇒ 正确解法：告警与语言模式**分离成两个接口目标**，各目标只链它应得的那个。
+#    依赖传递选项"追加"是假解药，"换来源"才是。
 add_library(xn_flags INTERFACE)
 target_compile_features(xn_flags INTERFACE cxx_std_20)
 
@@ -67,8 +75,14 @@ else()
         -Wnon-virtual-dtor -Woverloaded-virtual -Wdouble-promotion
         -Wcast-qual -Wformat=2 -Wundef)
     target_compile_definitions(xn_flags INTERFACE
-        # 核心零异常：编译期强制，不靠约定（00 篇 §2 P4）。
-        # 注意：仅作用于库层，测试层需要异常，故不设全局 CMAKE_CXX_FLAGS。
+        _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
+# 库层专用：告警 + 核心零异常零 RTTI（00 篇 §2 P4）
+add_library(xn_flags_strict INTERFACE)
+target_link_libraries(xn_flags_strict INTERFACE xn_flags)
+if(NOT MSVC)
+    target_compile_options(xn_flags_strict INTERFACE
         $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
         $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
 endif()
@@ -98,13 +112,101 @@ endif()
 
 # ── 分层静态库 ──────────────────────────────────────────────────────────────
 # 每层一个 target，target 依赖即架构依赖。层序见 00 篇 §3。
-# （实现文件在骨架期可缺省；缺省时不报错，但幽灵 API 门禁 G-ghost 会记账。）
+#
+# ⚠️ **骨架期的两处特殊处理**（本函数内已内聚，勿在别处重复实现）：
+#
+# ① **无源文件时自动生成占位 TU**（骨架期 `src/` 全空）。
+#    直接 `add_library(... STATIC)` 空列表会让 CMake 在 generate 阶段**硬失败**
+#    （"No SOURCES given to target"）——对一个"契约已冻结、实现未开工"的仓库，
+#    这意味着连 `cmake -S . -B build` 都跑不过，新人第一条命令就红。
+#    占位 TU 落在构建目录而非仓库内，理由：占位是**构建期事实**而非源码事实，
+#    放进 `src/` 会让"哪些层还没实现"这件事在源码树里显得像已实现。
+#    占位 TU 会 `#include` 该层的全部公共头——于是骨架期也能**编译验证契约**。
+# ② **公共头自包含检查**：对 `include/XN/` 下每个头生成一个**只 include 该头**的 TU，
+#    编成 `xn_headercheck` 静态库。
+#    这是"接口先行"的兑现装置：头若漏了 include、依赖了别人的传递包含，
+#    在这里就会当场编译失败——而不是等到某个下游模块在**别的编译器**下炸。
+#    XK 曾因依赖 clang+libstdc++ 不再传递传递头而踩过同一类坑（见 Status.h 的注记）。
+set(XN_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/gen")
+file(MAKE_DIRECTORY "${XN_GEN_DIR}")
+
+# 生成占位 TU：include 该层全部公共头 + 提供一个外部链接符号避免 -Wunused
+function(xn_make_skeleton_tu layer dir)
+    set(_tu "${XN_GEN_DIR}/skel_${layer}.cpp")
+    file(WRITE "${_tu}"
+"/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   ${layer}_skeleton.cpp   （**构建期自动生成，请勿编辑/提交**）
+ *  模块:   ${dir}
+ *  职责:   骨架期占位翻译单元：使空的 ${layer} 静态库可生成
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **本文件不是实现**。`src/` 为空时 CMake 无法生成空静态库（generate 阶段
+ *      硬失败 \"No SOURCES given to target\"），故由构建期生成占位 TU。
+ *
+ *      它有一项**真实职责**：include 本层全部公共头。骨架期没有实现，
+ *      但契约头仍必须能编译——这是接口先行在无实现阶段唯一还能兑现的门禁。
+ *      头若缺 include、依赖传递包含、或用了未声明的标识符，在此即失败。
+ *------------------------------------------------------------------------------
+ *  依赖:   仅本层公共头
+ *  导出:   xn_${layer}_skeleton_tu（仅用于令 TU 有外部链接定义，抑制未用告警）
+ *  不变量: 本文件不得包含任何实现逻辑
+ *  线程:   immutable
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      （自动生成，无变更记录）
+ *============================================================================*/
+")
+    file(GLOB _hdrs "${CMAKE_CURRENT_SOURCE_DIR}/include/XN/${dir}/*.h")
+    foreach(_h IN LISTS _hdrs)
+        # 基准必须是 include/（编译器 -I 指到这里），不是 include/XN/。
+        # 否则会生成 `#include "Math/Pos.h"` 而编译器去找 include/Math/Pos.h —— 找不到。
+        # 2026-10-13 首次真实编译时踩到：契约头自身写的是 "XN/..." 前缀形式，
+        # 占位 TU 必须与之同构。
+        file(RELATIVE_PATH _r "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_h}")
+        string(REPLACE "\\" "/" _r "${_r}")
+        file(APPEND "${_tu}" "#include \"${_r}\"\n")
+    endforeach()
+    if(NOT _hdrs)
+        file(APPEND "${_tu}" "/* 本层尚无公共头 */\n")
+    endif()
+    file(APPEND "${_tu}"
+"\n/* 外部链接符号：避免空 TU 在 -Werror 下触发未用告警 */\nextern \"C\" int xn_${layer}_skeleton_tu(void);\nextern \"C\" int xn_${layer}_skeleton_tu(void) { return 0; }\n")
+    set(_tu "${_tu}" PARENT_SCOPE)
+endfunction()
 
 function(xn_add_layer name)
-    cmake_parse_arguments(A "" "" "DEPENDS;SOURCES" ${ARGN})
+    cmake_parse_arguments(A "" "DIR" "DEPENDS;SOURCES" ${ARGN})
+
+    if(NOT A_DIR)
+        string(REGEX REPLACE "^xn_" "" _dir "${name}")
+        # xn_geomprep -> GeomPrep ; xn_core -> Core
+        string(SUBSTRING "${_dir}" 0 1 _p1)
+        string(SUBSTRING "${_dir}" 1 -1 _rest)
+        set(A_DIR "${_p1}${_rest}")
+    endif()
+
+    # 源文件来自 src/<Dir>/；骨架期为空
+    if(NOT A_SOURCES)
+        file(GLOB_RECURSE _found "${CMAKE_CURRENT_SOURCE_DIR}/src/${A_DIR}/*.cpp")
+        set(A_SOURCES ${_found})
+    endif()
+
+    if(NOT A_SOURCES)
+        xn_make_skeleton_tu("${name}" "${A_DIR}")
+        list(APPEND A_SOURCES "${_tu}")
+        message(STATUS "XN: ${name} 暂无实现，生成骨架占位 TU（并编译验证 ${A_DIR} 的公共头）")
+    endif()
+
     add_library(${name} STATIC ${A_SOURCES})
     add_library(XN::${name} ALIAS ${name})
-    target_link_libraries(${name} PUBLIC xn_flags ${A_DEPENDS})
+    # 严格标志走 **PRIVATE**：层库自身必须零异常零 RTTI，但其消费者（尤其测试层， 1 篇 §1.3
+    # 的唯一例外层）必须能覆盖语言模式。接口库选项排在目标自身之后，PUBLIC 会让
+    # -fno-exceptions 压过测试层追加的 -fexceptions。
+    target_link_libraries(${name} PUBLIC ${A_DEPENDS})
+    target_link_libraries(${name} PRIVATE xn_flags_strict)
     target_include_directories(${name}
         PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -113,20 +215,53 @@ function(xn_add_layer name)
         CXX_STANDARD 20)
 endfunction()
 
+# ── 公共头自包含检查 ────────────────────────────────────────────────────────
+# 每个公共头生成一个"只 include 它自己"的 TU ⇒ 验证头可独立编译。
+# 违反时（缺 include / 依赖传递包含 / 未声明标识符）在此编译失败。
+set(_hc_sources "")
+file(GLOB_RECURSE XN_ALL_HDRS "${CMAKE_CURRENT_SOURCE_DIR}/include/XN/*.h")
+list(SORT XN_ALL_HDRS)
+foreach(_h IN LISTS XN_ALL_HDRS)
+    file(RELATIVE_PATH _rel "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_h}")
+    string(REPLACE "\\" "/" _rel "${_rel}")
+    get_filename_component(_stem "${_rel}" NAME_WE)
+    get_filename_component(_dird "${_rel}" DIRECTORY)
+    string(REPLACE "/" "_" _tag "${_dird}")
+    set(_tu "${XN_GEN_DIR}/hc_${_tag}_${_stem}.cpp")
+    file(WRITE "${_tu}"
+"/* 头自包含检查 TU（**构建期自动生成，请勿编辑/提交**）
+ * 只 include 单个头，验证它能独立编译：不依赖任何其它头的传递包含。
+ * 见 CMakeLists.txt 的「公共头自包含检查」段。 */
+#include \"${_rel}\"
+")
+    list(APPEND _hc_sources "${_tu}")
+endforeach()
+
+if(_hc_sources)
+    add_library(xn_headercheck STATIC ${_hc_sources})
+    target_link_libraries(xn_headercheck PUBLIC xn_flags_strict)
+    target_include_directories(xn_headercheck
+        PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+    set_target_properties(xn_headercheck PROPERTIES CXX_STANDARD 20)
+    message(STATUS "XN: 公共头自包含检查已启用（${CMAKE_CURRENT_SOURCE_DIR} 下共 $ENV{XN_HDR_COUNT} 个头）")
+    list(LENGTH XN_ALL_HDRS _n)
+    message(STATUS "XN: 头自包含检查 TU 数量 = ${_n}")
+endif()
+
 # L0 Core —— 地基，零第三方依赖
-xn_add_layer(xn_core)
+xn_add_layer(xn_core DIR Core)
 
 # L1 CAM 数学 —— 依赖 L0
-xn_add_layer(xn_math DEPENDS xn_core)
+xn_add_layer(xn_math DIR Math DEPENDS xn_core)
 
 # L2 刀具库 —— 依赖 L1
-xn_add_layer(xn_tool DEPENDS xn_math)
+xn_add_layer(xn_tool DIR Tool DEPENDS xn_math)
 
 # L3 机床模型 —— 依赖 L2（机床要引用刀具做刀库匹配）
-xn_add_layer(xn_machine DEPENDS xn_tool)
+xn_add_layer(xn_machine DIR Machine DEPENDS xn_tool)
 
 # L4 几何准备 —— 依赖 L3 + XK（几何来源）
-xn_add_layer(xn_geomprep DEPENDS xn_machine)
+xn_add_layer(xn_geomprep DIR GeomPrep DEPENDS xn_machine)
 
 # ── IR 契约面（构建拓扑上位于 L5 之下）────────────────────────────────────
 # ⚠️ **这是一个刻意的层次例外，必须连同 00 篇 §3.1 一起读**：
@@ -138,22 +273,22 @@ xn_add_layer(xn_geomprep DEPENDS xn_machine)
 # **"IR 数据结构 + 刀路容器"** 与 **"L7 运动合成算法（进退刀/光顺/连刀）"** 视作
 # 两个面：前者在构建拓扑上先于 L5 产出，后者仍属 L7。
 # 门禁落点：depscan 以"数据契约"白名单允许 L5→IR，禁止 L5→L7 算法面。
-xn_add_layer(xn_motion DEPENDS xn_geomprep)
+xn_add_layer(xn_motion DIR Motion DEPENDS xn_geomprep)
 
 # L5 工艺建模 —— 依赖 L4 + IR 契约面
-xn_add_layer(xn_setup DEPENDS xn_motion)
+xn_add_layer(xn_setup DIR Setup DEPENDS xn_motion)
 
 # L6 刀路策略 —— 依赖 L5 + L7 算法面
-xn_add_layer(xn_strategy DEPENDS xn_setup xn_motion)
+xn_add_layer(xn_strategy DIR Strategy DEPENDS xn_setup xn_motion)
 
 # L8 机床运动学 —— 依赖 L7 + L3
-xn_add_layer(xn_ik DEPENDS xn_motion xn_machine)
+xn_add_layer(xn_ik DIR IK DEPENDS xn_motion xn_machine)
 
 # L9 仿真与验证 —— 依赖 L7 + L8 + L5
-xn_add_layer(xn_sim DEPENDS xn_ik xn_setup)
+xn_add_layer(xn_sim DIR Sim DEPENDS xn_ik xn_setup)
 
 # L10 后处理 —— 依赖 L7 + L8 + L3；可选链接 Lua（ADR-7）
-xn_add_layer(xn_post DEPENDS xn_ik xn_machine)
+xn_add_layer(xn_post DIR Post DEPENDS xn_ik xn_machine)
 if(XN_WITH_LUA)
     find_package(Lua QUIET)
     if(Lua_FOUND)
@@ -166,10 +301,10 @@ if(XN_WITH_LUA)
 endif()
 
 # L11 工艺规划 —— 依赖 L6（编排需要知道有哪些策略）+ L5
-xn_add_layer(xn_plan DEPENDS xn_strategy xn_setup)
+xn_add_layer(xn_plan DIR Plan DEPENDS xn_strategy xn_setup)
 
 # L12 数据交换 —— 依赖全栈
-xn_add_layer(xn_io DEPENDS xn_plan xn_sim xn_post)
+xn_add_layer(xn_io DIR IO DEPENDS xn_plan xn_sim xn_post)
 
 # 伞库：仅用于给上层一个单点链接目标，内部依赖方向由上面各 target 保证
 add_library(xn_suite INTERFACE)
@@ -195,13 +330,28 @@ endif()
 option(XN_BUILD_TESTS "构建测试可执行" ON)
 option(XN_BUILD_BENCH "构建性能基准可执行（release 预设必需）" ON)
 
+# ⚠️ **骨架期守卫**：`tests/` 与 `bench/` 在 M1 落地前没有 CMakeLists.txt，
+# 此时 `add_subdirectory` 会让**首次配置直接失败**——对一个"契约已冻结、
+# 实现未开工"的仓库来说，这是最糟糕的失败点：新人 clone 下来第一条命令就红，
+# 还没看到任何代码就先踩坑。
+# ⇒ 改为：目录缺失或其 CMakeLists.txt 不存在时**如实 SKIPPED**，
+# 不静默（打印明确消息），也不假装构建成功。
+# 目录与 CMakeLists.txt 一旦落地，本守卫自动失效，走正常路径。
 if(XN_BUILD_TESTS)
-    enable_testing()
-    add_subdirectory(tests)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
+        enable_testing()
+        add_subdirectory(tests)
+    else()
+        message(STATUS "XN: tests/ 尚无 CMakeLists.txt，跳过测试目标（骨架期）")
+    endif()
 endif()
 
 if(XN_BUILD_BENCH)
-    add_subdirectory(bench)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/CMakeLists.txt")
+        add_subdirectory(bench)
+    else()
+        message(STATUS "XN: bench/ 尚无 CMakeLists.txt，跳过基准目标（G6 暂不可用）")
+    endif()
 endif()
 
 # ── 门禁（G1–G8 + 幽灵 API + 死选项）────────────────────────────────────────

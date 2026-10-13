@@ -22,13 +22,15 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status
  *  导出:   XnDiagLevel、XnDiagRecord、XnDiagSink、XN_DIAG_MAX_RECORDS、
- *          XnDiag_SetSink、XnDiag_Emit、XnDiag_Clear、XnDiag_Record、
+ *          XnDiag_SetSink、XnDiag_Read、XnDiag_Clear、XnDiag_Record、
  *          XnDiag_Assert、XnDiag_AssertMsg、
  *          XN_PROPAGATE、XN_PROPAGATE_MSG、XN_CHECK、XN_CHECK_MSG、XN_UNREACHABLE
  *  不变量: 诊断回调永不抛出、永不失败；记录队列有界，溢出时丢弃最旧并计数
  *  线程:   thread-safe（诊断写入加锁；记录本身不可变）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-13  rev2  `XnDiag_Emit` 改名 `XnDiag_Read`（名字与语义相反，ABI
+ *                    基线尚未生成，此刻改名成本为零）；补 `@retval`
  *      2026-10-12  rev1  初版（阶段一：Core 底座契约补全）
  *============================================================================*/
 #ifndef XN_CORE_DIAG_H
@@ -79,16 +81,20 @@ typedef void (*XnDiagSink)(const XnDiagRecord* rec, void* user);
 void XnDiag_SetSink(XnDiagSink sink, void* user);
 
 /**
- * @brief 取自引擎启动以来的诊断记录（环形缓冲）。[STABLE]
+ * @brief 读取自引擎启动以来的诊断记录（环形缓冲）。[STABLE]
  * @param[out] buf   接收记录数组（**由调用方预分配**）。
  * @param[in]  cap   `buf` 容量。
  * @param[out] n     接收记录数（可空）。
  * @param[out] dropped 接收被丢弃的记录数（可空；环形缓冲溢出时 > 0）。
- * @return XnStatus 成功返回 `XN_OK`；`XN_BAD_PARAM` 表示 `buf`/`cap` 非法。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `buf` 为 NULL 或 `cap <= 0`。
+ * @note **rev2 改名（2026-10-13）**：本入口原名 `XnDiag_Emit`，但它是**读**；
+ *       真正的写入接口是 `XnDiag_Record`。名字与语义相反是"照着注释写码就写反"
+ *       的典型诱因，且 ABI 一旦冻结就永远改不了——故在**基线尚未生成**时改正。
  * @note 按 `seq` 升序返回（最旧在前）。**容量不足时丢弃最旧**并如实计数——
  *       静默截断会让使用者以为诊断完整，那是比没有诊断更糟的失败模式。
  */
-XnStatus XnDiag_Emit(XnDiagRecord* buf, int32_t cap, int32_t* n,
+XnStatus XnDiag_Read(XnDiagRecord* buf, int32_t cap, int32_t* n,
                      int32_t* dropped);
 
 /**

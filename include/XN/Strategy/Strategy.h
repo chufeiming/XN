@@ -43,8 +43,8 @@
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
-#include "XN/Setup/Setup.h"
 #include "XN/Motion/Toolpath.h"
+#include "XN/Setup/Setup.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -94,7 +94,11 @@ typedef struct XnStrategyDesc {
     int32_t         optsSize;   ///< 宿主选项结构体字节数（偏移校验用）
     const XnParamDesc* params;  ///< 参数描述表（以 name == NULL 结尾）
     int32_t         nParams;    ///< 参数个数（>= 0）
-    const char*     requires;   ///< 前置条件描述（可空；如"需圆角刀具"）
+    const char*     prereq;      ///< 前置条件描述（可空；如"需圆角刀具"）
+    /// @note **字段名不可用 `requires`**：那是 C++20 概念的关键字，GCC/Clang/MSVC
+    ///   均拒绝其作为标识符。2026-10-13 首次真实编译（WSL gcc 15.2）时当场暴露——
+    ///   静态检查与 lint 全绿，只有编译器会拦。命名纪律由此增补：
+    ///   **公共头的成员名须避让 C++20 全部关键字**（`17 篇 §4` 黑名单的隐含前提）。
 } XnStrategyDesc;
 
 /**

@@ -1,0 +1,547 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   abi.py
+ *  模块:   tools（工程工具） / abi（ABI 快照）
+ *  职责:   从 include/XN 公共头提取对外契约，生成或校验 ABI 快照（门禁 G5）
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **为何用快照而不是人写文档**：手工 ABI 文档天然滞后于头文件，任何标签变更
+ *      都能在 CI 上立刻显现（门禁 G5）；而人写文档的滞后只有等宿主链接失败才发现。
+ *
+ *      **只提取对外可见的"契约"**：枚举（宏常量）、结构体（字段名与顺序）、函数签名。
+ *      注释与实现细节不进快照——否则无关的文字改动会造成假失败，而假失败若被
+ *      "忽略它"处理掉，快照就退化成摆设（去掉 Dump 输出以排除坐标数值是同一原则）。
+ *
+ *      **输出必须稳定可 diff**：所有条目排序后输出，与头文件扫描顺序无关。
+ *
+ *      **本工具的四条解析判据都是 XK 实测踩过的坑，逐条照搬其修正**：
+ *        ① **枚举末位成员无尾逗号**：`XN_SEV_FATAL = 3`（行尾，无逗号）是合法写法，
+ *           形如 `=\s*([^,\n]+?)\s*(?:,|$)` 的正则若只接受逗号，会**静默丢掉枚举的
+ *           最后一个值**——而那个值往往是"新加的"那个，正是最需要被门禁看见的。
+ *        ② **带别名的聚合体**：`typedef struct XnVec3 { ... } XnVec3;` 的收尾是
+ *           `}\s*\1\s*;` 而非 `};`，只匹配 `};` 会漏掉本仓几乎全部结构体。
+ *        ③ **函数宏体跨行**：`#define` 自身没有分号且以 `\` 续行，只抓首行会漏掉
+ *           宏体——而宏体是 ABI（XN_MAKE_HANDLE 的位运算错了就是句柄位宽错了）。
+ *        ④ **注释与字面量**：剥离顺序不当会让 `///<` 之后的说明文本混进宏值。
+ *
+ *      **与相邻门禁的分工**：本工具只锁"头里写了什么"，从不看实现长什么样；
+ *      "声明了但无实现"（幽灵 API）归 ghostapi.py。两者方向相反，不可互相替代。
+ *
+ *      **第五节 TYPEDEF 是本工具超出四类基础契约的增补**：`typedef int32_t XnStatus`
+ *      改底层类型会让每一个含该字段的结构体布局同时改变，其 ABI 权重与结构体字段
+ *      同级，却不在四类之内。漏掉它 = G5 对"换了个 int32_t/uint64_t"完全失明。
+ *------------------------------------------------------------------------------
+ *  依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/difflib/typing）
+ *  导出:   CLI：abi.py --root <公共头目录> --snapshot <基线>
+ *                 abi.py --root <公共头目录> --check --baseline <基线>
+ *                 abi.py --selftest
+ *  不变量: 快照对同一份头文件树**逐字节可复现**（排序 + 注释剥离 + 空白归一）；
+ *          解析缺口一律报出并判红（exit 2），绝不把"看不见的字段"当基线入库
+ *  线程:   单线程（离线工具）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-13  rev1  初版（契约冻结期：G5 门禁落地）。基线入库
+ *                   docs/ABI/XN_0.1.0-abi.txt，覆盖 13 个已冻结公共头。
+ *                   相对 XK 同族工具的增补：① 函数宏体跨行完整入快照；
+ *                   ② 不透明 typedef（`typedef struct XnArena XnArena;`）单列；
+ *                   ③ 新增 TYPEDEF 节（别名→底层类型）以补四类契约的盲区。
+ *                   CLI 用 `--snapshot`/`--baseline`（非 XK 的 `--out`），
+ *                   以匹配 cmake/XNGates.cmake 的调用形态。
+ *============================================================================*/
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import os
+import re
+import sys
+
+# XN 当前无 XN_VERSION_* 宏（无统一 XN.h），故版本串默认取 0.1.0。
+# **刻意不做"扫描头文件猜版本"**：版本串只作为快照抬头的一部分参与 diff，
+# 猜错会让每次 diff 多一条无意义的噪声行；真正的版本事实源是 git tag
+# （`XN_<major>.<minor>.<patch>`，01 篇 §10），由 CMake 传入时以传入值为准。
+DEFAULT_VERSION = "0.1.0"
+
+# ── 正则：分头文件抓宏常量、枚举、结构体与函数签名 ────────────────────────────
+# 枚举值或宏常量：位标识符或枚举成员。**末尾同时接受逗号或行尾**——位标识符作枚举
+# 成员时常常没有尾逗号（XN_SEV_FATAL = 3），只接受逗号会静默丢掉最后一个值。
+RE_ENUM_VAL = re.compile(r"^\s*(XN_[A-Z0-9_]+)\s*=\s*([^,\n]+?)\s*(?:,|$)", re.M)
+# 对象宏与**函数宏**：`#define XN_X <值>` / `#define XN_F(a, b) ...`。
+# **分隔处不得要求空白**：函数宏名后紧跟 `(`，若写成 `([ \t]+)` 则整族函数宏
+# （XN_MAKE_HANDLE / XN_PROPAGATE / XN_CHECK …）一条都匹配不到，且因为
+# `finditer` 只是跳过而不报错，表现为"宏快照少了十几条"的静默漏检。
+# 故只取名字、把"名到行尾的余下部分"整体当作值（末尾空白由 _flat 归一）。
+RE_DEFINE = re.compile(r"^\s*#\s*define\s+(XN_[A-Z0-9_]+)([^\n]*)")
+# 聚合体：收尾是 `}` + **可与 tag 同名的别名** + `;`（`} XnVec3;` 不是 `};`）。
+RE_ENUM_BLOCK = re.compile(r"typedef\s+enum\s+(\w+)\s*\{(.*?)\}\s*(\w+)\s*;", re.S)
+RE_STRUCT_BLOCK = re.compile(r"typedef\s+struct\s+(\w+)\s*\{(.*?)\}\s*(\w+)\s*;", re.S)
+# 不透明类型：`typedef struct XnArena XnArena;`（无花括号，布局私有）。
+RE_OPAQUE = re.compile(r"^\s*typedef\s+struct\s+(\w+)\s+(\w+)\s*;", re.M)
+# 普通别名：`typedef int32_t XnStatus;` / `typedef XnVec3 XnAxis;`
+# **负向先行排除聚合体开头**：`typedef struct XnArena XnArena;` 同样是单行、
+# 同样符合"若干词 + 末词 + `;`"的形状，若不排除，它会被当成
+# "基类型 = `struct XnArena`"的普通别名重复收录（与 STRUCT 节重复且语义错）。
+# 基类型用**非贪婪** `.+?`：正则引擎从最短基类型起试，首个整体匹配即
+# "基类型 = 除末词外全部"——末词因此恒为别名，不依赖回溯顺序。
+RE_TYPEDEF = re.compile(
+    r"^\s*typedef\s+(?!\s*(?:struct|union|enum)\b)(.+?)\s+([A-Za-z_]\w*)\s*;\s*$",
+    re.M)
+# 函数指针 typedef：`typedef void (*XnDiagSink)(const XnDiagRecord*, void*);`
+# **必须单列一条正则**：RE_TYPEDEF 要求"末词 + `;`"，而本行的末词是 `user)`
+# （带右括号），故它**匹配不上** RE_TYPEDEF——若共用一条正则，函数指针别名
+# （XnDiagSink 这类回调类型）会被静默漏掉，而回调签名同样是 ABI。
+RE_FNPTR_TYPEDEF = re.compile(
+    r"^\s*typedef\s+([A-Za-z_][\w\s\*]*?)\(\s*\*\s*(\w+)\s*\)\s*\((.*?)\)\s*;", re.M | re.S)
+# 自由函数声明：`<返回类型> Xn<名>(<形参表>);`。返回类型允许 `*`/空白，
+# 形参表跨行由 re.S 的 `.*?` 吃得下。
+RE_FUNC = re.compile(r"^[A-Za-z_][\w\s\*]*?[ \t]+(Xn[A-Za-z0-9_]+)[ \t]*\((.*?)\)\s*;",
+                     re.S | re.M)
+# 聚合体成员：`union {` / `struct XnFoo {`
+RE_AGG_HEAD = re.compile(r"^(struct|union|enum)\b[ \t]*(\w+)?")
+# `}` 之后的成员名；数组型成员保留维度。
+RE_AGG_TAIL = re.compile(r"^([A-Za-z_]\w*)\s*(?:\[[^\[\]]*\])?\s*$")
+
+
+def read_headers(root: str) -> list[tuple[str, str]]:
+    """收集 root 下的全部公共头，返回 [(相对路径, 内容)]。
+
+    **root 既接受源码根也接受公共头目录**：`cmake/XNGates.cmake` 传的是
+    `<源码根>/include/XN`，而人工在命令行敲 `abi.py --root .` 时给的是源码根。
+    两处若各写死一种形态，必有一处找不到头——故在这里向下探到真正的头文件树。
+    """
+    for cand in (os.path.join(root, "include", "XN"), root):
+        if os.path.isdir(cand):
+            root = cand
+            break
+    else:
+        return []
+    out: list[tuple[str, str]] = []
+    for dirpath, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in sorted(files):
+            if not name.endswith(".h"):
+                continue
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            with open(full, "r", encoding="utf-8", errors="replace") as f:
+                out.append((rel, f.read()))
+    return sorted(out)
+
+
+def strip_comments(text: str) -> str:
+    """剥掉块注释与行注释（注释不进快照，避免无关文字改动造成假失败）。"""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+    return text
+
+
+def _flat(text: str) -> str:
+    """空白归一（换行与对齐空格折叠成单空格）——快照必须逐字节可 diff。"""
+    return " ".join(text.split())
+
+
+def _iter_code(text: str):
+    """逐字符迭代，**跳过字符串与字符字面量**（字面量里的括号不是声明边界）。"""
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"' or ch == "'":
+            j = i + 1
+            while j < n and text[j] != ch:
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+            continue
+        yield i, ch
+        i += 1
+
+
+def _match_brace(text: str, lb: int) -> int:
+    """返回 text[lb] 处 `{` 配对的 `}` 下标；不配对返回 -1。"""
+    depth = 0
+    for i, ch in _iter_code(text[lb:]):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return lb + i
+    return -1
+
+
+def _split_decls(body: str) -> tuple[list[str], str]:
+    """把聚合体体切成"顶层声明列表 + 末尾残留"。
+
+    边界是**顶层 `;`**：独立的一行独立的一个 `;`（函数指针形参、嵌套括号里的
+    `;`）都不算边界，故跨行函数指针形参不会被截断。
+    """
+    decls: list[str] = []
+    start = depth = brace = 0
+    for i, ch in _iter_code(body):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace -= 1
+        elif ch == ";" and depth == 0 and brace == 0:
+            decls.append(body[start:i])
+            start = i + 1
+    return decls, body[start:]
+
+
+def parse_fields(body: str, where: str) -> tuple[list[str], list[str]]:
+    """提取一个聚合体的字段快照行，返回 (字段列表, 解析缺口列表)。
+
+    **不变式：每条顶层声明都进快照**。解析不了的写法记入缺口并**按原样记进快照**
+    （冠以 `?? `），**绝不静默丢弃**——被丢弃的字段等于 G5 对它失明，而
+    "门禁全绿"恰恰是失明时的表现形式。
+    """
+    fields: list[str] = []
+    problems: list[str] = []
+    for line in body.splitlines():
+        if line.lstrip().startswith("#"):
+            problems.append(f"{where}: 聚合体内含预处理指令 {_flat(line)}，"
+                            "条件编译分支无法入快照")
+            continue
+    decls, tail = _split_decls(body)
+    if _flat(tail):
+        problems.append(f"{where}: 末尾残留非空是非空文本，已按原样记录：{_flat(tail)}")
+        fields.append("?? " + _flat(tail))
+    for decl in decls:
+        flat = _flat(decl)
+        if not flat:
+            continue                       # 空声明（`;;`），无 ABI 语义
+        _add_field(flat, fields, problems, where)
+    return fields, problems
+
+
+def _add_field(flat: str, fields: list[str], problems: list[str], where: str) -> None:
+    """并入一条声明：聚合成员记 `union u` 平展内层，其余整条即字段本身。
+
+    数组声明（`double prev[6];`）与函数指针成员（`void (*cb)(void* user);`）
+    都是"整条记录"——类型 + 名字 + 维度（或签名）缺一不可，拆开记两条反而错。
+    """
+    lb = flat.find("{")
+    if lb < 0:
+        fields.append(flat)
+        return
+    rb = _match_brace(flat, lb)
+    if rb < 0:
+        problems.append(f"{where}: 嵌套声明括号不配对，已按原样记录：{flat}")
+        fields.append("?? " + flat)
+        return
+    head = RE_AGG_HEAD.match(flat[:lb])
+    if not head:
+        problems.append(f"{where}: 无法判定的聚合成员头，已按原样记录：{flat[:lb].strip()}")
+        fields.append("?? " + flat)
+        return
+    kind, tag = head.group(1), head.group(2) or ""
+    tail = RE_AGG_TAIL.match(flat[rb + 1:].strip())
+    name = tail.group(1) if tail else ""
+    label = " ".join(x for x in (kind, tag, name) if x)
+    # tag 与成员名同缺 = C11 匿名聚合：显式标注，不让"无名"与"有别名"同形。
+    fields.append(label + ("" if (tag or name) else " <匿名>"))
+    inner, gaps = parse_fields(flat[lb + 1:rb], f"{where}.{name or kind}")
+    problems += gaps
+    fields += inner
+
+
+def collect_macros(src: str, rel: str, problems: list[str]) -> list[str]:
+    """提取对象宏与**函数宏（含续行宏体）**。
+
+    函数宏体必须整体入快照：`XN_MAKE_HANDLE` 的宏体就是句柄位宽编码，
+    改动它等于改 ABI，而它只出现在 `#define` 行之后的三条续行上。
+    续行标记 `\` 一律剥除——它是书写手段不是契约内容，留着会让"宏体改写但
+    换行方式不同"这类零语义变更也产生一条假漂移。
+    """
+    out: list[str] = []
+    lines = src.splitlines()
+    i, n = 0, len(lines)
+    while i < n:
+        m = RE_DEFINE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        name = m.group(1)
+        # include 哨兵（XN_CORE_HANDLE_H）是守卫不是 ABI，必须排除。
+        if name.endswith("_H") or name.endswith("_INCLUDED"):
+            i += 1
+            continue
+        parts = [_strip_cont(m.group(2))]
+        j = i
+        while lines[j].rstrip().endswith("\\") and j + 1 < n:
+            parts.append(_strip_cont(lines[j + 1]))
+            j += 1
+        out.append(f"{name} = {_flat(' '.join(parts))}")
+        i = j + 1
+    return out
+
+
+def _strip_cont(text: str) -> str:
+    """剥掉行尾的续行标记 `\\`（连同其后的空白）。"""
+    return text.rstrip().rstrip("\\").rstrip()
+
+
+def collect(paths: list[tuple[str, str]]) -> tuple[dict[str, list[str]], list[str]]:
+    """提取全部对外契约，返回 (按类别分组的稳定文本, 解析缺口)。"""
+    enums: list[str] = []
+    structs: list[str] = []
+    funcs: list[str] = []
+    macros: list[str] = []
+    typedefs: list[str] = []
+    problems: list[str] = []
+
+    fnptr = set()
+    for rel, raw in paths:
+        for _ret, name, _args in RE_FNPTR_TYPEDEF.findall(strip_comments(raw)):
+            fnptr.add(name)
+
+    for rel, raw in paths:
+        src = strip_comments(raw)
+
+        macros += collect_macros(src, rel, problems)
+
+        for name, body, alias in RE_ENUM_BLOCK.findall(src):
+            if alias != name:
+                problems.append(f"{rel}:{name}: 枚举 tag 与别名不一致"
+                                f"（`{name}` vs `{alias}`），已按 tag 记录")
+            for val, num in RE_ENUM_VAL.findall(body):
+                enums.append(f"{name}.{val} = {num.strip()}")
+
+        for name, body, alias in RE_STRUCT_BLOCK.findall(src):
+            if alias != name:
+                problems.append(f"{rel}:{name}: 结构体 tag 与别名不一致"
+                                f"（`{name}` vs `{alias}`），已按 tag 记录")
+            fields, gaps = parse_fields(body, f"{rel}:{name}")
+            problems += gaps
+            structs.append(f"{name} {{ {' ; '.join(fields)} }}")
+
+        # 不透明类型：布局私有但**名字本身是 ABI**（调用方要经 Xn* 接口访问它）。
+        opaque = {alias for _tag, alias in RE_OPAQUE.findall(src)}
+        done = set(RE_STRUCT_BLOCK.findall(src) and
+                   [m[0] for m in RE_STRUCT_BLOCK.findall(src)])
+        for alias in sorted(opaque - done):
+            structs.append(f"{alias} {{ <opaque> }}")
+
+        for ret, name, args in RE_FNPTR_TYPEDEF.findall(src):
+            typedefs.append(f"{name} = {_flat(ret)} (*)({_flat(args)})")
+
+        for base, alias in RE_TYPEDEF.findall(src):
+            if alias in fnptr:
+                continue                       # 已由函数指针正则收录，避免重复
+            typedefs.append(f"{alias} = {_flat(base)}")
+
+        for name, args in RE_FUNC.findall(src):
+            # `typedef` 行已被 RE_FUNC 排除（返回类型段吃不下 `(*name)`），
+            # 这里再挡一次函数指针 typedef，双保险。
+            funcs.append(f"{name}({_flat(args)})")
+
+    # 排序保证输出与扫描顺序无关 ⇒ 可逐字节 diff。
+    return {
+        "MACRO": sorted(set(macros)),
+        "ENUM": sorted(set(enums)),
+        "STRUCT": sorted(set(structs)),
+        "TYPEDEF": sorted(set(typedefs)),
+        "FUNC": sorted(set(funcs)),
+    }, sorted(set(problems))
+
+
+KINDS = ("MACRO", "ENUM", "STRUCT", "TYPEDEF", "FUNC")
+
+
+def render(groups: dict[str, list[str]], version: str, n_headers: int) -> str:
+    """渲染快照文本（固定结构，便于 diff）。行尾恒为 LF（.gitattributes 强制）。"""
+    lines = [
+        "XN ABI SNAPSHOT",
+        f"version: {version}",
+        f"headers: {n_headers}",
+        "note: generated by tools/abi.py --snapshot; do not edit by hand",
+        "",
+    ]
+    for kind in KINDS:
+        lines.append(f"[{kind}] {len(groups[kind])}")
+        lines.extend(groups[kind])
+        lines.append("")
+    return "\n".join(lines)
+
+
+def report_gaps(problems: list[str]) -> None:
+    """解析缺口报到 stderr：被丢弃的字段 = G5 对它失明，结论不可信。"""
+    print(f"ABI PARSE GAPS: {len(problems)} 处声明无法完整入快照，"
+          "门禁 G5 结论不可信：", file=sys.stderr)
+    for p in problems:
+        print(f"  {p}", file=sys.stderr)
+
+
+def selftest() -> int:
+    """解析判据自测（合成用例，不扫描代码树、不读写任何文件）。
+
+    **为何必须内建**：判据被改坏时门禁不会自己喊疼——正则收紧是漏检、放宽是假红，
+    两种失效都表现为"门禁绿"。而"枚举无尾逗号"这类修正只在真实代码上留下一个
+    样本点，不拿合成用例钉住就无法证明它**仍然**生效。
+    """
+    hdr = (
+        '#ifndef XN_T_H\n#define XN_T_H\n'
+        '#define XN_PLAIN 42\n'
+        '#define XN_FUNC_MAC(a, b) \\\n    ((a) + \\\n     (b))\n'
+        'typedef struct XnVec3 {\n'
+        '    double x;\n'
+        '    double y;\n'
+        '} XnVec3;\n'
+        'typedef struct XnOpaque XnOpaque;\n'
+        'typedef int32_t XnStatus;\n'
+        'typedef void (*XnSink)(int a, void* user);\n'
+        'typedef enum XnSev {\n'
+        '    XN_SEV_NONE = 0,\n'
+        '    XN_SEV_LAST = 7   ///< 无尾逗号\n'
+        '} XnSev;\n'
+        'XnStatus XnDemo_Fn(XnVec3 v, XnStatus st);\n'
+        'void XnDemo_None(void);\n'
+        '#endif /* XN_T_H */\n'
+    )
+    groups, problems = collect([("synthetic/T.h", hdr)])
+    g = {k: set(v) for k, v in groups.items()}
+    fails: list[str] = []
+
+    def want(cond: bool, msg: str) -> None:
+        if not cond:
+            fails.append(msg)
+
+    # ① 无尾逗号的枚举末位必须抓到（XK 实测过的解析缺陷）
+    want("XnSev.XN_SEV_LAST = 7" in g["ENUM"],
+         "枚举末位成员（无尾逗号）未被抓入快照")
+    want(len([e for e in g["ENUM"] if e.startswith("XnSev.")]) == 2,
+         "枚举成员数不为 2（首+末），说明正则漏项")
+    # ② 函数宏体跨行必须整体入快照
+    want(any(m.startswith("XN_FUNC_MAC = ((a) + (b))") for m in g["MACRO"]),
+         "函数宏的续行宏体未入快照（只看首行是常见漏检）")
+    # ③ include 哨兵不是 ABI
+    want(not any(m.startswith("XN_T_H") for m in g["MACRO"]),
+         "include 哨兵 XN_T_H 被误当作 ABI 宏收录")
+    # ④ 带别名的结构体必须抓到，且字段齐全
+    want(any(s.startswith("XnVec3 {") and "double x" in s and "double y" in s
+             for s in g["STRUCT"]), "typedef struct ... } XnVec3; 别名形式漏抓")
+    # ⑤ 不透明类型是 ABI（名字可被调用方引用）
+    want("XnOpaque { <opaque> }" in g["STRUCT"], "不透明 typedef 未入 STRUCT")
+    # ⑥ 别名 typedef 与函数指针 typedef
+    want("XnStatus = int32_t" in g["TYPEDEF"], "简单 typedef 别名未入 TYPEDEF")
+    want(any(t.startswith("XnSink = ") for t in g["TYPEDEF"]),
+         "函数指针 typedef 未入 TYPEDEF")
+    # ⑦ 函数声明（跨行形参 + void 形参表）
+    want("XnDemo_Fn(XnVec3 v, XnStatus st)" in g["FUNC"], "函数声明未入 FUNC")
+    want("XnDemo_None()" in g["FUNC"], "void 形参表的函数声明未入 FUNC")
+    want(not any(f.startswith("XnSink(") for f in g["FUNC"]),
+         "函数指针 typedef 被误当作自由函数声明")
+    # ⑧ 注释不得进入快照
+    want(not any("无尾逗号" in x for x in g["ENUM"]),
+         "注释文本混入了快照（会造成假失败）")
+    # ⑨ 无解析缺口
+    want(not problems, f"合成用例不应产生解析缺口，实得 {problems}")
+
+    if fails:
+        print("selftest FAILED:")
+        for f in fails:
+            print(f"  {f}")
+        return 1
+    print("selftest OK: 枚举无尾逗号 / 函数宏续行 / 别名聚合体 / 不透明类型 / "
+          "函数指针 typedef / 注释剥离 / 哨兵排除 共 9 条判据全部命中预期")
+    return 0
+
+
+def _norm(text: str) -> str:
+    """比较用的归一：统一 CRLF→LF 并去尾部空行（避免行尾噪声冒充漂移）。"""
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="生成或校验 XN 公共头 ABI 快照（门禁 G5）")
+    ap.add_argument("--root", default=".",
+                    help="公共头目录（默认源码根；内部自动下探 include/XN）")
+    ap.add_argument("--snapshot", default=None,
+                    help="快照输出路径（--snapshot <基线>）")
+    ap.add_argument("--check", action="store_true",
+                    help="与基线比对并在漂移时打印 diff（门禁 G5）")
+    ap.add_argument("--baseline", default=None,
+                    help="基线路径（由 CMake 的 XN_ABI_BASELINE 传入，不硬编码）")
+    ap.add_argument("--version", default=DEFAULT_VERSION,
+                    help=f"ABI 版本串（默认 {DEFAULT_VERSION}；"
+                         "真实事实源是 git tag XN_<major>.<minor>.<patch>）")
+    ap.add_argument("--selftest", action="store_true",
+                    help="只跑解析判据自测（合成正反例），"
+                         "不扫描代码树、不读基线、不写快照")
+    args = ap.parse_args()
+
+    # 自测必须**在任何文件 IO 之前**短路：否则 --selftest 会顺带重写基线快照，
+    # 破坏门禁语义（XK 同款教训）。
+    if args.selftest:
+        return selftest()
+
+    paths = read_headers(args.root)
+    if not paths:
+        print(f"ERROR: 在 {args.root} 下找不到公共头（期望 include/XN/**.h 或直接的头树）",
+              file=sys.stderr)
+        return 2
+
+    groups, problems = collect(paths)
+    text = render(groups, args.version, len(paths))
+
+    if args.check:
+        baseline = args.baseline
+        if not baseline:
+            print("ERROR: --check 需要 --baseline <path>"
+                  "（基线路径由 CMake 的 XN_ABI_BASELINE 传入，不硬编码）",
+                  file=sys.stderr)
+            return 2
+        if not os.path.exists(baseline):
+            print(f"ABI baseline missing: {baseline}（当前版本 {args.version}）")
+            return 2
+        with open(baseline, "r", encoding="utf-8", errors="replace") as f:
+            base = f.read()
+        drift = _norm(base) != _norm(text)
+        if drift:
+            print("ABI DRIFT DETECTED (门禁 G5 失败)：公共头契约发生变更")
+            print("—— 变更需走 api-review 标签并显式更新基线；差异如下 ——")
+            for line in difflib.unified_diff(
+                    _norm(base).split("\n"), _norm(text).split("\n"),
+                    "baseline", "current", lineterm=""):
+                print(line)
+        # 解析缺口优先于漂移结论：看不见的字段会把"无漂移"变成假绿（G5 头号失效）。
+        if problems:
+            report_gaps(problems)
+            return 2
+        if drift:
+            return 1
+        total = sum(len(v) for v in groups.values())
+        print(f"ABI OK (门禁 G5：无漂移，对基线 {baseline})"
+              f" —— {len(paths)} 个公共头 / {total} 条契约")
+        return 0
+
+    out = args.snapshot
+    if not out:
+        print("ERROR: 生成快照需 --snapshot <路径>", file=sys.stderr)
+        return 2
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    # 快照已落盘（便于人看差异），但带缺口的一律判红：不许把"看不见"的基线当基线。
+    if problems:
+        report_gaps(problems)
+        return 2
+    total = sum(len(v) for v in groups.values())
+    print(f"ABI snapshot written: {out} ({total} entries / {len(paths)} headers)")
+    for kind in KINDS:
+        print(f"  {kind:<8}{len(groups[kind]):>4}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -8,7 +8,7 @@
  *------------------------------------------------------------------------------
  *  说明:
  *      **仿真不是可选的"检查按钮"，而是工业 CAM 的交付前提**（研究资料 §2.1
- *      Step 7：干涉检查不通过就要回到参数重来）。出���不敢上机的程序等于没做。
+ *      Step 7：干涉检查不通过就要回到参数重来）。出的程序不敢上机，等于没做。
  *      故本层在 `00 篇 §4` 的主干管线中占据**闭环位置**——它的输出回写残料模型，
  *      而非只输出一份报告。
  *
@@ -47,8 +47,8 @@
 #include "XN/Math/Pos.h"
 #include "XN/Tool/Tool.h"
 #include "XN/Machine/Machine.h"
-#include "XN/Setup/Setup.h"
 #include "XN/Motion/Toolpath.h"
+#include "XN/Setup/Setup.h"
 
 #ifdef __cplusplus
 extern "C" {

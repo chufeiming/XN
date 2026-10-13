@@ -1,0 +1,91 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   TestMain.cpp
+ *  模块:   tests / Framework（自研测试运行器） / runner 入口
+ *  职责:   程序入口 + 用例声明清单（与注册表交叉校验的清单侧）
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **单一 main**：多个 `.cpp` 各带 `main` 会在链接期撞符号，故用例经
+ *      `XN_TEST` 静态自注册，入口只负责启动 Runner。
+ *
+ *      **本文件同时是"用例声明清单"**——它把骨架期真实存在的用例逐条列出，
+ *      Runner 启动时与注册表双向核对。清单的第二个用途是可读性：它是测试覆盖
+ *      现状的一份**可被人核对**的账（14 篇 §4 要求统计口径可核对），而不是
+ *      只能靠 `--list` 反查运行产物。
+ *
+ *      **清单不是重复**：`XN_TEST` 宏给出"注册"，本清单给出"声明"，两者交叉
+ *      校验；删任一侧都会在启动期硬失败。这堵的是母版 XK 记录的"漏登记即
+ *      永不编译 ⇒ 用例静默消失且测试仍全绿"（XK `CMakeLists.txt` 原话）。
+ *
+ *      **清单按测试金字塔分层列出**（16 篇 §1）：L3 契约在骨架期即可全绿（只依赖
+ *      冻结头的编译期常量）；L2 单元仅有骨架占位用例（待 M1 实现落地后填充）。
+ *      L0 fuzz / L1 不变式 / L4 集成 / L5 验收尚未登记——**不预登记空套件**，
+ *      预登记会让清单看起来比实际覆盖更完整。
+ *
+ *      **清单规模锚**：33 条用例 / 2 个套件名（L3 用 suite=功能域，L2 用 suite=Unit，
+ *      故契约层各域不另起 suite 名——否则 `suites` 口径会随文件拆分而漂移，
+ *      失去跨版本可比性，14 篇 §4 明确要求口径稳定可核对）。
+ *------------------------------------------------------------------------------
+ *  依赖:   Framework/Runner.h
+ *  导出:   main
+ *  不变量: 本清单与 `XN_TEST` 注册表双向完全一致（Runner 启动期校验，不一致即红）
+ *  线程:   单线程（单元层；并发用例自带同步，另行登记）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-13  rev1  初版（骨架期：登记 L3 契约 29 条 + L2 骨架占位 4 条，共 33 条）
+ *============================================================================*/
+#include "Framework/Runner.h"
+
+int main(int argc, char** argv)
+{
+    /* ── 用例声明清单 ───────────────────────────────────────────────────────
+     * 新增用例时**必须**在此加一行，否则 Runner 启动期报 "缺声明" 并判红。
+     * 顺序按 16 篇 §1 五层测试金字塔列出；L0/L1/L4/L5 待实现后追加。
+     */
+    static const xntest::DeclaredCase kDeclared[] = {
+        /* ── L3 契约层（tests/Contract/）——只依赖冻结头的编译期常量，骨架期即可全绿 */
+        /* Enums：13 头 25 枚举 135 项逐值断言 */
+        {"Enums", "Core"},
+        {"Enums", "Math"},
+        {"Enums", "Tool"},
+        {"Enums", "Machine"},
+        {"Enums", "Motion"},
+        {"Enums", "Setup"},
+        {"Enums", "Strategy"},
+        {"Enums", "Ik"},
+        {"Enums", "Sim"},
+        {"Enums", "Post"},
+        {"Enums", "Completeness"},
+        /* Layout：14 个结构体的 sizeof/offsetof 快照 + 跨 ABI 不变量 */
+        {"Layout", "AbiPortable"},
+        {"Layout", "Core"},
+        {"Layout", "Math"},
+        {"Layout", "Move"},
+        {"Layout", "Setup"},
+        {"Layout", "Strategy"},
+        {"Layout", "Ik"},
+        {"Layout", "Sim"},
+        {"Layout", "Post"},
+        /* Macros：状态码位域 + 编号自洽 + 句柄 64 位往返 */
+        {"Macros", "StatusBits"},
+        {"Macros", "StatusNumbering"},
+        {"Macros", "HandleFields"},
+        {"Macros", "HandleRoundTrip"},
+        {"Macros", "HandleSlotWidth"},
+        {"Macros", "Constants"},
+        /* SegMap：错误码段号 ≡ 00 篇 §3 层序 */
+        {"SegMap", "LayerSegments"},
+        {"SegMap", "LayerNames"},
+        {"SegMap", "CodeOwnership"},
+        /* ── L2 单元层（tests/Unit/）——骨架占位，待 M1 实现落地后填充 ───────── */
+        {"Unit", "FrameworkSelfCheck"},
+        {"Unit", "CoreStatusPending"},
+        {"Unit", "RequireAbortPath"},
+        {"Unit", "MathPending"},
+    };
+
+    return xntest::RunAll(kDeclared,
+                          sizeof(kDeclared) / sizeof(kDeclared[0]), argc, argv);
+}

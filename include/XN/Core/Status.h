@@ -28,12 +28,16 @@
  *      执行但带安全告警**，故其严重级为 MILD/SERIOUS 而非 FATAL。
  *------------------------------------------------------------------------------
  *  依赖:   无（L0 最底层，仅标准整型）
- *  导出:   XnStatus、XnSeverity、XN_OK / XN_SUCCEEDED 宏、XnStatus_Text、
- *          XnStatus_Severity、XnStatus_Layer
+ *  导出:   XnStatus、XnSeverity、XnPrepFault、XnOK / XN_SUCCEEDED 宏、
+ *          XnStatus_Text、XnStatus_Severity、XnStatus_Layer、XnPrep_FaultText
  *  不变量: 0 == XN_OK；模块段内序号单调递增不复用；fatal 码集固定
  *  线程:   immutable（纯查表，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-13  rev2  `XN_MAKE_STATUS` 的 C++ 侧改用 `static_cast`
+ *                    （契约测试实跑才暴露的潜伏缺陷，见该宏处注记）；
+ *                    补 `XnPrepFault` 段失败枚举（L4 跨头共用，C 不能前向声明
+ *                    enum，故下沉 L0 —— XK 对 `XkFeatFault` 做过同一裁决）
  *      2026-10-12  rev1  初版（阶段一：Core 底座契约冻结）
  *============================================================================*/
 #ifndef XN_CORE_STATUS_H
@@ -81,13 +85,34 @@ typedef enum XnSeverity {
 #define XN_SEG_IO        0x000C  ///< L12 数据交换（XNFormat / CL / 工程文件）
 #define XN_SEG_EXT       0x0FFF  ///< 扩展保留段（插件 / 行业域组件）
 
-/// 组装错误码：高 16 位段号 + 低 16 位序号（段内序号只追加不复用）
-#define XN_MAKE_STATUS(seg, no) (((int32_t)(seg) << 16) | (int32_t)(no))
+/* 跨语言转换助手：C 侧 C 风格、C++ 侧 static_cast。[INTERNAL]
+ *
+ * **为什么需要它**（2026-10-13 实测教训）：本仓的核心头是 `extern "C"` 双语言契约，
+ * 宏里必须用 C 风格转换才能在 C 侧编译；但 C++ 侧开了 `-Wold-style-cast -Werror`，
+ * 宏**一旦被实际展开**就编译失败。
+ * ⇒ 凡是"必须同时支持 C 与 C++ 的宏"，一律用本助手，不要直接写 `(T)(v)`。
+ * ⚠️ 潜伏性：骨架期若没人使用该宏，编译器**根本不会展开**，缺陷不显形——
+ *   是契约测试（真的会去组装错误码与句柄）把它引爆的。
+ */
+#ifdef __cplusplus
+#define XN_CAST(T, v) static_cast<T>(v)
+#else
+#define XN_CAST(T, v) ((T)(v))
+#endif
+
+/* 组装错误码：高 16 位段号 + 低 16 位序号（段内序号只追加不复用）
+ *
+ * ⚠️ **rev2：C++ 侧改用 `XN_CAST`**（2026-10-13，契约测试 `TestMacros.cpp`
+ * 实跑时暴露）。初版两侧都用 C 风格转换 `(int32_t)(seg)`，在 C 侧合法，
+ * 但宏**一旦被实际展开**就会命中 `-Wold-style-cast`，而本仓 `-Werror`。
+ */
+#define XN_MAKE_STATUS(seg, no)                                          \
+    (XN_CAST(int32_t, XN_CAST(int32_t, seg) << 16) | XN_CAST(int32_t, no))
 
 /* ───────────────────────────────────────────────────────────────────────────
  * 通用错误码（Core 段）
  * ──────────────────────────────────────────────────────────────────────── */
-#define XN_OK                    ((XnStatus)0)  ///< 成功（唯一为 0 的码）
+#define XN_OK                    (XN_CAST(XnStatus, 0))  ///< 成功（唯一为 0 的码）
 
 /** 判定状态码是否成功。[STABLE]
  *
@@ -161,6 +186,39 @@ typedef enum XnSeverity {
 #define XN_POST_DIALECT_UNKNOWN  XN_MAKE_STATUS(XN_SEG_POST, 2)   ///< 控制器方言未登记
 #define XN_POST_MACRO_ERROR      XN_MAKE_STATUS(XN_SEG_POST, 3)   ///< 用户宏运行期错误
 #define XN_POST_UNREPRESENTABLE  XN_MAKE_STATUS(XN_SEG_POST, 4)   ///< 控制器无法表达该运动（如无五轴能力）
+
+/* ── 结构化段失败：按 L4/L9/L10 分族，各自的失败分类见对应层 ─────────────────
+ * **为什么段失败枚举住在 L0 而不是各层**（2026-10-13 裁决，XK 先例）：
+ * C **不能前向声明 enum**。L4 的 `GeomPrep/{Stock,Defeature,Prep}.h` 都要在入口签名里
+ * **按值**引用 `XnPrepFault`；若它留在 `GeomPrep/GeomSet.h`，其余三头就得 include
+ * 它——而这会在两种情况下出错：① 同层跨目录 include 被 depscan D003 判红；
+ * ② 即使同目录合法，也会让"几何集合"头莫名承担"段失败枚举"的职责，语义错位。
+ * XK 当年为 `XkFeatFault` 做过**完全相同**的裁决并下沉到 Status.h（见其注记）。
+ * 故：`XnPrepFault` 下沉 L0，与同族内核 XK 的 `XkFeatFault`（**那是 XK 的符号，
+ * 不是本仓的**）处置方式一致；**枚举值即 ABI，只可追加**。
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/** L4 几何准备段的结构化失败分类（`XN_PREP_FAULT` 的原因出参）。[STABLE] */
+typedef enum XnPrepFault {
+    XN_PREP_OK             = 0,  ///< 无失败
+    XN_PREP_NO_BODY        = 1,  ///< 输入体缺失或句柄悬空
+    XN_PREP_TOL_BAD        = 2,  ///< 容差非法（<= 0，或与最小壁厚冲突）
+    XN_PREP_NONMANIFOLD    = 3,  ///< 非流形：缝合配对不自洽
+    XN_PREP_STOCK_SMALL    = 4,  ///< 毛坯装不下零件（棒料装不下 / 夹头夹不住）
+    XN_PREP_MERGE_REJECTED = 5,  ///< 合并全部候选被保形约束否决
+    XN_PREP_UNREACHABLE    = 6,  ///< 检出不可达特征（原因见 `XnUnreach` 出参）
+    XN_PREP_OTHER          = 7   ///< 其它
+} XnPrepFault;
+
+/**
+ * @brief 取几何准备段失败的文本描述。[STABLE]
+ * @param[in] fault 失败种类。
+ * @return 文本常量，恒非 NULL；未登记值返回 `XN_PREP_` 族名 + `UNKNOWN`
+ *         拼成的哨兵文本（**该串是字面量、不是符号**）。
+ * @note 与 `XnStatus_Text` 同风格：诊断路径上不得再失败。
+ * @see XnPrepFault
+ */
+const char* XnPrep_FaultText(XnPrepFault fault);
 
 /**
  * @brief 取错误码的文本描述。[STABLE]
