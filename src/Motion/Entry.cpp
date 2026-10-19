@@ -11,16 +11,14 @@
  *      刀具受力均匀，构造得差刀具在切入瞬间就折。策略层（L6）只决定"从哪里进、
  *      往哪里出"，**怎么进**属刀轨工程，归本层。
  *
- *      **四种构造**（§3.1）：① 插入（沿负刀轴直插）；② 斜坡（直线下降，倾角
- *      α）；③ 螺旋（圆弧 + 轴向同步推进，半径 ρ ≥ 1.2R）；④ 圆弧（平面圆弧 +
- *      轴向下降，弧角 ψ）。退刀沿用同一构造，按镜像位移执行。
+ *      **四种构造**（§3.1）：① 插入（沿负刀轴直插）；② 斜坡（直线下降，倾角 α）；
+ *      ③ 螺旋（圆弧 + 轴向同步推进，ρ ≥ 1.2R）；④ 圆弧（平面圆弧 + 轴向下降，ψ）；退刀沿用同一构造，按**镜像位移**执行（缺口 ④）。
  *
- *      **"装不下"必须显式失败**：螺旋半径小于 1.2R 时外圈先切到硬料；斜坡角
- *      超过刀具的犁削能力上限时刀刃被"犁"而不是"切"。这些**不能悄悄降级**——
- *      悄悄降级会让崩刀率在事后统计里表现为"策略问题"，而根因在合成层。故本
- *      层给出 `XN_MOTION_LEAD_INFEASIBLE`（状态）+ `XnEntryFault`（分类）两级
- *      定位；调用方显式打开 `allowFallback` 时才降级为直线插入，且**降级事实写
- *      入 `fault`**（不静默）。
+ *      **"装不下"必须显式失败**：螺旋半径小于 1.2R 时外圈先切到硬料；斜坡角超过
+ *      刀具的犁削能力上限时刀刃被"犁"而不是"切"。这些**不能悄悄降级**——悄悄降级
+ *      会让崩刀率在事后统计里表现为"策略问题"，而根因在合成层。故本层给出
+ *      `XN_MOTION_LEAD_INFEASIBLE`（状态）+ `XnEntryFault`（分类）两级定位；调用
+ *      方显式打开 `allowFallback` 时才降级为直线插入，且**降级事实写入 `fault`**。
  *
  *      **只读输入、只写输出**：本层从不改写输入流，故失败不会留下半改的 IR；
  *      但输出流可能已含部分 Move，调用方须按 Arena 整体回滚纪律丢弃它。
@@ -46,17 +44,19 @@
  *         切深 ≤ 名义切深的 50%"，而名义切深只能由调用方经 `opts->stepDown`
  *         给出（<= 0 表示未知、跳过校验）。本实现按此执行：未知即跳过（不
  *         代为猜测切深）。
- *      ④ **退刀段的镜像口径**（**含圆弧进刀的退刀**；D-79 裁定：与本条**合并**，
- *         排入下一波处置，**本轮不做**）：
+ *      ④ **退刀段的镜像口径**（**含圆弧进刀的退刀**；负责人裁决 **D-92**：形状**不改**，
+ *         作为本版本的**确定行为**，语义已**契约明文化**）：
  *         现象——冻结头只说"与进刀段同构"，未定义退刀的几何。本实现取**位移镜像**：
  *         退刀的位移向量 = 进刀的位移向量（A − P0），施于切削主体的末点 Pc 上
  *         （E = Pc + (A − P0)）——对插入进刀即纯轴向抬刀，对斜坡即"上抬 + 反向
  *         退出"；**对圆弧进刀，退刀是一条**直线**（不是镜像弧）** ⇒ 圆弧进刀的
  *         "进退对称"在 IR 里**不成立**（进是"直线 + 平面弧"两段，退是一条直线）。
- *         依据——冻结头 `Entry.h` 的"退刀沿用同一构造，按镜像方向执行"；《08 篇》§3.1。
- *         处置——本轮**不动**（不静默改语义）：保持既有镜像口径，并在此如实登记。
- *         待裁——退刀是否应改为"镜像两段式"（直线 + 镜像弧）、或沿切削方向的延长线
- *         （切出）而非镜像；两条路都要公共头 @note 澄清 ⇒ 需负责人批准头变更。
+ *         依据——冻结头 `Entry.h` 的"退刀沿用同一构造，按镜像方向执行"；《08 篇》§3.1；
+ *         负责人裁决 D-92（缺口⑤：形状镜像**一般不可构造** ⇒ 本版不改形状）。
+ *         处置——**不改几何**（保持单条直线的位移镜像，作为本版本的确定行为）；但把
+ *         该语义**写进公共头 @note**（从"实现里的隐性行为"升为"契约里的明示行为"）。
+ *         待裁——下一版候选："弧 + 直线**逆序回退**"（形状镜像），其**可构造性前提**
+ *         是"主体末端刀轴姿态与进刀末端共面且同向"，前提不成立则**不构造**。
  *      ⑤ **收缩预算的"写出需求数"无处落地**：工程纪律要求 `XN_OVERFLOW` 必须
  *         写出需求数，但本入口无承载该数的出参。待裁同 `Smooth.cpp` 缺口 ⑤。
  *      ⑥ **刀轴夹角约束在本构造下恒为 0**：`Entry.h` 要求"进刀段内的刀轴夹角
@@ -86,21 +86,25 @@
  *         资料与实现的差异在此如实登记（负责人裁定 **D-78**：这是**IR 表达能力缺口**
  *         （缺口 ①：缺螺距/起始方位角字段）逼出来的，**不是**实现问题；与螺旋缺口
  *         ① **合并**排入后续公共头变更）。
- *         ③ R1（《08 篇》§2.2）原文写"`LEAD_IN` 必须**紧邻**切削主体"：两段式进刀
- *         下 `LEAD_IN` 与主体之间隔着一条 ARC（**中间没有 RAPID** ⇒ R1 的"不得跨
- *         RAPID"成立，"紧邻"字面不成立）——此差异在此登记待裁。
+ *         ③ R1（《08 篇》§2.2）原文写"`LEAD_IN` 必须**紧邻**切削主体"：两段式进刀下
+ *         `LEAD_IN` 与主体之间隔着一条 ARC（**中间没有 RAPID** ⇒ "不得跨 RAPID"成立，"紧邻"字面不成立）——此差异在此登记待裁。
  *         **长度口径为何螺旋与圆弧不同**（D-79 的定调）——螺旋是**单条连续路径**
- *         （圆弧 + Z 同步）⇒ 有**真实螺旋弧长** `N·sqrt((2πρ)²+p²)`；圆弧进刀因
- *         IR 无"平面弧 + 轴向下沉"的复合表达而**落成两段** ⇒ 长度只能是**两段之和**
- *         `depth + ρ·ψ`。
+ *         （圆弧 + Z 同步）⇒ 有**真实螺旋弧长** `N·sqrt((2πρ)²+p²)`；圆弧进刀因 IR
+ *         无"平面弧 + 轴向下沉"的复合表达而**落成两段** ⇒ 长度是**两段之和** `depth + ρ·ψ`。
+ *      ⑧ **深度口径双轨**（台账 D-84 §3 / D-92 的"缺口⑥"）——**四段全文**（现象 →
+ *         依据 → 处置 → 待裁）落在 `sDeriveDepth` 的函数头注释里（该处是**唯一真源**）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、tool/tool、motion/toolpath、motion/entry
- *  导出:   XnEntry_Default / _Build / _LeadLength
+ *  导出:   XnEntry_Default / _Build / _LeadLength / _DeriveDepth
  *  不变量: 产出流满足《08 篇》§2.2 的 R1/R2/R3；进退刀段与切削主体邻接；
  *          `jointValid` 恒为 0；`tool`/`comp`/`rpm` 沿用切削主体
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  **D-92 缺口⑥**：新增 `XnEntry_DeriveDepth`（**只追加**，零 ABI
+ *                     破坏）⇒ 进刀深度的派生收敛到**内部唯一真源** `sDeriveDepth`，
+ *                     `Build` 的产出深度与该入口**同源**（逐位相等）；**缺口⑤**：退刀
+ *                     语义**契约明文化**（几何**不改**，作为本版本的确定行为）
  *      2026-10-20  rev3  **D-79**：圆弧进刀的长度预估改按**两段式实际路径长之和**
  *                     （`depth + ρ·ψ`，弧段用 D-55 的**真实扫角**口径）⇒ 消除
  *                     斜边式旧口径的**系统性偏小**（低估路径长不安全）；冻结头
@@ -363,6 +367,70 @@ bool sWithinBudget(const XnEntryOpts* opts, int32_t inCount, int32_t outCount)
     return static_cast<double>(outCount) <= limit;
 }
 
+/// 进刀构造的派生量（`opts` + 刀具半径的**纯函数**）
+struct XnEntryDerived {
+    double len;    ///< 过渡长度（mm）：`opts->length`（> 0 时）或 `lengthFactor`·R
+    double depth;  ///< 进刀的**轴向深度**（mm）：按进刀方式折算（见 `sDeriveDepth`）
+    double sinA;   ///< 斜坡倾角正弦（仅 `XN_ENTRY_RAMP`；其余为 0）
+    double cosA;   ///< 斜坡倾角余弦（仅 `XN_ENTRY_RAMP`；其余为 0）
+};
+
+/// 派生进刀的过渡长度与轴向深度（**实现内唯一真源**）
+///
+/// @param[in]  o      进退刀选项
+/// @param[in]  radius 刀具有效半径（`sToolRadius`）
+/// @param[out] d      接收派生量
+///
+/// @return true = 过渡长度可派生（`len` > 0）
+///
+/// @note **口径**：过渡长度 `len` = `opts->length`（> 0 时）或 `lengthFactor`·R；
+///       **轴向深度** `depth` 再**按进刀方式**折算——`XN_ENTRY_RAMP` 的
+///       `opts->length` 是**斜坡路径长**（非轴向量）⇒ 轴向深度 = 路径长·sin α；
+///       `XN_ENTRY_PLUNGE` / `XN_ENTRY_HELIX` / `XN_ENTRY_ARC` 的 `opts->length`
+///       **就是**轴向深度。（`XN_ENTRY_NONE` 不构造进退刀 ⇒ 深度为 0。）
+/// @note 本函数**不做可行性判定**（斜坡角上限、螺旋半径下限、平面可表达性等）
+///       ——那些是 `sPlanEntry` 的职责，且**不影响深度的派生**。
+/// @note **契约缺口⑧**（台账 D-84 §3 / D-92 的"缺口⑥"：**深度口径双轨**）——
+///       **四段齐全**：
+///       现象——`XnEntry_LeadLength` 的 `depth` 是**入参**，而产出侧 `XnEntry_Build`
+///       的深度自 `opts->length` 或 `lengthFactor`·R 派生 ⇒ **两者不是同一个量**
+///       ⇒ 调用方若传入与产出侧不一致的 depth，**预估与实际仍会错向**（该预估值
+///       进入工时估算与碰撞路径长度 ⇒ 真实后果是过切/欠切）。
+///       依据——《23 篇》**D-84 §3**（缺口⑥ 的登记）、**D-92**（缺口⑥ 的裁决）；
+///       冻结头 `Entry.h` 的 `XnEntry_LeadLength` 与 `XnEntry_Build`。
+///       处置——**已关闭**（D-92 ①/②/③）：本函数是**唯一真源**，产出侧
+///       `sPlanEntry` 与公开入口 `XnEntry_DeriveDepth` **都**调用它 ⇒ 二者**同源**、
+///       **逐位相等**；冻结头已注明**调用方义务**（`LeadLength` 的 `depth` 入参
+///       必须取自 `XnEntry_DeriveDepth` 的返回值）。
+///       待裁——D-84 ②（取消 `depth` 入参、改为由 `opts` 内部派生）是**破坏性公共头
+///       变更**（ABI 破坏须版本递增）⇒ 与"只追加不重排"（D-38）冲突 ⇒ **保留为
+///       下一版候选**。
+bool sDeriveDepth(const XnEntryOpts* o, double radius, XnEntryDerived* d)
+{
+    d->len   = (o->length > 0.0) ? o->length : o->lengthFactor * radius;
+    d->depth = 0.0;
+    d->sinA  = 0.0;
+    d->cosA  = 0.0;
+    switch (o->kind) {
+    case XN_ENTRY_RAMP: {
+        const double alpha = o->rampAngleDeg;
+        d->sinA  = sin(alpha / kDegPerRad);
+        d->cosA  = cos(alpha / kDegPerRad);
+        d->depth = d->len * d->sinA;               // 路径长 ⇒ 轴向深度
+        break;
+    }
+    case XN_ENTRY_PLUNGE:
+    case XN_ENTRY_HELIX:
+    case XN_ENTRY_ARC:
+        d->depth = d->len;                         // `length` 即轴向深度
+        break;
+    case XN_ENTRY_NONE:
+    default:
+        break;                                     // 不构造进退刀 ⇒ 无深度
+    }
+    return d->len > 0.0;
+}
+
 }  // namespace
 
 // ── 填入进退刀选项的默认值 ───────────────────────────────────────────────
@@ -498,9 +566,35 @@ extern "C" XnStatus XnEntry_LeadLength(const XnEntryOpts* opts, const XnTool* to
     return XN_OK;
 }
 
+// ── 派生进刀的轴向深度（与产出侧**同源**；缺口⑧ / 负责人裁决 D-92）──────────
+//
+// 产出侧 `sPlanEntry` 与本入口**都**调用 `sDeriveDepth`（唯一真源）⇒ 二者逐位相等。
+// 失败路径**不改写调用方出参**（`outDepth` 保持原值）。
+extern "C" XnStatus XnEntry_DeriveDepth(const XnEntryOpts* opts, const XnTool* tool,
+                                         double* outDepth)
+{
+    if (opts == nullptr || tool == nullptr || outDepth == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnEntryOpts))) {
+        return XN_BAD_PARAM;                        // 绝不静默按旧布局解释
+    }
+    const double radius = sToolRadius(*tool);
+    XnEntryDerived dv;
+    const bool ok = sDeriveDepth(opts, radius, &dv);
+    if (opts->kind == XN_ENTRY_NONE) {
+        *outDepth = 0.0;                            // 不构造进退刀 ⇒ 无深度
+        return XN_OK;
+    }
+    if (!ok || !(dv.depth > 0.0)) {
+        return XN_MOTION_LEAD_INFEASIBLE;           // 失败路径不改写调用方出参
+    }
+    *outDepth = dv.depth;
+    return XN_OK;
+}
+
 /// 进刀构造的中间结果（接近点 A + 进刀 Move + 失败分类）
-struct XnEntryPlan {
-    XnVec3     approach;  ///< 接近点 A（进刀段的起点）
+struct XnEntryPlan {    XnVec3     approach;  ///< 接近点 A（进刀段的起点）
     XnMove     move;      ///< 进刀 Move（LEAD_IN / HELIX / ARC）
     XnMove     lead;      ///< 进刀的**直线段**（仅圆弧进刀用；其余种类为零填充）
     int32_t    hasLead;   ///< 非 0 = 需在 `move` 之前额外产出 `lead`（见文件头缺口 ⑦）
@@ -531,8 +625,9 @@ bool sPlanEntry(const XnEntryOpts* o, const XnTool* tool, double radius,
     plan->approach = body0.pt;
     const XnAxis& z = body0.axis;
     const XnVec3& p0 = body0.pt;
-    const double len = (o->length > 0.0) ? o->length : o->lengthFactor * radius;
-    if (!(len > 0.0)) {
+    // 深度与过渡长度**唯一真源**（缺口⑧ / D-92）：与 `XnEntry_DeriveDepth` 同源
+    XnEntryDerived dv;
+    if (!sDeriveDepth(o, radius, &dv)) {
         plan->fault = XN_ENTRY_FAULT_LENGTH;
         return false;
     }
@@ -561,7 +656,7 @@ bool sPlanEntry(const XnEntryOpts* o, const XnTool* tool, double radius,
             plan->fault = XN_ENTRY_FAULT_TOOL;       // 无中心刃刀具不可插入进刀
             return false;
         }
-        const double depth = len;
+        const double depth = dv.depth;
         if (o->stepDown > 0.0 && depth > 0.5 * o->stepDown) {
             plan->fault = XN_ENTRY_FAULT_LENGTH;      // 瞬时切深 > 名义切深的 50%
             return false;
@@ -586,16 +681,16 @@ bool sPlanEntry(const XnEntryOpts* o, const XnTool* tool, double radius,
                 return false;
             }
         }
-        const double sinA = sin(alpha / kDegPerRad);
-        const double cosA = cos(alpha / kDegPerRad);
-        const double depth = len * sinA;
+        // 深度与 sin/cos 来自**唯一真源**（`sDeriveDepth`）⇒ 与 `XnEntry_DeriveDepth`
+        // 逐位同源（缺口⑧ / D-92）
+        const double depth = dv.depth;
         if (o->stepDown > 0.0 && depth > 0.5 * o->stepDown) {
             plan->fault = XN_ENTRY_FAULT_LENGTH;
             return false;
         }
-        plan->approach = XnVec3{p0.x + depth * z.x - len * cosA * h.x,
-                                 p0.y + depth * z.y - len * cosA * h.y,
-                                 p0.z + depth * z.z - len * cosA * h.z};
+        plan->approach = XnVec3{p0.x + depth * z.x - dv.len * dv.cosA * h.x,
+                                 p0.y + depth * z.y - dv.len * dv.cosA * h.y,
+                                 p0.z + depth * z.z - dv.len * dv.cosA * h.z};
         mv.kind = XN_MOVE_LEAD_IN;
         mv.pt = p0;
         break;
@@ -616,7 +711,7 @@ bool sPlanEntry(const XnEntryOpts* o, const XnTool* tool, double radius,
             plan->fault = XN_ENTRY_FAULT_PLANE;       // 弧平面不可由基准面表达
             return false;
         }
-        const double depth = len;
+        const double depth = dv.depth;
         int32_t turns = 0;
         const double pitch = sAdjustedPitch(depth, pitchTarget, &turns);
         if (o->stepDown > 0.0 && pitch > 0.5 * o->stepDown) {
@@ -650,7 +745,7 @@ bool sPlanEntry(const XnEntryOpts* o, const XnTool* tool, double radius,
             plan->fault = XN_ENTRY_FAULT_PLANE;
             return false;
         }
-        const double depth = len;
+        const double depth = dv.depth;
         if (o->stepDown > 0.0 && depth > 0.5 * o->stepDown) {
             plan->fault = XN_ENTRY_FAULT_LENGTH;
             return false;

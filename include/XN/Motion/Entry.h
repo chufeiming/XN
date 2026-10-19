@@ -46,6 +46,18 @@
  *      本层只做**单趟前向扫描**，不依赖哈希表迭代序，不做随机化，不使用全局
  *      状态；浮点运算顺序固定（禁 FMA 重排，编译须关 `-ffast-math`）。
  *
+ *      **进刀深度只有一个真源**（负责人裁决 D-92，关闭"深度口径双轨"缺口⑥）：
+ *      `XnEntry_Build` 产出的进刀段深度与 `XnEntry_DeriveDepth` 的返回值**同源**
+ *      （实现内**唯一真源**）⇒ 两者**逐位相等**。调用方算进刀路径长度时**必须**
+ *      把 `XnEntry_DeriveDepth` 的返回值作为 `XnEntry_LeadLength` 的 `depth` 入参
+ *      ——否则预估与实际会**错向**（预估值进入工时估算与碰撞路径长度 ⇒ 真实后果是
+ *      过切/欠切）。
+ *
+ *      **退刀是"位移镜像"，不是"形状镜像"**（负责人裁决 D-92，缺口⑤）：退刀 = 进刀
+ *      位移向量的**镜像平移**（**单条直线**）⇒ **圆弧进刀的退刀因此是直线**（进/
+ *      退不对称）。这是本版本的**确定行为**，语义已**契约明文化**（见 `XnEntry_Build`
+ *      的"退刀段的 IR 形态"）。
+ *
  *      **失败语义**：本层**只读输入流、只写输出流**，从不改写输入流。失败时
  *      返回非 `XN_OK` 状态，并通过可空的 `XnEntryFault` 出参给出失败分类；
  *      输出流可能已含部分 Move，调用方按引擎的 Arena 整体回滚纪律丢弃该流，
@@ -68,12 +80,17 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、tool/tool、motion/toolpath
  *  导出:   XnEntryKind、XnEntryFault、XnEntryOpts、XN_MOTION_LEAD_INFEASIBLE、
- *          XnEntry_Default / _Build / _LeadLength
+ *          XnEntry_Default / _Build / _LeadLength / _DeriveDepth
  *  不变量: 产出流满足《08 篇》§2.2 的 R1/R2/R3；进退刀段与切削主体邻接；
  *          `jointValid` 恒为 0；`tool`/`comp`/`rpm` 沿用切削主体
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  **D-92**：新增 `XnEntry_DeriveDepth`（**只追加**，零 ABI 破坏）
+ *                     —— 关闭**深度口径双轨**（缺口⑥）：进刀深度自此**唯一真源**，
+ *                     `Build` 的产出深度与本入口返回值**同源**；`LeadLength` 的
+ *                     `depth` 入参**必须**取自本入口。另把**退刀段几何**（缺口⑤：
+ *                     位移镜像的**单条直线**，非形状镜像）**契约明文化**（纯注释）
  *      2026-10-20  rev2  `XN_ENTRY_ARC` 的长度口径订正为**两段式实际路径长之和**
  *                     `depth + R_arc·ψ`（负责人裁决 D-79；**纯注释订正，零 ABI**）
  *      2026-10-19  rev1  初版（阶段二：L7 运动合成契约冻结）
@@ -122,7 +139,14 @@ typedef struct XnEntryOpts {
     XnEntryKind kind;          ///< 进刀方式
     int32_t     allowFallback; ///< 非 0 = 构造不可行时降级为直线插入（降级事实进诊断）
     int32_t     hasEntryDir;   ///< 非 0 = `entryDir` 有效（给出进刀的水平方向）
-    double      length;        ///< 过渡长度（mm；<= 0 表示按 `lengthFactor`·R 自动取）
+    double      length;        ///< 过渡长度（mm；<= 0 表示按 `lengthFactor`·R 自动取）。
+                               ///< **口径随进刀方式而异（分支相关，D-96）**：
+                               ///< `PLUNGE`/`HELIX`/`ARC` = **轴向深度**；
+                               ///< `RAMP` = **斜坡路径长**（其轴向深度 = `length`·sin α，
+                               ///< α = `rampAngleDeg`）——因为 RAMP 的 `LEAD_IN` 是斜线，
+                               ///< 只有轴向投影才是深度。**跨进刀方式复用同一个 `length`
+                               ///< 值时物理含义不同** ⇒ 调用方须按 `kind` 理解；
+                               ///< 需要**统一的轴向深度**时请用 `XnEntry_DeriveDepth`。
     double      lengthFactor;  ///< 自动长度系数（× 刀具半径 R；仅 `length` <= 0 时生效）
     double      rampAngleDeg;  ///< 斜坡倾角 α（度；3–10；仅 `XN_ENTRY_RAMP` 有效）
     double      helixFactor;   ///< 螺旋半径系数（× R；ρ = 系数·R；1.2–2.0）
@@ -178,7 +202,18 @@ XnStatus XnEntry_Default(XnEntryOpts* opts);
  *       首点，其**起点**是本层算出的接近点 A；本层同时产出到达 A 的那条
  *       `XN_MOVE_RAPID`（接近快移）——连刀层负责把它改写为安全三段式，故 A
  *       在 IR 中始终可读（它是切块首条 Move 的 `pt`）。
- * @note **退刀段的 IR 形态**：与进刀段同构，`kind` 取 `XN_MOVE_LEAD_OUT`。
+ * @note **退刀段的 IR 形态**：与进刀段同构，`kind` 取 `XN_MOVE_LEAD_OUT`；但
+ *       **几何是"进刀位移向量的镜像平移"（单条直线）**——退刀的位移 = 进刀的位移
+ *       （A − P0），施于切削主体的末点 Pc（E = Pc + (A − P0)）⇒ **不是**进刀路径
+ *       的**形状镜像** ⇒ **圆弧进刀的退刀因此是直线**（进是"直线 + 平面弧"两段，
+ *       退是一条直线 ⇒ 进/退**不对称**；《23 篇》D-92 缺口⑤）。
+ * @note **退刀几何的确定行为与下一版候选**（D-92 缺口⑤）：本版本的退刀形状**已
+ *       确定**为上述"单条直线的位移镜像"，**不随进刀方式而变**（不改几何形状是
+ *       D-92 的裁决：形状镜像要求"主体末端刀轴姿态与进刀末端**共面且同向**"，
+ *       一般**无解** ⇒ 强行实现只能是"假镜像"，比直线更危险）。下一版候选修法是
+ *       "弧 + 直线**逆序回退**"（形状镜像），其**可构造性前提**同上；前提不成立
+ *       时**不构造**（而不是退化近似）。"退刀直线与工件是否干涉"属 Sim 层的
+ *       干涉判定，**不是**本层的职责。
  * @note 圆弧与螺旋进刀要求刀轴**平行于某机床基准轴**（弧平面须可由
  *       `XN_ARC_XY` / `XN_ARC_XZ` / `XN_ARC_YZ` 表达），否则返回
  *       `XN_MOTION_LEAD_INFEASIBLE` 且 `fault` 为 `XN_ENTRY_FAULT_PLANE`。
@@ -190,7 +225,9 @@ XnStatus XnEntry_Build(const XnEntryOpts* opts, const XnTool* tool,
  * @brief 计算进退刀段的路径长度（与刀具半径的关系由本入口裁定）。[STABLE]
  * @param[in]  opts   进退刀选项（`opts->structSize` 必须为 `sizeof(XnEntryOpts)`）。
  * @param[in]  tool   刀具几何（提供半径与单齿进给上限；不可空）。
- * @param[in]  depth  进刀的轴向深度（mm；必须 > 0）。
+ * @param[in]  depth  进刀的轴向深度（mm；必须 > 0；**必须**等于
+ *                    `XnEntry_DeriveDepth(opts, tool, &d)` 的返回值 `d`——见下方
+ *                    "调用方义务"）。
  * @param[out] length 接收进刀段路径长度（mm）。
  * @param[out] fault  接收失败分类（可空；本入口**总是**写入它：成功且无降级
  *                    时为 `XN_ENTRY_FAULT_NONE`）。
@@ -213,11 +250,41 @@ XnStatus XnEntry_Build(const XnEntryOpts* opts, const XnTool* tool,
  *       必须不小于 1.2·R（否则外圈先切硬料）；`XN_ENTRY_RAMP` 的倾角上限为
  *       `2·arctan(tool->maxFz / 2R)`（刀刃被"犁"而非"切"）；其余方式的长度与
  *       半径无线性关系。
+ * @note **调用方义务**（负责人裁决 D-92，缺口⑥）：`depth` 入参**必须**等于
+ *       `XnEntry_DeriveDepth(opts, tool, &d)` 的返回值 `d`（同一 `opts`/`tool`）。
+ *       `XnEntry_DeriveDepth` 与 `XnEntry_Build` 的产出深度**同源**（实现内唯一
+ *       真源）⇒ 按此调用即**自洽**；否则**预估与实际会错向**——该预估值进入
+ *       **工时估算**与**碰撞路径长度**，真实后果是**过切/欠切**。
  * @note 本入口只回答"要多长"，**不回答"装不装得下"**——可用空间是几何事实，
  *       由 `XnEntry_Build` 在拿到实际点位后判定。
  */
 XnStatus XnEntry_LeadLength(const XnEntryOpts* opts, const XnTool* tool,
                              double depth, double* length, XnEntryFault* fault);
+
+/**
+ * @brief 派生进刀的**轴向深度**（与 `XnEntry_Build` 的产出深度**同源**）。[STABLE]
+ * @param[in]  opts     进退刀选项（`opts->structSize` 必须为 `sizeof(XnEntryOpts)`）。
+ * @param[in]  tool     刀具几何（提供有效半径；不可空）。
+ * @param[out] outDepth 接收进刀的轴向深度（mm）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法（空指针、`structSize` 不符）。
+ * @retval XN_MOTION_LEAD_INFEASIBLE 派生不出正深度（`opts->length` 与
+ *         `lengthFactor`·R 均非正 ⇒ 进退刀构造不可行；与 `XnEntry_Build` 的
+ *         `XN_ENTRY_FAULT_LENGTH` 同一条件）。
+ * @note **本入口是"进刀深度"的唯一真源**：`XnEntry_Build` 的产出深度与本入口的
+ *       返回值由**同一个内部派生函数**给出 ⇒ 对同一组 `opts`/`tool`，两者**逐位
+ *       相等**（同源；《23 篇》D-92 缺口⑥ 的关闭条件）。
+ * @note **口径**：`opts->length` > 0 时取之，否则取 `lengthFactor`·R（刀具的有效
+ *       半径）；再**按进刀方式**折算为**轴向深度**——`XN_ENTRY_RAMP` 的 `length`
+ *       是**斜坡路径长**（非轴向量）⇒ 轴向深度 = 路径长·sin α；`XN_ENTRY_PLUNGE` /
+ *       `XN_ENTRY_HELIX` / `XN_ENTRY_ARC` 的 `length` **就是**轴向深度。
+ * @note `XN_ENTRY_NONE`（不构造进退刀）返回 0（与 `XnEntry_LeadLength` 同口径）。
+ * @note **失败不改写调用方出参**：非 `XN_OK` 时 `*outDepth` **保持原值**。
+ * @note 本入口**不**复核刀具的切削能力（斜坡角上限、螺旋半径下限等）——那些是
+ *       `XnEntry_Build` 的可行性判定，不影响深度的派生。
+ */
+XnStatus XnEntry_DeriveDepth(const XnEntryOpts* opts, const XnTool* tool,
+                             double* outDepth);
 
 #ifdef __cplusplus
 } /* extern "C" */

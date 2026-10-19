@@ -73,6 +73,17 @@
  *         位模式相同）、旧斜边式口径**偏小**（差值 > 0）、其余三种进刀
  *         （插入/斜坡/螺旋）的 `LeadLength` **逐位不变**。
  *         待裁——无（D-79 已裁决）。
+ *      ⑤ 现象——**深度口径双轨**（台账 D-84 §3 / D-92 的"缺口⑥"）：`LeadLength` 的
+ *         `depth` 是**入参**，产出侧 `Build` 的深度自 `opts->length` 或
+ *         `lengthFactor`·R 派生 ⇒ 两者**不是同一个量** ⇒ 调用方传入与产出侧不一致的
+ *         depth 时**预估与实际仍会错向**（预估值进入工时估算与碰撞路径长度 ⇒ 真实
+ *         后果是过切/欠切）。
+ *         依据——负责人裁决 **D-92**（缺口⑥：只追加 `XnEntry_DeriveDepth`，产出侧与
+ *         该入口**同源**）；冻结头 `include/XN/Motion/Entry.h`。
+ *         处置——本用例断言**核心判据**：同一组 opts/tool 下，`DeriveDepth` 的返回值
+ *         == `Build` **实际产出**的进刀段深度（**测量不依赖实现内部**），并断言其
+ *         合法值与**失败不改写调用方出参**（哨兵）。
+ *         待裁——无（D-92 已裁决；D-84 ②"取消 `depth` 入参"为下一版候选）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/{Entry,Toolpath}.h
@@ -84,6 +95,12 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  **D-92 缺口⑥**：`XnEntry_DeriveDepth` 断言并入已登记用例
+ *                     （新用例须登记 `tests/Framework/TestMain.cpp`，该文件不在本组
+ *                     路权 ⇒ 按纪律并入）：`Unit.MotionEntryLeadLength` 断言**合法值**
+ *                     与**失败不改写调用方出参**（0x5A5A5A5A 哨兵）；`Unit.
+ *                     MotionEntryBuildDeterminism` 断言**核心判据**：同一组 opts/tool 下
+ *                     `DeriveDepth` 的返回值 == `Build` **实际产出**的进刀段深度
  *      2026-10-20  rev4  **D-79** 长度口径回归断言并入 `Unit.MotionEntryBuildDeterminism`：
  *                     断言 `XN_ENTRY_ARC` 的预估 == 实际产出两段的长度之和（**逐位**
  *                     相同，容差 0）、旧斜边式口径**偏小**（差值 > 0）、错向检查
@@ -267,6 +284,49 @@ double VecDist(const XnVec3& a, const XnVec3& b)
 double VecLen(const XnVec3& v)
 {
     return sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+}
+
+/// **实测**产出流中进刀段的轴向深度（mm）。
+///
+/// @param[in]  out   产出流
+/// @param[out] depth 接收实测的轴向深度
+///
+/// @return true = 量到（产出流含进刀段）
+///
+/// @note 测量法**不依赖实现内部**（否则"同源"只是一句空话）：进刀段的**起点**是
+///       **接近快移**那条 Move 的 `pt`（点 A）；进刀段的**终点**是进刀段**最后
+///       一条** Move 的 `pt`（恒 = 切削主体首点 p0）⇒ 轴向深度 = (A − 终点)·刀轴。
+/// @note 进刀段（`XN_MOVE_LEAD_IN` / `XN_MOVE_HELIX` / `XN_MOVE_ARC`）**连续**，
+///       故"最后一条"按连续性推进，不按固定下标。
+bool MeasureEntryDepth(const XnToolpath* out, double* depth)
+{
+    const int32_t n = XnToolpath_Count(out);
+    for (int32_t i = 0; i + 1 < n; ++i) {
+        const XnMoveKind k1 = MoveAt(out, i + 1).kind;
+        if (k1 != XN_MOVE_LEAD_IN && k1 != XN_MOVE_HELIX && k1 != XN_MOVE_ARC) {
+            continue;                                   // 进刀段的下一条不是进刀 Move
+        }
+        if (MoveAt(out, i).kind != XN_MOVE_RAPID) {
+            continue;                                   // 进刀段前面必须是接近快移
+        }
+        int32_t last = i + 1;
+        while (last + 1 < n) {
+            const XnMoveKind k2 = MoveAt(out, last + 1).kind;
+            if (k2 != XN_MOVE_LEAD_IN && k2 != XN_MOVE_HELIX && k2 != XN_MOVE_ARC) {
+                break;
+            }
+            last += 1;
+        }
+        const XnVec3 a = MoveAt(out, i).pt;              // 接近点 A（进刀段起点）
+        const XnVec3 e = MoveAt(out, last).pt;           // 进刀段终点（= 主体首点）
+        const XnAxis z = MoveAt(out, i + 1).axis;        // 刀轴（单位向量）
+        const double dx = a.x - e.x;
+        const double dy = a.y - e.y;
+        const double dz = a.z - e.z;
+        *depth = dx * z.x + dy * z.y + dz * z.z;         // (A − E)·刀轴
+        return true;
+    }
+    return false;
 }
 
 /// 双精度值的 IEEE-754 位模式（取证用：证明两个 double **逐位**相同）。
@@ -804,6 +864,76 @@ XN_TEST(Unit, MotionEntryLeadLength)
     XN_CHECK_STATUS(XnEntry_LeadLength(&helix, &tool, 2.0, &l1, nullptr));
     XN_CHECK_STATUS(XnEntry_LeadLength(&helix, &tool, 2.0, &l2, nullptr));
     XN_CHECK_NEAR(l1, l2, 0.0, "两次计算的长度逐位相同");
+
+    /* ── **D-92 缺口⑥**：`XnEntry_DeriveDepth` 的合法值与失败契约 ──────────
+     * `DeriveDepth` 是进刀深度的**唯一真源**（`Build` 的产出深度与它**同源**）⇒
+     * 调用方算路径长度时**必须**用它产出的深度当 `LeadLength` 的 `depth` 入参
+     * （否则预估与实际错向 ⇒ 过切/欠切）。
+     * 口径：`length` > 0 时取之，否则取 `lengthFactor`·R；**再按进刀方式**折算为
+     * **轴向深度**——斜坡的 `length` 是**路径长**（轴向深度 = 路径长·sin α），
+     * 其余三种的 `length` **就是**轴向深度。 */
+    {
+        double depth = -1.0;
+        XnEntryOpts dPlunge = opts;
+        dPlunge.kind = XN_ENTRY_PLUNGE;
+        dPlunge.length = 2.5;
+        XN_CHECK_STATUS(XnEntry_DeriveDepth(&dPlunge, &tool, &depth));
+        XN_CHECK_NEAR(depth, 2.5, 0.0, "插入进刀的轴向深度 = length（逐位）");
+        /* 自动长度（length <= 0）⇒ 深度 = lengthFactor·R = 2.0·3.0 = 6 */
+        XnEntryOpts dAuto = dPlunge;
+        dAuto.length = 0.0;
+        XN_CHECK_STATUS(XnEntry_DeriveDepth(&dAuto, &tool, &depth));
+        XN_CHECK_NEAR(depth, 6.0, 0.0, "自动长度：轴向深度 = lengthFactor·R（逐位）");
+        /* 斜坡进刀：`length` 是**路径长** ⇒ 轴向深度 = 路径长·sin α */
+        XnEntryOpts dRamp = opts;
+        dRamp.kind = XN_ENTRY_RAMP;
+        dRamp.rampAngleDeg = 5.0;
+        dRamp.length = 6.0;
+        XN_CHECK_STATUS(XnEntry_DeriveDepth(&dRamp, &tool, &depth));
+        XN_CHECK_NEAR(depth, 6.0 * sin(5.0 / kDegPerRad), 0.0,
+                      "斜坡进刀的轴向深度 = 路径长·sin α（逐位）");
+        /* 螺旋进刀：`length` 即轴向深度 */
+        XnEntryOpts dHelix = opts;
+        dHelix.kind = XN_ENTRY_HELIX;
+        dHelix.length = 2.0;
+        XN_CHECK_STATUS(XnEntry_DeriveDepth(&dHelix, &tool, &depth));
+        XN_CHECK_NEAR(depth, 2.0, 0.0, "螺旋进刀的轴向深度 = length（逐位）");
+        /* 圆弧进刀：`length` 即轴向深度（两段式里的"下切量"） */
+        XnEntryOpts dArc = opts;
+        dArc.kind = XN_ENTRY_ARC;
+        dArc.length = 2.0;
+        XN_CHECK_STATUS(XnEntry_DeriveDepth(&dArc, &tool, &depth));
+        XN_CHECK_NEAR(depth, 2.0, 0.0, "圆弧进刀的轴向深度 = length（逐位）");
+        /* 不构造进退刀 ⇒ 无深度（与 `LeadLength` 同口径） */
+        XnEntryOpts dNone = opts;
+        dNone.kind = XN_ENTRY_NONE;
+        XN_CHECK_STATUS(XnEntry_DeriveDepth(&dNone, &tool, &depth));
+        XN_CHECK_NEAR(depth, 0.0, 0.0, "不构造进退刀：深度 = 0（逐位）");
+
+        /* ── 失败契约：**不改写调用方出参**（哨兵实测）────────────────────── */
+        const double kSentinel = 0x5A5A5A5A;             // 哨兵（0x5A5A5A5A）
+        depth = kSentinel;
+        XN_CHECK_STATUS_EQ(XnEntry_DeriveDepth(nullptr, &tool, &depth), XN_BAD_PARAM);
+        XN_CHECK_NEAR(depth, kSentinel, 0.0, "空 opts：不改写调用方出参");
+        depth = kSentinel;
+        XN_CHECK_STATUS_EQ(XnEntry_DeriveDepth(&dPlunge, nullptr, &depth), XN_BAD_PARAM);
+        XN_CHECK_NEAR(depth, kSentinel, 0.0, "空 tool：不改写调用方出参");
+        depth = kSentinel;
+        XN_CHECK_STATUS_EQ(XnEntry_DeriveDepth(&dPlunge, &tool, nullptr), XN_BAD_PARAM);
+        depth = kSentinel;
+        XnEntryOpts dBadSize = dPlunge;
+        dBadSize.structSize = static_cast<int32_t>(sizeof(XnEntryOpts)) + 1;
+        XN_CHECK_STATUS_EQ(XnEntry_DeriveDepth(&dBadSize, &tool, &depth), XN_BAD_PARAM);
+        XN_CHECK_NEAR(depth, kSentinel, 0.0, "structSize 不符：不改写调用方出参");
+        /* 派生不出正深度（length <= 0 且 lengthFactor <= 0）⇒ 报不可行 */
+        XnEntryOpts dNoLen = dPlunge;
+        dNoLen.length = 0.0;
+        dNoLen.lengthFactor = 0.0;
+        depth = kSentinel;
+        XN_CHECK_STATUS_EQ(XnEntry_DeriveDepth(&dNoLen, &tool, &depth),
+                           XN_MOTION_LEAD_INFEASIBLE);
+        XN_CHECK_NEAR(depth, kSentinel, 0.0, "派生不出深度：不改写调用方出参");
+    }
 }
 
 // ── L7-④ 进退刀构造：输入只读、失败不污染、两次产出逐字节相同 ─────────────
@@ -1090,6 +1220,62 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
             const double circ = 2.0 * kPi * rho;
             XN_CHECK_NEAR(lenHelix, 2.0 * sqrt(circ * circ + 1.0 * 1.0), 0.0,
                           "螺旋进刀长度 = N·sqrt((2πρ)² + p²)（真实螺旋弧长，逐位不变）");
+        }
+    }
+
+    /* ── **D-92 缺口⑥（核心判据）**：`DeriveDepth` 与 `Build` 的产出深度**同源** ──
+     * 深度口径双轨的原症状：调用方给 `LeadLength` 的 `depth` 与产出侧不一致 ⇒
+     * 预估与实际错向。关闭条件 = **同一组 opts/tool 下，`DeriveDepth` 的返回值
+     * 必须等于 `Build` **实际产出**的进刀段深度**。
+     * 测量法见 `MeasureEntryDepth`（**不依赖实现内部**）。 */
+    {
+        struct KindCase {
+            XnEntryKind kind;      ///< 进刀方式
+            double length;         ///< `opts->length`（<= 0 ⇒ 按 lengthFactor·R 自动取）
+            double expect;         ///< 预期的轴向深度（mm）
+        };
+        const KindCase cases[5] = {
+            {XN_ENTRY_PLUNGE, 2.0, 2.0},
+            {XN_ENTRY_PLUNGE, 0.0, 6.0},                          // 自动长度 = 2.0·R
+            {XN_ENTRY_RAMP,   6.0, 6.0 * sin(5.0 / kDegPerRad)},  // 路径长 ⇒ 轴向深度
+            {XN_ENTRY_HELIX,  4.0, 4.0},
+            {XN_ENTRY_ARC,    2.0, 2.0},
+        };
+        for (int32_t ci = 0; ci < 5; ++ci) {
+            XnEntryOpts o = opts;
+            o.kind = cases[ci].kind;
+            o.length = cases[ci].length;
+            o.stepDown = 0.0;                                  // 名义切深未知 ⇒ 跳过比例校验
+            o.maxGrowFactor = 0.0;                             // 不限膨胀预算
+            if (o.kind == XN_ENTRY_RAMP) {
+                o.rampAngleDeg = 5.0;
+            }
+            if (o.kind == XN_ENTRY_HELIX) {
+                o.helixPitch = 2.0;                            // 螺距可确定
+            }
+            if (o.kind == XN_ENTRY_ARC) {
+                o.arcRadius = 6.0;                             // ρ = 6 ≥ 刀具半径 R = 3
+                o.arcAngleDeg = 90.0;
+            }
+            double depth = -1.0;
+            XN_CHECK_STATUS(XnEntry_DeriveDepth(&o, &tool, &depth));
+            XN_CHECK_NEAR(depth, cases[ci].expect, 1e-12,
+                          "D-92：`DeriveDepth` 的合法值（按进刀方式折算）");
+            /* 产出侧：构造进退刀并**实测**进刀段深度 */
+            XnToolpath* so = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &so));
+            XN_REQUIRE_TRUE(so != nullptr);
+            fault = XN_ENTRY_FAULT_BUDGET;
+            XN_CHECK_STATUS(XnEntry_Build(&o, &tool, in, so, &fault));
+            XN_CHECK_EQ(fault, XN_ENTRY_FAULT_NONE);
+            double measured = -1.0;
+            XN_CHECK_TRUE(MeasureEntryDepth(so, &measured));
+            XN_CHECK_NEAR(measured, depth, 1e-12,
+                          "D-92 核心：`DeriveDepth` == `Build` 的实际产出深度（同源）");
+            XN_NOTE("D-92 同源实测：kind = %d、length = %.17g ⇒ DeriveDepth = %.17g"
+                    "（0x%016llx）；Build 产出深度 = %.17g（0x%016llx）",
+                    static_cast<int32_t>(o.kind), o.length, depth, DoubleBits(depth),
+                    measured, DoubleBits(measured));
         }
     }
 
