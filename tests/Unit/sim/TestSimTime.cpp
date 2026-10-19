@@ -43,20 +43,42 @@
  *      ⇒ 沿用同一口径：**逐项一条诊断** + **相应工时显式 NaN**（不夹 0 / 1.0）。
  *      **`<= 0` 在这些字段上仍是合法值**（0 = 不计 / 用机床默认）⇒ 只判非有限。
  *
+ *      **刀具侧诊断在 `Compute` 里上提到调用级**（W74 裁决 ③）：`tool` 是
+ *      **每次调用一个**的入参（`opts->tool` 句柄 ⇒ `XnTool_Ask` 取一次），
+ *      **不是逐 Move 的** ⇒ 非有限刀径 ⇒ **每次调用一条**诊断，**不是逐 Move
+ *      一条**。危害：一条刀路上百万条 Move ⇒ 逐 Move 发会把诊断环形缓冲
+ *      （`XN_DIAG_MAX_RECORDS`）**冲掉** ⇒ **真正的告警被挤掉** ⇒ 诊断通道
+ *      **整体失效**（比多发几条诊断坏得多）。口径与 W70 对全局入参定的
+ *      「**全局入参 ⇒ 一条诊断**」**一致**。**判据与错误码一字不动**：工时仍
+ *      显式失真为 **NaN**（旧入口仍 NaN、`…Ex` 仍 `XN_BAD_PARAM`）；改的只是
+ *      **诊断的发出频率**。
+ *      ⚠️ **实体表里造不出非有限刀径**（`XnTool_Create` 拒 ⇒ W57 守卫）⇒
+ *      本用例**直接改写实体表载荷**来构造该场景（**测试专用**，偏移由载荷
+ *      自身反推 ⇒ 布局若变，改完的 `XnTool_Ask` 自检会红，不会静默失效）。
+ *
  *      **本文件是"before/after 的判别器"**：新断言在 pristine 树上**必红**
  *      （旧行为给出的是"看起来合理"的错数：0 / inf / 名义进给），在本树上
  *      **必绿**；合法路径的产出**逐位指纹**在两棵树上**逐字节相同**。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Diag,Mem,Status}.h、
- *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/Toolpath.h、XN/Sim/Time.h
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Diag,Mem,Status,Store,
+ *           Thread}.h、XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/Toolpath.h、
+ *           XN/Sim/Time.h
  *  导出:   用例 Unit.SimTimeFeedOverride
  *  不变量: 非有限倍率 ⇒ 旧入口返回 NaN、新入口返回 XN_BAD_PARAM 且不改写出参；
  *          合法倍率 ⇒ 两入口逐位相同；总工时对非有限倍率显式失真（NaN）；
  *          非有限的 Move 载荷 ⇒ 同上；非有限的全局选项 ⇒ 相应段工时为 NaN
- *          且逐项一条诊断
+ *          且逐项一条诊断；**非有限刀径 ⇒ `Compute` 每次调用一条刀具侧诊断**
+ *          （不是逐 Move 一条），工时仍显式失真为 NaN
  *  线程:   单线程（测试工具；诊断环形缓冲是进程级全局，本用例独占其读写窗口）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W74 裁决③：并入"`Compute` 的**刀具侧**诊断**上提**到
+ *                     **调用级**"的判别性断言（新增 ⑪ 节：**4 条切削 Move** +
+ *                     **非有限 `tool->dia`** ⇒ 刀具侧诊断**恰好 1 条**；pristine
+ *                     树此处为 **4 条** = 切削 Move 数 ⇒ 断言**红**；工时仍
+ *                     显式失真为 NaN ⇒ 判据与错误码**一字不动**）。为此新增
+ *                     **测试夹具**（分区 / 刀具选项 / 多段切削刀路 / 载荷改写）——
+ *                     **未新增用例名**（用例声明清单在 `tests/Framework/TestMain.cpp`）。
  *      2026-10-20  rev3  W70：并入 D-94 第三类浮点入参的**Move 载荷侧**断言
  *                     （`mv->feed` / `mv->rpm` / `mv->rpmMax` ⇒ 旧入口 NaN /
  *                     新入口 BAD_PARAM）与**全局选项侧**断言（`rapidOverride` /
@@ -70,6 +92,8 @@
 #include "XN/Core/Diag.h"
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
+#include "XN/Core/Store.h"
+#include "XN/Core/Thread.h"
 #include "XN/Math/Pos.h"
 #include "XN/Tool/Tool.h"
 #include "XN/Motion/Toolpath.h"
@@ -77,6 +101,7 @@
 
 #include <cmath>
 #include <limits>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -212,6 +237,132 @@ double kBadFloat(int b)
     }
     return (b == 1) ? std::numeric_limits<double>::infinity()
                     : -std::numeric_limits<double>::infinity();
+}
+
+/// 实体表夹具：上下文 + 分区（分区即锁域；实体创建要求调用线程已绑定分区）。
+struct XnTestPartition
+{
+    XnContext*   ctx = nullptr;  ///< 引擎上下文
+    XnPartition* part = nullptr; ///< 分区
+    int32_t      id = 0;         ///< 分区号（实体创建入口按分区号校验绑定关系）
+};
+
+/// 建立夹具：创建上下文与分区，并把分区绑定到当前线程。
+bool SetupPartition(XnTestPartition* f)
+{
+    if (XnContext_Create(nullptr, &f->ctx) != XN_OK) {
+        return false;
+    }
+    if (XnStore_CreatePartition(f->ctx, &f->part) != XN_OK) {
+        return false;
+    }
+    if (XnThread_PartitionId(f->part, &f->id) != XN_OK) {
+        return false;
+    }
+    return XnThread_Bind(f->part) == XN_OK;
+}
+
+/// 拆夹具：解绑线程、销毁分区与上下文。
+void TeardownPartition(XnTestPartition* f)
+{
+    XnThread_Unbind();
+    if (f->part != nullptr) {
+        XnStore_DestroyPartition(f->part);
+        f->part = nullptr;
+    }
+    if (f->ctx != nullptr) {
+        XnContext_Destroy(f->ctx);
+        f->ctx = nullptr;
+    }
+}
+
+/// 构造合法的刀具选项（直径 10 mm 的平底铣刀；带名称）。
+XnToolOpts BaseToolOpts()
+{
+    XnToolOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnToolOpts));
+    o.number = 1;
+    o.kind = XN_TOOL_MILL;
+    o.geom = XN_GEOM_FLAT;
+    o.dia = 10.0;
+    o.cornerR = 0.0;
+    o.fluteLen = 30;
+    o.fluteZ = 3;
+    o.shankDia = 0.0;         // 0 = 默认取刃径
+    o.fluteToHolder = 0.0;    // 0 = 默认取刃长
+    o.maxVc = 0.0;            // <= 0 = 不限
+    o.maxFz = 0.0;            // <= 0 = 不限
+    o.name = "W74_TOOL";
+    return o;
+}
+
+/// 造一条 **n 条连续 FEED 切削 Move** 的直刀路（名义进给 100 mm/min）。
+///
+/// @note 相邻 Move 相距 100 mm ⇒ 段长 100 mm；第 1 条的段长为 0（无前驱）。
+///       **每一条 FEED 都是"参与切削"的 Move** ⇒ 逐 Move 判据会命中**每一条**。
+/// @param arena  内存池（刀路归属之）
+/// @param nMoves 切削 Move 条数（>= 1）
+/// @param out    接收刀路指针
+/// @return `XN_OK`；分配或写入失败时返回相应状态码
+XnStatus MakeMultiFeedToolpath(XnArena* arena, int32_t nMoves, XnToolpath** out)
+{
+    XnToolpath* tp = nullptr;
+    XnStatus st = XnToolpath_Create(arena, &tp);
+    if (st != XN_OK) {
+        return st;
+    }
+    for (int32_t i = 0; i < nMoves; ++i) {
+        const XnMove mv = MakeFeedMove(static_cast<double>(i) * 100.0, 0.0, 0.0, 100.0);
+        st = XnToolpath_Push(tp, &mv);
+        if (st != XN_OK) {
+            return st;
+        }
+    }
+    *out = tp;
+    return XN_OK;
+}
+
+/// 把实体表里那把刀的**刀径改成给定值**（**测试专用**：模拟"绕过写入门守卫
+/// 的调用方"）。
+///
+/// @note `XnTool_Create` **拒**非有限 `dia`（W57 的 D-94 守卫）⇒ **公共 API
+///       造不出**这个场景；本用例要验的是**读边界**上的纵深防御 ⇒ 直接改写
+///       实体表载荷。**偏移不写死**：刀具实体的名称缓冲**紧随载荷结构之后**
+///       ⇒ 由"`name` 指针 − 载荷首地址 − `sizeof(XnTool)`"反推出 `XnTool`
+///       子对象在载荷内的首地址（`sizeof(XnTool)` 来自**公共头**）⇒ 载荷布局
+///       若变，本函数**返回 `XN_BAD_PARAM` 而不改写**（自检在写入前）。
+/// @param part   分区（实体表所在）
+/// @param h      刀具句柄
+/// @param badDia 要写入的刀径
+/// @return `XN_OK`；定位失败或布局无法反推时返回相应状态码
+XnStatus CorruptToolDia(XnPartition* part, XnHandle h, double badDia)
+{
+    void* raw = nullptr;
+    XnStatus st = XnStore_Lookup(part, h, &raw);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnTool tool;
+    memset(&tool, 0, sizeof(tool));
+    st = XnTool_Ask(h, &tool);
+    if (st != XN_OK) {
+        return st;
+    }
+    if (tool.name == nullptr) {
+        return XN_BAD_PARAM;   // 名称为空 ⇒ 无法反推偏移（本夹具必带名称）
+    }
+    const char* base = static_cast<const char*>(raw);
+    const ptrdiff_t off = (tool.name - base) - static_cast<ptrdiff_t>(sizeof(XnTool));
+    if (off < 0 || off > 64) {
+        return XN_BAD_PARAM;   // 反推出的偏移越界 ⇒ 不写脏
+    }
+    XnTool* stored = reinterpret_cast<XnTool*>(const_cast<char*>(base) + off);
+    if (stored->dia != tool.dia) {
+        return XN_BAD_PARAM;   // 反推错位 ⇒ **不写脏**，直接失败（调用方自检会红）
+    }
+    stored->dia = badDia;
+    return XN_OK;
 }
 
 }  // namespace
@@ -749,6 +900,64 @@ XN_TEST(Unit, SimTimeFeedOverride)
             XN_CHECK_EQ(cappedNew, 1);
             XN_NOTE("legal-surface-fingerprint: feed=%.17g capped=%d", old, cappedOld);
         }
+    }
+
+    /* ── ⑪ 裁决③（W74）：`Compute` 的**刀具侧**诊断**上提**到**调用级** ─────────
+     *    `tool` 是**每次调用一个**的入参（`opts->tool` 句柄 ⇒ `XnTool_Ask` 取
+     *    一次）⇒ 非有限刀径 ⇒ **每次调用一条**诊断，**不是逐 Move 一条**。
+     *    pristine 树：逐 Move 发 ⇒ 4 条切削 Move ⇒ **4 条**诊断 ⇒ 诊断环形缓冲
+     *    （`XN_DIAG_MAX_RECORDS`）被冲掉 ⇒ **真正的告警被挤掉**（诊断通道整体
+     *    失效，比多发几条诊断坏得多）。修复后：**1 条**。
+     *    ⚠️ **判别性**：pristine 树此处 `CountDiagMentioning("tool->dia") == 4`
+     *    ⇒ 本断言**红**（⇒ 断言是缺陷的判别器，不是"回归保护"）。
+     *    ⚠️ **判据与错误码一字不动**（D-102 ①）：工时仍**显式失真为 NaN**
+     *    （不是 0、不是 1.0）；`…Ex` 仍报 `XN_BAD_PARAM`（上面 ⑧ 已钉）。 */
+    {
+        XnTestPartition fx;
+        XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+        const XnToolOpts tops = BaseToolOpts();
+        XnHandle toolHandle = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnTool_Create(fx.id, &tops, &toolHandle));
+        XN_REQUIRE_TRUE(toolHandle != XN_HANDLE_NULL);
+
+        /* 实体表里**造不出**非有限刀径（`XnTool_Create` 拒）⇒ 直接改写载荷
+         * （**测试专用**的"绕过写入门守卫"场景；偏移由载荷自身反推，不写死）。 */
+        XN_CHECK_STATUS(CorruptToolDia(fx.part, toolHandle, kNan));
+        {
+            XnTool check;
+            memset(&check, 0, sizeof(check));
+            XN_CHECK_STATUS(XnTool_Ask(toolHandle, &check));
+            XN_REQUIRE_TRUE(std::isnan(check.dia));   // 自检：布局失配即红
+        }
+
+        XnToolpath* tp = nullptr;
+        XN_CHECK_STATUS(MakeMultiFeedToolpath(arena, 4, &tp));
+        XN_REQUIRE_TRUE(tp != nullptr);
+
+        XnSimTimeOpts opts;
+        memset(&opts, 0, sizeof(opts));
+        opts.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
+        opts.feedOverride = 1.0;
+        opts.tool = toolHandle;
+
+        XnSimTimeBreakdown bd;
+        memset(&bd, 0, sizeof(bd));
+        bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+        XnDiag_Clear();
+        XN_CHECK_STATUS(XnSimTime_Compute(fx.id, &opts, tp, &bd));
+
+        /* **每次调用一条**（不是逐 Move 一条） */
+        XN_CHECK_EQ(CountDiagMentioning("tool->dia"), 1);
+        /* 判据与后果**一字不动**：工时仍显式失真为 NaN。 */
+        XN_CHECK_TRUE(std::isnan(bd.cutTimeSec));
+        XN_CHECK_TRUE(std::isnan(bd.materialCutTimeSec));
+        XN_CHECK_TRUE(std::isnan(bd.totalTimeSec));
+        XN_CHECK_EQ(bd.nCutMoves, 4);
+        XN_NOTE("Compute(tool->dia=NaN, 4 切削 Move) => 刀具侧诊断 %d 条"
+                "（pristine 树此处为 4 条 = 切削 Move 数）", CountDiagMentioning("tool->dia"));
+
+        TeardownPartition(&fx);
     }
 
     XnArena_Destroy(arena);

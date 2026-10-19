@@ -61,10 +61,22 @@
  *         **不吃它** ⇒ 宿主的收紧被静默忽略。rev4 把**归一化后的**
  *         `lim.maxStringBytes` 沿读取游标 `Rd` 下发到每个记录读函数 ⇒ 宿主
  *         可收紧；默认路径（4096）**逐位不变**。
- *         **观察项**（不在本轮裁决范围）：**写端不施加**该上限（`BinStr` 只写
- *         长度不判上限）⇒ 宿主收紧后仍可写出**读不回来**的工程文件（写出的
- *         串长 > 读端上限）。补写端判据会改写端行为（默认路径上 > 4096 字节
- *         的串将从"写得进"变成"写不进"），已报负责人待裁。
+ *      ⑥ **写端也施加同一上限 ⇒ 往返不变式**（rev5；负责人裁定 W74 ①）：
+ *         rev4 之后**写端不施加**该上限（`BinStr` 只写长度不判上限）⇒ 宿主
+ *         收紧到 8 之后**仍可写出一个自己读不回来的工程文件**（写成功 ⇒
+ *         读端报 `XN_IO_MALFORMED`）——那是**自相矛盾**的状态，不是"保护"。
+ *         rev5 让**写端与读端用同一份归一化后的 `lim.maxStringBytes`**
+ *         （`BinBuf` 新增 `maxStringBytes` 字段；`BinInit` 新增一个参数）⇒
+ *         **引擎写出的文件，引擎必然读得回来**。
+ *         ⚠️ **默认路径行为确实变了**（这是裁决要的效果，不是意外）：默认
+ *         `maxStringBytes = 4096` ⇒ 超过 4096 字节的串从"写得进"变成"写不进"。
+ *      ⑦ **"字符串超限"与"格式非法"分报**（rev5；负责人裁定 W74 ②）：超限
+ *         **不是**文件损坏——宿主收紧了自己配的上限却被告知"文件损坏"会
+ *         **误诊**。rev4 的记录层读函数是 `bool` 粒度 ⇒ "串超长"与"结构
+ *         非法"同报 `XN_IO_MALFORMED`。rev5 给读取游标 `Rd` 加一个**内部**
+ *         失败细分（`RdFault`）⇒ "串超长"报 **`XN_IO_LIMIT`**，**其余解析
+ *         失败仍逐字保持 `XN_IO_MALFORMED`**。记录层读函数是**内部**函数
+ *         （`static`）⇒ **不涉及任何公共 ABI**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、math/pos、tool/tool、machine/machine、
  *           setup/setup、io/xnformat、io/cl
@@ -75,6 +87,14 @@
  *  线程:   immutable（纯编解码与校验，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W74 裁决①②：① **写端施加 `maxStringBytes`**（往返
+ *                    不变式：`BinBuf` 新增 `maxStringBytes` 字段；`BinInit`
+ *                    新增一个参数；`BinStr` 在**写任何字节之前**判上限 ⇒
+ *                    超限报 `XN_IO_LIMIT`；入参 `limits` 不被就地改写）；
+ *                    ② **"字符串超限"报 `XN_IO_LIMIT`**（读取游标 `Rd` 新增
+ *                    **内部**失败细分 `RdFault` ⇒ 记录层读函数可区分"超限"
+ *                    与"格式错"；**其余解析失败仍逐字保持 `XN_IO_MALFORMED`**）。
+ *                    零公共头改动、零 ABI 变化。
  *      2026-10-20  rev4  兑现 `maxStringBytes` 的"宿主可收紧"契约（D-115）：
  *                    读端的单字符串上限比较点从**本地常量** `kMaxStringBytes`
  *                    改为**归一化后的** `lim.maxStringBytes`——沿读取游标 `Rd`
@@ -218,6 +238,13 @@ struct BinBuf {
     int64_t  bytes;    ///< 已写字节数
     int64_t  capacity; ///< 缓冲容量
     int64_t  limit;    ///< 字节上限
+    /// 单字符串字节上限（**归一化后的** `lim.maxStringBytes`；与读端**同一份**）。
+    ///
+    /// ⚠️ **写端与读端必须同源**（W74 裁决 ①）：写端不判上限 ⇒ 宿主收紧后仍
+    /// 可写出**读不回来**的工程文件 ⇒ "写成功 ⇒ 读失败"是**自相矛盾**的状态。
+    /// 本字段与读端游标 `Rd::maxStringBytes` 取自**同一次** `ResolveLimits`
+    /// ⇒ **写端放行的串，读端一定放行**（往返不变式）。
+    int32_t maxStringBytes;
 };
 
 /// 预留容量。
@@ -256,12 +283,18 @@ XnStatus BinReserve(BinBuf* bb, int64_t need) {
 }
 
 /// 初始化构建器。
-XnStatus BinInit(BinBuf* bb, XnArena* arena, int64_t limit) {
+///
+/// @param[in] maxStringBytes 单字符串字节上限（**归一化后的**
+///        `lim.maxStringBytes`；`<= 0` ⇒ 用引擎默认 4096）。
+/// @note 该上限与读端游标 `Rd::maxStringBytes` **同源**（同一次
+///       `ResolveLimits`）⇒ 往返不变式（W74 裁决 ①）。
+XnStatus BinInit(BinBuf* bb, XnArena* arena, int64_t limit, int32_t maxStringBytes) {
     bb->arena = arena;
     bb->data = nullptr;
     bb->bytes = 0;
     bb->capacity = 0;
     bb->limit = (limit > 0) ? limit : kDefaultMaxBytes;
+    bb->maxStringBytes = (maxStringBytes > 0) ? maxStringBytes : kMaxStringBytes;
     return BinReserve(bb, 1);
 }
 
@@ -315,8 +348,17 @@ XnStatus BinF64(BinBuf* bb, double v) {
 }
 
 /// 追加字符串（`u32 bytes` + UTF-8 字节；**不含结尾 NUL**）。
+///
+/// @note **单字符串上限在写端同样施加**（W74 裁决 ①）：写端与读端用**同一份**
+///       归一化后的 `lim.maxStringBytes` ⇒ **引擎写出的文件，引擎必然读得回来**
+///       （往返不变式）。超限 ⇒ `XN_IO_LIMIT`（**超限不是格式错**；与读端
+///       裁决 ② 同口径），且判据在**写任何字节之前** ⇒ 缓冲不被写脏。
+/// @note 判据用 `strlen` 的字节数（UTF-8 字节数）⇒ 与读端的长度前缀同一度量。
 XnStatus BinStr(BinBuf* bb, const char* s) {
     const int64_t len = (s == nullptr) ? 0 : static_cast<int64_t>(strlen(s));
+    if (len > static_cast<int64_t>(bb->maxStringBytes)) {
+        return XN_IO_LIMIT;
+    }
     XnStatus st = BinU32(bb, static_cast<uint32_t>(len));
     if (!XN_SUCCEEDED(st) || len == 0) {
         return st;
@@ -328,6 +370,22 @@ XnStatus BinStr(BinBuf* bb, const char* s) {
 void BinPatch32(BinBuf* bb, int64_t at, uint32_t v) { PutLe32(bb->data + at, v); }
 
 // ── 读取游标（**只读**；越界即失败，不改写调用方出参）────────────────────
+
+/// 读取游标的**失败细分**（**内部**；W74 裁决 ②）。
+///
+/// @note **为什么需要它**：记录层读函数是 `bool` 粒度 ⇒ "字符串超限"与"结构
+///       非法"原本同报 `XN_IO_MALFORMED`。但**超限不是文件损坏**——宿主收紧了
+///       自己配的 `maxStringBytes` 却被告知"文件损坏"会**误诊**。本枚举让内部
+///       读函数能区分二者 ⇒ 公共入口把"超限"映射成 `XN_IO_LIMIT`，**其余解析
+///       失败仍逐字保持 `XN_IO_MALFORMED`**。
+/// @note 本枚举是**实现内部**的（记录层读函数皆为 `static`）⇒ **不涉及任何
+///       公共 ABI**（D-115：冻结头承诺即契约）。
+enum class RdFault {
+    kNone = 0,      ///< 无失败
+    kMalformed = 1, ///< 格式非法（字段越界 / 记录非法 / Arena 不足）
+    kLimit = 2      ///< 超出安全上限（**单字符串字节数**）
+};
+
 struct Rd {
     const uint8_t* data;  ///< 段字节（借用视图）
     int64_t size;         ///< 段字节数
@@ -336,6 +394,8 @@ struct Rd {
     /// ⚠️ **每个构造点必须显式给值**：留 0 会拒掉一切非空串（⇒ 立刻可见的
     /// 失败，而不是静默放宽）。
     int32_t maxStringBytes;
+    /// 失败细分（**最后一次失败的原因**；`kNone` = 无失败）。
+    RdFault fault;
 };
 
 /// 取 `u32`。
@@ -389,23 +449,32 @@ bool RdF64(Rd* r, double* v) {
 }
 
 /// 取字符串（`u32 bytes` + UTF-8；读出时在 Arena 中补 NUL 结尾）。
+///
+/// @note **失败细分**（W74 裁决 ②）："串超长"记 `RdFault::kLimit`（⇒ 公共入口
+///       报 `XN_IO_LIMIT`）；**其余失败一律记 `RdFault::kMalformed`**（⇒ 公共
+///       入口仍报 `XN_IO_MALFORMED`，**一个字都不许变**）。含 Arena 分配失败
+///       ——它的既有行为就是 `XN_IO_MALFORMED`，本轮**不动**。
 bool RdStr(Rd* r, XnArena* arena, const char** out) {
     uint32_t len = 0;
     if (!RdU32(r, &len)) {
+        r->fault = RdFault::kMalformed;
         return false;
     }
     // 单字符串字节上限（`XNFormat.h:191`）：用**归一化后的**上限
     // （`lim.maxStringBytes`）⇒ 宿主可收紧；rev4 前这里用的是**本地常量**
     // `kMaxStringBytes`（恒 4096）⇒ 宿主的收紧被静默忽略。
     if (len > static_cast<uint32_t>(r->maxStringBytes)) {
+        r->fault = RdFault::kLimit;  // **超限**（不是格式错）
         return false;
     }
     if (r->pos < 0 || r->pos > r->size - static_cast<int64_t>(len)) {
+        r->fault = RdFault::kMalformed;
         return false;
     }
     void* raw = nullptr;
     const XnStatus st = XnArena_Alloc(arena, static_cast<int64_t>(len) + 1, 1, &raw);
     if (!XN_SUCCEEDED(st)) {
+        r->fault = RdFault::kMalformed;
         return false;
     }
     char* buf = static_cast<char*>(raw);
@@ -530,10 +599,14 @@ XnStatus WriteTable(BinBuf* bb, const T* items, int32_t n, F writer) {
 }
 
 /// 读一张表（记录体由 `reader` 逐字段读出）。
+///
+/// @note **失败码的细分**（W74 裁决 ②）：记录读函数返回 `bool`，真正的失败
+///       原因由记录游标 `rec.fault` 给出 ⇒ "串超限"（`kLimit`）报
+///       **`XN_IO_LIMIT`**；**其余解析失败仍报 `XN_IO_MALFORMED`**（逐字不变）。
 template <typename T, typename F>
 XnStatus ReadTable(const uint8_t* data, int64_t size, XnArena* arena, int32_t maxCount,
                    int32_t maxStringBytes, const T** out, int32_t* count, F reader) {
-    Rd r{data, size, 0, maxStringBytes};
+    Rd r{data, size, 0, maxStringBytes, RdFault::kNone};
     uint32_t n = 0;
     if (!RdU32(&r, &n)) {
         return XN_IO_MALFORMED;
@@ -556,9 +629,9 @@ XnStatus ReadTable(const uint8_t* data, int64_t size, XnArena* arena, int32_t ma
         if (static_cast<int64_t>(len) > size - r.pos) {
             return XN_IO_MALFORMED;
         }
-        Rd rec{r.data + r.pos, static_cast<int64_t>(len), 0, maxStringBytes};
+        Rd rec{r.data + r.pos, static_cast<int64_t>(len), 0, maxStringBytes, RdFault::kNone};
         if (!reader(&rec, &items[i], arena)) {
-            return XN_IO_MALFORMED;
+            return (rec.fault == RdFault::kLimit) ? XN_IO_LIMIT : XN_IO_MALFORMED;
         }
         r.pos += static_cast<int64_t>(len);
     }
@@ -941,7 +1014,7 @@ XnStatus WriteMeta(BinBuf* bb, const XnProjectMeta* m) {
 bool ReadMeta(const uint8_t* data, int64_t size, int32_t maxStringBytes, XnProjectMeta* m) {
     memset(m, 0, sizeof(*m));
     m->structSize = static_cast<int32_t>(sizeof(XnProjectMeta));
-    Rd r{data, size, 0, maxStringBytes};
+    Rd r{data, size, 0, maxStringBytes, RdFault::kNone};
     int32_t unit = 0;
     int32_t feedUnit = 0;
     if (!RdI32(&r, &m->versionMajor) || !RdI32(&r, &m->versionMinor)) {
@@ -1232,7 +1305,9 @@ XnStatus XnProject_Write(const XnProject* proj, const XnFormatLimits* limits,
     const uint32_t tags[8] = {kTagMeta, kTagResrc, kTagMach, kTagTool,
                               kTagSetup, kTagGroup, kTagOper, kTagPath};
     for (int32_t i = 0; i < 8; ++i) {
-        const XnStatus st = BinInit(&bufs[i], arena, lim.maxBytes);
+        // 单字符串上限与读端**同源**（同一次 `ResolveLimits`）⇒ 往返不变式
+        // （W74 裁决 ①）：写端放行的串，读端一定放行。
+        const XnStatus st = BinInit(&bufs[i], arena, lim.maxBytes, lim.maxStringBytes);
         if (!XN_SUCCEEDED(st)) {
             return st;
         }
@@ -1390,9 +1465,12 @@ XnStatus XnProject_Read(const uint8_t* data, int64_t len, const XnFormatLimits* 
                         });
     }
     if (!XN_SUCCEEDED(st)) {
+        // 失败码的细分（W74 裁决 ②）："串超限" ⇒ `XN_IO_LIMIT`（`XN_IOFAULT_LIMIT`）；
+        // **其余解析失败仍逐字保持 `XN_IO_MALFORMED`**（`XN_IOFAULT_MALFORMED`）。
         SetDiag(&out->diag, (st == XN_IO_LIMIT) ? XN_IOFAULT_LIMIT
                                                  : XN_IOFAULT_MALFORMED,
-                -1, -1, "表段记录非法");
+                -1, -1, (st == XN_IO_LIMIT) ? "表段记录超出安全上限（单字符串字节数）"
+                                            : "表段记录非法");
         return st;
     }
     // 记录域校验（引用闭合 / id 唯一 / 路径合法 / 单位合法）

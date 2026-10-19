@@ -74,6 +74,18 @@
  *      逐项各一条的理由：倍率 / 速率是**全局**入参，逐 Move 发会把诊断环形
  *      缓冲（`XN_DIAG_MAX_RECORDS`）冲掉，真正的告警反被挤掉。
  *
+ *      **刀具侧诊断在 `Compute` 里上提到调用级**（W74 裁决 ③）：`tool` 是
+ *      **每次调用一个**的入参（`opts->tool` 句柄 ⇒ `XnTool_Ask` 取一次），
+ *      **不是逐 Move 的** ⇒ `tool->dia` 非有限时**每次调用发一条**诊断，
+ *      **不是逐 Move 一条**。理由：一条刀路上百万条 Move ⇒ 逐 Move 发会把
+ *      诊断环形缓冲**冲掉** ⇒ 真正的告警被挤掉 ⇒ **诊断通道整体失效**（比多发
+ *      几条诊断坏得多）。口径与 W70 对全局入参定的「**全局入参 ⇒ 一条诊断**」
+ *      **一致**。⚠️ **判据与错误码一字不动**：非有限 ⇒ 同一后果（旧入口仍返回
+ *      **NaN**、`…Ex` 仍报 **`XN_BAD_PARAM`**）；改的只是**诊断的发出频率**。
+ *      ⇒ 实现上：公共入口 `XnSimTime_EffectiveFeed` 仍**逐次**发它的诊断（它
+ *      没有状态码通道，诊断是它唯一的出口）；`XnSimTime_Compute` 改用**共用
+ *      内核**并**关闭刀具侧诊断**，在**调用级**自己发那**一条**。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **`capped` 的口径歧义**：`Time.h` 的 @note 写"capped 置位 ⟺ f < f_nom"，
  *         而同头的结构体字段写"**因封顶而降速**的 Move 数"。二者只在"进给倍率
@@ -128,6 +140,16 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W74 裁决③：把 `Compute` 的**刀具侧**非有限判据
+ *                     **上提**到**调用级**——`tool->dia` 非有限时**每次调用发
+ *                     一条**诊断（**不是逐 Move 一条**）：`tool` 是每次调用一个
+ *                     的入参 ⇒ 与 W70 的「全局入参 ⇒ 一条诊断」口径一致；
+ *                     逐 Move 发会把诊断环形缓冲冲掉 ⇒ 真正的告警被挤掉。
+ *                     **判据与错误码一字不动**（旧入口仍返回 NaN、`…Ex` 仍报
+ *                     `XN_BAD_PARAM`）——改的只是**诊断的发出频率**。实现上把
+ *                     旧入口的守卫体提成**共用内核** `sEffectiveFeedGuarded`
+ *                     （`reportToolDia` 控制刀具侧诊断），公共入口传 `true`、
+ *                     `Compute` 传 `false` 并在调用级自己发那一条。
  *      2026-10-20  rev4  W70：补齐 L9 工时层的**浮点入参守卫**（D-94 第三类）——
  *                     ① Move 载荷侧（`mv->feed` / `mv->rpm` / `mv->rpmMax`）：
  *                     旧入口非有限 ⇒ 返回 NaN 并发诊断；`…Ex` ⇒ `XN_BAD_PARAM`
@@ -348,6 +370,118 @@ double sEffectiveFeed(const XnMove* mv, const XnTool* tool, const XnSpindle* spi
     return feed;
 }
 
+// ── 受守卫的进给反算（**共用内核**）：旧入口与 `Compute` 走**同一条**路径 ───
+//
+// 为什么共用：两个调用方对**合法**入参必须给出**逐位相同**的结果（D-89 ③）。
+// 靠"两份实现互相对照"保证逐位一致，是把一致性寄托在人的自觉上；靠**同一条
+// 路径**保证，则一致性是**结构性的**——不存在两份代码漂移的可能。
+//
+// `reportToolDia` = 是否发出**刀具侧**诊断：
+//   · 旧入口 `XnSimTime_EffectiveFeed` ⇒ `true`（它**没有状态码通道**，诊断是
+//     它唯一的报告出口 ⇒ 必须逐次发声）。
+//   · `XnSimTime_Compute` ⇒ `false`——刀具侧判据**上提**到**调用级**（W74
+//     裁决 ③）：`tool` 是**每次调用一个**的入参 ⇒ 逐 Move 发会把诊断环形
+//     缓冲冲掉（真正的告警被挤掉 ⇒ 诊断通道整体失效）。
+//   · `XnSimTime_EffectiveFeedEx` **不经过本函数**（它以状态码报告，不重复
+//     发诊断——同一件事只在一条通道上出现一次）。
+//
+// ⚠️ **判据一字不动**：`reportToolDia` 只控制**诊断的发出**，**不**控制**判据**
+// ——`tool->dia` 非有限时本内核**照样返回 NaN**（后果不变），只是不再**逐次**
+// 发诊断。错误码（D-102 ①）也不动：旧入口 NaN、`…Ex` 报 `XN_BAD_PARAM`。
+double sEffectiveFeedGuarded(const XnMove* mv, const XnTool* tool, const XnSpindle* spindle,
+                              double feedOverride, int32_t* capped, bool reportToolDia)
+{
+    // ── 有限性判据置于**任何计算之前**（D-89 ③）────────────────────────────
+    //
+    // 判据在**进给计算之前**：非有限倍率若进入计算，`feed *= feedOverride`
+    // 会把 inf / NaN 灌进中间量 ⇒ 再乘一次、再除一次，错的还是错，但**错得
+    // 看不出来源**。放在最前面，NaN 就是"倍率非有限"这一个事实的直接表达。
+    //
+    // 判据在"参与切削"判据**之前**：倍率是**入参**，它非有限与否与本 Move
+    // 是否参与切削无关 ⇒ 非有限时**一律**返回 NaN，不返回"本 Move 不切削 ⇒ 0"。
+    // 理由：0 与 NaN 在下游的**可区分性**不同——"不切削所以是 0"是一个可解释
+    // 的数，"倍率坏了所以是 0"不是。
+    if (!std::isfinite(feedOverride)) {
+        if (capped != nullptr) {
+            *capped = 0;  // 出参仍被清零（不留调用方的旧值）
+        }
+        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                      "XnSimTime_EffectiveFeed: feedOverride 非有限（NaN/±Inf）"
+                      " ⇒ 返回 NaN（工时显式失真）；请改用 "
+                      "XnSimTime_EffectiveFeedEx 以取得状态码");
+        return sNaN();
+    }
+    /* **第三类浮点入参（D-94）·刀具侧**：本内核读 `tool->dia`（恒线速段的进给
+       反算 `f_rpm = π·D·n/1000`）⇒ 非有限时 `tool->dia > 0.0` 恒 false ⇒
+       **恒线速封顶判据被静默跳过**（退化为名义进给 ⇒ 该段工时被系统性低估）。
+       旧入口**没有错误码通道**（返回 `double`）⇒ 沿 D-89 ③ 的既定口径
+       "非有限 ⇒ 返回 NaN"处理：NaN 是唯一能让"不知道"显式传出去的载体
+       （不夹 1.0 = 掩盖问题；不夹 0.0 = 机床不动）。
+       ⚠️ **判据与错误码一字不动**（D-102 ①）：`reportToolDia` 只控制**诊断的
+       发出**，不控制判据 ⇒ 非有限时**照样返回 NaN**。 */
+    if (tool != nullptr && !std::isfinite(tool->dia)) {
+        if (capped != nullptr) {
+            *capped = 0;  // 出参仍被清零（不留调用方的旧值）
+        }
+        if (reportToolDia) {
+            XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                          "XnSimTime_EffectiveFeed: tool->dia 非有限（NaN/±Inf）"
+                          " ⇒ 返回 NaN（恒线速封顶判据失效，工时显式失真）；请改用 "
+                          "XnSimTime_EffectiveFeedEx 以取得状态码");
+        }
+        return sNaN();
+    }
+    /* **第三类浮点入参（D-94）·Move 载荷侧**（W70）：`mv->feed` / `mv->rpm` /
+       `mv->rpmMax` 是**刀路 IR 的载荷**（本层只读、不拥有）⇒ 浮点藏在签名
+       之外 ⇒ 非有限时的后果与 `tool->dia` **同一类**：
+         · `mv->feed = +Inf` ⇒ 旧行为返回 `inf` ⇒ `段长/inf = 0` ⇒ **工时被
+           静默算成 0**（D-89 ③ 要消灭的那个错数）；`NaN` ⇒ `fNom <= 0.0` 恒假
+           ⇒ 进给为 NaN ⇒ 下游 `feed > kTimeEps` 恒假 ⇒ 该段**不参与切削**；
+         · `mv->rpm` / `mv->rpmMax` 非有限 ⇒ 恒线速封顶判据被**静默跳过**
+           （`n > cap` / `cap > 0.0` 恒假）⇒ 实际进给退化为名义进给 ⇒ 该段
+           工时被**系统性低估**。
+       旧入口**没有错误码通道**（返回 `double`）⇒ 沿 D-89 ③ 的既定口径
+       "非有限 ⇒ 返回 NaN"处理：NaN 是唯一能让"不知道"显式传出去的载体
+       （不夹 1.0 = 掩盖问题；不夹 0.0 = 机床不动）。
+       ⚠️ 判据**追加在既有守卫之后**（D-102 ①：既有守卫的判据与错误码不动）
+       ⇒ 同一 Move 若同时带坏倍率与坏载荷，报出来的仍是**倍率**那条诊断。
+       ⚠️ **Move 载荷侧是逐 Move 的事实**（与刀具侧不同）⇒ 诊断**逐 Move 发**
+       是对的，不上提。 */
+    if (mv != nullptr) {
+        if (!std::isfinite(mv->feed)) {
+            if (capped != nullptr) {
+                *capped = 0;  // 出参仍被清零（不留调用方的旧值）
+            }
+            XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                          "XnSimTime_EffectiveFeed: mv->feed 非有限（NaN/±Inf）"
+                          " ⇒ 返回 NaN（工时显式失真）；请改用 "
+                          "XnSimTime_EffectiveFeedEx 以取得状态码");
+            return sNaN();
+        }
+        if (!std::isfinite(mv->rpm)) {
+            if (capped != nullptr) {
+                *capped = 0;  // 出参仍被清零（不留调用方的旧值）
+            }
+            XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                          "XnSimTime_EffectiveFeed: mv->rpm 非有限（NaN/±Inf）"
+                          " ⇒ 返回 NaN（恒线速封顶判据失效，工时显式失真）；"
+                          "请改用 XnSimTime_EffectiveFeedEx 以取得状态码");
+            return sNaN();
+        }
+        if (!std::isfinite(mv->rpmMax)) {
+            if (capped != nullptr) {
+                *capped = 0;  // 出参仍被清零（不留调用方的旧值）
+            }
+            XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                          "XnSimTime_EffectiveFeed: mv->rpmMax 非有限（NaN/±Inf）"
+                          " ⇒ 返回 NaN（恒线速封顶判据失效，工时显式失真）；"
+                          "请改用 XnSimTime_EffectiveFeedEx 以取得状态码");
+            return sNaN();
+        }
+    }
+    return sEffectiveFeed(mv, tool, spindle, feedOverride, capped);
+}
+
 }  // namespace
 
 /**
@@ -386,94 +520,21 @@ double sEffectiveFeed(const XnMove* mv, const XnTool* tool, const XnSpindle* spi
  *       判据**之前**（倍率是入参，它坏不坏与本 Move 是否切削无关）。
  * @note 本入口**没有错误码通道**（返回类型是 `double`）⇒ 需要状态码的调用方
  *       请用 `XnSimTime_EffectiveFeedEx`（只追加，不破 ABI）。
+ * @note **本入口逐次发刀具侧诊断**（`tool->dia` 非有限 ⇒ 一条）：它没有状态码
+ *       通道，诊断是它唯一的报告出口。`XnSimTime_Compute` 则把**刀具侧**判据
+ *       **上提到调用级**（**每次调用一条**）——`tool` 是每次调用一个的入参，
+ *       逐 Move 发会把诊断环形缓冲冲掉（W74 裁决 ③）。两处的**判据与后果
+ *       完全相同**（非有限 ⇒ 实际进给 NaN）。
  */
 double XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool,
                                const XnSpindle* spindle, double feedOverride,
                                int32_t* capped)
 {
-    // ── 有限性判据置于**任何计算之前**（D-89 ③）────────────────────────────
-    //
-    // 判据在**进给计算之前**：非有限倍率若进入计算，`feed *= feedOverride`
-    // 会把 inf / NaN 灌进中间量 ⇒ 再乘一次、再除一次，错的还是错，但**错得
-    // 看不出来源**。放在最前面，NaN 就是"倍率非有限"这一个事实的直接表达。
-    //
-    // 判据在"参与切削"判据**之前**：倍率是**入参**，它非有限与否与本 Move
-    // 是否参与切削无关 ⇒ 非有限时**一律**返回 NaN，不返回"本 Move 不切削 ⇒ 0"。
-    // 理由：0 与 NaN 在下游的**可区分性**不同——"不切削所以是 0"是一个可解释
-    // 的数，"倍率坏了所以是 0"不是。
-    if (!std::isfinite(feedOverride)) {
-        if (capped != nullptr) {
-            *capped = 0;  // 出参仍被清零（不留调用方的旧值）
-        }
-        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
-                      "XnSimTime_EffectiveFeed: feedOverride 非有限（NaN/±Inf）"
-                      " ⇒ 返回 NaN（工时显式失真）；请改用 "
-                      "XnSimTime_EffectiveFeedEx 以取得状态码");
-        return sNaN();
-    }
-    /* **第三类浮点入参（D-94）·刀具侧**：本入口读 `tool->dia`（恒线速段的进给
-       反算 `f_rpm = π·D·n/1000`）⇒ 非有限时 `tool->dia > 0.0` 恒 false ⇒
-       **恒线速封顶判据被静默跳过**（退化为名义进给 ⇒ 该段工时被系统性低估）。
-       旧入口**没有错误码通道**（返回 `double`）⇒ 沿 D-89 ③ 的既定口径
-       "非有限 ⇒ 返回 NaN"处理：NaN 是唯一能让"不知道"显式传出去的载体
-       （不夹 1.0 = 掩盖问题；不夹 0.0 = 机床不动）。 */
-    if (tool != nullptr && !std::isfinite(tool->dia)) {
-        if (capped != nullptr) {
-            *capped = 0;  // 出参仍被清零（不留调用方的旧值）
-        }
-        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
-                      "XnSimTime_EffectiveFeed: tool->dia 非有限（NaN/±Inf）"
-                      " ⇒ 返回 NaN（恒线速封顶判据失效，工时显式失真）；请改用 "
-                      "XnSimTime_EffectiveFeedEx 以取得状态码");
-        return sNaN();
-    }
-    /* **第三类浮点入参（D-94）·Move 载荷侧**（W70）：`mv->feed` / `mv->rpm` /
-       `mv->rpmMax` 是**刀路 IR 的载荷**（本层只读、不拥有）⇒ 浮点藏在签名
-       之外 ⇒ 非有限时的后果与 `tool->dia` **同一类**：
-         · `mv->feed = +Inf` ⇒ 旧行为返回 `inf` ⇒ `段长/inf = 0` ⇒ **工时被
-           静默算成 0**（D-89 ③ 要消灭的那个错数）；`NaN` ⇒ `fNom <= 0.0` 恒假
-           ⇒ 进给为 NaN ⇒ 下游 `feed > kTimeEps` 恒假 ⇒ 该段**不参与切削**；
-         · `mv->rpm` / `mv->rpmMax` 非有限 ⇒ 恒线速封顶判据被**静默跳过**
-           （`n > cap` / `cap > 0.0` 恒假）⇒ 实际进给退化为名义进给 ⇒ 该段
-           工时被**系统性低估**。
-       旧入口**没有错误码通道**（返回 `double`）⇒ 沿 D-89 ③ 的既定口径
-       "非有限 ⇒ 返回 NaN"处理：NaN 是唯一能让"不知道"显式传出去的载体
-       （不夹 1.0 = 掩盖问题；不夹 0.0 = 机床不动）。
-       ⚠️ 判据**追加在既有守卫之后**（D-102 ①：既有守卫的判据与错误码不动）
-       ⇒ 同一 Move 若同时带坏倍率与坏载荷，报出来的仍是**倍率**那条诊断。 */
-    if (mv != nullptr) {
-        if (!std::isfinite(mv->feed)) {
-            if (capped != nullptr) {
-                *capped = 0;  // 出参仍被清零（不留调用方的旧值）
-            }
-            XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
-                          "XnSimTime_EffectiveFeed: mv->feed 非有限（NaN/±Inf）"
-                          " ⇒ 返回 NaN（工时显式失真）；请改用 "
-                          "XnSimTime_EffectiveFeedEx 以取得状态码");
-            return sNaN();
-        }
-        if (!std::isfinite(mv->rpm)) {
-            if (capped != nullptr) {
-                *capped = 0;  // 出参仍被清零（不留调用方的旧值）
-            }
-            XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
-                          "XnSimTime_EffectiveFeed: mv->rpm 非有限（NaN/±Inf）"
-                          " ⇒ 返回 NaN（恒线速封顶判据失效，工时显式失真）；"
-                          "请改用 XnSimTime_EffectiveFeedEx 以取得状态码");
-            return sNaN();
-        }
-        if (!std::isfinite(mv->rpmMax)) {
-            if (capped != nullptr) {
-                *capped = 0;  // 出参仍被清零（不留调用方的旧值）
-            }
-            XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
-                          "XnSimTime_EffectiveFeed: mv->rpmMax 非有限（NaN/±Inf）"
-                          " ⇒ 返回 NaN（恒线速封顶判据失效，工时显式失真）；"
-                          "请改用 XnSimTime_EffectiveFeedEx 以取得状态码");
-            return sNaN();
-        }
-    }
-    return sEffectiveFeed(mv, tool, spindle, feedOverride, capped);
+    // 与 `Compute` **共用同一条**受守卫内核（`sEffectiveFeedGuarded`）⇒ 对**合法**
+    // 入参两者的返回值**逐位相同**是**结构性**的，不是"两份实现互相对照"。
+    // 本入口传 `reportToolDia = true`：它**没有状态码通道**，诊断是它唯一的
+    // 报告出口 ⇒ **逐次发声**（`Compute` 在调用级发那一条，见 W74 裁决 ③）。
+    return sEffectiveFeedGuarded(mv, tool, spindle, feedOverride, capped, true);
 }
 
 /**
@@ -703,6 +764,23 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
                       "XnSimTime_Compute: orientSec 非有限（NaN/±Inf）⇒ 定向工时"
                       "未知（总工时显式失真为 NaN，不可用于报价）");
     }
+    /* ── **刀具侧**非有限判据：诊断**在调用级发一条**（W74 裁决 ③）────────────
+       `tool` 是**每次调用一个**的入参（`opts->tool` 句柄 ⇒ `XnTool_Ask` 取一次），
+       **不是逐 Move 的** ⇒ 诊断**每次调用一条**，**不是逐 Move 一条**。
+       理由：一条刀路上百万条 Move ⇒ 逐 Move 发会把诊断环形缓冲
+       （`XN_DIAG_MAX_RECORDS`）**冲掉** ⇒ 真正的告警被挤掉 ⇒ **诊断通道整体
+       失效**（比多发几条诊断坏得多）。口径与 W70 对全局入参定的「**全局入参
+       ⇒ 一条诊断**」**一致**（倍率 / 速率 / 时间是全局入参，刀具也是）。
+       ⚠️ **判据与错误码一字不动**（D-102 ①）：非有限 ⇒ **同一后果**（逐 Move
+       的实际进给仍为 NaN ⇒ 该段工时仍显式失真为 NaN）；改的只是**诊断的发出
+       频率**。本层只读 `tool->dia`（`XnTool` 的其余 13 个 `double` 本层
+       **不读** ⇒ 不拒，不误拒）。 */
+    if (toolPtr != nullptr && !std::isfinite(toolPtr->dia)) {
+        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                      "XnSimTime_Compute: tool->dia 非有限（NaN/±Inf）⇒ 恒线速封顶"
+                      "判据失效（工时显式失真为 NaN，总工时不可用于报价）；"
+                      "**每次调用一条**诊断（刀具侧是每次调用一个的入参）");
+    }
     const bool rapidUnknown = rapidOverrideUnknown || rapidRateUnknown;
     if (rapidRate > 0.0) {
         rapidRate *= rapidOverride;
@@ -766,9 +844,14 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
         // ── 切削工时（含空切分列）──────────────────────────────────────────
         if (cutMove) {
             int32_t capped = 0;
+            // 刀具侧诊断**已在调用级发那一条**（W74 裁决 ③）⇒ 逐 Move 调用
+            // **关闭**刀具侧诊断（`reportToolDia = false`），避免把诊断环形
+            // 缓冲冲掉。**判据与后果一字不动**：非有限刀径仍使本 Move 的实际
+            // 进给为 NaN ⇒ 该段工时仍显式失真。
             const double feed = feedUnknown
                 ? sNaN()
-                : XnSimTime_EffectiveFeed(mv, toolPtr, spindlePtr, feedOverride, &capped);
+                : sEffectiveFeedGuarded(mv, toolPtr, spindlePtr, feedOverride, &capped,
+                                         false);
             if (capped != 0) {
                 nSpeedCapped += 1;
             }

@@ -57,16 +57,38 @@
  *         "导出结果 / **输入数据**"）。本用例把三条**钉成可观察**的行为：
  *         宿主收紧 ⇒ 必须被拒（且**不改写调用方出参**、**不改写入参**），
  *         而**宽松**上限 ⇒ 结果与默认路径**逐字节相同**（合法路径逐位不变）。
+ *      ⑧ **工程文件的"往返不变式"与"超限不是损坏"**（rev4 补，W74 裁决①②）：
+ *         ① **往返不变式**：**引擎写出的文件，引擎必然读得回来**。此前写端
+ *            **不施加** `maxStringBytes`（`BinStr` 只写长度不判上限）⇒ 宿主
+ *            收紧到 8 之后**仍可写出一个自己读不回来的工程文件**（写成功 ⇒
+ *            读端失败）——那是**自相矛盾**的状态，不是"保护"。本用例把两条
+ *            都钉成可观察：写端**拒写**（出参哨兵未改写 + 入参未改写）与
+ *            收紧后**放行**的串**读得回来**（逐字节相同）。
+ *         ② **超限报 `XN_IO_LIMIT`**：**超限不是文件损坏**——宿主收紧了自己
+ *            配的上限却被告知"文件损坏"会**误诊**。记录层读函数是**内部**
+ *            函数 ⇒ 内部可区分"超限"与"格式错"，公共入口把"超限"映射成
+ *            `XN_IO_LIMIT`，**其余解析失败仍逐字保持 `XN_IO_MALFORMED`**。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/IO/{Archive,CL,Project,XNFormat}.h、XN/Motion/Toolpath.h
  *  导出:   用例 Unit.IoFormatContainer、Unit.IoFormatScalars、
  *          Unit.IoFormatFailurePaths、Unit.IoArchiveMarks
  *  不变量: 小端 + 8 字节对齐 + 三级 CRC；损坏分级精确；失败不改写出参；
- *          溢出写需求数；两次序列化逐字节相同
+ *          溢出写需求数；两次序列化逐字节相同；
+ *          **写端与读端用同一份 `maxStringBytes`**（写端放行 ⇒ 读端放行）；
+ *          **字符串超限 ⇒ `XN_IO_LIMIT`**，其余解析失败 ⇒ `XN_IO_MALFORMED`
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W74 裁决①②：并入**工程文件往返不变式**与**超限错误码**
+ *                    的判别性断言（说明段 ⑧）——在既有用例
+ *                    `Unit.IoFormatFailurePaths` 内改写 ⑪-b-2（超长串的错误码
+ *                    由 `XN_IO_MALFORMED` 改为 **`XN_IO_LIMIT`**；**pristine 树
+ *                    此处红**）并新增 ⑪-b-3（写端**拒写** ⇒ 不存在"写得进读
+ *                    不回"的文件；**pristine 树此处红**）/ ⑪-b-4（收紧后放行的
+ *                    串**读得回来**）/ ⑪-b-5（默认与宽松上限写出的字节**完全
+ *                    相同** ⇒ 合法路径逐位不变）——**未新增用例名**（用例声明
+ *                    清单在 `tests/Framework/TestMain.cpp`，不在本组独占范围）。
  *      2026-10-20  rev3  补"宿主可收紧"三条缺口的回归覆盖（说明段 ⑦）：在既有
  *                    用例 `Unit.IoFormatFailurePaths` 内新增 ⑪（归档
  *                    `maxRecords` / 工程文件 `maxStringBytes` / CL 文本导入
@@ -882,9 +904,13 @@ XN_TEST(Unit, IoFormatFailurePaths)
         XN_REQUIRE_TRUE(loadOk.project.resources != nullptr);
         XN_CHECK_TRUE(strcmp(loadOk.project.resources[0].relPath, "part-0001.stp") == 0);
 
-        /* ⑪-b-2 缺口②：宿主收紧 `maxStringBytes = 8` ⇒ 超长串必须被拒。
-         *   错误码是 `XN_IO_MALFORMED`（记录层读函数是 `bool` 粒度 ⇒ "串超长"
-         *   与"结构非法"同码；**如实断言实测码**，不假装是 `XN_IO_LIMIT`）。 */
+        /* ⑪-b-2 裁决②（W74）：宿主收紧 `maxStringBytes = 8` ⇒ 超长串必须被拒，
+         *   错误码是 **`XN_IO_LIMIT`**（**不是** `XN_IO_MALFORMED`）：**超限不是
+         *   文件损坏**——宿主收紧了自己配的上限却被告知"文件损坏"会**误诊**。
+         *   记录层读函数是**内部**函数（`static`）⇒ 内部可区分"超限"与"格式
+         *   错"（读取游标的**内部**失败细分），公共入口把"超限"映射成
+         *   `XN_IO_LIMIT`，**其余解析失败仍逐字保持 `XN_IO_MALFORMED`**。
+         *   ⚠️ **判别性**：pristine 树此处返回 `XN_IO_MALFORMED` ⇒ 本断言**红**。 */
         XnFormatLimits projLim;
         memset(&projLim, 0, sizeof(projLim));
         projLim.structSize = static_cast<int32_t>(sizeof(XnFormatLimits));
@@ -895,9 +921,109 @@ XN_TEST(Unit, IoFormatFailurePaths)
         loadTight.project.nResources = 777;                // 哨兵
         XN_CHECK_STATUS_EQ(XnProject_Read(projBytes.data, projBytes.bytes, &projLim, arena,
                                            &loadTight),
-                           XN_IO_MALFORMED);
+                           XN_IO_LIMIT);
         XN_CHECK_EQ(loadTight.project.nResources, 777);    // 失败不改写调用方出参
         XN_CHECK_EQ(projLim.maxStringBytes, 8);            // 入参未被就地改写
+        XN_CHECK_EQ(loadTight.diag.fault, XN_IOFAULT_LIMIT);  // 诊断分类：超限，不是损坏
+
+        /* ⑪-b-3 裁决①（W74）：**写端也施加** `maxStringBytes` ⇒ 往返不变式。
+         *   宿主收紧到 8 ⇒ 13 字节的串**写不进去** ⇒ 引擎**不会**写出一个
+         *   "自己读不回来"的工程文件（pristine 树写端**不判上限** ⇒ 此处返回
+         *   `XN_OK` ⇒ 写出了读不回来的文件 ⇒ 本断言**红**）。
+         *   ⚠️ 写端此前**无判据** ⇒ 无既有错误码可沿用 ⇒ 报 `XN_IO_LIMIT`
+         *   （与裁决②同口径：超限不是格式错；且已是 `XnProject_Write` 头注里
+         *   登记的 `@retval`）。 */
+        XnBytes projTightBytes;
+        memset(&projTightBytes, 0, sizeof(projTightBytes));
+        projTightBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+        projTightBytes.bytes = 777;                       // 哨兵：失败不改写调用方出参
+        XN_CHECK_STATUS_EQ(XnProject_Write(&proj, &projLim, arena, &projTightBytes),
+                           XN_IO_LIMIT);
+        XN_CHECK_EQ(projTightBytes.bytes, 777);           // 失败不改写调用方出参
+        XN_CHECK_EQ(projLim.maxStringBytes, 8);           // 入参未被就地改写
+
+        /* ⑪-b-4 往返不变式的**正面一半**：**收紧后放行的串，读得回来**。
+         *   5 字节的相对路径（<= 8）⇒ 写端放行 ⇒ 读端**一定**放行（逐字节相同）。
+         *   ⇒ "引擎写出的文件，引擎必然读得回来"（写端与读端用**同一份**归一化
+         *   后的 `lim.maxStringBytes`）。 */
+        XnProjectResource smallRes;
+        memset(&smallRes, 0, sizeof(smallRes));
+        smallRes.structSize = static_cast<int32_t>(sizeof(XnProjectResource));
+        smallRes.id = 1;
+        smallRes.relPath = "p.stp";                       // 5 字节 <= 8
+        smallRes.uri = nullptr;                           // 0 字节
+        smallRes.bytes = 0;
+        smallRes.crc = 0;
+        XnProject smallProj;
+        memset(&smallProj, 0, sizeof(smallProj));
+        smallProj.structSize = static_cast<int32_t>(sizeof(XnProject));
+        smallProj.meta.structSize = static_cast<int32_t>(sizeof(XnProjectMeta));
+        smallProj.meta.versionMajor = 1;
+        smallProj.meta.versionMinor = 0;
+        smallProj.meta.unit = XN_UNIT_MM;
+        smallProj.meta.feedUnit = XN_UNIT_MM_MIN;
+        smallProj.meta.strategyVersion = 1;
+        smallProj.nResources = 1;
+        smallProj.resources = &smallRes;
+        XnBytes smallBytes;
+        memset(&smallBytes, 0, sizeof(smallBytes));
+        smallBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+        XN_CHECK_STATUS(XnProject_Write(&smallProj, &projLim, arena, &smallBytes));
+        XN_REQUIRE_TRUE(smallBytes.bytes > 0);
+        XnProjectLoad smallLoad;
+        memset(&smallLoad, 0, sizeof(smallLoad));
+        smallLoad.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+        XN_CHECK_STATUS(XnProject_Read(smallBytes.data, smallBytes.bytes, &projLim, arena,
+                                       &smallLoad));
+        XN_CHECK_EQ(smallLoad.project.nResources, 1);
+        XN_REQUIRE_TRUE(smallLoad.project.resources != nullptr);
+        XN_CHECK_TRUE(strcmp(smallLoad.project.resources[0].relPath, "p.stp") == 0);
+
+        /* ⑪-b-5 **合法路径逐位不变**：默认上限与宽松上限写出的字节
+         *   **完全相同** ⇒ 写端的限额接线**没有扰动合法写入**。 */
+        {
+            XnBytes defBytes;
+            memset(&defBytes, 0, sizeof(defBytes));
+            defBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+            XN_CHECK_STATUS(XnProject_Write(&smallProj, nullptr, arena, &defBytes));
+            XN_REQUIRE_TRUE(defBytes.bytes > 0);
+            XnFormatLimits looseLim;
+            memset(&looseLim, 0, sizeof(looseLim));
+            looseLim.structSize = static_cast<int32_t>(sizeof(XnFormatLimits));
+            looseLim.maxStringBytes = 4096;               // 宽松（串只有 5 字节）
+            XnBytes looseBytes;
+            memset(&looseBytes, 0, sizeof(looseBytes));
+            looseBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+            XN_CHECK_STATUS(XnProject_Write(&smallProj, &looseLim, arena, &looseBytes));
+            XN_REQUIRE_TRUE(looseBytes.bytes > 0);
+            XN_CHECK_EQ(defBytes.bytes, looseBytes.bytes);
+            XN_REQUIRE_TRUE(defBytes.data != nullptr && looseBytes.data != nullptr);
+            XN_CHECK_TRUE(memcmp(defBytes.data, looseBytes.data,
+                                 static_cast<size_t>(defBytes.bytes)) == 0);
+            XN_NOTE("工程文件写出口径：bytes=%lld crc=%u（合法路径逐位不变的指纹）",
+                    static_cast<long long>(defBytes.bytes),
+                    XnFormat_Crc32(defBytes.data, defBytes.bytes));
+        }
+
+        /* ⑪-b-6 **默认路径的行为变化**（裁决①要的效果，**不是意外**）：默认
+         *   `maxStringBytes = 4096` ⇒ 超过 4096 字节的串**写不进**（pristine 树
+         *   写端**不判上限** ⇒ 此处写成功 ⇒ 断言**红**）。 */
+        {
+            static char longPath[4098];
+            memset(longPath, 'a', 4097);
+            longPath[4097] = '\0';                   // 4097 字节 > 默认 4096
+            XnProjectResource longRes = res;         // 复用其余合法字段
+            longRes.relPath = longPath;
+            XnProject longProj = proj;
+            longProj.resources = &longRes;
+            XnBytes longBytes;
+            memset(&longBytes, 0, sizeof(longBytes));
+            longBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+            longBytes.bytes = 777;                   // 哨兵
+            XN_CHECK_STATUS_EQ(XnProject_Write(&longProj, nullptr, arena, &longBytes),
+                               XN_IO_LIMIT);
+            XN_CHECK_EQ(longBytes.bytes, 777);       // 失败不改写调用方出参
+        }
 
         /* ⑪-c CL 文本导入：宿主收紧 `maxBytes = 16` ⇒ 必须被拒。 */
         XnToolpath* clTp = nullptr;
