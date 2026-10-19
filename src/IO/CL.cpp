@@ -1,0 +1,1531 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   CL.cpp
+ *  模块:   io（L12 数据交换） / cl（刀路交换格式：CL data）
+ *  职责:   CL 文本形态与紧凑二进制形态的编解码，以及两形态的逐位等价性校验
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **CL 交换的是刀位，不是第二套运动模型**：载荷就是 `XnMove` 本身。文本
+ *      形态与二进制形态是**同一条 IR 的两种编码**，故二者的字段集合、字段顺序
+ *      与实数表示**一一对应**——`XnCl_Equivalent` 逐字段校验这条不变量。
+ *
+ *      **实数一律 `%.17g`**：17 位有效数字是 IEEE-754 binary64 的往返最短
+ *      保证（读回必得同一 double）。`%.6f` 写出的值读回来不是同一个 double，
+ *      误差量级 1e-6 mm，在 1000 mm 刀路上是 1 µm 轮廓偏差——在黄金快照里表现
+ *      为"每次都差最后几位"的假性失败。精度**不可配置**：可配置的精度会让
+ *      "往返无损"在某个配置下静默失效。
+ *
+ *      **解析用 `strtod`**：它正确舍入（glibc / MSVC 满足）；自制的定点解析不
+ *      满足 ⇒ 不合规。导出用 `snprintf("%.17g")`：两者配对即得无损往返。
+ *
+ *      **枚举用名字不用数字**：名字在枚举值重排后依然稳定。名字由枚举标识符
+ *      去掉类型前缀派生（`XN_MOVE_FEED` → `FEED`）。字段名已确定值的类型，
+ *      故跨字段同名（`arc=NONE` 与 `link=NONE`）不构成歧义。
+ *
+ *      **导入不信任外部数据**：字节数、Move 条数、字段取值域全部限额；
+ *      **非有限值（NaN/Inf）一律拒绝**（引擎不变量：坐标恒有限）；非法 Move
+ *      **结构化报错**（记录下标 + 字段名 + 位置），**绝不静默跳过**——跳过一条
+ *      非法 Move 会让刀路"看起来成功"却少一段切削，那是过切事故的典型成因。
+ *
+ *      **二进制形态复用 XNFormat 的标量入口**：写入用 `XnFormat_Writer_*`、
+ *      读取用 `XnFormat_Reader_Get`，故二进制形态的字段布局**由标量线型唯一
+ *      决定**，不出现"第二份手写偏移表"。文本形态因需格式化字符串，另用本文件
+ *      的文本构建器（同样是 Arena 分配、同样受上限约束）。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① 冻结头 `Toolpath.h` 的不变量写「`kind >= XN_MOVE_ARC` 时 center /
+ *         radius 有效」，而 IR 实现（`src/Motion/Toolpath.cpp`）的圆弧类集合是
+ *         **{ARC, HELIX, TROCHOID}**（`LEAD_IN` / `DRILL` / `DWELL` 不带圆弧
+ *         字段）。二者直接冲突；本实现**跟随 IR 实现**（窄集合），因为按字面
+ *         口径会把 `radius = 0` 的 `DRILL` 记录判为非法——而那恰是常规情形。
+ *         待裁：统一 `Toolpath.h` 与 IR 实现的圆弧类集合口径。
+ *      ② `XnClOpts.crlf` 只规定**导出**用 CRLF；冻结头未规定导入对 CRLF 的
+ *         处置。本实现导入时**同时接受** LF 与 CRLF（剥掉行尾的 `\r`）——行尾
+ *         差异不是语义差异；待裁：是否要求导入严格匹配 `crlf`。
+ *      ③ 冻结头未规定 CL 的**版本号常量**（`XN_CL_VERSION_*` 不存在）。本实现
+ *         在本文件内定义主版本 1 / 次版本 0；文本形态写在首行 `%XN-CL 1.0`，
+ *         二进制形态写在头 4/6 字节。待裁：是否提升为公共头常量（属 ABI 变更）。
+ *      ④ **二进制形态没有记录级 CRC**（冻结头的二进制布局只有魔数/版本/条数/
+ *         标志 + 定长记录，无逐记录校验和）。实测：翻转一条记录里 `feed` 的
+ *         最低位后，记录**仍是合法记录**，CL 自身察觉不到——损坏的检出责任在
+ *         **外层容器**（工程文件里刀路位于 `PATH` 段，由段 CRC 兜住；实测翻转
+ *         末字节即被 `XN_IO_CRC` 拦下）。故"CL 文件单独落盘"时**没有自校验**，
+ *         需要自校验的宿主应把 CL 段放进 `XNFormat` 容器。待裁：是否为二进制
+ *         形态补记录级 CRC（属格式变更 ⇒ 须升次版本）。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/mem、motion/toolpath、io/xnformat
+ *  导出:   XnCl_Export、XnCl_Import、XnCl_Equivalent、XnCl_FieldText
+ *  不变量: 文本与二进制形态解析出的 Move 序列逐字段相同；
+ *          记录字段全部必填（无缺省、无省略）；实数恒为 `%.17g` 文本 / binary64；
+ *          导入的每条 Move 满足 `Toolpath.h` 的全部不变量
+ *  线程:   ctx-confined（写入器与导入结果均驻留调用方提供的 Arena）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev2  修正 rev1 的一处**键序缺陷**：文本导出把 `center=`
+ *                    误放在 `axis=` 之后（冻结头文法要求它在 `full=` 之后），
+ *                    导致自身导出的文本无法被自身解析（实测往返失败）——已按
+ *                    冻结头文法改正；另补 gap ④（二进制形态无记录级 CRC）。
+ *      2026-10-20  rev1  初版（W25 实现组：L12 CL 数据编解码）
+ *============================================================================*/
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/IO/CL.h"
+#include "XN/IO/XNFormat.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace {
+
+// ── 常量（格式事实）────────────────────────────────────────────────────────
+constexpr int32_t kAlign = 8;            ///< Arena 分配对齐
+constexpr int32_t kClMajor = 1;          ///< CL 格式主版本（不兼容变更 ⇒ +1）
+constexpr int32_t kClMinor = 0;          ///< CL 格式次版本（仅追加 ⇒ +1）
+constexpr int32_t kClBinaryHeader = 16;  ///< 二进制形态头字节数
+constexpr int32_t kClRecordBytes = 168;  ///< 二进制形态单记录字节数
+constexpr uint32_t kClMagic = 0x4C434E58u;  ///< 魔数：字节 'X','N','C','L'
+constexpr int64_t kDefaultMaxBytes = 1073741824LL;  ///< 默认字节上限 1 GiB
+constexpr int32_t kDefaultMaxMoves = 100000000;      ///< 默认 Move 条数上限 1e8
+constexpr int32_t kTextInitCapacity = 4096;          ///< 文本缓冲初始容量
+constexpr int32_t kNumBufBytes = 64;                 ///< 数值格式化缓冲字节数
+constexpr int32_t kTokenBufBytes = 64;               ///< 解析记号缓冲字节数
+constexpr double kAxisLenTol = 1e-9;                 ///< 单位向量长度判等容差
+
+/// 圆弧类 kind 集合（与 IR 实现一致，见文件头缺口 ①）。
+bool HasArcFields(XnMoveKind kind) {
+    return kind == XN_MOVE_ARC || kind == XN_MOVE_HELIX || kind == XN_MOVE_TROCHOID;
+}
+
+// ── 位级工具（实数有限性判据不用数学库：按 IEEE-754 指数位判，别处不依赖）──
+bool IsFiniteF64(double v) {
+    uint64_t bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    return ((bits >> 52) & 0x7FFu) != 0x7FFu;
+}
+
+/// 取实数的位模式（用于"逐位相同"比较）。
+uint64_t F64Bits(double v) {
+    uint64_t bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+/// 两个实数是否**逐位相同**（区分 `0.0` 与 `-0.0`）。
+bool SameF64(double a, double b) { return F64Bits(a) == F64Bits(b); }
+
+// ── 枚举名字表（名字由标识符去前缀派生；**顺序即枚举值顺序**）────────────
+const char* const kKindNames[] = {
+    "RAPID", "FEED", "ARC", "HELIX", "TROCHOID",
+    "LEAD_IN", "LEAD_OUT", "DRILL", "DWELL", "ARC_MORPH",
+};
+constexpr int32_t kKindCount = 10;
+
+const char* const kSpeedNames[] = {"RPM", "SURFACE"};
+constexpr int32_t kSpeedCount = 2;
+
+const char* const kPlaneNames[] = {"NONE", "XY", "XZ", "YZ"};
+constexpr int32_t kPlaneCount = 4;
+
+const char* const kSenseNames[] = {"CCW", "CW"};
+constexpr int32_t kSenseCount = 2;
+
+const char* const kCompNames[] = {"OFF", "LEFT", "RIGHT"};
+constexpr int32_t kCompCount = 3;
+
+const char* const kLinkNames[] = {"NONE", "CUT", "RETRACT", "SUB_BEGIN", "SUB_END"};
+constexpr int32_t kLinkCount = 5;
+
+/// 按名字查枚举值（线性扫描；确定性；未登记 ⇒ 失败）。
+bool EnumFromName(const char* const* names, int32_t count, const char* token,
+                  int32_t tokenLen, int32_t* out) {
+    for (int32_t i = 0; i < count; ++i) {
+        const char* n = names[i];
+        int32_t k = 0;
+        while (k < tokenLen && n[k] != '\0') {
+            if (n[k] != token[k]) {
+                break;
+            }
+            ++k;
+        }
+        if (k == tokenLen && n[k] == '\0') {
+            *out = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+// ── 文本构建器（Arena 分配；超限即 `XN_IO_LIMIT`；输出恒 NUL 结尾）────────
+struct TextBuf {
+    XnArena* arena;   ///< 所属 Arena
+    char*    data;    ///< 缓冲首地址（Arena 内分配；扩容时旧块不回收）
+    int64_t  bytes;   ///< 已写字节数（不含结尾 NUL）
+    int64_t  capacity;///< 缓冲容量（含结尾 NUL 位）
+    int64_t  limit;   ///< 字节上限（超限即 `XN_IO_LIMIT`）
+};
+
+/// 预留容量（按需翻倍；**分配前**先对上限）。
+XnStatus TextReserve(TextBuf* tb, int64_t need) {
+    if (need < 0) {
+        return XN_BAD_PARAM;
+    }
+    if (need + 1 > tb->limit) {
+        return XN_IO_LIMIT;
+    }
+    if (tb->data != nullptr && tb->capacity >= need + 1) {
+        return XN_OK;
+    }
+    int64_t cap = (tb->capacity > 0) ? tb->capacity : kTextInitCapacity;
+    while (cap < need + 1) {
+        if (cap > tb->limit / 2) {
+            cap = tb->limit + 1;
+            break;
+        }
+        cap *= 2;
+    }
+    if (cap > tb->limit + 1) {
+        cap = tb->limit + 1;
+    }
+    void* raw = nullptr;
+    const XnStatus st = XnArena_Alloc(tb->arena, cap, kAlign, &raw);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if (tb->bytes > 0) {
+        memcpy(raw, tb->data, static_cast<size_t>(tb->bytes));
+    }
+    tb->data = static_cast<char*>(raw);
+    tb->capacity = cap;
+    return XN_OK;
+}
+
+/// 初始化文本缓冲。
+XnStatus TextInit(TextBuf* tb, XnArena* arena, int64_t limit) {
+    tb->arena = arena;
+    tb->data = nullptr;
+    tb->bytes = 0;
+    tb->capacity = 0;
+    tb->limit = (limit > 0) ? limit : kDefaultMaxBytes;
+    return TextReserve(tb, 0);
+}
+
+/// 追加字节串。
+XnStatus TextAppend(TextBuf* tb, const char* s, int64_t len) {
+    if (len < 0) {
+        return XN_BAD_PARAM;
+    }
+    const XnStatus st = TextReserve(tb, tb->bytes + len);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if (len > 0) {
+        memcpy(tb->data + tb->bytes, s, static_cast<size_t>(len));
+    }
+    tb->bytes += len;
+    return XN_OK;
+}
+
+/// 追加字面串。
+XnStatus TextAppendLit(TextBuf* tb, const char* s) {
+    return TextAppend(tb, s, static_cast<int64_t>(strlen(s)));
+}
+
+/// 追加一个字符。
+XnStatus TextAppendChar(TextBuf* tb, char c) { return TextAppend(tb, &c, 1); }
+
+/// 追加实数（`%.17g`；**精度不可配置**）。
+XnStatus TextAppendF64(TextBuf* tb, double v) {
+    char buf[kNumBufBytes];
+    const int n = snprintf(buf, sizeof(buf), "%.17g", v);
+    if (n < 0 || static_cast<int64_t>(n) >= static_cast<int64_t>(sizeof(buf))) {
+        return XN_IO_MALFORMED;
+    }
+    return TextAppend(tb, buf, static_cast<int64_t>(n));
+}
+
+/// 追加整数（十进制）。
+XnStatus TextAppendInt(TextBuf* tb, int64_t v) {
+    char buf[kNumBufBytes];
+    const int n = snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(v));
+    if (n < 0 || static_cast<int64_t>(n) >= static_cast<int64_t>(sizeof(buf))) {
+        return XN_IO_MALFORMED;
+    }
+    return TextAppend(tb, buf, static_cast<int64_t>(n));
+}
+
+/// 追加布尔（`0` / `1`）。
+XnStatus TextAppendFlag(TextBuf* tb, int32_t v) {
+    return TextAppendLit(tb, (v != 0) ? "1" : "0");
+}
+
+/// 收尾（补 NUL 结尾）。
+XnStatus TextFinish(TextBuf* tb) {
+    const XnStatus st = TextReserve(tb, tb->bytes);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    tb->data[tb->bytes] = '\0';
+    return XN_OK;
+}
+
+// ── 文本形态解析（**按序取键**，不做名字查找）─────────────────────────────
+/// 行游标（游标只在行内前进；不跨行）。
+struct LineCursor {
+    const char* p;       ///< 当前游标
+    const char* end;     ///< 行尾（不含）
+    int64_t     offset;  ///< 行首在缓冲中的字节偏移（诊断用）
+};
+
+/// 匹配字面量（不匹配即失败，**不跳过**）。
+bool LitMatch(LineCursor* c, const char* lit) {
+    const size_t n = strlen(lit);
+    if (static_cast<size_t>(c->end - c->p) < n) {
+        return false;
+    }
+    if (memcmp(c->p, lit, n) != 0) {
+        return false;
+    }
+    c->p += n;
+    return true;
+}
+
+/// 跳过行内空白（仅限空格与制表符）。
+void SkipBlanks(LineCursor* c) {
+    while (c->p < c->end && (*c->p == ' ' || *c->p == '\t')) {
+        ++c->p;
+    }
+}
+
+/// 读十进制整数（溢出即失败）。
+bool ReadInt(LineCursor* c, int64_t* out) {
+    bool neg = false;
+    if (c->p < c->end && (*c->p == '-' || *c->p == '+')) {
+        neg = (*c->p == '-');
+        ++c->p;
+    }
+    if (c->p >= c->end || *c->p < '0' || *c->p > '9') {
+        return false;
+    }
+    uint64_t acc = 0;
+    while (c->p < c->end && *c->p >= '0' && *c->p <= '9') {
+        const uint64_t digit = static_cast<uint64_t>(*c->p - '0');
+        if (acc > (UINT64_MAX - digit) / 10u) {
+            return false;
+        }
+        acc = acc * 10u + digit;
+        ++c->p;
+    }
+    const uint64_t mag = neg ? (0u - acc) : acc;
+    *out = static_cast<int64_t>(mag);
+    return true;
+}
+
+/// 读实数（正确舍入的 `strtod`；**非有限值即失败**）。
+bool ReadF64(LineCursor* c, double* out) {
+    char token[kTokenBufBytes];
+    int32_t n = 0;
+    while (c->p < c->end) {
+        const char ch = *c->p;
+        const bool part = (ch >= '0' && ch <= '9') || ch == '+' || ch == '-' ||
+                          ch == '.' || ch == 'e' || ch == 'E';
+        if (!part) {
+            break;
+        }
+        if (n >= static_cast<int32_t>(sizeof(token)) - 1) {
+            return false;
+        }
+        token[n] = ch;
+        ++n;
+        ++c->p;
+    }
+    if (n == 0) {
+        return false;
+    }
+    token[n] = '\0';
+    char* endp = nullptr;
+    const double v = strtod(token, &endp);
+    if (endp != token + n) {
+        return false;   // 记号未被完整消费（如 `1e`）
+    }
+    if (!IsFiniteF64(v)) {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
+/// 读向量 `(a,b,c)`。
+bool ReadVec3(LineCursor* c, double* v) {
+    if (!LitMatch(c, "(")) {
+        return false;
+    }
+    if (!ReadF64(c, &v[0])) {
+        return false;
+    }
+    if (!LitMatch(c, ",")) {
+        return false;
+    }
+    if (!ReadF64(c, &v[1])) {
+        return false;
+    }
+    if (!LitMatch(c, ",")) {
+        return false;
+    }
+    if (!ReadF64(c, &v[2])) {
+        return false;
+    }
+    return LitMatch(c, ")");
+}
+
+/// 读枚举名（查名字表；未登记即失败）。
+bool ReadEnum(LineCursor* c, const char* const* names, int32_t count, int32_t* out) {
+    const char* begin = c->p;
+    while (c->p < c->end && *c->p != ' ' && *c->p != ')' && *c->p != '\t') {
+        ++c->p;
+    }
+    const int32_t len = static_cast<int32_t>(c->p - begin);
+    if (len == 0) {
+        return false;
+    }
+    return EnumFromName(names, count, begin, len, out);
+}
+
+/// 读 `0` / `1`。
+bool ReadFlag(LineCursor* c, int32_t* out) {
+    if (c->p + 1 > c->end) {
+        return false;
+    }
+    if (c->p[0] == '0' && c->p[1] != '0' && c->p[1] != '1') {
+        *out = 0;
+        c->p += 1;
+        return true;
+    }
+    if (c->p[0] == '1' && c->p[1] != '0' && c->p[1] != '1') {
+        *out = 1;
+        c->p += 1;
+        return true;
+    }
+    return false;
+}
+
+/// 解析一条记录行（**固定键序**；任何偏差即失败）。
+bool ParseRecordLine(LineCursor* c, XnMove* mv) {
+    memset(mv, 0, sizeof(*mv));
+    mv->structSize = static_cast<int32_t>(sizeof(XnMove));
+    int32_t iv = 0;
+    if (!LitMatch(c, "M ")) {
+        return false;
+    }
+    if (!LitMatch(c, "kind=") || !ReadEnum(c, kKindNames, kKindCount, &iv)) {
+        return false;
+    }
+    mv->kind = static_cast<XnMoveKind>(iv);
+    if (!LitMatch(c, " tool=")) {
+        return false;
+    }
+    int64_t i64 = 0;
+    if (!ReadInt(c, &i64) || i64 < 0 || i64 > 2147483647LL) {
+        return false;
+    }
+    mv->tool = static_cast<int32_t>(i64);
+    if (!LitMatch(c, " pt=") || !ReadVec3(c, &mv->pt.x)) {
+        return false;
+    }
+    if (!LitMatch(c, " axis=") || !ReadVec3(c, &mv->axis.x)) {
+        return false;
+    }
+    if (!LitMatch(c, " feed=") || !ReadF64(c, &mv->feed)) {
+        return false;
+    }
+    if (!LitMatch(c, " spd=") || !ReadEnum(c, kSpeedNames, kSpeedCount, &iv)) {
+        return false;
+    }
+    mv->speedMode = static_cast<XnSpeedMode>(iv);
+    if (!LitMatch(c, " rpm=") || !ReadF64(c, &mv->rpm)) {
+        return false;
+    }
+    if (!LitMatch(c, " rpmMax=") || !ReadF64(c, &mv->rpmMax)) {
+        return false;
+    }
+    if (!LitMatch(c, " arc=") || !ReadEnum(c, kPlaneNames, kPlaneCount, &iv)) {
+        return false;
+    }
+    mv->arcPlane = static_cast<XnArcPlane>(iv);
+    if (!LitMatch(c, " sense=") || !ReadEnum(c, kSenseNames, kSenseCount, &iv)) {
+        return false;
+    }
+    mv->arcSense = static_cast<XnArcSense>(iv);
+    if (!LitMatch(c, " full=") || !ReadFlag(c, &mv->arcFull)) {
+        return false;
+    }
+    if (!LitMatch(c, " center=") || !ReadVec3(c, &mv->center.x)) {
+        return false;
+    }
+    if (!LitMatch(c, " radius=") || !ReadF64(c, &mv->radius)) {
+        return false;
+    }
+    if (!LitMatch(c, " comp=") || !ReadEnum(c, kCompNames, kCompCount, &iv)) {
+        return false;
+    }
+    mv->comp = static_cast<XnCompMode>(iv);
+    if (!LitMatch(c, " link=") || !ReadEnum(c, kLinkNames, kLinkCount, &iv)) {
+        return false;
+    }
+    mv->link = static_cast<XnLinkKind>(iv);
+    if (!LitMatch(c, " jv=") || !ReadFlag(c, &mv->jointValid)) {
+        return false;
+    }
+    if (!LitMatch(c, " a=") || !ReadF64(c, &mv->a)) {
+        return false;
+    }
+    if (!LitMatch(c, " b=") || !ReadF64(c, &mv->b)) {
+        return false;
+    }
+    if (!LitMatch(c, " c=") || !ReadF64(c, &mv->c)) {
+        return false;
+    }
+    SkipBlanks(c);
+    return c->p == c->end;
+}
+
+/// 文本形态解析器（逐行前进；不修改源数据）。
+struct TextParser {
+    const uint8_t* data;  ///< 源字节（借用视图；**只读**）
+    int64_t len;          ///< 源字节数
+    int64_t pos;          ///< 当前读位置
+    int32_t line;         ///< 当前行号（1 起）
+    int32_t nMoves;       ///< 声明的记录条数
+    int32_t index;        ///< 已读记录条数
+};
+
+/// 取下一行（不含行尾；`\r` 被剥除——行尾差异不是语义差异）。
+bool TextNextLine(TextParser* p, LineCursor* c) {
+    if (p->pos >= p->len) {
+        return false;
+    }
+    const int64_t begin = p->pos;
+    int64_t end = begin;
+    while (end < p->len && p->data[end] != '\n') {
+        ++end;
+    }
+    int64_t next = end;
+    if (next < p->len) {
+        ++next;   // 吃掉 '\n'
+    }
+    int64_t trimmed = end;
+    if (trimmed > begin && p->data[trimmed - 1] == '\r') {
+        --trimmed;
+    }
+    c->p = reinterpret_cast<const char*>(p->data + begin);
+    c->end = reinterpret_cast<const char*>(p->data + trimmed);
+    c->offset = begin;
+    p->pos = next;
+    ++p->line;
+    return true;
+}
+
+// ── 记录校验（IR 不变量 + 字段取值域）────────────────────────────────────
+/// 校验一条 Move；返回**首个**违规字段（`XN_CLFIELD_NONE` = 合法）。
+XnClField ValidateMove(const XnMove& mv) {
+    if (mv.kind < XN_MOVE_RAPID || mv.kind > XN_MOVE_ARC_MORPH) {
+        return XN_CLFIELD_KIND;
+    }
+    if (mv.tool < 0) {
+        return XN_CLFIELD_TOOL;
+    }
+    if (mv.speedMode != XN_SPEED_RPM && mv.speedMode != XN_SPEED_SURFACE) {
+        return XN_CLFIELD_SPEEDMODE;
+    }
+    if (mv.arcPlane != XN_ARC_NONE && mv.arcPlane != XN_ARC_XY &&
+        mv.arcPlane != XN_ARC_XZ && mv.arcPlane != XN_ARC_YZ) {
+        return XN_CLFIELD_ARCPLANE;
+    }
+    if (mv.arcSense != XN_ARC_CCW && mv.arcSense != XN_ARC_CW) {
+        return XN_CLFIELD_ARCSENSE;
+    }
+    if (mv.arcFull != 0 && mv.arcFull != 1) {
+        return XN_CLFIELD_ARCFULL;
+    }
+    if (mv.comp != XN_COMP_OFF && mv.comp != XN_COMP_LEFT && mv.comp != XN_COMP_RIGHT) {
+        return XN_CLFIELD_COMP;
+    }
+    if (mv.link != XN_LINK_NONE && mv.link != XN_LINK_CUT && mv.link != XN_LINK_RETRACT &&
+        mv.link != XN_LINK_SUB_BEGIN && mv.link != XN_LINK_SUB_END) {
+        return XN_CLFIELD_LINK;
+    }
+    if (mv.jointValid != 0 && mv.jointValid != 1) {
+        return XN_CLFIELD_JOINTVALID;
+    }
+    if (!IsFiniteF64(mv.feed)) {
+        return XN_CLFIELD_FEED;
+    }
+    if (!IsFiniteF64(mv.rpm)) {
+        return XN_CLFIELD_RPM;
+    }
+    if (!IsFiniteF64(mv.rpmMax)) {
+        return XN_CLFIELD_RPMMAX;
+    }
+    if (!IsFiniteF64(mv.pt.x) || !IsFiniteF64(mv.pt.y) || !IsFiniteF64(mv.pt.z)) {
+        return XN_CLFIELD_PT;
+    }
+    if (!IsFiniteF64(mv.axis.x) || !IsFiniteF64(mv.axis.y) || !IsFiniteF64(mv.axis.z)) {
+        return XN_CLFIELD_AXIS;
+    }
+    if (!IsFiniteF64(mv.center.x) || !IsFiniteF64(mv.center.y) || !IsFiniteF64(mv.center.z)) {
+        return XN_CLFIELD_CENTER;
+    }
+    if (!IsFiniteF64(mv.radius)) {
+        return XN_CLFIELD_RADIUS;
+    }
+    if (!IsFiniteF64(mv.a) || !IsFiniteF64(mv.b) || !IsFiniteF64(mv.c)) {
+        return XN_CLFIELD_A;
+    }
+    // 刀轴恒为单位向量（与 IR 的写入端判据同口径：不修正，只拒绝）
+    const double ax = mv.axis.x;
+    const double ay = mv.axis.y;
+    const double az = mv.axis.z;
+    const double lenSq = ax * ax + ay * ay + az * az;
+    if (!IsFiniteF64(lenSq)) {
+        return XN_CLFIELD_AXIS;
+    }
+    if (fabs(sqrt(lenSq) - 1.0) > kAxisLenTol) {
+        return XN_CLFIELD_AXIS;
+    }
+    if (HasArcFields(mv.kind) && !(mv.radius > 0.0)) {
+        return XN_CLFIELD_RADIUS;
+    }
+    return XN_CLFIELD_NONE;
+}
+
+/// 逐位比较两条记录（**排除** `structSize` 与保留位 `pad0`）。
+bool SameMove(const XnMove& l, const XnMove& r, XnClField* field) {
+    if (l.kind != r.kind) { *field = XN_CLFIELD_KIND; return false; }
+    if (l.tool != r.tool) { *field = XN_CLFIELD_TOOL; return false; }
+    if (!SameF64(l.pt.x, r.pt.x) || !SameF64(l.pt.y, r.pt.y) ||
+        !SameF64(l.pt.z, r.pt.z)) {
+        *field = XN_CLFIELD_PT;
+        return false;
+    }
+    if (!SameF64(l.axis.x, r.axis.x) || !SameF64(l.axis.y, r.axis.y) ||
+        !SameF64(l.axis.z, r.axis.z)) {
+        *field = XN_CLFIELD_AXIS;
+        return false;
+    }
+    if (!SameF64(l.feed, r.feed)) { *field = XN_CLFIELD_FEED; return false; }
+    if (l.speedMode != r.speedMode) { *field = XN_CLFIELD_SPEEDMODE; return false; }
+    if (!SameF64(l.rpm, r.rpm)) { *field = XN_CLFIELD_RPM; return false; }
+    if (!SameF64(l.rpmMax, r.rpmMax)) { *field = XN_CLFIELD_RPMMAX; return false; }
+    if (l.arcPlane != r.arcPlane) { *field = XN_CLFIELD_ARCPLANE; return false; }
+    if (l.arcSense != r.arcSense) { *field = XN_CLFIELD_ARCSENSE; return false; }
+    if (l.arcFull != r.arcFull) { *field = XN_CLFIELD_ARCFULL; return false; }
+    if (!SameF64(l.center.x, r.center.x) || !SameF64(l.center.y, r.center.y) ||
+        !SameF64(l.center.z, r.center.z)) {
+        *field = XN_CLFIELD_CENTER;
+        return false;
+    }
+    if (!SameF64(l.radius, r.radius)) { *field = XN_CLFIELD_RADIUS; return false; }
+    if (l.comp != r.comp) { *field = XN_CLFIELD_COMP; return false; }
+    if (l.link != r.link) { *field = XN_CLFIELD_LINK; return false; }
+    if (l.jointValid != r.jointValid) { *field = XN_CLFIELD_JOINTVALID; return false; }
+    if (!SameF64(l.a, r.a)) { *field = XN_CLFIELD_A; return false; }
+    if (!SameF64(l.b, r.b)) { *field = XN_CLFIELD_B; return false; }
+    if (!SameF64(l.c, r.c)) { *field = XN_CLFIELD_C; return false; }
+    *field = XN_CLFIELD_NONE;
+    return true;
+}
+
+}  // namespace
+
+// ── 导出 ──────────────────────────────────────────────────────────────────
+namespace {
+
+/// 导出文本形态（可 diff / 可版本控制 / 人工审查）。
+XnStatus ExportText(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena,
+                    XnClResult* out) {
+    const int32_t nMoves = XnToolpath_Count(tp);
+    if (nMoves > opts->maxMoves) {
+        return XN_IO_LIMIT;
+    }
+    const char* nl = (opts->crlf != 0) ? "\r\n" : "\n";
+    TextBuf tb;
+    XnStatus st = TextInit(&tb, arena, opts->maxBytes);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    st = TextAppendLit(&tb, "%XN-CL ");
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendInt(&tb, kClMajor);
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendChar(&tb, '.');
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendInt(&tb, kClMinor);
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendLit(&tb, nl);
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendLit(&tb, "%FORM TEXT");
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendLit(&tb, nl);
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendLit(&tb, "%UNIT MM");
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendLit(&tb, nl);
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendLit(&tb, "%MOVE ");
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendInt(&tb, nMoves);
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendLit(&tb, nl);
+    }
+    for (int32_t i = 0; XN_SUCCEEDED(st) && i < nMoves; ++i) {
+        const XnMove* mv = nullptr;
+        st = XnToolpath_At(tp, i, &mv);
+        if (!XN_SUCCEEDED(st)) {
+            break;
+        }
+        const XnClField bad = ValidateMove(*mv);
+        if (bad != XN_CLFIELD_NONE) {
+            out->fault = XN_IOFAULT_MALFORMED;
+            out->moveIndex = i;
+            return XN_IO_MALFORMED;
+        }
+        st = TextAppendLit(&tb, "M kind=");
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, kKindNames[static_cast<int32_t>(mv->kind)]);
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " tool=");
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendInt(&tb, mv->tool);
+        }
+        const double* vecs[2] = {&mv->pt.x, &mv->axis.x};
+        const char* keys[2] = {" pt=(", " axis=("};
+        for (int32_t v = 0; XN_SUCCEEDED(st) && v < 2; ++v) {
+            st = TextAppendLit(&tb, keys[v]);
+            for (int32_t k = 0; XN_SUCCEEDED(st) && k < 3; ++k) {
+                if (k > 0) {
+                    st = TextAppendChar(&tb, ',');
+                }
+                if (XN_SUCCEEDED(st)) {
+                    st = TextAppendF64(&tb, vecs[v][k]);
+                }
+            }
+            if (XN_SUCCEEDED(st)) {
+                st = TextAppendChar(&tb, ')');
+            }
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " feed=");
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendF64(&tb, mv->feed);
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " spd=");
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, kSpeedNames[static_cast<int32_t>(mv->speedMode)]);
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " rpm=");
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendF64(&tb, mv->rpm);
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " rpmMax=");
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendF64(&tb, mv->rpmMax);
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " arc=");
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, kPlaneNames[static_cast<int32_t>(mv->arcPlane)]);
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " sense=");
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, kSenseNames[static_cast<int32_t>(mv->arcSense)]);
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " full=");
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendFlag(&tb, mv->arcFull);
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " center=(");
+        }
+        {
+            const double* ctr = &mv->center.x;
+            for (int32_t k = 0; XN_SUCCEEDED(st) && k < 3; ++k) {
+                if (k > 0) {
+                    st = TextAppendChar(&tb, ',');
+                }
+                if (XN_SUCCEEDED(st)) {
+                    st = TextAppendF64(&tb, ctr[k]);
+                }
+            }
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendChar(&tb, ')');
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " radius=");
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendF64(&tb, mv->radius);
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " comp=");
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, kCompNames[static_cast<int32_t>(mv->comp)]);
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " link=");
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, kLinkNames[static_cast<int32_t>(mv->link)]);
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, " jv=");
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendFlag(&tb, mv->jointValid);
+        }
+        const double* abc[3] = {&mv->a, &mv->b, &mv->c};
+        const char* abckeys[3] = {" a=", " b=", " c="};
+        for (int32_t v = 0; XN_SUCCEEDED(st) && v < 3; ++v) {
+            st = TextAppendLit(&tb, abckeys[v]);
+            if (XN_SUCCEEDED(st)) {
+                st = TextAppendF64(&tb, *abc[v]);
+            }
+        }
+        if (XN_SUCCEEDED(st)) {
+            st = TextAppendLit(&tb, nl);
+        }
+    }
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    st = TextAppendLit(&tb, "%END ");
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendInt(&tb, nMoves);
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = TextAppendLit(&tb, nl);
+    }
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    st = TextFinish(&tb);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    out->nMoves = nMoves;
+    out->nLines = nMoves + 5;
+    out->bytes = tb.bytes;
+    out->data = reinterpret_cast<const uint8_t*>(tb.data);
+    out->text = tb.data;
+    return XN_OK;
+}
+
+/// 导出紧凑二进制形态（定长记录；字段布局由标量线型唯一决定）。
+XnStatus ExportBinary(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena,
+                      XnClResult* out) {
+    const int32_t nMoves = XnToolpath_Count(tp);
+    if (nMoves > opts->maxMoves) {
+        return XN_IO_LIMIT;
+    }
+    const int64_t total = static_cast<int64_t>(kClBinaryHeader) +
+                          static_cast<int64_t>(nMoves) * static_cast<int64_t>(kClRecordBytes);
+    if (total > opts->maxBytes) {
+        return XN_IO_LIMIT;   // 分配前中止
+    }
+    XnFormatWriter* w = nullptr;
+    XnStatus st = XnFormat_Writer_Create(arena, &w);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    const uint32_t magic = kClMagic;
+    const uint16_t major = static_cast<uint16_t>(kClMajor);
+    const uint16_t minor = static_cast<uint16_t>(kClMinor);
+    const uint32_t count = static_cast<uint32_t>(nMoves);
+    const uint32_t flags = 0u;
+    st = XnFormat_Writer_Put(w, XN_FMT_U32, &magic, 1);
+    if (XN_SUCCEEDED(st)) {
+        st = XnFormat_Writer_Put(w, XN_FMT_U16, &major, 1);
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = XnFormat_Writer_Put(w, XN_FMT_U16, &minor, 1);
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = XnFormat_Writer_Put(w, XN_FMT_U32, &count, 1);
+    }
+    if (XN_SUCCEEDED(st)) {
+        st = XnFormat_Writer_Put(w, XN_FMT_U32, &flags, 1);
+    }
+    for (int32_t i = 0; XN_SUCCEEDED(st) && i < nMoves; ++i) {
+        const XnMove* mv = nullptr;
+        st = XnToolpath_At(tp, i, &mv);
+        if (!XN_SUCCEEDED(st)) {
+            break;
+        }
+        const XnClField bad = ValidateMove(*mv);
+        if (bad != XN_CLFIELD_NONE) {
+            out->fault = XN_IOFAULT_MALFORMED;
+            out->moveIndex = i;
+            return XN_IO_MALFORMED;
+        }
+        const uint32_t kind = static_cast<uint32_t>(mv->kind);
+        const int32_t tool = mv->tool;
+        const uint32_t spd = static_cast<uint32_t>(mv->speedMode);
+        const uint32_t plane = static_cast<uint32_t>(mv->arcPlane);
+        const uint32_t sense = static_cast<uint32_t>(mv->arcSense);
+        const uint32_t comp = static_cast<uint32_t>(mv->comp);
+        const uint32_t link = static_cast<uint32_t>(mv->link);
+        const uint32_t jv = static_cast<uint32_t>(mv->jointValid);
+        const uint32_t full = static_cast<uint32_t>(mv->arcFull);
+        const uint32_t pad = 0u;
+        const double* dbl[16] = {&mv->feed, &mv->rpm, &mv->rpmMax,
+                                 &mv->pt.x, &mv->pt.y, &mv->pt.z,
+                                 &mv->axis.x, &mv->axis.y, &mv->axis.z,
+                                 &mv->center.x, &mv->center.y, &mv->center.z,
+                                 &mv->radius, &mv->a, &mv->b, &mv->c};
+        st = XnFormat_Writer_Put(w, XN_FMT_U32, &kind, 1);
+        if (XN_SUCCEEDED(st)) { st = XnFormat_Writer_Put(w, XN_FMT_I32, &tool, 1); }
+        if (XN_SUCCEEDED(st)) { st = XnFormat_Writer_Put(w, XN_FMT_U32, &spd, 1); }
+        if (XN_SUCCEEDED(st)) { st = XnFormat_Writer_Put(w, XN_FMT_U32, &plane, 1); }
+        if (XN_SUCCEEDED(st)) { st = XnFormat_Writer_Put(w, XN_FMT_U32, &sense, 1); }
+        if (XN_SUCCEEDED(st)) { st = XnFormat_Writer_Put(w, XN_FMT_U32, &comp, 1); }
+        if (XN_SUCCEEDED(st)) { st = XnFormat_Writer_Put(w, XN_FMT_U32, &link, 1); }
+        if (XN_SUCCEEDED(st)) { st = XnFormat_Writer_Put(w, XN_FMT_U32, &jv, 1); }
+        if (XN_SUCCEEDED(st)) { st = XnFormat_Writer_Put(w, XN_FMT_U32, &full, 1); }
+        if (XN_SUCCEEDED(st)) { st = XnFormat_Writer_Put(w, XN_FMT_U32, &pad, 1); }
+        for (int32_t k = 0; XN_SUCCEEDED(st) && k < 16; ++k) {
+            st = XnFormat_Writer_Put(w, XN_FMT_F64, dbl[k], 1);
+        }
+    }
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    int64_t bytes = 0;
+    const uint8_t* data = XnFormat_Writer_Data(w, &bytes);
+    out->nMoves = nMoves;
+    out->nLines = 0;
+    out->bytes = bytes;
+    out->data = data;
+    out->text = nullptr;
+    return XN_OK;
+}
+
+}  // namespace
+
+XnStatus XnCl_Export(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena,
+                     XnClResult* out) {
+    if (tp == nullptr || opts == nullptr || arena == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnClOpts))) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->form != XN_CL_FORM_TEXT && opts->form != XN_CL_FORM_BINARY) {
+        return XN_BAD_PARAM;   // 形态须明确给出，不由内容猜测
+    }
+    out->fault = XN_IOFAULT_OK;
+    out->nMoves = 0;
+    out->nLines = 0;
+    out->bytes = 0;
+    out->data = nullptr;
+    out->text = nullptr;
+    out->toolpath = nullptr;
+    out->line = 0;
+    out->moveIndex = -1;
+    out->offset = -1;
+    if (opts->form == XN_CL_FORM_TEXT) {
+        return ExportText(tp, opts, arena, out);
+    }
+    return ExportBinary(tp, opts, arena, out);
+}
+
+// ── 导入 ──────────────────────────────────────────────────────────────────
+namespace {
+
+/// 文本形态：解析头部四行（版本 / 形态 / 单位 / 记录数）。
+XnStatus ParseTextHeader(TextParser* p, XnClResult* out) {
+    LineCursor c;
+    if (!TextNextLine(p, &c)) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p->line;
+        out->offset = p->pos;
+        return XN_IO_MALFORMED;
+    }
+    if (!LitMatch(&c, "%XN-CL ")) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p->line;
+        out->offset = c.offset;
+        return XN_IO_MALFORMED;
+    }
+    int64_t major = 0;
+    int64_t minor = 0;
+    if (!ReadInt(&c, &major) || !LitMatch(&c, ".") || !ReadInt(&c, &minor)) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p->line;
+        out->offset = c.offset;
+        return XN_IO_MALFORMED;
+    }
+    SkipBlanks(&c);
+    if (c.p != c.end) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p->line;
+        out->offset = c.offset;
+        return XN_IO_MALFORMED;
+    }
+    if (major != kClMajor || minor > kClMinor) {
+        out->fault = XN_IOFAULT_VERSION;
+        out->line = p->line;
+        out->offset = c.offset;
+        return XN_IO_VERSION;
+    }
+    if (!TextNextLine(p, &c) || !LitMatch(&c, "%FORM TEXT") || c.p != c.end) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p->line;
+        out->offset = c.offset;
+        return XN_IO_MALFORMED;
+    }
+    if (!TextNextLine(p, &c) || !LitMatch(&c, "%UNIT MM") || c.p != c.end) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p->line;
+        out->offset = c.offset;
+        return XN_IO_MALFORMED;
+    }
+    if (!TextNextLine(p, &c) || !LitMatch(&c, "%MOVE ")) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p->line;
+        out->offset = c.offset;
+        return XN_IO_MALFORMED;
+    }
+    int64_t n = 0;
+    if (!ReadInt(&c, &n) || n < 0) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p->line;
+        out->offset = c.offset;
+        return XN_IO_MALFORMED;
+    }
+    SkipBlanks(&c);
+    if (c.p != c.end) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p->line;
+        out->offset = c.offset;
+        return XN_IO_MALFORMED;
+    }
+    p->nMoves = static_cast<int32_t>(n);
+    return XN_OK;
+}
+
+/// 文本形态：解析下一条记录（**不修改源数据**）。
+XnStatus ParseTextRecord(TextParser* p, XnMove* mv, XnClResult* out) {
+    LineCursor c;
+    if (!TextNextLine(p, &c)) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p->line;
+        out->offset = p->pos;
+        return XN_IO_MALFORMED;
+    }
+    if (!ParseRecordLine(&c, mv)) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p->line;
+        out->offset = c.offset;
+        return XN_IO_MALFORMED;
+    }
+    return XN_OK;
+}
+
+/// 二进制形态：读头部（魔数 / 版本 / 记录数 / 标志）。
+XnStatus ReadBinaryHeader(XnFormatReader* r, int32_t* nMoves, XnClResult* out) {
+    uint32_t magic = 0;
+    uint16_t major = 0;
+    uint16_t minor = 0;
+    uint32_t count = 0;
+    uint32_t flags = 0;
+    XnStatus st = XnFormat_Reader_Get(r, XN_FMT_U32, &magic, 1);
+    if (XN_SUCCEEDED(st)) { st = XnFormat_Reader_Get(r, XN_FMT_U16, &major, 1); }
+    if (XN_SUCCEEDED(st)) { st = XnFormat_Reader_Get(r, XN_FMT_U16, &minor, 1); }
+    if (XN_SUCCEEDED(st)) { st = XnFormat_Reader_Get(r, XN_FMT_U32, &count, 1); }
+    if (XN_SUCCEEDED(st)) { st = XnFormat_Reader_Get(r, XN_FMT_U32, &flags, 1); }
+    if (!XN_SUCCEEDED(st)) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->offset = r->pos;
+        return XN_IO_MALFORMED;
+    }
+    if (magic != kClMagic) {
+        out->fault = XN_IOFAULT_MAGIC;
+        out->offset = 0;
+        return XN_IO_MALFORMED;
+    }
+    if (major != kClMajor || minor > kClMinor) {
+        out->fault = XN_IOFAULT_VERSION;
+        out->offset = 4;
+        return XN_IO_VERSION;
+    }
+    if (flags != 0u) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->offset = 12;
+        return XN_IO_MALFORMED;
+    }
+    if (count > static_cast<uint32_t>(2147483647u)) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->offset = 8;
+        return XN_IO_MALFORMED;
+    }
+    *nMoves = static_cast<int32_t>(count);
+    return XN_OK;
+}
+
+/// 二进制形态：读一条定长记录（168 字节）。
+XnStatus ReadBinaryRecord(XnFormatReader* r, XnMove* mv, XnClResult* out,
+                          int32_t index) {
+    memset(mv, 0, sizeof(*mv));
+    mv->structSize = static_cast<int32_t>(sizeof(XnMove));
+    uint32_t u[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    double d[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    XnStatus st = XnFormat_Reader_Get(r, XN_FMT_U32, &u[0], 1);
+    for (int32_t k = 1; XN_SUCCEEDED(st) && k < 9; ++k) {
+        st = XnFormat_Reader_Get(r, XN_FMT_U32, &u[k], 1);
+    }
+    uint32_t pad = 0;
+    if (XN_SUCCEEDED(st)) {
+        st = XnFormat_Reader_Get(r, XN_FMT_U32, &pad, 1);
+    }
+    for (int32_t k = 0; XN_SUCCEEDED(st) && k < 16; ++k) {
+        st = XnFormat_Reader_Get(r, XN_FMT_F64, &d[k], 1);
+    }
+    if (!XN_SUCCEEDED(st)) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->moveIndex = index;
+        out->offset = r->pos;
+        return XN_IO_MALFORMED;
+    }
+    if (pad != 0u) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->moveIndex = index;
+        out->offset = r->pos;
+        return XN_IO_MALFORMED;
+    }
+    mv->kind = static_cast<XnMoveKind>(u[0]);
+    mv->tool = static_cast<int32_t>(u[1]);
+    mv->speedMode = static_cast<XnSpeedMode>(u[2]);
+    mv->arcPlane = static_cast<XnArcPlane>(u[3]);
+    mv->arcSense = static_cast<XnArcSense>(u[4]);
+    mv->comp = static_cast<XnCompMode>(u[5]);
+    mv->link = static_cast<XnLinkKind>(u[6]);
+    mv->jointValid = static_cast<int32_t>(u[7]);
+    mv->arcFull = static_cast<int32_t>(u[8]);
+    mv->feed = d[0];
+    mv->rpm = d[1];
+    mv->rpmMax = d[2];
+    mv->pt.x = d[3];
+    mv->pt.y = d[4];
+    mv->pt.z = d[5];
+    mv->axis.x = d[6];
+    mv->axis.y = d[7];
+    mv->axis.z = d[8];
+    mv->center.x = d[9];
+    mv->center.y = d[10];
+    mv->center.z = d[11];
+    mv->radius = d[12];
+    mv->a = d[13];
+    mv->b = d[14];
+    mv->c = d[15];
+    return XN_OK;
+}
+
+/// 导入文本形态。
+XnStatus ImportText(const uint8_t* data, int64_t len, const XnClOpts* opts,
+                    XnArena* arena, XnClResult* out) {
+    TextParser p;
+    p.data = data;
+    p.len = len;
+    p.pos = 0;
+    p.line = 0;
+    p.nMoves = 0;
+    p.index = 0;
+    XnStatus st = ParseTextHeader(&p, out);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if (p.nMoves > opts->maxMoves) {
+        out->fault = XN_IOFAULT_LIMIT;
+        out->line = 4;
+        return XN_IO_LIMIT;
+    }
+    XnToolpath* tp = nullptr;
+    st = XnToolpath_Create(arena, &tp);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if (p.nMoves > 0) {
+        st = XnToolpath_Reserve(tp, p.nMoves);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    }
+    for (int32_t i = 0; i < p.nMoves; ++i) {
+        XnMove mv;
+        st = ParseTextRecord(&p, &mv, out);
+        if (!XN_SUCCEEDED(st)) {
+            out->moveIndex = i;
+            return st;
+        }
+        const XnClField bad = ValidateMove(mv);
+        if (bad != XN_CLFIELD_NONE) {
+            out->fault = XN_IOFAULT_MALFORMED;
+            out->moveIndex = i;
+            out->line = p.line;
+            return XN_IO_MALFORMED;
+        }
+        st = XnToolpath_Push(tp, &mv);
+        if (!XN_SUCCEEDED(st)) {
+            out->fault = XN_IOFAULT_MALFORMED;
+            out->moveIndex = i;
+            out->line = p.line;
+            return XN_IO_MALFORMED;
+        }
+    }
+    // 结束标记（复核条数）
+    LineCursor c;
+    if (!TextNextLine(&p, &c) || !LitMatch(&c, "%END ")) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p.line;
+        out->offset = c.offset;
+        return XN_IO_MALFORMED;
+    }
+    int64_t n = 0;
+    if (!ReadInt(&c, &n) || n != p.nMoves) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p.line;
+        out->offset = c.offset;
+        return XN_IO_MALFORMED;
+    }
+    SkipBlanks(&c);
+    if (c.p != c.end) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->line = p.line;
+        out->offset = c.offset;
+        return XN_IO_MALFORMED;
+    }
+    // 尾部只允许空行
+    while (TextNextLine(&p, &c)) {
+        SkipBlanks(&c);
+        if (c.p != c.end) {
+            out->fault = XN_IOFAULT_MALFORMED;
+            out->line = p.line;
+            out->offset = c.offset;
+            return XN_IO_MALFORMED;
+        }
+    }
+    out->toolpath = tp;
+    out->nMoves = p.nMoves;
+    return XN_OK;
+}
+
+/// 导入紧凑二进制形态。
+XnStatus ImportBinary(const uint8_t* data, int64_t len, const XnClOpts* opts,
+                      XnArena* arena, XnClResult* out) {
+    if (len < kClBinaryHeader) {
+        out->fault = XN_IOFAULT_TRUNCATED;
+        out->offset = len;
+        return XN_IO_MALFORMED;
+    }
+    if (len > opts->maxBytes) {
+        out->fault = XN_IOFAULT_LIMIT;
+        return XN_IO_LIMIT;
+    }
+    XnFormatReader r;
+    XnStatus st = XnFormat_Reader_Init(&r, data, len);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    int32_t nMoves = 0;
+    st = ReadBinaryHeader(&r, &nMoves, out);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if (nMoves > opts->maxMoves) {
+        out->fault = XN_IOFAULT_LIMIT;
+        out->offset = 8;
+        return XN_IO_LIMIT;
+    }
+    const int64_t need = static_cast<int64_t>(kClBinaryHeader) +
+                         static_cast<int64_t>(nMoves) * static_cast<int64_t>(kClRecordBytes);
+    if (need > len) {
+        out->fault = XN_IOFAULT_TRUNCATED;
+        out->offset = len;
+        return XN_IO_MALFORMED;
+    }
+    XnToolpath* tp = nullptr;
+    st = XnToolpath_Create(arena, &tp);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if (nMoves > 0) {
+        st = XnToolpath_Reserve(tp, nMoves);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    }
+    for (int32_t i = 0; i < nMoves; ++i) {
+        XnMove mv;
+        st = ReadBinaryRecord(&r, &mv, out, i);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+        const XnClField bad = ValidateMove(mv);
+        if (bad != XN_CLFIELD_NONE) {
+            out->fault = XN_IOFAULT_MALFORMED;
+            out->moveIndex = i;
+            out->offset = kClBinaryHeader + static_cast<int64_t>(i) * kClRecordBytes;
+            return XN_IO_MALFORMED;
+        }
+        st = XnToolpath_Push(tp, &mv);
+        if (!XN_SUCCEEDED(st)) {
+            out->fault = XN_IOFAULT_MALFORMED;
+            out->moveIndex = i;
+            out->offset = kClBinaryHeader + static_cast<int64_t>(i) * kClRecordBytes;
+            return XN_IO_MALFORMED;
+        }
+    }
+    out->toolpath = tp;
+    out->nMoves = nMoves;
+    return XN_OK;
+}
+
+}  // namespace
+
+XnStatus XnCl_Import(const uint8_t* data, int64_t len, const XnClOpts* opts,
+                     XnArena* arena, XnClResult* out) {
+    if (data == nullptr || opts == nullptr || arena == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (len < 0) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnClOpts))) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->form != XN_CL_FORM_TEXT && opts->form != XN_CL_FORM_BINARY) {
+        return XN_BAD_PARAM;   // 形态须明确给出，不由内容猜测
+    }
+    out->fault = XN_IOFAULT_OK;
+    out->nMoves = 0;
+    out->nLines = 0;
+    out->bytes = 0;
+    out->data = nullptr;
+    out->text = nullptr;
+    out->toolpath = nullptr;
+    out->line = 0;
+    out->moveIndex = -1;
+    out->offset = -1;
+    if (opts->form == XN_CL_FORM_TEXT) {
+        return ImportText(data, len, opts, arena, out);
+    }
+    return ImportBinary(data, len, opts, arena, out);
+}
+
+// ── 逐位等价性 ────────────────────────────────────────────────────────────
+namespace {
+
+/// 二进制形态的等价性比对（逐条读、逐字段比；**不分配**）。
+XnStatus EquivalentBinary(const XnClBlob* a, const XnClBlob* b, const XnClOpts* opts,
+                           XnClDiff* out) {
+    XnFormatReader ra;
+    XnFormatReader rb;
+    XnStatus st = XnFormat_Reader_Init(&ra, a->data, a->bytes);
+    if (XN_SUCCEEDED(st)) {
+        st = XnFormat_Reader_Init(&rb, b->data, b->bytes);
+    }
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    XnClResult tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.structSize = static_cast<int32_t>(sizeof(XnClResult));
+    int32_t na = 0;
+    int32_t nb = 0;
+    st = ReadBinaryHeader(&ra, &na, &tmp);
+    if (XN_SUCCEEDED(st)) {
+        st = ReadBinaryHeader(&rb, &nb, &tmp);
+    }
+    if (!XN_SUCCEEDED(st)) {
+        out->moveIndex = tmp.moveIndex;
+        out->field = XN_CLFIELD_NONE;
+        return XN_IO_MALFORMED;
+    }
+    if (na > opts->maxMoves || nb > opts->maxMoves) {
+        out->moveIndex = -1;
+        out->field = XN_CLFIELD_NONE;
+        return XN_IO_LIMIT;
+    }
+    const int32_t n = (na < nb) ? na : nb;
+    for (int32_t i = 0; i < n; ++i) {
+        XnMove ma;
+        XnMove mb;
+        st = ReadBinaryRecord(&ra, &ma, &tmp, i);
+        if (XN_SUCCEEDED(st)) {
+            st = ReadBinaryRecord(&rb, &mb, &tmp, i);
+        }
+        if (!XN_SUCCEEDED(st)) {
+            out->moveIndex = i;
+            out->field = XN_CLFIELD_NONE;
+            return XN_IO_MALFORMED;
+        }
+        XnClField field = XN_CLFIELD_NONE;
+        if (!SameMove(ma, mb, &field)) {
+            out->equal = 0;
+            out->moveIndex = i;
+            out->field = static_cast<int32_t>(field);
+            out->left = ma;
+            out->right = mb;
+            return XN_OK;
+        }
+    }
+    out->equal = (na == nb) ? 1 : 0;
+    out->moveIndex = (na == nb) ? -1 : n;
+    out->field = XN_CLFIELD_NONE;
+    return XN_OK;
+}
+
+/// 文本形态的等价性比对（逐行读、逐字段比；**不分配**）。
+XnStatus EquivalentText(const XnClBlob* a, const XnClBlob* b, const XnClOpts* opts,
+                        XnClDiff* out) {
+    TextParser pa;
+    TextParser pb;
+    pa.data = a->data;
+    pa.len = a->bytes;
+    pa.pos = 0;
+    pa.line = 0;
+    pa.nMoves = 0;
+    pa.index = 0;
+    pb.data = b->data;
+    pb.len = b->bytes;
+    pb.pos = 0;
+    pb.line = 0;
+    pb.nMoves = 0;
+    pb.index = 0;
+    XnClResult tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.structSize = static_cast<int32_t>(sizeof(XnClResult));
+    XnStatus st = ParseTextHeader(&pa, &tmp);
+    if (XN_SUCCEEDED(st)) {
+        st = ParseTextHeader(&pb, &tmp);
+    }
+    if (!XN_SUCCEEDED(st)) {
+        out->moveIndex = -1;
+        out->field = XN_CLFIELD_NONE;
+        return XN_IO_MALFORMED;
+    }
+    if (pa.nMoves > opts->maxMoves || pb.nMoves > opts->maxMoves) {
+        out->moveIndex = -1;
+        out->field = XN_CLFIELD_NONE;
+        return XN_IO_LIMIT;
+    }
+    const int32_t n = (pa.nMoves < pb.nMoves) ? pa.nMoves : pb.nMoves;
+    for (int32_t i = 0; i < n; ++i) {
+        XnMove ma;
+        XnMove mb;
+        st = ParseTextRecord(&pa, &ma, &tmp);
+        if (XN_SUCCEEDED(st)) {
+            st = ParseTextRecord(&pb, &mb, &tmp);
+        }
+        if (!XN_SUCCEEDED(st)) {
+            out->moveIndex = i;
+            out->field = XN_CLFIELD_NONE;
+            return XN_IO_MALFORMED;
+        }
+        XnClField field = XN_CLFIELD_NONE;
+        if (!SameMove(ma, mb, &field)) {
+            out->equal = 0;
+            out->moveIndex = i;
+            out->field = static_cast<int32_t>(field);
+            out->left = ma;
+            out->right = mb;
+            return XN_OK;
+        }
+    }
+    out->equal = (pa.nMoves == pb.nMoves) ? 1 : 0;
+    out->moveIndex = (pa.nMoves == pb.nMoves) ? -1 : n;
+    out->field = XN_CLFIELD_NONE;
+    return XN_OK;
+}
+
+}  // namespace
+
+XnStatus XnCl_Equivalent(const XnClBlob* a, const XnClBlob* b, const XnClOpts* opts,
+                          XnClDiff* out) {
+    if (a == nullptr || b == nullptr || opts == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (a->bytes < 0 || b->bytes < 0) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnClOpts))) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->form != XN_CL_FORM_TEXT && opts->form != XN_CL_FORM_BINARY) {
+        return XN_BAD_PARAM;
+    }
+    out->equal = 0;
+    out->moveIndex = -1;
+    out->field = XN_CLFIELD_NONE;
+    memset(&out->left, 0, sizeof(out->left));
+    memset(&out->right, 0, sizeof(out->right));
+    if (opts->form == XN_CL_FORM_TEXT) {
+        return EquivalentText(a, b, opts, out);
+    }
+    return EquivalentBinary(a, b, opts, out);
+}
+
+const char* XnCl_FieldText(XnClField field) {
+    switch (field) {
+    case XN_CLFIELD_KIND: return "XN_CLFIELD_KIND";
+    case XN_CLFIELD_TOOL: return "XN_CLFIELD_TOOL";
+    case XN_CLFIELD_PT: return "XN_CLFIELD_PT";
+    case XN_CLFIELD_AXIS: return "XN_CLFIELD_AXIS";
+    case XN_CLFIELD_FEED: return "XN_CLFIELD_FEED";
+    case XN_CLFIELD_SPEEDMODE: return "XN_CLFIELD_SPEEDMODE";
+    case XN_CLFIELD_RPM: return "XN_CLFIELD_RPM";
+    case XN_CLFIELD_RPMMAX: return "XN_CLFIELD_RPMMAX";
+    case XN_CLFIELD_ARCPLANE: return "XN_CLFIELD_ARCPLANE";
+    case XN_CLFIELD_ARCSENSE: return "XN_CLFIELD_ARCSENSE";
+    case XN_CLFIELD_ARCFULL: return "XN_CLFIELD_ARCFULL";
+    case XN_CLFIELD_CENTER: return "XN_CLFIELD_CENTER";
+    case XN_CLFIELD_RADIUS: return "XN_CLFIELD_RADIUS";
+    case XN_CLFIELD_COMP: return "XN_CLFIELD_COMP";
+    case XN_CLFIELD_LINK: return "XN_CLFIELD_LINK";
+    case XN_CLFIELD_JOINTVALID: return "XN_CLFIELD_JOINTVALID";
+    case XN_CLFIELD_A: return "XN_CLFIELD_A";
+    case XN_CLFIELD_B: return "XN_CLFIELD_B";
+    case XN_CLFIELD_C: return "XN_CLFIELD_C";
+    case XN_CLFIELD_NONE:
+    default: return "XN_CLFIELD_UNKNOWN";
+    }
+}
