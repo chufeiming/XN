@@ -38,6 +38,23 @@
  *      （`std::vector` / `std::string` 在 `-fno-exceptions` 下分配失败即
  *      terminate），全部动态内存经实体表走 Arena，失败如实报 `XN_OOM`。
  *
+ *      **非有限浮点入参一律 `XN_BAD_PARAM`**（D-94 第三类浮点入参）：入参是
+ *      **结构体指针** ⇒ 浮点字段藏在**签名之外** ⇒ 只按入口签名枚举**必然漏掉**
+ *      这一类。`NaN` 与任何值的比较**恒为 false** ⇒ 穿过 `> tol` / `>=` 类判据 ⇒
+ *      **判据静默失效**（不是"值不准"）；`+Inf` 则穿得过 `!(x > 0.0)` 类判据。
+ *      ⇒ `XnToolOpts` 的 6 个 double 与 `XnToolLibEntry` 的 3 个 double
+ *      **逐字段** `isfinite`（本入口没用到的字段同样校验：同一份选项会被复用于
+ *      别的入口，字段里的非有限值会在那里静默失效）。
+ *      **分工（D-102 ①）**：**既有守卫已覆盖的字段**（`dia` / `cornerR` /
+ *      `shankDia` / `maxVc` / `maxFz`）非有限 ⇒ **仍报 `XN_TOOL_FAULT`**（判据与
+ *      错误码**一律不动**）；**本批新增覆盖的字段**（`fluteToHolder`、
+ *      `XnToolLibEntry.offX/offY/offZ`）非有限 ⇒ `XN_BAD_PARAM`（形态非法）。
+ *      全树统一到 `XN_BAD_PARAM` 是**下一版本的专门动作**（需版本递增 + 公共头
+ *      `@retval` + 测试同步），**不夹带在缺陷清扫里**。
+ *      ⚠️ **第三类浮点入参门禁的清单不覆盖"指针间接承载"的浮点**：
+ *      `XnToolLibEntry.offX/offY/offZ`（经 `XnToolLib.entries`）本文件**已逐字段
+ *      校验**，但键不在清单里 ⇒ **无法登记**（见 `tools/structfloat-audit.txt`）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① 实体表类别表没有"刀具库"一类（`Store.h` 的 `XnStoreClass` 只有
  *         `XN_STORE_TOOL`），故刀具库与刀具同槽位，载荷自带判别标签；代价是
@@ -57,6 +74,9 @@
  *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W57：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）——
+ *                    `XnToolOpts`（6 个 double）与 `XnToolLibEntry`（3 个 double）
+ *                    逐字段 `isfinite`；非有限 ⇒ `XN_BAD_PARAM`（置于任何落笔之前）。
  *      2026-10-19  rev1  初版（L2 刀具实现组：刀具实体 / 几何自洽 / 刀位表）
  *============================================================================*/
 #include "XN/Core/Handle.h"
@@ -232,6 +252,32 @@ bool sValidKind(XnToolKind kind)
     }
 }
 
+// ── 判定刀具创建选项的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）──
+//
+// 入参本身是结构体指针 ⇒ 浮点字段藏在**签名之外** ⇒ 只按入口签名枚举
+// **必然漏掉**这一类（D-94 的审计方法论补一条）。`NaN` 与任何值的比较恒为
+// false ⇒ 穿过 `> tol` / `>=` 类判据 ⇒ **判据静默失效**；`±Inf` 让判据
+// 退化为无意义的界。
+//
+// 本判据置于**既有守卫之前**：**形态非法**（NaN / ±Inf）⇒ `XN_BAD_PARAM`；
+// **值非法**（有限但越界）⇒ 既有守卫的 `XN_TOOL_FAULT`（几何自洽）。
+// 本入口没用到的字段同样校验——同一份选项会被复用于别的入口，字段里的
+// 非有限值会在那里静默失效。
+bool sToolOptsFinite(const XnToolOpts* o)
+{
+    return isfinite(o->dia) && isfinite(o->cornerR) && isfinite(o->shankDia) &&
+           isfinite(o->fluteToHolder) && isfinite(o->maxVc) && isfinite(o->maxFz);
+}
+
+// ── 判定刀具库条目的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）──
+//
+// 同 `sToolOptsFinite`：刀长补偿偏置（X/Y/Z）不得携带非有限值——补偿量会
+// 直接进 NC 坐标，非有限值会让程序里出现 `nan` 坐标。
+bool sToolLibEntryFinite(const XnToolLibEntry* e)
+{
+    return isfinite(e->offX) && isfinite(e->offY) && isfinite(e->offZ);
+}
+
 // ── 刀具几何自洽校验（创建时一次性完成；**不替调用方修正**非法几何）──────
 XnStatus sValidateToolGeom(const XnToolOpts* opts)
 {
@@ -283,6 +329,16 @@ XnStatus sValidateToolGeom(const XnToolOpts* opts)
     }
     if (!isfinite(opts->maxVc) || !isfinite(opts->maxFz)) {
         return XN_TOOL_FAULT;                      // 额定上限不得为 NaN / Inf
+    }
+    /* **第三类浮点入参（D-94）**：本判据置于**既有守卫之后**（D-102 ①：既有守卫
+       的判据与错误码**一律不动**，全树统一到 `XN_BAD_PARAM` 是下一版本的专门
+       动作）。既有守卫已覆盖的字段（`dia` / `cornerR` / `shankDia` / `maxVc` /
+       `maxFz`）**仍报 `XN_TOOL_FAULT`**（上面已先行拦下）；本批**新增覆盖**的
+       字段（`fluteToHolder`：此前 `NaN` 被"0 = 默认取刃长"三元式**静默换成
+       缺省**、`+Inf` 被**原样存进实体**）非有限 ⇒ `XN_BAD_PARAM`（形态非法）。
+       置于**任何落笔之前** ⇒ 失败时出参逐字节未改写。*/
+    if (!sToolOptsFinite(opts)) {
+        return XN_BAD_PARAM;                        // 形态非法：NaN / ±Inf
     }
     return XN_OK;
 }
@@ -363,6 +419,14 @@ XnStatus sValidateLibEntries(XnPartition* partition, const XnToolLibEntry* entri
             if (entries[j].station == e.station) {
                 return XN_TOOL_FAULT;
             }
+        }
+        /* **第三类浮点入参（D-94）**：本判据置于**既有守卫之后**（D-102 ①）。
+           刀长补偿偏置此前**无任何守卫** ⇒ `NaN` / `+Inf` 被静默存进条目
+           （补偿量会直接进 NC 坐标 ⇒ 程序里出现 `nan` 坐标）⇒ 本批**新增覆盖**
+           ⇒ 非有限 ⇒ `XN_BAD_PARAM`（形态非法）。置于**任何落笔之前** ⇒ 失败时
+           `*out` 逐字节未改写。*/
+        if (!sToolLibEntryFinite(&e)) {
+            return XN_BAD_PARAM;                    // 补偿偏置为 NaN / ±Inf
         }
     }
     return XN_OK;

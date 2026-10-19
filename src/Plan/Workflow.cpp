@@ -78,6 +78,12 @@
  *      ⑤ **无几何依赖 ⇒ 无诚实桩**：排序、抑制、条件跳过与三类可判的约束检查
  *         全是纯簿记，全部真实实现；本文件**不返回** XN_NOT_IMPLEMENTED。
  *         残料依赖一类判据**判不了**（需区域级余量查询），按纪律计入未判定。
+ *      ⑥ **非有限浮点入参一律 `XN_BAD_PARAM`**（D-94 第三类浮点入参）：本入口吃
+ *         `XnResolveCtx`（`stockDim`）与 `XnOpCondition`（`cond.num`）⇒ 浮点
+ *         字段藏在**签名之外** ⇒ 只按入口签名枚举**必然漏掉**这一类。`NaN` 让
+ *         `>=` / `<=` 判据**恒不成立** ⇒ **工序被静默跳过**（漏报 ⇒ 过切侧）。
+ *         守卫**落在本入口**（不改共享助手 XnPlan_CondHolds 的签名），置于
+ *         **既有守卫之后、任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。
  *------------------------------------------------------------------------------
  *  依赖:   core/handle、core/mem、core/status、core/thread、tool/tool、
  *           machine/machine、setup/setup、plan/template、plan/workflow
@@ -95,6 +101,10 @@
  *      2026-10-20  rev2  装夹属性改走 L5 读入口（负责人裁决 D-41，删存储层后门）；
  *                         跳过原因回写工序属性（负责人裁决 D-42，持久化载体），
  *                         侧表降级为只存说明文本；补 7 值跳过原因的判定与落库
+ *      2026-10-20  rev3  W57：结构体入参的浮点字段拒非有限值（D-94 第三类漏项，
+ *                         负责人授权扩路权）：`XnWorkflow_Evaluate` 先校验
+ *                         `ctx->stockDim` 与条件表**数值维度**的 `cond.num`
+ *                         ⇒ 非有限 ⇒ `XN_BAD_PARAM`（置于任何落笔之前）
  *============================================================================*/
 
 #include "XN/Core/Handle.h"
@@ -107,6 +117,7 @@
 #include "XN/Plan/Template.h"
 #include "XN/Plan/Workflow.h"
 
+#include <math.h>
 #include <stddef.h>
 
 namespace {
@@ -273,6 +284,14 @@ const char* sCondDetail(XnCondDim dim)
         case XN_COND_STOCKDIM:  return "stock dimension condition not met";
         default:                return "condition not met";
     }
+}
+
+/// 判据维度是否为**数值维度**（数值维度才允许 GE / LE；与 `Template.cpp` 的
+/// 同名助手**同一语义**——本处只复制"维度分类"这一**纯枚举判据**，条件求值
+/// 本身仍单点实现在 XnPlan_CondHolds（`Template.cpp`）里，避免两处语义漂移）。
+bool sCondDimIsNumeric(XnCondDim dim)
+{
+    return (dim == XN_COND_STOCKTYPE) || (dim == XN_COND_STOCKDIM);
 }
 
 /// 机床的旋转关节数（判定五轴联动能力）。
@@ -691,6 +710,21 @@ extern "C" XnStatus XnWorkflow_Evaluate(XnHandle setup, const XnOpCondition* con
     const XnStatus stSetup = XnSetup_Ask(setup, &s);
     if (stSetup != XN_OK) {
         return stSetup;                      // XN_STALE_HANDLE
+    }
+    /* **第三类浮点入参（D-94）**：`ctx->stockDim` 与条件表里的**数值阈值**
+       （`cond.num`）参与条件判据求值（共享的 XnPlan_CondHolds）⇒ `NaN` 与
+       任何值的比较**恒为 false** ⇒ `>=` / `<=` 判据**恒不成立** ⇒ 条件恒不成立
+       ⇒ **该工序被静默跳过**（漏报 ⇒ 过切侧）；`!=` **恒成立** ⇒ 反向地误判成立。
+       守卫**落在本入口**（**不改**共享助手 XnPlan_CondHolds 的签名：它返回
+       `int32_t`，承载不了错误码 ⇒ 改签名会波及别的调用方）。
+       置于**既有守卫之后、任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。*/
+    if (ctx != nullptr && !isfinite(ctx->stockDim)) {
+        return XN_BAD_PARAM;                // 形态非法：NaN / ±Inf
+    }
+    for (int32_t i = 0; i < nConds; ++i) {
+        if (sCondDimIsNumeric(conds[i].cond.dim) && !isfinite(conds[i].cond.num)) {
+            return XN_BAD_PARAM;            // 形态非法：NaN / ±Inf
+        }
     }
     int32_t nSkip = 0;
     for (int32_t i = 0; i < nConds; ++i) {

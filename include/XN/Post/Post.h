@@ -153,13 +153,18 @@ typedef struct XnPostResult {
  * @param[in]  arena  Arena（NC 文本在其中分配）。
  * @param[out] res    接收结果（`res->structSize` 必须为 `sizeof(XnPostResult)`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或本批新增覆盖的浮点
+ *         字段为 NaN / ±Inf**（`preRotDeg` 与 `wcsShift[3]`）——**形态非法**。
  * @retval XN_POST_DIALECT_UNKNOWN 方言未登记或不支持所需五轴能力。
  * @retval XN_POST_UNREPRESENTABLE 控制器无法表达某段运动（详见 `res->fault`）。
  * @retval XN_POST_MACRO_ERROR 用户宏运行期错误（详见 `res->fault`）。
  * @warning **不过滤超限运动**：`XN_POST_UNREPRESENTABLE` 是**报告**而非修正。
  *          自动裁剪会让程序与刀路不一致，而程序不一致的过切责任在软件侧。
  *          本引擎把裁量权交给人——这是与"自动修正"路线的显式分歧（见 ADR 决议）。
+ * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：`preRotDeg` 进
+ *       `cos` / `sin`，非有限 ⇒ **每个坐标分量都变 NaN** ⇒ NC 程序里出现
+ *       `nan` 坐标 ⇒ 机床执行垃圾程序。校验置于**任何落笔之前** ⇒ 失败时
+ *       `*res` 逐字节未改写。
  * @note **机床句柄的权威性（D-12 裁定，2026-10-13）**：`mach` 形参与
  *       `opts->machine` 语义重复。**裁定：`opts->machine` 为准**——
  *       它与方言、WCS、工位等其余后处理参数同源，自洽性由调用方一次配齐。

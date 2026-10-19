@@ -126,11 +126,25 @@ typedef struct XnToolOpts {
     const char* name;       ///< 刀具名（可空）
 } XnToolOpts;
 
-/** 刀具库条目（一个 ATC 刀位 ↔ 一把刀的绑定）[EVOLVING] */
+/** 刀具库条目（一个 ATC 刀位 ↔ 一把刀的绑定）[EVOLVING]
+ *
+ *  @note **rev2（2026-10-20，W57，负责人授权）——`tool` 的类型由 `int32_t` 改为
+ *        `XnHandle`**：`XnHandle` 是 **64 位**（`Core/Handle.h`：`partition:16 |
+ *        slot:36 | gen:12`），而 `int32_t` 字段会把它**截断** ⇒ 条目里的刀具
+ *        句柄恒为 0 ⇒ `XnToolLib_Create` 对**任何合法条目**都返回
+ *        `XN_TOOL_FAULT` ⇒ **整条 ATC 刀位库路径不可用**。该字段**主动有害**
+ *        （不是"没用"，是"用了就坏"），且"只追加"救不了它（追加新字段会把坏字段
+ *        永久留在契约里）。0.1.0 **未发布** ⇒ 无外部调用方 ⇒ 改类型的代价只是
+ *        **重拍 ABI 基线**。**全仓仅 `src/Tool/Tool.cpp` 一处使用** ⇒ 爆炸半径
+ *        = 1 头 + 1 实现 + 测试。
+ *  @note 布局：`station` / `toolNumber` / `tool` / `offX` / `offY` / `offZ` /
+ *        `prefer` 的**偏移与 `sizeof` 均未变**（48 字节）——只有 `tool` 的**类型
+ *        文本**变（`int32_t` → `XnHandle`），故 ABI 快照只有该字段一行漂移。
+ */
 typedef struct XnToolLibEntry {
     int32_t station;    ///< ATC 刀位号（>= 1；1 起）
     int32_t toolNumber; ///< 刀号（T 号，> 0；NC 里的 T 字）
-    int32_t tool;       ///< 刀具实体句柄（`XnTool_Create` 的产出）
+    XnHandle tool;      ///< 刀具实体句柄（`XnHandle`；`XnTool_Create` 的产出）
     double  offX;       ///< 刀长补偿 X 偏置（mm；0 = 用刀具实体值）
     double  offY;       ///< 刀长补偿 Y 偏置（mm；0 = 用刀具实体值）
     double  offZ;       ///< 刀长补偿 Z 偏置（mm；0 = 用刀具实体值）
@@ -153,12 +167,17 @@ typedef struct XnToolLib {
  * @param[in]  opts 刀具库属性（`opts->structSize` 必须为 `sizeof(XnToolLib)`）。
  * @param[out] out  接收刀具库句柄。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或 `entries` 的任一条目
+ *         的补偿偏置（`offX` / `offY` / `offZ`）或 `presets` 的任一条规格的
+ *         **本批新增覆盖**字段为 NaN / ±Inf**——**形态非法**。
  * @retval XN_TOOL_FAULT  条目自相矛盾（如刀位号 <= 0、刀号 <= 0、刀具句柄悬空）。
  * @note **刀具库 = ATC 刀位表**：它把"机床刀位"与"刀具实体"绑定，
  *       是换刀时间估算（W10 组）与换刀路径优化（L11 `Plan/Schedule.h`）的共同输入。
  * @note `entries` / `presets` 数组是**借用视图**，生命周期随实体表；
  *       库实体只持有引用，不拷贝内容。
+ * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：补偿偏置会直接进
+ *       NC 坐标，非有限值会让程序里出现 `nan` 坐标。校验置于**任何落笔之前**
+ *       ⇒ 失败时 `*out` 逐字节未改写。
  */
 XnStatus XnToolLib_Create(int32_t part, const XnToolLib* opts, XnHandle* out);
 
@@ -200,10 +219,17 @@ XnStatus XnToolLib_Delete(XnHandle h);
  * @param[in]  opts 创建选项（`opts->structSize` 必须为 `sizeof(XnToolOpts)`）。
  * @param[out] out  接收刀具句柄。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
- * @retval XN_TOOL_FAULT 几何不自洽（如 BULL 给了 cornerR > dia/2）。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或本批新增覆盖的浮点
+ *         字段为 NaN / ±Inf**（`fluteToHolder`）——**形态非法**。
+ * @retval XN_TOOL_FAULT 几何不自洽（如 BULL 给了 cornerR > dia/2）——**值非法**
+ *         （有限但越界）；**既有守卫已覆盖的浮点字段非有限也归此码**
+ *         （`dia` / `cornerR` / `shankDia` / `maxVc` / `maxFz`——判据与错误码
+ *         **原样保留**，D-102 ①：全树统一到 `XN_BAD_PARAM` 是下一版本的专门动作）。
  * @note 引擎**不替调用方修正**非法几何：一把 cornerR 超界的刀柄在几何上是
  *       可表达的，但它会让包络计算静默出错，故此处显式拒绝。
+ * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：入参是结构体指针
+ *       ⇒ 浮点字段藏在签名之外 ⇒ `NaN` 会让 `> tol` / `>=` 类判据**恒为假**
+ *       ⇒ 判据静默失效。校验置于**任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。
  */
 XnStatus XnTool_Create(int32_t part, const XnToolOpts* opts, XnHandle* out);
 

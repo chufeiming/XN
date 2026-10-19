@@ -36,6 +36,20 @@
  *      因此恒返回 `XN_POST_DIALECT_UNKNOWN`（**优雅降级**，非致命）——这是冻结头
  *      明文写定的行为，不是临时桩。
  *
+ *      **非有限浮点入参一律 `XN_BAD_PARAM`**（D-94 第三类浮点入参）：入参是
+ *      **结构体指针** ⇒ 浮点字段藏在**签名之外** ⇒ 只按入口签名枚举**必然漏掉**
+ *      这一类。`NaN` 与任何值的比较**恒为 false** ⇒ 穿过 `> tol` / `>=` 类判据
+ *      ⇒ **判据静默失效**；`+Inf` 则穿得过 `!(x > 0.0)` 类判据。
+ *      ⇒ `XnPostOpts` 的**全部 double**（`preRotDeg` + `wcsShift[3]`）
+ *      **逐字段** `isfinite`。**要害**：`preRotDeg` 进 `cos` / `sin` ⇒ 非有限 ⇒
+ *      **每个坐标分量都变 NaN** ⇒ NC 程序里出现 `nan` 坐标 ⇒ 机床执行垃圾程序。
+ *      **分工（D-102 ①）**：本批**新增覆盖**（此前无守卫）⇒ 非有限 ⇒
+ *      `XN_BAD_PARAM`（形态非法）；**既有守卫**（机床句柄权威性、方言可解析性、
+ *      `wcsIndex` 可表达性）**判据与错误码一律不动**。
+ *      ⚠️ **第三类浮点入参门禁的清单不覆盖"数组承载"的浮点**（门禁不递归数组）：
+ *      `XnPostOpts.wcsShift[3]` 本文件**已逐字段校验**，但键不在清单里 ⇒
+ *      **无法登记**（见审计台账）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **工位号（`opts->station`）无处输出**（**WCS 侧已解决**，rev3）：工位
  *         选择（多工位/多装夹）的**命令字与语义未定义**——各家差异极大（有的用
@@ -89,6 +103,10 @@
  *                    状态机据此在安全行之后写出选择命令；**不可表达 ⇒ 报错**
  *                    （不静默省略、不自动修正）。`opts->station` **仍不处理**
  *                    （命令字与语义未定义 ⇒ 不猜），已在文件头缺口 ① 登记。
+ *      2026-10-20  rev4  W57：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）——
+ *                    `preRotDeg` 与 `wcsShift[3]` 逐字段 `isfinite`；非有限 ⇒
+ *                    `XN_BAD_PARAM`（置于任何落笔之前 ⇒ `res` 逐字节未改写）。
+ *                    `wcsIndex` / `station` **未动**（W50 已处理，不重复不回退）。
  *============================================================================*/
 #include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
@@ -181,6 +199,21 @@ void TransformDir(XnVec3* d, const XnPostOpts* opts) {
     RotateZ(d, opts->preRotDeg);
 }
 
+/// 判定门面选项的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）
+///
+/// @note 入参是结构体指针 ⇒ 浮点字段藏在**签名之外** ⇒ 只按入口签名枚举
+///       **必然漏掉**这一类（D-94 的审计方法论补一条）。`NaN` 与任何值的比较
+///       **恒为 false** ⇒ 穿过 `> tol` / `>=` 类判据 ⇒ **判据静默失效**；
+///       `±Inf` 让判据退化为无意义的界。
+/// @note 本判据的**要害**：`preRotDeg` 进入 `cos` / `sin`，非有限 ⇒
+///       `cos(NaN) = NaN` ⇒ **每一个坐标分量都变成 NaN** ⇒ NC 程序里出现
+///       `nan` 坐标 ⇒ 机床执行的是**垃圾程序**。`wcsShift` 同理（直接加进
+///       坐标）。故二者都在**任何落笔之前**拦下。
+bool sPostOptsFinite(const XnPostOpts* o) {
+    return isfinite(o->preRotDeg) && isfinite(o->wcsShift[0]) &&
+           isfinite(o->wcsShift[1]) && isfinite(o->wcsShift[2]);
+}
+
 } // namespace
 
 extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
@@ -209,6 +242,18 @@ extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
     if (!XN_SUCCEEDED(st)) {
         res->fault = XN_POST_DIALECT;
         return XN_POST_DIALECT_UNKNOWN;
+    }
+    /* **第三类浮点入参（D-94）**：本判据置于**既有守卫之后**（D-102 ①：既有守卫
+       的判据与错误码**一律不动**）——机床句柄权威性与方言可解析性**先判**。
+       `preRotDeg` 与 `wcsShift[3]` 承载着**工件系到机床系**的换算，非有限 ⇒
+       坐标分量全变 NaN ⇒ NC 程序里出现 `nan` 坐标 ⇒ 机床执行垃圾程序；此前
+       由写出层兜住，但报的是 `XN_POST_UNREPRESENTABLE`（**诊断误导**：把"入参
+       非法"报成"控制器无法表达该段运动"）⇒ 本批**新增覆盖** ⇒ 非有限 ⇒
+       `XN_BAD_PARAM`（形态非法）。置于**任何落笔之前** ⇒ 失败时出参
+       （`res` 的 fault / nBlocks / nLines / nModalSaved / bytes / text）
+       **逐字节未改写**。*/
+    if (!sPostOptsFinite(opts)) {
+        return XN_BAD_PARAM;                        // 形态非法：NaN / ±Inf
     }
     // 状态机
     XnEmitter* em = nullptr;

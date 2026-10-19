@@ -51,6 +51,11 @@
  *      **不做什么**：本层不替工艺人员决定"用哪个模板、参数填多少"（12 篇 §7）
  *      ——继承 / 覆盖 / 校验是机制，决策在上层。
  *
+ *      **非有限浮点入参一律 `XN_BAD_PARAM`**（D-94 第三类，全文见函数内注释）。
+ *      ⚠️ **门禁清单管不到的路径**：`XnWorkflow_Evaluate`（`src/Plan/Workflow.cpp`，
+ *      **非本组路权**）同样吃 `XnResolveCtx` ⇒ 该路径的 `stockDim` 有限性
+ *      **本组管不到** ⇒ 待裁（见交付报告）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **模板键的唯一性粒度**：冻结头 `Template.h` 的 Create 写"模板键已被
  *         占用"，而 Find 写"版本不匹配"与"取该键的最新版本"——两者只有在
@@ -108,6 +113,7 @@
  *      2026-10-20  rev2  继承链累积区间约束（负责人裁决 D-43）：逐层累积取交集、
  *                         终局校验（不钳位）、回填 constrained / cLo / cHi；
  *                         关闭文件头缺口 ④
+ *      2026-10-20  rev3  W57：结构体入参的浮点字段拒非有限值（D-94）⇒ `XN_BAD_PARAM`。
  *============================================================================*/
 
 #include "XN/Core/Handle.h"
@@ -483,6 +489,33 @@ bool sCondHolds(const XnCond& c, const XnResolveCtx* ctx)
     }
 }
 
+// ── 判定覆盖声明的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）──
+//
+// 入参是结构体指针 ⇒ 浮点字段藏在**签名之外** ⇒ 只按入口签名枚举**必然漏掉**
+// 这一类（D-94 的审计方法论补一条）。`NaN` 与任何值的比较**恒为 false** ⇒ 穿过
+// `> tol` / `>=` 类判据 ⇒ **判据静默失效**；`±Inf` 让判据退化为无意义的界。
+//
+// 本判据置于**既有守卫之前**：**形态非法**（NaN / ±Inf）⇒ `XN_BAD_PARAM`；
+// **值非法**（有限但区间倒置）⇒ 既有守卫的 `XN_PLAN_FAULT`。
+// `v` / `hi` / `cLo` / `cHi` / `cond.num` **一并校验**——本入口没用到的字段
+// 同样不得携带非有限值（同一份声明结构体会被复用于别处）。
+bool sOverrideFinite(const XnOverride* o)
+{
+    return isfinite(o->v) && isfinite(o->hi) && isfinite(o->cLo) &&
+           isfinite(o->cHi) && isfinite(o->cond.num);
+}
+
+// ── 判定解析上下文的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）──
+//
+// **要害**：`stockDim` 参与条件判据求值（`sCondHolds` 的 `XN_COND_STOCKDIM`）。
+// `NaN` 与任何值的比较恒为 false ⇒ `>=` / `<=` 判据**恒不成立** ⇒ 条件覆盖
+// 被**静默跳过**（声明的工艺参数不生效，解析结果退回默认值）；
+// 而 `!=` 判据**恒成立** ⇒ 反向地误判成立。两者都是**静默答错**。
+bool sResolveCtxFinite(const XnResolveCtx* c)
+{
+    return isfinite(c->stockDim);
+}
+
 // ── 参数表查找（线性扫描，索引升序）────────────────────────────────────────
 int32_t sFindParam(const XnParamDesc* params, int32_t n, const char* key)
 {
@@ -753,6 +786,19 @@ extern "C" XnStatus XnTemplate_SetOverride(XnHandle h, const XnOverride* ov)
     if (varRaw != nullptr && ov->kind != XN_OVR_VALUE) {
         return XN_BAD_PARAM;                // 变量引用只对值形式有意义
     }
+    /* **第三类浮点入参（D-94）**：本判据置于**既有守卫之后**（D-102 ①：既有守卫
+       的判据与错误码**一律不动**）。既有守卫已覆盖的字段（`v`；区间形式的 `hi`；
+       数值维度的 `cond.num`）**仍报原码**（上面已先行拦下）；本批**新增覆盖**的
+       字段此前**无任何守卫** ⇒ 非有限值被静默存进声明：
+       · `hi`（值/条件形式）：此前被忽略（区间语义只对区间形式有效）；
+       · `cLo` / `cHi`：声明层的累积约束**一律被清零**（约束是解析期产物）⇒
+         非有限值此前被**静默丢弃**；
+       · `cond.num`（字符串维度）：此前不受检。
+       ⇒ 现非有限 ⇒ `XN_BAD_PARAM`（形态非法）。置于**任何落笔之前** ⇒ 失败时
+       模板槽位逐字节未改写。*/
+    if (!sOverrideFinite(ov)) {
+        return XN_BAD_PARAM;                // 形态非法：NaN / ±Inf
+    }
 
     XnTmplSlot& s = s_slots[idx];
     int32_t at = -1;
@@ -813,6 +859,16 @@ extern "C" XnStatus XnTemplate_Resolve(XnHandle h, const XnResolveCtx* ctx,
     const int32_t idx = sFindByHandle(h);
     if (idx < 0) {
         return XN_STALE_HANDLE;
+    }
+    /* **第三类浮点入参（D-94）**：本判据置于**既有守卫之后**（D-102 ①：既有守卫
+       的判据与错误码**一律不动**）——空指针与句柄悬空**先判**。`stockDim` 参与
+       条件判据求值 ⇒ `NaN` 让 `>=` / `<=` **恒不成立**（条件覆盖被**静默跳过**
+       ⇒ 声明的工艺参数退回默认值）、`!=` **恒成立**（误判成立）⇒ 解析结果
+       **静默答错**。本批**新增覆盖** ⇒ 非有限 ⇒ `XN_BAD_PARAM`（形态非法）。
+       置于**任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。`ctx` 可空（缺上下文
+       ⇒ 判据不成立，既有语义不变）。*/
+    if (ctx != nullptr && !sResolveCtxFinite(ctx)) {
+        return XN_BAD_PARAM;
     }
     const XnTmplSlot& self = s_slots[idx];
 
@@ -1153,6 +1209,12 @@ extern "C" XnStatus XnTemplate_Serialize(XnHandle h, XnSerializeMode mode,
     if (idx < 0) {
         return XN_STALE_HANDLE;
     }
+    /* **第三类浮点入参（D-94）**：同 `XnTemplate_Resolve`——`stockDim` 非有限
+       ⇒ 条件判据静默失效 ⇒ 序列化出的有效值与刀路不一致。置于**既有守卫之后**
+       **与任何落笔之前** ⇒ 失败时 `*out` / `*len` 逐字节未改写。*/
+    if (ctx != nullptr && !sResolveCtxFinite(ctx)) {
+        return XN_BAD_PARAM;
+    }
     const XnTmplSlot& s = s_slots[idx];
 
     XnParamSet* resolved = nullptr;
@@ -1220,6 +1282,12 @@ extern "C" XnStatus XnTemplate_Diff(XnHandle a, XnHandle b, const XnResolveCtx* 
     }
     if (sFindByHandle(a) < 0 || sFindByHandle(b) < 0) {
         return XN_STALE_HANDLE;
+    }
+    /* **第三类浮点入参（D-94）**：同 `XnTemplate_Resolve`——`stockDim` 非有限
+       ⇒ 条件判据静默失效 ⇒ diff 比的是**两份都不对**的解析结果。置于**既有
+       守卫之后与任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。*/
+    if (ctx != nullptr && !sResolveCtxFinite(ctx)) {
+        return XN_BAD_PARAM;
     }
     XnParamSet* sa = nullptr;
     XnParamSet* sb = nullptr;

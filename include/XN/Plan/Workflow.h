@@ -232,13 +232,18 @@ XnStatus XnWorkflow_SetSkip(XnHandle op, XnSkipReason reason, const char* detail
  * @param[in]  arena Arena（结果数组在其中分配；由调用方持有并释放）。
  * @param[out] out   接收跳过集合（**借用视图**，随 Arena 生命周期）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_BAD_PARAM 空指针；**或本批新增覆盖的浮点字段为 NaN / ±Inf**
+ *         （`ctx->stockDim`，以及条件表**数值维度**的 `cond.num`）——**形态非法**。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @note **条件只取上下文属性**（材料 / 机床 / 毛坯类型 / 毛坯尺寸）：
  *       12 篇 §3.2 的例子是"仅当毛坯为棒料时才执行"。条件**不引入参数间
  *       耦合规则**——那会把模板变成一个求值顺序不可复现的规则引擎。
  * @note **求值只读**：本入口不改变任何工序状态；判定结果交由上层决定
  *       是否调用 `XnWorkflow_SetSkip` 落库（机制与决策分离，12 篇 §7）。
+ * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：入参是结构体指针
+ *       ⇒ 浮点字段藏在签名之外 ⇒ `NaN` 让 `>=` / `<=` 判据**恒不成立**
+ *       ⇒ **工序被静默跳过**（漏报 ⇒ 过切侧）。校验置于**任何落笔之前**
+ *       ⇒ 失败时 `*out` 逐字节未改写。
  */
 XnStatus XnWorkflow_Evaluate(XnHandle setup, const XnOpCondition* conds,
                               int32_t nConds, const XnResolveCtx* ctx,

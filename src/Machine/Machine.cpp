@@ -41,6 +41,22 @@
  *      包络，代价高且对奇异区不准确。有效行程取**最严者**（05 篇 §3.3）：机床
  *      行程与关节自身限位的交集。
  *
+ *      **非有限浮点入参一律 `XN_BAD_PARAM`**（D-94 第三类浮点入参）：入参是
+ *      **结构体指针** ⇒ 浮点字段藏在**签名之外** ⇒ 只按入口签名枚举**必然漏掉**
+ *      这一类。`NaN` 与任何值的比较**恒为 false** ⇒ 穿过 `> tol` / `>=` 类判据
+ *      ⇒ **判据静默失效**；`+Inf` 则穿得过 `!(x > 0.0)` 类判据。
+ *      ⇒ 机床定义携带的**全部 double**（链 72 + 限位 24 + 主轴 2 + 工件坐标系
+ *      16）**逐字段** `isfinite`。**分工（D-102 ①）**：**既有守卫已覆盖的字段**
+ *      （关节限位 / 轴向 / 偏置、主轴功率与扭矩）非有限 ⇒ **仍报
+ *      `XN_MACH_TOPO_BAD`**（判据与错误码**一律不动**）；**本批新增覆盖**的字段
+ *      （行程限位表、两个参考系、工件坐标系的偏置与旋转角、坐标系四个向量）
+ *      非有限 ⇒ `XN_BAD_PARAM`（形态非法）。全树统一到 `XN_BAD_PARAM` 是
+ *      **下一版本的专门动作**（需版本递增 + 公共头 `@retval` + 测试同步），
+ *      **不夹带在缺陷清扫里**。
+ *      ⚠️ **第三类浮点入参门禁的清单不覆盖"数组承载"的浮点**（门禁不递归数组）：
+ *      `XnLimit` 的四组 6 元数组与 `XnJoint` 槽位数组本文件**已逐字段校验**
+ *      （活轴 / 活关节）⇒ 键不在清单里 ⇒ **无法登记**（见审计台账）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① 05 篇 §3.4 / §3.6 提出的主轴档位表与多工件坐标系数组属**未冻结**
  *         契约，本层无法实现；`XnSpindle` 仍是单值功率 + 单值扭矩（恒功率包络）。
@@ -68,6 +84,11 @@
  *                        起因：退化坐标系会让 L8 的坐标变换带缩放或出现零列，
  *                        外部表现是"所有刀位都不可达"的**误导性**错误码。
  *                        见《23_项目决策记录.md》D-35。
+ *      2026-10-20  rev3  W57：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）——
+ *                        `XnMachineOpts` 携带的**全部 double**（链 / 限位 / 主轴 /
+ *                        工件坐标系）逐字段 `isfinite`；非有限 ⇒ `XN_BAD_PARAM`，
+ *                        且置于 `sNormalizeWcs` **之前**（否则 NaN 的坐标系会被
+ *                        静默归一 ⇒ 非有限值消失）。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -187,6 +208,66 @@ double sVecLength(const XnVec3& v)
     return sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
 }
 
+// ── 判定坐标系框架的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）──
+//
+// 入参是结构体指针 ⇒ 浮点字段藏在**签名之外** ⇒ 只按入口签名枚举**必然漏掉**
+// 这一类（D-94 的审计方法论补一条）。`NaN` 与任何值的比较恒为 false ⇒ 穿过
+// `> tol` / `>=` 类判据 ⇒ **判据静默失效**；`±Inf` 让判据退化为无意义的界。
+bool sFrameFinite(const XnFrame& f)
+{
+    return sVecFinite(f.origin) && sVecFinite(f.z) && sVecFinite(f.x) &&
+           sVecFinite(f.y);
+}
+
+// ── 判定行程限位的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）──
+//
+// 只看**活轴**（`chain.nJoints` 根）：未启用的轴槽不是机床定义的一部分，
+// 其内容不参与任何判据（不构成"该结构体携带的浮点字段"）。
+bool sLimitFinite(const XnLimit& l, int32_t nAxes)
+{
+    for (int32_t i = 0; i < nAxes; ++i) {
+        if (!isfinite(l.travel[i]) || !isfinite(l.feedMax[i]) ||
+            !isfinite(l.rapidMax[i]) || !isfinite(l.accel[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// ── 判定工件坐标系的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）──
+bool sWcsFinite(const XnWcs& w)
+{
+    return sFrameFinite(w.frame) && isfinite(w.shift[0]) && isfinite(w.shift[1]) &&
+           isfinite(w.shift[2]) && isfinite(w.rotary);
+}
+
+// ── 判定运动链的**两个参考系**的浮点字段是否有限（**第三类浮点入参**，D-94）──
+//
+// 只判**刀尖参考系**与**工件安装参考系**：链上**关节**的浮点字段（限位 / 轴向 /
+// 偏置）**已由 `sValidateMachine` 的既有守卫覆盖**（非有限 ⇒ `XN_MACH_TOPO_BAD`，
+// 判据与错误码原样保留，D-102 ①）⇒ 此处**不重复**判它，避免改写既有错误码。
+bool sChainFramesFinite(const XnKinChain& c)
+{
+    return sFrameFinite(c.toolFrame) && sFrameFinite(c.partFrame);
+}
+
+// ── 判定机床创建选项中**本批新增覆盖**的浮点字段是否有限（**第三类浮点入参**，
+//    D-94 / D-102 ①）────────────────────────────────────────────────────────
+//
+// 机床定义携带**上百个 double**（链 72 + 限位 24 + 主轴 2 + 工件坐标系 16）。
+// 本判据只覆盖**此前无任何守卫**的字段：行程限位表、两个参考系、工件坐标系的
+// 偏置与旋转角。**既有守卫已覆盖的字段**（关节限位 / 轴向 / 偏置、主轴功率与
+// 扭矩）**不在此列** ⇒ 它们的错误码仍是 `XN_MACH_TOPO_BAD`（原样保留）。
+bool sMachineOptsFinite(const XnMachineOpts* o)
+{
+    // 活轴数越界时跳过限位表（`sValidateMachine` 会以 `XN_MACH_TOPO_BAD`
+    // 报关节数越界，那是**形态**问题，不该由有限性闸门代答）。
+    const int32_t nAxes = (o->chain.nJoints >= 0 && o->chain.nJoints <= 6)
+                              ? o->chain.nJoints : 0;
+    return sChainFramesFinite(o->chain) && sLimitFinite(o->limit, nAxes) &&
+           sWcsFinite(o->wcs);
+}
+
 // ── 判定两个轴向是否平行（平行 ⇒ 双轴锁死构型子集，05 篇 §3.2 的 C4）─────
 bool sIsParallel(const XnVec3& a, const XnVec3& b)
 {
@@ -211,8 +292,16 @@ bool sIsParallel(const XnVec3& a, const XnVec3& b)
 // - `z` 非零但未单位化 ⇒ **拒绝**（`XN_MACH_TOPO_BAD`）。
 // - `x` 为零向量 ⇒ 正交化后 x 仍是零 ⇒ 变换矩阵出现零列 ⇒ **拒绝**。
 // - `x` 非单位 / 与 `z` 不正交 ⇒ **不拒绝**：`MatFromFrame` 会正交化 `x`。
+// - **坐标系四个向量任一非有限 ⇒ `XN_BAD_PARAM`**（D-94 第三类浮点入参）：
+//   `NaN` 的模长恒为 `NaN` ⇒ `!(lz > 0.0)` 成立 ⇒ **命中"未设置"分支** ⇒
+//   宿主给的坐标系被**静默归一**为机床系（非有限值就此消失）⇒ **静默修正**。
+//   故该闸门必须**先于**归一判据，且只拦**非有限**（有限但畸形仍报
+//   `XN_MACH_TOPO_BAD`，既有判据与错误码原样保留）。
 XnStatus sNormalizeWcs(XnWcs* wcs)
 {
+    if (!sFrameFinite(wcs->frame)) {
+        return XN_BAD_PARAM;                        // 形态非法：NaN / ±Inf
+    }
     const double lz = sVecLength(wcs->frame.z);
     if (!(lz > 0.0)) {
         wcs->frame.origin = XnVec3{ 0.0, 0.0, 0.0 };
@@ -425,6 +514,16 @@ XnStatus sValidateMachine(const XnMachineOpts* opts)
     }
     if (!isfinite(opts->spindle.powerKw) || !isfinite(opts->spindle.torqueNm)) {
         return XN_MACH_TOPO_BAD;
+    }
+    /* **第三类浮点入参（D-94）**：本判据置于**既有守卫之后**（D-102 ①：既有守卫
+       的判据与错误码**一律不动**）。既有守卫已覆盖的字段（关节限位 / 轴向 /
+       偏置、主轴功率与扭矩）**仍报 `XN_MACH_TOPO_BAD`**（上面已先行拦下）；
+       本批**新增覆盖**的字段（行程限位表、刀尖与工件参考系、工件坐标系的
+       偏置与旋转角）此前**无任何守卫** ⇒ 非有限值静默进实体 ⇒ 下游的行程判据
+       与坐标变换**静默失效** ⇒ 现非有限 ⇒ `XN_BAD_PARAM`（形态非法）。
+       置于**任何落笔之前** ⇒ 失败时出参逐字节未改写。*/
+    if (!sMachineOptsFinite(opts)) {
+        return XN_BAD_PARAM;                        // 形态非法：NaN / ±Inf
     }
     return XN_OK;
 }

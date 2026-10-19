@@ -59,6 +59,10 @@
  *                    （并补"本分区未登记 ⇒ XN_STRAT_FAULT"的对照）；③ 新增
  *                    已加工标记的**来源四态**实测（NONE/PREDICTED ⇒ NA）。
  *      2026-10-20  rev1  初版（W33：L5 运行期覆盖 + D-49 策略引用链路回归）
+ *      2026-10-20  rev5  W57：结构体入参的浮点字段拒非有限值（D-94 第三类漏项，
+ *                    负责人授权扩路权）：`XnWorkflow_Evaluate` 先校验 `ctx->stockDim`
+ *                    与条件表**数值维度**的 `cond.num` ⇒ 非有限 ⇒ `XN_BAD_PARAM`
+ *                    （守卫落在该入口，**不改**共享助手 `XnPlan_CondHolds` 的签名）。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
@@ -67,6 +71,7 @@
 #include "XN/Core/Thread.h"
 #include "XN/GeomPrep/Stock.h"
 #include "XN/Machine/Machine.h"
+#include "XN/Plan/Template.h"
 #include "XN/Plan/Workflow.h"
 #include "XN/Setup/Setup.h"
 #include "XN/Setup/StockQuery.h"
@@ -74,6 +79,7 @@
 #include "XN/Strategy/ZLevel.h"
 #include "XN/Tool/Tool.h"
 
+#include <limits>
 #include <math.h>
 #include <string.h>
 
@@ -1435,6 +1441,52 @@ XN_TEST(Unit, ProcessSkipReason)
     const XnHandle stale = oph ^ static_cast<XnHandle>(0x1000000);
     XN_CHECK_STATUS_EQ(XnWorkflow_SetSkip(stale, XN_SKIP_CONDITION, nullptr),
                         XN_STALE_HANDLE);
+
+    /* ── W57（D-94 第三类浮点入参）：条件求值的浮点入参非有限 ⇒ `XN_BAD_PARAM` ──
+     * 防的回归：`ctx->stockDim = NaN` ⇒ 判据 `stockDim >= 50` 因"NaN 与任何值
+     * 的比较恒为 false"而**恒不成立** ⇒ **该工序被静默跳过**（漏报 ⇒ 过切侧：
+     * 宿主以为工序会跑，实际被跳过）；`cond.num = NaN` 同理。守卫**落在
+     * `XnWorkflow_Evaluate`**（不改共享助手 `XnPlan_CondHolds` 的签名：它返回
+     * `int32_t`，承载不了错误码）⇒ 校验先于任何落笔 ⇒ 出参逐字节未改写。*/
+    {
+        XnOpCondition conds[1];
+        memset(conds, 0, sizeof(conds));
+        conds[0].op = oph;
+        conds[0].cond.dim = XN_COND_STOCKDIM;
+        conds[0].cond.cmp = XN_CONDOP_GE;
+        conds[0].cond.num = 50.0;
+
+        XnArena* arena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+        XN_REQUIRE_TRUE(arena != nullptr);
+
+        XnResolveCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.structSize = static_cast<int32_t>(sizeof(XnResolveCtx));
+        ctx.stockType = -1;
+        ctx.stockDim = 80.0;                       // 合法：条件成立 ⇒ 不跳过
+        XnSkipSet* set = nullptr;
+        XN_CHECK_STATUS(XnWorkflow_Evaluate(chain.setup, conds, 1, &ctx, arena, &set));
+        XN_REQUIRE_TRUE(set != nullptr);
+        XN_CHECK_EQ(set->nItems, 0);
+
+        /* 上下文特征尺寸非有限 ⇒ 拒（不静默跳过）。 */
+        XnSkipSet* const kSkipSentinel = reinterpret_cast<XnSkipSet*>(0x5A5A5A5A5A5A5A5AULL);
+        ctx.stockDim = std::numeric_limits<double>::quiet_NaN();
+        XnSkipSet* bad = kSkipSentinel;
+        XN_CHECK_STATUS_EQ(XnWorkflow_Evaluate(chain.setup, conds, 1, &ctx, arena, &bad),
+                           XN_BAD_PARAM);
+        XN_CHECK_TRUE(bad == kSkipSentinel);
+
+        /* 条件表里的数值阈值非有限 ⇒ 拒。 */
+        ctx.stockDim = 80.0;
+        conds[0].cond.num = std::numeric_limits<double>::quiet_NaN();
+        XN_CHECK_STATUS_EQ(XnWorkflow_Evaluate(chain.setup, conds, 1, &ctx, arena, &bad),
+                           XN_BAD_PARAM);
+        XN_CHECK_TRUE(bad == kSkipSentinel);
+
+        XnArena_Destroy(arena);
+    }
 
     TeardownPartition(&fx);
 }

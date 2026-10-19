@@ -82,6 +82,10 @@
  *                    `<= 0` 不输出、不可表达即报错且不改写出参、方言不支持即
  *                    报错、既有输出逐字节不变）；在 `Unit.PostDialectCapability`
  *                    内补"置位 ⇒ `wcsWords[0]` 非空"的校验判据。
+ *      2026-10-20  rev3  W57：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）——
+ *                    `XnPostOpts` 的 `preRotDeg` 与 `wcsShift[3]` ⇒
+ *                    `XN_BAD_PARAM` + 出参哨兵未改写（此前由写出层兜住，但报的是
+ *                    `XN_POST_UNREPRESENTABLE`＝**诊断误导**）。
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -93,6 +97,7 @@
 #include "XN/Post/NcWriter.h"
 #include "XN/Post/Post.h"
 
+#include <limits>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -1124,6 +1129,47 @@ XN_TEST(Unit, PostNcOutput)
             r3.structSize = static_cast<int32_t>(sizeof(XnPostResult));
             XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r3),
                                XN_BAD_PARAM);
+        }
+
+        /* ⑧.4' W57（D-94 第三类浮点入参）：`preRotDeg` / `wcsShift` 非有限 ⇒ 拒 ──
+         * 防的回归：`preRotDeg` 进 `cos` / `sin` ⇒ 非有限 ⇒ **每个坐标分量都变
+         * NaN** ⇒ 写出层 `FormatValue`（`NcWriter.cpp`）拒非有限值 ⇒ 报
+         * `XN_POST_UNREPRESENTABLE`——**诊断误导**（把"入参非法"报成"控制器
+         * 无法表达该段运动"，宿主会往机床能力方向查，而不是查自己的参数）。
+         * 修复：门面在**任何落笔之前**拒 ⇒ `XN_BAD_PARAM`（形态非法），
+         * 且出参逐字节未改写。 */
+        {
+            const double kNan = std::numeric_limits<double>::quiet_NaN();
+            const double kInf = std::numeric_limits<double>::infinity();
+            for (int32_t which = 0; which < 2; ++which) {
+                const double bad = (which == 0) ? kNan : kInf;
+                for (int32_t field = 0; field < 4; ++field) {
+                    XnPostOpts o = MakePostOpts();
+                    switch (field) {
+                        case 0:  o.preRotDeg = bad; break;
+                        case 1:  o.wcsShift[0] = bad; break;
+                        case 2:  o.wcsShift[1] = bad; break;
+                        default: o.wcsShift[2] = bad; break;
+                    }
+                    XnPostResult r;
+                    memset(&r, 0, sizeof(r));
+                    r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                    r.fault = static_cast<XnPostFault>(0x5A5A5A5A);   // 哨兵
+                    r.nBlocks = 0x5A5A5A5A;
+                    r.nLines = 0x5A5A5A5A;
+                    r.nModalSaved = 0x5A5A5A5A;
+                    r.bytes = 0x5A5A5A5A;
+                    r.text = res.text;                              // 哨兵（借用视图）
+                    XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_EQ(static_cast<int32_t>(r.fault), 0x5A5A5A5A);
+                    XN_CHECK_EQ(r.nBlocks, 0x5A5A5A5A);
+                    XN_CHECK_EQ(r.nLines, 0x5A5A5A5A);
+                    XN_CHECK_EQ(r.nModalSaved, 0x5A5A5A5A);
+                    XN_CHECK_EQ(r.bytes, 0x5A5A5A5A);
+                    XN_CHECK_TRUE(r.text == res.text);
+                }
+            }
         }
 
         /* ⑧.5 **方言不支持该档 WCS ⇒ 报错，不静默省略** ──────────────── */

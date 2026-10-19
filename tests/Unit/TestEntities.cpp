@@ -37,6 +37,15 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W27 测试组：L2 刀具 + L3 机床实体的行为断言）
+ *      2026-10-20  rev2  W57：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）——
+ *                    `XnToolOpts` 6 个 double 与 `XnMachineOpts` 携带的 double
+ *                    （限位表 / 参考系 / 工件坐标系）逐字段拒非有限；**错误码按
+ *                    D-102 ① 分工**：既有守卫已覆盖的字段（`dia` / `cornerR` /
+ *                    `shankDia` / `maxVc` / `maxFz` ⇒ `XN_TOOL_FAULT`；关节限位
+ *                    与主轴功率扭矩 ⇒ `XN_MACH_TOPO_BAD`）**原样保留**，本批新增
+ *                    覆盖的字段 ⇒ `XN_BAD_PARAM`；并在 `Unit.MachineCheckJoint`
+ *                    内钉住危害证明（`limit.travel[0] = NaN` ⇒ 行程判据静默失效
+ *                    ⇒ 超限刀位被判为"在行程内"）。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -292,6 +301,36 @@ XN_TEST(Unit, ToolGeometrySelfConsistency)
     XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, nullptr, &h), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, nullptr), XN_BAD_PARAM);
 
+    /* ── W57（D-94 第三类浮点入参）：非有限浮点 ⇒ 拒绝，且出参未改写 ────────
+     * 防的回归：`fluteToHolder` 此前**无任何有限性守卫** ⇒ `NaN` 被"0 = 默认
+     * 取刃长"的三元式**静默换成缺省**（宿主以为自己给了 25 mm），`+Inf` 则被
+     * **原样存进实体**（⇒ 后续干涉计算带 Inf）。两者都不报错、不留痕。
+     * **错误码分工（D-102 ①）**：**既有守卫已覆盖**的字段（`dia` / `cornerR` /
+     * `shankDia` / `maxVc` / `maxFz`）**仍报 `XN_TOOL_FAULT`**（判据与错误码
+     * 原样保留）；**本批新增覆盖**的字段（`fluteToHolder`）⇒ `XN_BAD_PARAM`。*/
+    {
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+        const double kInf = std::numeric_limits<double>::infinity();
+        for (int32_t field = 0; field < 6; ++field) {
+            for (int32_t which = 0; which < 2; ++which) {
+                const double bad = (which == 0) ? kNan : kInf;
+                XnToolOpts o = BaseToolOpts();
+                XnStatus want = XN_BAD_PARAM;      // 新增覆盖 ⇒ 形态非法
+                switch (field) {
+                    case 0:  o.dia = bad; want = XN_TOOL_FAULT; break;
+                    case 1:  o.cornerR = bad; want = XN_TOOL_FAULT; break;
+                    case 2:  o.shankDia = bad; want = XN_TOOL_FAULT; break;
+                    case 3:  o.fluteToHolder = bad; break;   // 本批新增覆盖
+                    case 4:  o.maxVc = bad; want = XN_TOOL_FAULT; break;
+                    default: o.maxFz = bad; want = XN_TOOL_FAULT; break;
+                }
+                h = kHandleSentinel;
+                XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &o, &h), want);
+                XN_CHECK_EQ(h, kHandleSentinel);
+            }
+        }
+    }
+
     TeardownPartition(&fx);
 }
 
@@ -500,6 +539,46 @@ XN_TEST(Unit, MachineChainConsistency)
     XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, nullptr, &h), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &m, nullptr), XN_BAD_PARAM);
 
+    /* ── W57（D-94 第三类浮点入参）：机床定义携带**上百个 double**（链 / 限位 /
+     * 主轴 / 工件坐标系），逐字段拒非有限。防的回归：`limit.travel` / `wcs.shift`
+     * / `chain.toolFrame` 此前**无任何有限性守卫** ⇒ 非有限值一路进实体 ⇒
+     * 行程判据、坐标变换在**别处**静默失效（见 `Unit.MachineCheckJoint`）。
+     * **错误码分工（D-102 ①）**：**既有守卫已覆盖**的字段（关节限位、主轴功率与
+     * 扭矩）**仍报 `XN_MACH_TOPO_BAD`**；**本批新增覆盖**的字段 ⇒ `XN_BAD_PARAM`。*/
+    {
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+        const double kInf = std::numeric_limits<double>::infinity();
+        for (int32_t which = 0; which < 2; ++which) {
+            const double bad = (which == 0) ? kNan : kInf;
+            for (int32_t field = 0; field < 8; ++field) {
+                XnMachineOpts o = BaseMachineOpts();
+                XnStatus want = XN_BAD_PARAM;      // 新增覆盖 ⇒ 形态非法
+                switch (field) {
+                    case 0: o.limit.travel[0] = bad; break;
+                    case 1: o.limit.feedMax[0] = bad; break;
+                    case 2: o.limit.accel[0] = bad; break;
+                    case 3: o.wcs.shift[0] = bad; break;
+                    case 4: o.wcs.rotary = bad; break;
+                    case 5: o.chain.toolFrame.origin.x = bad; break;
+                    case 6: o.wcs.frame.z.x = bad; break;   // 归一前拦（防静默归一）
+                    default:
+                        o.chain.joints[0].minT = bad;
+                        want = XN_MACH_TOPO_BAD;   // 既有守卫 ⇒ 原码
+                        break;
+                }
+                h = kHandleSentinel;
+                XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &o, &h), want);
+                XN_CHECK_EQ(h, kHandleSentinel);
+            }
+        }
+        /* 主轴功率 / 扭矩此前由 `XN_MACH_TOPO_BAD` 拦下（既有守卫）⇒ 原码保留。 */
+        XnMachineOpts badSp = BaseMachineOpts();
+        badSp.spindle.powerKw = kInf;
+        h = kHandleSentinel;
+        XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &badSp, &h), XN_MACH_TOPO_BAD);
+        XN_CHECK_EQ(h, kHandleSentinel);
+    }
+
     TeardownPartition(&fx);
 }
 
@@ -621,6 +700,28 @@ XN_TEST(Unit, MachineCheckJoint)
     /* 悬空句柄：世代不匹配 ⇒ 不得当成有效机床。 */
     XnHandle stale = h ^ static_cast<XnHandle>(0x1000000);
     XN_CHECK_STATUS_EQ(XnMachine_CheckJoint(stale, inRange, 3, &out), XN_STALE_HANDLE);
+
+    /* ── W57：危害证明——`limit.travel[0] = NaN` ⇒ 行程判据**静默失效** ──────
+     * 机制：判据写成 `travel > 0.0` ⇒ 对 NaN **恒为 false** ⇒ 该轴的机床行程
+     * 被当成"未设置" ⇒ 只剩关节自身限位（±500）⇒ **超行程 100mm 的刀位被判为
+     * "在行程内"**（`XN_OK`、出参 -1）——**静默答错**，方向为**漏报**（过切侧）。
+     * 修复：建机即拒 ⇒ 这种机床**建不出来** ⇒ 答错无从发生。*/
+    {
+        XnMachineOpts tightOk = BaseMachineOpts();
+        tightOk.limit.travel[0] = 300.0;        // 机床行程 ±300（比关节 ±500 严）
+        XnHandle ho = kHandleSentinel;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &tightOk, &ho));
+        const double x400[3] = { 400.0, 0.0, 0.0 };
+        out = 12345;
+        XN_CHECK_STATUS_EQ(XnMachine_CheckJoint(ho, x400, 3, &out), XN_MACH_LIMIT);
+        XN_CHECK_EQ(out, 0);
+
+        XnMachineOpts nanTravel = BaseMachineOpts();
+        nanTravel.limit.travel[0] = std::numeric_limits<double>::quiet_NaN();
+        XnHandle hn = kHandleSentinel;
+        XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &nanTravel, &hn), XN_BAD_PARAM);
+        XN_CHECK_EQ(hn, kHandleSentinel);
+    }
 
     TeardownPartition(&fx);
 }

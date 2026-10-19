@@ -314,13 +314,19 @@ XnStatus XnTemplate_Delete(XnHandle h);
  * @param[in] h  模板句柄。
  * @param[in] ov 覆盖记录（`ov->structSize` 必须为 `sizeof(XnOverride)`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或本批新增覆盖的浮点
+ *         字段为 NaN / ±Inf**（`hi`（值/条件形式）、`cLo` / `cHi`、`cond.num`
+ *         （字符串维度））——**形态非法**；`v` 与区间形式的 `hi`、数值维度的
+ *         `cond.num` **既有守卫已覆盖**（判据与错误码原样保留，D-102 ①）。
  * @retval XN_PLAN_FAULT 覆盖形式与字段不自洽（如区间上下界倒置）。
  * @note **本模板对同一参数键最多声明一条**：再次声明同一键即**替换**
  *       （而非追加），否则同一键会出现两条互相矛盾的记录，而"哪条生效"
  *       取决于遍历顺序——那会让模板的解析结果不可复现（违反 P6）。
  * @note **只写差异**：本入口**不**接受"把整个参数表铺开"式的写入意图；
  *       未声明的参数不出现在模板记录里，解析时按父链继承。
+ * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：`NaN` 与任何值的
+ *       比较恒为 false ⇒ 区间判据 `hi < v` **恒假** ⇒ 区间倒置被静默放过。
+ *       校验置于**任何落笔之前** ⇒ 失败时模板槽位逐字节未改写。
  */
 XnStatus XnTemplate_SetOverride(XnHandle h, const XnOverride* ov);
 
@@ -331,7 +337,8 @@ XnStatus XnTemplate_SetOverride(XnHandle h, const XnOverride* ov);
  * @param[in]  arena Arena（结果数组在其中分配；由调用方持有并释放）。
  * @param[out] out  接收参数集合（**借用视图**，随 Arena 生命周期）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_BAD_PARAM 空指针；**或 `ctx` 非空且 `ctx->stockDim` 为 NaN / ±Inf**
+ *         ——**形态非法**。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_PLAN_FAULT 父链断裂、参数键不在策略参数表内、或单位漂移。
  * @note **解析只做一次扁平化**：按父链深度优先求出"根 → … → 本层"的覆盖序，
@@ -344,6 +351,10 @@ XnStatus XnTemplate_SetOverride(XnHandle h, const XnOverride* ov);
  *       **不是**某层显式声明）。这正是"未声明"与"显式声明默认值"的分界。
  * @note **区间约束不产生值**：区间只约束——继承值落在区间外时返回
  *       `XN_PLAN_FAULT`（`XN_PLANFAULT_RANGE`），落在区间内则沿用继承值。
+ * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：`stockDim` 参与
+ *       条件判据求值 ⇒ `NaN` 让 `>=` / `<=` **恒不成立**（条件覆盖被**静默
+ *       跳过**）、`!=` **恒成立**（误判成立）⇒ 解析结果静默答错。校验置于
+ *       **任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。
  */
 XnStatus XnTemplate_Resolve(XnHandle h, const XnResolveCtx* ctx, XnArena* arena,
                             XnParamSet** out);
@@ -357,7 +368,8 @@ XnStatus XnTemplate_Resolve(XnHandle h, const XnResolveCtx* ctx, XnArena* arena,
  * @param[out] out   接收文本首地址（**借用视图**，随 Arena 生命周期）。
  * @param[out] len   接收文本字节数（不含结尾的 `\0`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_BAD_PARAM 空指针；**或 `ctx` 非空且 `ctx->stockDim` 为 NaN / ±Inf**
+ *         ——**形态非法**。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_PLAN_FAULT `mode` 为解析模式而解析失败。
  * @note **规范化是契约的一部分，不是实现细节**：键序固定（按参数键名字典序）、
@@ -366,6 +378,9 @@ XnStatus XnTemplate_Resolve(XnHandle h, const XnResolveCtx* ctx, XnArena* arena,
  *       `diff` 工具能 diff 出"真正的工艺变更"的前提（12 篇 §2.3）。
  * @note 文本形如 `xn-template/1` 抬头 + 键/版本/父键/策略行 + 每参数一行；
  *       行尾一律 `\n`，文本以 `\0` 结尾但 `len` 不含它。
+ * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：同 `XnTemplate_Resolve`
+ *       ——`stockDim` 非有限 ⇒ 条件判据静默失效 ⇒ 序列化出的有效值与刀路不一致。
+ *       校验置于**任何落笔之前** ⇒ 失败时 `*out` / `*len` 逐字节未改写。
  */
 XnStatus XnTemplate_Serialize(XnHandle h, XnSerializeMode mode,
                               const XnResolveCtx* ctx, XnArena* arena,
@@ -379,12 +394,16 @@ XnStatus XnTemplate_Serialize(XnHandle h, XnSerializeMode mode,
  * @param[in]  arena Arena（差异数组在其中分配；由调用方持有并释放）。
  * @param[out] out   接收差异报告（**借用视图**，随 Arena 生命周期）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_BAD_PARAM 空指针；**或 `ctx` 非空且 `ctx->stockDim` 为 NaN / ±Inf**
+ *         ——**形态非法**。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_PLAN_FAULT 解析失败（父链断裂或参数键非法）。
  * @note 比较的是**解析后的有效值**（含继承），不是两边的声明列表——声明
  *       列表之差无法回答"改版后实际变了什么"。每条差异同时给出旧/新的
  *       **来源标识**，审阅者能直接看到"这一项是从哪个模板继承来的"。
+ * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：同 `XnTemplate_Resolve`
+ *       ——`stockDim` 非有限 ⇒ 条件判据静默失效 ⇒ diff 比的是**两份都不对**的
+ *       解析结果。校验置于**任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。
  */
 XnStatus XnTemplate_Diff(XnHandle a, XnHandle b, const XnResolveCtx* ctx,
                          XnArena* arena, XnDiff** out);

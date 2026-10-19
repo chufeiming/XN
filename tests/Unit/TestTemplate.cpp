@@ -35,6 +35,13 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W27 测试组：L11 模板继承链与 D-43 累积约束断言）
+ *      2026-10-20  rev2  W57：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）——
+ *                    `XnOverride` 的 5 个 double 与 `XnResolveCtx.stockDim`
+ *                    逐字段拒非有限；**错误码按 D-102 ① 分工**：`v` 与区间形式
+ *                    的 `hi`、数值维度的 `cond.num` **既有守卫原样保留**，本批新增
+ *                    覆盖的字段 ⇒ `XN_BAD_PARAM`；并钉住危害证明
+ *                    （`stockDim = NaN` ⇒ 条件判据恒假 ⇒ 条件覆盖被静默跳过
+ *                    ⇒ 声明的工艺参数退回默认值）。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
@@ -45,6 +52,7 @@
 #include "XN/Strategy/Strategy.h"
 #include "XN/Strategy/ZLevel.h"
 
+#include <limits>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -289,6 +297,66 @@ XN_TEST(Unit, TemplateConstraintSemantics)
     XnHandle stale = child ^ static_cast<XnHandle>(0x1000000);
     XN_CHECK_STATUS_EQ(XnTemplate_Ask(stale, &parentView), XN_STALE_HANDLE);
     XN_CHECK_STATUS_EQ(XnTemplate_SetOverride(stale, &valueOv), XN_STALE_HANDLE);
+
+    /* ── W57（D-94 第三类浮点入参）：非有限浮点 ⇒ `XN_BAD_PARAM`，出参未改写 ──
+     * **危害证明**：`ctx.stockDim = NaN` 时，条件判据 `stockDim >= 50` 因
+     * "NaN 与任何值的比较恒为 false"而**恒不成立** ⇒ 条件覆盖被**静默跳过**
+     * ⇒ 解析结果退回引擎默认值（声明的 2.0 变成 0.0）——**静默答错**，
+     * 方向为**漏报**（过切侧：声明的工艺参数不生效）。
+     * 修复：上下文一进解析入口即拒 ⇒ 出参逐字节未改写。*/
+    {
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+        const double kInf = std::numeric_limits<double>::infinity();
+        /* 指针哨兵（64 位，逐位可记）：用于证明失败路径**不改写**调用方出参。 */
+        XnParamSet* const kSetSentinel = reinterpret_cast<XnParamSet*>(0x5A5A5A5A5A5A5A5AULL);
+        XnDiff* const kDiffSentinel = reinterpret_cast<XnDiff*>(0x5A5A5A5A5A5A5A5AULL);
+        char* const kTextSentinel = reinterpret_cast<char*>(0x5A5A5A5A5A5A5A5AULL);
+
+        /* 覆盖声明的 5 个浮点字段（`v` / `hi` / `cLo` / `cHi` / `cond.num`）。 */
+        XnOverride nanOv = BaseOverride(XN_OVR_VALUE, key, 1.5, 0.0);
+        nanOv.cLo = kNan;
+        XN_CHECK_STATUS_EQ(XnTemplate_SetOverride(child, &nanOv), XN_BAD_PARAM);
+        nanOv = BaseOverride(XN_OVR_VALUE, key, 1.5, 0.0);
+        nanOv.cHi = kInf;
+        XN_CHECK_STATUS_EQ(XnTemplate_SetOverride(child, &nanOv), XN_BAD_PARAM);
+        nanOv = BaseOverride(XN_OVR_VALUE, key, 1.5, 0.0);
+        nanOv.hi = kInf;                       // 值覆盖形式下 `hi` 本被忽略
+        XN_CHECK_STATUS_EQ(XnTemplate_SetOverride(child, &nanOv), XN_BAD_PARAM);
+        nanOv = BaseOverride(XN_OVR_COND, key, 1.5, 0.0);
+        nanOv.cond.dim = XN_COND_STOCKDIM;
+        nanOv.cond.cmp = XN_CONDOP_GE;
+        nanOv.cond.num = kNan;
+        XN_CHECK_STATUS_EQ(XnTemplate_SetOverride(child, &nanOv), XN_BAD_PARAM);
+
+        /* 上下文 `stockDim` 非有限 ⇒ 条件判据静默失效 ⇒ 显式拒。 */
+        XnResolveCtx badCtx;
+        memset(&badCtx, 0, sizeof(badCtx));
+        badCtx.structSize = static_cast<int32_t>(sizeof(XnResolveCtx));
+        badCtx.stockType = -1;
+        badCtx.stockDim = kNan;
+        XnParamSet* badSet2 = kSetSentinel;
+        XN_CHECK_STATUS_EQ(XnTemplate_Resolve(child, &badCtx, arena, &badSet2),
+                           XN_BAD_PARAM);
+        XN_CHECK_TRUE(badSet2 == kSetSentinel);
+
+        badCtx.stockDim = kInf;
+        XN_CHECK_STATUS_EQ(XnTemplate_Resolve(child, &badCtx, arena, &badSet2),
+                           XN_BAD_PARAM);
+        XN_CHECK_TRUE(badSet2 == kSetSentinel);
+
+        /* 序列化 / diff 同样吃上下文 ⇒ 同样拒。 */
+        char* text = kTextSentinel;
+        int32_t len = 0x5A5A5A5A;
+        XN_CHECK_STATUS_EQ(XnTemplate_Serialize(child, XN_SERMODE_RESOLVED, &badCtx,
+                                                arena, &text, &len),
+                           XN_BAD_PARAM);
+        XN_CHECK_TRUE(text == kTextSentinel);
+        XN_CHECK_EQ(len, 0x5A5A5A5A);
+        XnDiff* diff = kDiffSentinel;
+        XN_CHECK_STATUS_EQ(XnTemplate_Diff(child, child, &badCtx, arena, &diff),
+                           XN_BAD_PARAM);
+        XN_CHECK_TRUE(diff == kDiffSentinel);
+    }
 
     XnArena_Destroy(arena);
     TeardownPartition(&fx);

@@ -166,14 +166,22 @@ typedef struct XnMachineOpts {
  * @param[in]  opts 创建选项（`opts->structSize` 必须为 `sizeof(XnMachineOpts)`）。
  * @param[out] out  接收机床句柄。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或本批新增覆盖的浮点
+ *         字段为 NaN / ±Inf**（行程限位表、刀尖与工件参考系、工件坐标系的
+ *         原点 / 偏置 / 旋转角）——**形态非法**。
  * @retval XN_MACH_TOPO_BAD 运动链自相矛盾（关节数越界、限位倒置、
- *         **或链中的旋转轴数量/位置与 `chain.kin` 声明的构型不符**）。
+ *         **或链中的旋转轴数量/位置与 `chain.kin` 声明的构型不符**）——**值非法**
+ *         （有限但越界）；**既有守卫已覆盖的浮点字段非有限也归此码**（关节限位 /
+ *         轴向 / 偏置、主轴功率与扭矩——判据与错误码**原样保留**，D-102 ①）。
  * @note 链的自洽性在**创建时**一次性校验，而不是等到 IK 失败才报——机床定义
  *       通常来自机床厂商表格，错了要立刻发现，不能带着错配置跑完整条刀路。
  *       ⚠️ **不做"线性在前"的假设**：T-T 双摆台的物理串联序是 `[B][C][X][Y][Z]`，
  *       旋转轴在平移轴之下（见文件头 rev2 勘误）。校验判据是"与 `kin` 一致"，
  *       而非某个固定下标布局。
+ * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：入参是结构体指针
+ *       ⇒ 浮点字段藏在签名之外 ⇒ `NaN` 会让比较类判据**恒为假** ⇒ 判据静默失效
+ *       （例：`limit.travel[i] = NaN` ⇒ 该轴的机床行程被当成"未设置"⇒ 超限刀位
+ *       被判为在行程内）。校验置于**任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。
  */
 XnStatus XnMachine_Create(int32_t part, const XnMachineOpts* opts, XnHandle* out);
 
