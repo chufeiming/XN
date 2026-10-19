@@ -73,6 +73,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L6 策略实现组 B：摆线族实现；几何段为诚实桩）
+ *      2026-10-20  rev2  补 `tc_stepdown` 参数条目与缺省（负责人裁定 D-37：
+ *                      共享 opts 末尾追加 z 向层高），参数布局版本 1u → 2u
  *============================================================================*/
 
 #include "XN/Tool/Tool.h"
@@ -148,6 +150,8 @@ static const XnParamDesc s_params[] = {
       -89.0, 89.0, 0.0, 1, "deg", "刀轴相对路径法向的倾角" },
     { "tc_fz", XN_PARAM_DOUBLE, static_cast<int32_t>(offsetof(XnTrochoidOpts, fz)),
       0.0001, 1.0, 0.02, 2, "mm/z", "单齿进给（不得超过摆线提供的切深）" },
+    { "tc_stepdown", XN_PARAM_DOUBLE, static_cast<int32_t>(offsetof(XnTrochoidOpts, stepDown)),
+      0.0, 50.0, 0.0, 0, "mm", "z 向层高（0=按刀径自动派生 0.25·D）" },
     { nullptr, XN_PARAM_DOUBLE, 0, 0.0, 0.0, 0.0, 0, nullptr, nullptr },
 };
 
@@ -166,6 +170,7 @@ extern "C" void XnTrochoid_DefaultOpts(XnTrochoidOpts* opts)
     opts->arcMaxDeg = 90.0;      // 弧角上限（一般钢档，07 篇 §7.2 表）
     opts->axisTiltDeg = 0.0;     // 刀轴不倾斜
     opts->fz = 0.02;             // 单齿进给
+    opts->stepDown = 0.0;        // z 向层高：0 = 按刀径自动派生（0.25·D）
 }
 
 /// 查询摆线加工的参数描述表（借用视图）。
@@ -428,7 +433,7 @@ static const XnStrategyDesc s_desc = {
     XN_STRAT_KEY_TROCHOID,
     "摆线加工",
     XN_STRAT_FAMILY_TROCHOID,
-    1u,                                               // 参数布局版本
+    2u,                                               // 参数布局版本（rev2：末尾追加 stepDown）
     static_cast<int32_t>(sizeof(XnTrochoidOpts)),      // 宿主选项结构体字节数
     s_params,
     static_cast<int32_t>(sizeof(s_params) / sizeof(s_params[0])) - 1,

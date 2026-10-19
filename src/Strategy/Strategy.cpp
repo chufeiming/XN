@@ -53,6 +53,14 @@
 #include "XN/Strategy/ZLevel.h"
 #include "XN/Strategy/Parallel.h"
 #include "XN/Strategy/Pocket.h"
+#include "XN/Strategy/Trochoid.h"
+#include "XN/Strategy/Swarf.h"
+#include "XN/Strategy/Spiral.h"
+#include "XN/Strategy/Contour.h"
+#include "XN/Strategy/Flowline.h"
+#include "XN/Strategy/Rest.h"
+#include "XN/Strategy/MultiAxis.h"
+#include "XN/Strategy/HSM.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -67,16 +75,41 @@ extern "C" XnStatus XnParallelStrat_Generate(const void* opts, const XnStratComm
                                              XnHandle op, XnArena* arena, XnToolpath** out);
 extern "C" XnStatus XnPocket_Generate(const void* opts, const XnStratCommon* common,
                                       XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnTrochoid_Generate(const void* opts, const XnStratCommon* common,
+                                        XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnSwarf_Generate(const void* opts, const XnStratCommon* common,
+                                     XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnSpiral_Generate(const void* opts, const XnStratCommon* common,
+                                       XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnContour_Generate(const void* opts, const XnStratCommon* common,
+                                        XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnFlowline_Generate(const void* opts, const XnStratCommon* common,
+                                        XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnRest_Generate(const void* opts, const XnStratCommon* common,
+                                    XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnMultiAxis_Generate(const void* opts, const XnStratCommon* common,
+                                          XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnHsm_Generate(const void* opts, const XnStratCommon* common,
+                                   XnHandle op, XnArena* arena, XnToolpath** out);
 
 extern "C" const XnStrategyDesc* XnZLevel_StrategyDesc(void);
 extern "C" const XnStrategyDesc* XnParallelStrat_StrategyDesc(void);
 extern "C" const XnStrategyDesc* XnPocket_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnTrochoid_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnSwarf_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnSpiral_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnContour_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnFlowline_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnRest_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnMultiAxis_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnHsm_StrategyDesc(void);
 
 // ── 族前置条件核对回调（签名：选项 + 残料模型是否可用） ───────────────────────
 // **为什么放在统一入口**：部分前置条件依赖**引擎上下文**而非族内参数——
 //   典型如平行加工的"自动取向要求残料模型可用"。族内无从得知残料是否可用，
 //   故由入口在分派前把上下文事实传给族，族只负责判定。
 extern "C" XnStatus XnParallelStrat_CheckPre(const void* opts, int32_t hasStock);
+extern "C" XnStatus XnRest_CheckPre(const void* opts, int32_t hasStock);
 
 // ── 族生成入口的函数指针类型（分派表用） ────────────────────────────────────
 typedef XnStatus (*XnStratGenerateFn)(const void* opts, const XnStratCommon* common,
@@ -98,6 +131,22 @@ static const XnStratImpl s_impls[] = {
       &XnParallelStrat_StrategyDesc, &XnParallelStrat_CheckPre },
     { XN_STRAT_KEY_POCKET, XN_STRAT_FAMILY_POCKET, &XnPocket_Generate,
       &XnPocket_StrategyDesc, nullptr },
+    { XN_STRAT_KEY_TROCHOID, XN_STRAT_FAMILY_TROCHOID, &XnTrochoid_Generate,
+      &XnTrochoid_StrategyDesc, nullptr },
+    { XN_STRAT_KEY_SWARF, XN_STRAT_FAMILY_SWARF, &XnSwarf_Generate,
+      &XnSwarf_StrategyDesc, nullptr },
+    { XN_STRAT_KEY_SPIRAL, XN_STRAT_FAMILY_SPIRAL, &XnSpiral_Generate,
+      &XnSpiral_StrategyDesc, nullptr },
+    { XN_STRAT_KEY_CONTOUR, XN_STRAT_FAMILY_CONTOUR, &XnContour_Generate,
+      &XnContour_StrategyDesc, nullptr },
+    { XN_STRAT_KEY_FLOWLINE, XN_STRAT_FAMILY_FLOWLINE, &XnFlowline_Generate,
+      &XnFlowline_StrategyDesc, nullptr },
+    { XN_STRAT_KEY_REST, XN_STRAT_FAMILY_REST, &XnRest_Generate,
+      &XnRest_StrategyDesc, &XnRest_CheckPre },
+    { XN_STRAT_KEY_MULTIAXIS, XN_STRAT_FAMILY_MULTIAXIS, &XnMultiAxis_Generate,
+      &XnMultiAxis_StrategyDesc, nullptr },
+    { XN_STRAT_KEY_HSM, XN_STRAT_FAMILY_HSM, &XnHsm_Generate,
+      &XnHsm_StrategyDesc, nullptr },
 };
 
 /// 注册表容量上限（固定容量 ⇒ 运行期零分配 ⇒ 零异常的前提之一）。

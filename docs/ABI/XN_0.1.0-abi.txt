@@ -967,7 +967,7 @@ XnToolOpts { int32_t structSize ; int32_t number ; XnToolKind kind ; XnToolGeom 
 XnToolpath { <opaque> }
 XnToolpathStats { int32_t structSize ; int32_t nMoves ; int32_t nCut ; double cutLength ; double rapidLength ; double cutTime ; double rapidTime ; XnVec3 bbMin ; XnVec3 bbMax ; double minFeed ; double maxFeed ; double maxAxisTurn }
 XnTrochoidOpts { int32_t structSize ; double rcOsc ; double rBall ; double ae ; double v ; double omega }
-XnTrochoidOpts { int32_t structSize ; int32_t pad0 ; double rc ; double apRad ; double apRatio ; double arcMinDeg ; double arcMaxDeg ; double axisTiltDeg ; double fz }
+XnTrochoidOpts { int32_t structSize ; int32_t pad0 ; double rc ; double apRad ; double apRatio ; double arcMinDeg ; double arcMaxDeg ; double axisTiltDeg ; double fz ; double stepDown }
 XnUnreach { XnUnreachKind kind ; int32_t elem ; double size ; double reqREff ; XnVec3 at ; double tolEff }
 XnVec2 { double x ; double y }
 XnVec3 { double x ; double y ; double z }
