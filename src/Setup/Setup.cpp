@@ -56,6 +56,23 @@
  *         是**调用方的责任**。
  *         处置——本实现照办：删除只回收 Setup 自己的槽位。
  *         待裁——是否在删除时返回告警位（当前契约无告警出参通道）。
+ *
+ *      ④ **策略引用的解析口径跨层落到 L6**（rev2，2026-10-20，负责人裁决
+ *         D-49）：现象——`XnOperation_Create` 校验 `op->strategy` 的方式是**在
+ *         分区实体表里查**（`lookupPayload(part, op->strategy, XN_STORE_STRATEGY,
+ *         …)`），而 L6 的策略注册表是**引擎级静态表**（D-33）⇒ 静态表里的句柄
+ *         不在分区实体表里 ⇒ 查不到 ⇒ **运行期任何工序都建不出来**（实测恒返
+ *         `XN_STRAT_FAULT`）。
+ *         依据——**L5 不得依赖 L6**（`00 篇` §3：依赖只向下）⇒ 本层**不得**
+ *         include `Strategy.h`、不得调 L6 任何函数 ⇒ 校验**只能**经分区实体表
+ *         ⇒ **策略实体必须真实存在于分区的 `XN_STORE_STRATEGY` 类里**。
+ *         处置——由 **L6** 负责"按分区惰性物化"（`src/Strategy/Strategy.cpp`
+ *         rev2：`XnStrategy_Register` / `XnStrategy_Find` 在分区已绑定时建该
+ *         实体槽位），本层**逻辑不变**（仍不接受"先建着后补"）。
+ *         待裁——① `XnOperation.strategy` 的头注释仍写"注册表键"，而类型是
+ *         `XnHandle`（措辞与类型不符，公共头改动待负责人批准）；
+ *         ② 跨区引用（策略属其它分区）当前被归为 `XN_STRAT_FAULT`（"未登记"），
+ *         是否应改报 `XN_WRONG_PARTITION`（更贴近真实病因）待裁。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/store、core/thread、math/pos、
  *          geomprep/stock（毛坯自洽性校验）、setup/setup
@@ -70,6 +87,8 @@
  *  线程:   partition-confined（实体表不做内部加锁；调用线程须已绑定分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  D-49：登记"策略引用经分区实体表解析"这一跨层依赖
+ *                    （L6 负责按分区物化策略实体；本层逻辑不变）
  *      2026-10-20  rev1  初版（W20d 实现组：工艺树簿记完整实现，刀路生成入口
  *                    按"分层纪律 + L6 未落地"降级）
  *============================================================================*/
@@ -705,6 +724,16 @@ XnStatus XnGroup_EnumerateOperations(int32_t part, XnHandle h, XnHandle* buf,
 // **策略与刀具必须有效**：`strategy` 须是登记在策略注册表（实体类别
 // `XN_STORE_STRATEGY`）里的句柄，`tool` 须是刀具实体。二者都不是就报错，
 // 不接受"先建着后补"——那会让工序树里躺着一个永远跑不起来的工序。
+//
+// **rev2（2026-10-20，负责人裁决 D-49）：策略引用的解析口径**——本层的校验
+// **只能经分区实体表**（`lookupPayload(part, op->strategy, XN_STORE_STRATEGY, …)`），
+// 因为 **L5 不得依赖 L6**（依赖只向下）⇒ 不能 include `Strategy.h`、不能调
+// L6 的任何函数。⇒ **策略实体必须真实存在于本分区实体表的 `XN_STORE_STRATEGY`
+// 类里**——这由 **L6** 负责（`XnStrategy_Register` / `XnStrategy_Find` 在分区
+// 已绑定时**按分区惰性物化**该实体；见 `src/Strategy/Strategy.cpp` rev2）。
+// D-49 的根因正是：引擎级静态注册表里的句柄**不在分区实体表里** ⇒ 本入口
+// 恒返 `XN_STRAT_FAULT` ⇒ 工序树在运行期建不出任何工序。
+// **本层的校验逻辑不变**（"不接受先建着后补"的取舍正确，保留）。
 XnStatus XnOperation_Create(int32_t part, XnHandle group, const XnOperation* op,
                             XnHandle* out)
 {

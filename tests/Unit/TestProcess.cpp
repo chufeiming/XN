@@ -1,0 +1,873 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   TestProcess.cpp
+ *  模块:   tests / Unit（L2 单元层）/ process（L5 工艺建模：工艺树 + 残料模型）
+ *  职责:   对 src/Setup/Setup.cpp 与 src/Setup/StockQuery.cpp 的运行期行为做断言
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **L5 此前从未被运行期测试覆盖**（W27 覆盖 L0/L1/L2/L3/L6/L8/L11，W31 覆盖
+ *      L4/L7/L10/L12）⇒ D-48 那个"新建模型读不出自己来源"的缺陷潜伏至今。本
+ *      文件补上这一层：**每个读入口与写入口都真调用一次**。
+ *
+ *      **头号场景（D-49）**：策略引用此前**跨层断链**——L6 的注册表是引擎级静态
+ *      表，而 L5 的 `XnOperation_Create` 在**分区实体表**里校验策略 ⇒ 静态表的
+ *      句柄查不到 ⇒ **运行期任何工序都建不出来**（实测恒 `XN_STRAT_FAULT`）。
+ *      本文件用"建工序成功"钉住修复后的链路，并钉住"按分区登记"（两个分区的
+ *      策略句柄互不相同且各自可解析）。
+ *
+ *      **失败契约是本文件的主轴**：每个失败入口都必须"返回正确的错误码 +
+ *      **不改写调用方出参**"（用哨兵值 + `memcmp` 断言逐字节未变）。
+ *      `XN_OVERFLOW` 是唯一例外（两段式：必须写出**需求数**）。
+ *
+ *      **"无残料"是正常结果而非失败**：残料查询的"此处没有余料"必须返回
+ *      `XN_OK` + `hasResidual == 0`，与"查询失败"（错误码）**可区分**——
+ *      把两者混同会让清根策略把"查不到"当成"没残料"（假绿）。
+ *------------------------------------------------------------------------------
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Handle.h、
+ *           XN/Core/Mem.h、XN/Core/Status.h、XN/Core/Store.h、
+ *           XN/Core/Thread.h、XN/Machine/Machine.h、XN/Tool/Tool.h、
+ *           XN/GeomPrep/Stock.h、XN/Setup/Setup.h、XN/Setup/StockQuery.h、
+ *           XN/Strategy/Strategy.h、XN/Plan/Workflow.h
+ *  导出:   用例 Unit.ProcessStrategyReference / Unit.ProcessTreeRoundTrip /
+ *          Unit.ProcessFailureContract / Unit.ProcessStockModelRuntime /
+ *          Unit.ProcessStockValidate / Unit.ProcessSkipReason
+ *  不变量: 工序树建-读往返逐字段一致；失败路径不改写调用方出参；残料模型的
+ *          "无残料"是正常结果；残料推进单调（回填被拒）
+ *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（W33：L5 运行期覆盖 + D-49 策略引用链路回归）
+ *============================================================================*/
+#include "XN/Core/Handle.h"
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Core/Store.h"
+#include "XN/Core/Thread.h"
+#include "XN/GeomPrep/Stock.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Plan/Workflow.h"
+#include "XN/Setup/Setup.h"
+#include "XN/Setup/StockQuery.h"
+#include "XN/Strategy/Strategy.h"
+#include "XN/Strategy/ZLevel.h"
+#include "XN/Tool/Tool.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "Framework/Assert.h"
+#include "Framework/Runner.h"
+
+namespace {
+
+/// 哨兵句柄：用于证明失败路径**不改写**调用方出参。
+constexpr XnHandle kHandleSentinel = static_cast<XnHandle>(-1);
+
+/// 哨兵计数：用于证明失败路径**不改写**调用方出参（计数类出参）。
+constexpr int32_t kCountSentinel = -12345;
+
+/// 测试夹具：上下文 + 分区（分区即锁域，实体创建要求调用线程已绑定分区）。
+///
+/// @note 第二个分区建在**同一个上下文**里 ⇒ 分区号单调分配为 0 / 1 ⇒ 两个
+///       分区的句柄**分区位可区分**（用两个上下文会得到同样的分区号 0，
+///       那样"按分区登记"的证明力会打折）。
+struct XnTestPartition
+{
+    XnContext*   ctx = nullptr;   ///< 引擎上下文
+    XnPartition* part = nullptr;  ///< 分区 0
+    int32_t      id = 0;          ///< 分区 0 的分区号
+    XnPartition* part2 = nullptr; ///< 分区 1（同上下文）
+    int32_t      id2 = 0;         ///< 分区 1 的分区号
+};
+
+/// 建立夹具：创建上下文与分区 0，并把分区 0 绑定到当前线程。
+bool SetupPartition(XnTestPartition* f)
+{
+    if (XnContext_Create(nullptr, &f->ctx) != XN_OK) {
+        return false;
+    }
+    if (XnStore_CreatePartition(f->ctx, &f->part) != XN_OK) {
+        return false;
+    }
+    if (XnThread_PartitionId(f->part, &f->id) != XN_OK) {
+        return false;
+    }
+    return XnThread_Bind(f->part) == XN_OK;
+}
+
+/// 在**同一上下文**里再建一个分区（分区 1）；不改变线程绑定。
+bool CreateSecondPartition(XnTestPartition* f)
+{
+    if (f->ctx == nullptr) {
+        return false;
+    }
+    if (XnStore_CreatePartition(f->ctx, &f->part2) != XN_OK) {
+        return false;
+    }
+    return XnThread_PartitionId(f->part2, &f->id2) == XN_OK;
+}
+
+/// 拆夹具：解绑线程、销毁两个分区与上下文。
+void TeardownPartition(XnTestPartition* f)
+{
+    XnThread_Unbind();
+    if (f->part2 != nullptr) {
+        XnStore_DestroyPartition(f->part2);
+        f->part2 = nullptr;
+    }
+    if (f->part != nullptr) {
+        XnStore_DestroyPartition(f->part);
+        f->part = nullptr;
+    }
+    if (f->ctx != nullptr) {
+        XnContext_Destroy(f->ctx);
+        f->ctx = nullptr;
+    }
+}
+
+/// 构造一个关节。
+XnJoint MakeJoint(XnJointType type, double dx, double dy, double dz, double lo, double hi)
+{
+    XnJoint j;
+    j.type = type;
+    j.dir = XnVec3{ dx, dy, dz };
+    j.origin = XnVec3{ 0.0, 0.0, 0.0 };
+    j.minT = lo;
+    j.maxT = hi;
+    return j;
+}
+
+/// 构造标准刀尖参考系（z = +Z，x = +X）。
+XnFrame BaseFrame()
+{
+    XnFrame f;
+    f.origin = XnVec3{ 0.0, 0.0, 0.0 };
+    f.z = XnVec3{ 0.0, 0.0, 1.0 };
+    f.x = XnVec3{ 1.0, 0.0, 0.0 };
+    f.y = XnVec3{ 0.0, 1.0, 0.0 };
+    return f;
+}
+
+/// 构造合法的机床选项（三轴机为基底）。
+XnMachineOpts BaseMachineOpts()
+{
+    XnMachineOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnMachineOpts));
+    o.name = "W33_TEST_MACHINE";
+    o.chain.nJoints = 3;
+    o.chain.joints[0] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+    o.chain.joints[1] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+    o.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+    o.chain.kin = XN_KIN_3AXIS;
+    o.chain.toolFrame = BaseFrame();
+    o.chain.partFrame = BaseFrame();
+    o.spindle.rpmMin = 100;
+    o.spindle.rpmMax = 10000;
+    o.spindle.powerKw = 15.0;
+    o.spindle.torqueNm = 50.0;
+    o.spindle.orientable = 1;
+    o.spindle.taper = 40;
+    o.atc.capacity = 20;
+    o.atc.nStations = 10;
+    o.atc.initSta = 1;
+    o.atc.random = 0;
+    return o;
+}
+
+/// 构造合法的刀具选项。
+XnToolOpts BaseToolOpts()
+{
+    XnToolOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnToolOpts));
+    o.number = 1;
+    o.kind = XN_TOOL_MILL;
+    o.geom = XN_GEOM_FLAT;
+    o.dia = 10.0;
+    o.cornerR = 0.0;
+    o.fluteLen = 30;
+    o.fluteZ = 3;
+    o.shankDia = 0.0;
+    o.fluteToHolder = 0.0;
+    o.maxVc = 0.0;
+    o.maxFz = 0.0;
+    o.name = nullptr;
+    return o;
+}
+
+/// 构造合法的盒状毛坯（10 × 20 × 30；恒等右手系，原点在底面中心）。
+///
+/// @note 毛坯坐标系的原点约定见 `src/Setup/StockQuery.cpp` 文件头缺口 ④：
+///       **原点在底面中心，局部 Z 取 [0, h]** ⇒ 包围盒 z ∈ [0, 30]。
+XnStock BaseStock()
+{
+    XnStock s;
+    s.type = XN_STOCK_BLOCK;
+    s.frame = BaseFrame();
+    s.size = XnVec3{ 10.0, 20.0, 30.0 };
+    s.solid = XN_HANDLE_NULL;
+    return s;
+}
+
+/// 构造合法的装夹属性（机床在位、零件未指定、毛坯合法）。
+XnSetup BaseSetupOpts(XnHandle machine)
+{
+    XnSetup s;
+    memset(&s, 0, sizeof(s));
+    s.machine = machine;
+    s.part = XN_HANDLE_NULL;
+    s.stock = BaseStock();
+    s.fixture.solid = XN_HANDLE_NULL;
+    s.fixture.clearance = XnVec3{ 0.0, 0.0, 0.0 };
+    s.fixture.clampPt = -1;
+    s.fixture.active = 0;
+    s.fixtureSetup = XN_HANDLE_NULL;
+    s.seq = 3;
+    s.name = "W33_SETUP";
+    return s;
+}
+
+/// 构造合法的工序属性（策略与刀具在位）。
+XnOperation BaseOperation(XnHandle strat, XnHandle tool)
+{
+    XnOperation o;
+    memset(&o, 0, sizeof(o));
+    o.number = 0;                 // 建时由实现分配（组内工序数 + 1）
+    o.strategy = strat;
+    o.tool = tool;
+    o.group = XN_HANDLE_NULL;     // 建时由实现确定（父引用）
+    o.seq = 0;                    // 建时由实现分配
+    o.enabled = 1;
+    o.simulated = 0;
+    o.stockAllow = 0.0;
+    o.comment = nullptr;
+    o.skipReason = XN_SKIP_NONE;
+    return o;
+}
+
+/// 建一条"机床 + 刀具 + 装夹 + 工序组"的最小可用链。
+///
+/// @note 装夹创建要求**机床句柄在位**（`Setup.h`：`opts->machine` 悬空 ⇒
+///       `XN_MACH_UNKNOWN`），工序创建要求**策略与刀具有效** ⇒ 三者缺一不可。
+struct XnProcessChain
+{
+    XnHandle machine = XN_HANDLE_NULL;  ///< 机床
+    XnHandle tool = XN_HANDLE_NULL;     ///< 刀具
+    XnHandle setup = XN_HANDLE_NULL;    ///< 装夹
+    XnHandle group = XN_HANDLE_NULL;    ///< 工序组
+};
+
+bool BuildChain(int32_t part, XnProcessChain* c)
+{
+    XnMachineOpts machineOpts = BaseMachineOpts();
+    if (XnMachine_Create(part, &machineOpts, &c->machine) != XN_OK) {
+        return false;
+    }
+    XnToolOpts toolOpts = BaseToolOpts();
+    if (XnTool_Create(part, &toolOpts, &c->tool) != XN_OK) {
+        return false;
+    }
+    const XnSetup setupOpts = BaseSetupOpts(c->machine);
+    if (XnSetup_Create(part, &setupOpts, &c->setup) != XN_OK) {
+        return false;
+    }
+    return XnGroup_Create(part, c->setup, XN_HANDLE_NULL, &c->group) == XN_OK;
+}
+
+/// 构造一条用于"同名重复登记"探针的参数表（以 name == NULL 结尾）。
+const XnParamDesc* DummyParams()
+{
+    static const XnParamDesc kParams[] = {
+        { "w33_dummy", XN_PARAM_DOUBLE, 0, 0.0, 1.0, 0.0, 0, "mm", "W33 探针参数" },
+        { nullptr, XN_PARAM_DOUBLE, 0, 0.0, 0.0, 0.0, 0, nullptr, nullptr }
+    };
+    return kParams;
+}
+
+} // namespace
+
+// ── D-49：策略引用在分区实体表里可解析 ⇒ 工序建得出来 ─────────────────────
+XN_TEST(Unit, ProcessStrategyReference)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    /* ── ① 策略句柄在**分区实体表**里可解析 ──────────────────────────────────
+     * 证据不是"句柄看起来对"，而是**L5 的工序创建成功**——D-49 的原症状正是
+     * `XnOperation_Create` 恒返 `XN_STRAT_FAULT`（引擎级静态注册表的句柄不在
+     * 分区实体表里 ⇒ 查不到）。 */
+    XnHandle strat = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_ZLEVEL, &strat));
+    XN_CHECK_TRUE(XnHandle_Valid(strat) != 0);
+
+    XnProcessChain chain;
+    XN_REQUIRE_TRUE(BuildChain(fx.id, &chain));
+
+    XnOperation op = BaseOperation(strat, chain.tool);
+    XnHandle oph = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id, chain.group, &op, &oph), XN_OK);
+    XN_CHECK_TRUE(XnHandle_Valid(oph) != 0);
+
+    /* ── ② 工序读回：策略句柄与写入时**逐位相同** ───────────────────────── */
+    XnOperation view;
+    memset(&view, 0, sizeof(view));
+    XN_CHECK_STATUS(XnOperation_Ask(oph, &view));
+    XN_CHECK_EQ(view.strategy, strat);
+    XN_CHECK_EQ(view.tool, chain.tool);
+    XN_CHECK_EQ(view.group, chain.group);
+    XN_CHECK_EQ(view.number, 1);            // 工序号从 1 起
+    XN_CHECK_EQ(view.seq, 0);               // 顺序号 = 组内现有工序数
+    XN_CHECK_EQ(view.enabled, 1);
+    XN_CHECK_EQ(view.skipReason, XN_SKIP_NONE);
+
+    /* ── ③ 两个分区各建一次策略 ⇒ 句柄互不相同且各自可解析 ───────────────
+     * 防的回归：策略退化成"引擎级单例句柄" ⇒ 两个分区的工序树共用同一个策略
+     * 句柄 ⇒ 跨分区引用无法被检出。 */
+    XN_REQUIRE_TRUE(CreateSecondPartition(&fx));
+    XN_CHECK_TRUE(fx.id2 != fx.id);          // 分区号可区分（同一上下文单调分配）
+
+    XnThread_Bind(fx.part2);
+    XnHandle strat2 = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_ZLEVEL, &strat2));
+    XN_CHECK_TRUE(XnHandle_Valid(strat2) != 0);
+    XN_CHECK_TRUE(strat2 != strat);          // 按分区登记 ⇒ 不是全局单例
+
+    XnProcessChain chain2;
+    XN_REQUIRE_TRUE(BuildChain(fx.id2, &chain2));
+    XnOperation op2 = BaseOperation(strat2, chain2.tool);
+    XnHandle oph2 = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id2, chain2.group, &op2, &oph2), XN_OK);
+
+    /* 分区 0 的策略句柄在分区 1 **不可解析**（跨区引用不得被当成"已登记"）。 */
+    XnOperation opCross = BaseOperation(strat, chain2.tool);
+    XnHandle ophCross = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id2, chain2.group, &opCross, &ophCross),
+                        XN_STRAT_FAULT);
+    XN_CHECK_EQ(ophCross, kHandleSentinel);
+
+    XnThread_Bind(fx.part);
+
+    /* ── ④ 同名重复登记 ⇒ XN_OVERFLOW 且**原登记不被覆盖**（D-33 纪律） ──── */
+    XnStrategyDesc custom;
+    memset(&custom, 0, sizeof(custom));
+    custom.key = "w33_custom_strategy";
+    custom.name = "W33 自定义策略";
+    custom.family = XN_FAM_ROUGH;
+    custom.version = 1u;
+    custom.optsSize = static_cast<int32_t>(sizeof(XnParamDesc) * 2);
+    custom.params = DummyParams();
+    custom.nParams = 1;
+    custom.prereq = nullptr;
+
+    XnHandle customH = kHandleSentinel;
+    XN_CHECK_STATUS(XnStrategy_Register(fx.id, &custom, &customH));
+    XN_CHECK_TRUE(XnHandle_Valid(customH) != 0);
+
+    /* 同名重复登记：溢出（**不覆盖**），且失败路径不改写出参。 */
+    XnHandle dupH = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnStrategy_Register(fx.id, &custom, &dupH), XN_OVERFLOW);
+    XN_CHECK_EQ(dupH, kHandleSentinel);
+
+    /* **原登记未被覆盖**：再查一次，句柄必须与原来完全相同。 */
+    XnHandle afterDup = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnStrategy_Find("w33_custom_strategy", &afterDup));
+    XN_CHECK_EQ(afterDup, customH);
+
+    /* 内建族同名重复登记 ⇒ 同样溢出，内建族的句柄不变。 */
+    XnStrategyDesc dupBuiltin = custom;
+    dupBuiltin.key = XN_STRAT_KEY_ZLEVEL;
+    dupBuiltin.name = "W33 重复登记探针";
+    XnHandle dupBuiltinH = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnStrategy_Register(fx.id, &dupBuiltin, &dupBuiltinH), XN_OVERFLOW);
+    XN_CHECK_EQ(dupBuiltinH, kHandleSentinel);
+    XnHandle zl = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_ZLEVEL, &zl));
+    XN_CHECK_EQ(zl, strat);
+
+    TeardownPartition(&fx);
+}
+
+// ── 工艺树：建-读往返、抑制与顺序、不级联删除 ─────────────────────────────
+XN_TEST(Unit, ProcessTreeRoundTrip)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnProcessChain chain;
+    XN_REQUIRE_TRUE(BuildChain(fx.id, &chain));
+
+    /* ── 装夹属性往返（D-41 的读入口） ─────────────────────────────────── */
+    XnSetup sview;
+    memset(&sview, 0, sizeof(sview));
+    XN_CHECK_STATUS(XnSetup_Ask(chain.setup, &sview));
+    XN_CHECK_EQ(sview.machine, chain.machine);
+    XN_CHECK_EQ(sview.part, XN_HANDLE_NULL);
+    XN_CHECK_EQ(sview.seq, 3);
+    XN_CHECK_TRUE(sview.name != nullptr && strcmp(sview.name, "W33_SETUP") == 0);
+    XN_CHECK_EQ(static_cast<long long>(sview.stock.type),
+                static_cast<long long>(XN_STOCK_BLOCK));
+    XN_CHECK_NEAR(sview.stock.size.z, 30.0, 1e-12, "毛坯尺寸原样保留（不裁剪）");
+    XN_CHECK_EQ(sview.fixture.clampPt, -1);
+
+    /* ── 工序组属性往返 ───────────────────────────────────────────────── */
+    XnHandle strat = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_ZLEVEL, &strat));
+    XnGroup gview;
+    memset(&gview, 0, sizeof(gview));
+    XN_CHECK_STATUS(XnGroup_Ask(chain.group, &gview));
+    XN_CHECK_EQ(gview.setup, chain.setup);
+    XN_CHECK_EQ(gview.geomSet, XN_HANDLE_NULL);
+    XN_CHECK_EQ(gview.seq, 0);
+
+    /* ── 工序：建-读往返 + 抑制 + 顺序 ────────────────────────────────── */
+    XnOperation op = BaseOperation(strat, chain.tool);
+    XnHandle oph = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnOperation_Create(fx.id, chain.group, &op, &oph));
+
+    /* 同组第二道工序（取号应递增）。 */
+    XnOperation opB = BaseOperation(strat, chain.tool);
+    XnHandle ophB = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnOperation_Create(fx.id, chain.group, &opB, &ophB));
+    XnOperation viewB;
+    memset(&viewB, 0, sizeof(viewB));
+    XN_CHECK_STATUS(XnOperation_Ask(ophB, &viewB));
+    XN_CHECK_EQ(viewB.number, 2);
+    XN_CHECK_EQ(viewB.seq, 1);
+
+    /* 抑制：写进去能读回来（**参数保留**）。 */
+    XN_CHECK_STATUS(XnOperation_SetEnabled(oph, 0));
+    XnOperation view;
+    memset(&view, 0, sizeof(view));
+    XN_CHECK_STATUS(XnOperation_Ask(oph, &view));
+    XN_CHECK_EQ(view.enabled, 0);
+    XN_CHECK_EQ(view.strategy, strat);       // 抑制不丢参数
+    XN_CHECK_EQ(view.tool, chain.tool);
+    XN_CHECK_STATUS(XnOperation_SetEnabled(oph, 1));
+    XN_CHECK_STATUS(XnOperation_Ask(oph, &view));
+    XN_CHECK_EQ(view.enabled, 1);
+
+    /* 顺序：可改；同组内唯一 ⇒ 占用别人的号被拒（不静默改动别人的号）。 */
+    XN_CHECK_STATUS(XnOperation_SetSeq(oph, 7));
+    XN_CHECK_STATUS(XnOperation_Ask(oph, &view));
+    XN_CHECK_EQ(view.seq, 7);
+    XN_CHECK_STATUS_EQ(XnOperation_SetSeq(ophB, 7), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnOperation_SetSeq(oph, -1), XN_BAD_PARAM);
+    XN_CHECK_STATUS(XnOperation_Ask(ophB, &viewB));
+    XN_CHECK_EQ(viewB.seq, 1);               // 别人的号没有被改动
+
+    /* ── 列举：两段式（顺序即契约：按槽位号严格升序） ────────────────── */
+    XnHandle groups[4];
+    int32_t nGroups = kCountSentinel;
+    XN_CHECK_STATUS(XnSetup_EnumerateGroups(fx.id, chain.setup, groups, 4, &nGroups));
+    XN_CHECK_EQ(nGroups, 1);
+    XN_CHECK_EQ(groups[0], chain.group);
+
+    XnHandle ops[4];
+    int32_t nOps = kCountSentinel;
+    XN_CHECK_STATUS(XnGroup_EnumerateOperations(fx.id, chain.group, ops, 4, &nOps));
+    XN_CHECK_EQ(nOps, 2);
+    XN_CHECK_EQ(ops[0], oph);                // 槽位号升序 ⇒ 先建的在前
+    XN_CHECK_EQ(ops[1], ophB);
+
+    /* ── 预检与删除：Setup 有子 Group ⇒ 不可删；删除**不级联** ────────── */
+    int32_t canDel = kCountSentinel;
+    XN_CHECK_STATUS(XnSetup_CanDelete(chain.setup, &canDel));
+    XN_CHECK_TRUE(canDel != 0);
+
+    XN_CHECK_STATUS(XnSetup_Delete(chain.setup));
+
+    /* 不级联：子 Group 成为孤儿但**仍可读**（处置子节点是调用方的责任）。 */
+    XnGroup gview2;
+    memset(&gview2, 0, sizeof(gview2));
+    XN_CHECK_STATUS(XnGroup_Ask(chain.group, &gview2));
+    XN_CHECK_EQ(gview2.setup, chain.setup);
+
+    /* 被删的装夹读不出来了（世代校验）。 */
+    XnSetup sview2;
+    memset(&sview2, 0, sizeof(sview2));
+    XN_CHECK_STATUS_EQ(XnSetup_Ask(chain.setup, &sview2), XN_STALE_HANDLE);
+
+    TeardownPartition(&fx);
+}
+
+// ── 失败契约：错误码正确 + **不改写调用方出参**（逐字节未变） ───────────────
+XN_TEST(Unit, ProcessFailureContract)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnProcessChain chain;
+    XN_REQUIRE_TRUE(BuildChain(fx.id, &chain));
+    XnHandle strat = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_ZLEVEL, &strat));
+    XnOperation op = BaseOperation(strat, chain.tool);
+    XnHandle oph = kHandleSentinel;
+    XN_CHECK_STATUS(XnOperation_Create(fx.id, chain.group, &op, &oph));
+
+    /* ── 悬空句柄 ⇒ XN_STALE_HANDLE，出参**逐字节未变** ────────────────── */
+    XnOperation view;
+    memset(&view, 0xA5, sizeof(view));
+    XnOperation sentinelView = view;
+    const XnHandle stale = oph ^ static_cast<XnHandle>(0x1000000);
+    XN_CHECK_STATUS_EQ(XnOperation_Ask(stale, &view), XN_STALE_HANDLE);
+    XN_CHECK_EQ(memcmp(&view, &sentinelView, sizeof(view)), 0);
+
+    XnSetup sview;
+    memset(&sview, 0x5A, sizeof(sview));
+    XnSetup sentinelSetup = sview;
+    XN_CHECK_STATUS_EQ(XnSetup_Ask(stale, &sview), XN_STALE_HANDLE);
+    XN_CHECK_EQ(memcmp(&sview, &sentinelSetup, sizeof(sview)), 0);
+
+    /* ── 空指针 ⇒ XN_BAD_PARAM，出参未变 ───────────────────────────────── */
+    XN_CHECK_STATUS_EQ(XnOperation_Ask(oph, nullptr), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnSetup_Ask(oph, nullptr), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnGroup_Ask(oph, nullptr), XN_BAD_PARAM);
+
+    XnHandle h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id, chain.group, nullptr, &h), XN_BAD_PARAM);
+    XN_CHECK_EQ(h, kHandleSentinel);
+    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id, chain.group, &op, nullptr), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnSetup_Create(fx.id, nullptr, &h), XN_BAD_PARAM);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* ── 策略无效 ⇒ XN_STRAT_FAULT；刀具无效 ⇒ XN_TOOL_FAULT ──────────── */
+    XnOperation badStrat = BaseOperation(kHandleSentinel, chain.tool);
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id, chain.group, &badStrat, &h), XN_STRAT_FAULT);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    XnOperation badTool = BaseOperation(strat, kHandleSentinel);
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id, chain.group, &badTool, &h), XN_TOOL_FAULT);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* ── 跨区引用 ⇒ XN_WRONG_PARTITION（不是"悬空"，也不是"参数非法"） ─── */
+    XN_REQUIRE_TRUE(CreateSecondPartition(&fx));
+    XnThread_Bind(fx.part2);
+    XnOperation view2;
+    memset(&view2, 0xA5, sizeof(view2));
+    XnOperation sentinelView2 = view2;
+    XN_CHECK_STATUS_EQ(XnOperation_Ask(oph, &view2), XN_WRONG_PARTITION);
+    XN_CHECK_EQ(memcmp(&view2, &sentinelView2, sizeof(view2)), 0);
+    XnThread_Bind(fx.part);
+
+    /* ── 两段式：`XN_OVERFLOW` 必须写出**需求数**；其余失败**不写** ────── */
+    int32_t n = kCountSentinel;
+    XN_CHECK_STATUS_EQ(XnSetup_EnumerateGroups(fx.id, chain.setup, nullptr, 0, &n),
+                        XN_OVERFLOW);
+    XN_CHECK_EQ(n, 1);                        // 需求数 = 子 Group 个数
+
+    n = kCountSentinel;
+    XN_CHECK_STATUS_EQ(XnGroup_EnumerateOperations(fx.id, chain.group, nullptr, 0, &n),
+                        XN_OVERFLOW);
+    XN_CHECK_EQ(n, 1);                        // 本组只有一道工序
+
+    /* 非溢出失败：`*n` **不得**被改写（写 0 与"没有子节点"不可区分）。 */
+    n = kCountSentinel;
+    XN_CHECK_STATUS_EQ(XnSetup_EnumerateGroups(fx.id, chain.setup, nullptr, 0, nullptr),
+                        XN_BAD_PARAM);
+    n = kCountSentinel;
+    XN_CHECK_STATUS_EQ(XnSetup_EnumerateGroups(fx.id, stale, nullptr, 0, &n), XN_STALE_HANDLE);
+    XN_CHECK_EQ(n, kCountSentinel);
+
+    TeardownPartition(&fx);
+}
+
+// ── 残料模型：创建 → 读 → 写（**D-48 的教训：每个入口都真调用一次**）──────
+XN_TEST(Unit, ProcessStockModelRuntime)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+
+    const XnStock stock = BaseStock();
+    XnStockModel* model = nullptr;
+    XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &model));
+    XN_REQUIRE_TRUE(model != nullptr);
+
+    /* ── ① 来源：新模型处于"来源未指定"，**读得出来**（D-48 的核心） ──────
+     * 防的回归：`XnStockQuery_Source` 对 `XN_STOCKSRC_NONE` 报 `XN_BAD_PARAM`
+     * ⇒ 新建模型永远读不出自己的来源 ⇒ 实测回写路径恒不可用。 */
+    XnStockSource src = XN_STOCKSRC_MEASURED;
+    XN_CHECK_STATUS(XnStockQuery_Source(model, &src));
+    XN_CHECK_EQ(static_cast<long long>(src), static_cast<long long>(XN_STOCKSRC_NONE));
+
+    /* ── ② 能力与来源视图：`out->structSize` **须由调用方预置** ────────── */
+    XnStockModelInfo info;
+    memset(&info, 0, sizeof(info));
+    XN_CHECK_STATUS_EQ(XnStockQuery_Info(model, &info), XN_BAD_PARAM);   // 未预置 ⇒ 拒
+    info.structSize = static_cast<int32_t>(sizeof(XnStockModelInfo));
+    XN_CHECK_STATUS(XnStockQuery_Info(model, &info));
+    XN_CHECK_EQ(info.nx, 40);                 // ceil(10 / 0.25)
+    XN_CHECK_EQ(info.ny, 80);                 // ceil(20 / 0.25)
+    XN_CHECK_EQ(info.nLayer, 0);              // 逐列高度场无分层量化
+    XN_CHECK_NEAR(info.cellXY, 0.25, 1e-12, "XY 网格边长 = 0.25mm");
+    XN_CHECK_NEAR(info.layerDZ, 0.0, 0.0, "Z 向连续 ⇒ 无分辨率下限");
+    XN_CHECK_EQ(static_cast<long long>(info.source), static_cast<long long>(XN_STOCKSRC_NONE));
+    XN_CHECK_NEAR(info.bbMax.z, 30.0, 1e-12, "毛坯包围盒顶面 = 30mm");
+    XN_CHECK_NEAR(info.bbMin.z, 0.0, 1e-12, "毛坯包围盒底面 = 0mm");
+
+    /* ── ③ 点查询：结构自证 + "无残料是正常结果" ───────────────────────── */
+    XnStockProbe probe;
+    memset(&probe, 0, sizeof(probe));
+    XN_CHECK_STATUS_EQ(XnStockQuery_Probe(model, 0.0, 0.0, &probe), XN_BAD_PARAM);
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(model, 0.0, 0.0, &probe));
+    XN_CHECK_EQ(probe.hasResidual, 1);
+    XN_CHECK_NEAR(probe.topZ, 30.0, 1e-12, "未加工 ⇒ 柱顶 = 毛坯顶面");
+    XN_CHECK_NEAR(probe.floorZ, 0.0, 1e-12, "未加工 ⇒ 基准面 = 毛坯底面");
+    XN_CHECK_NEAR(probe.capThk, 30.0, 1e-12, "残料帽厚度 = 顶 − 底");
+
+    /* 模型之外：返回 `XN_OK` 且 `hasResidual == 0`（**不是失败**）。 */
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(model, 1000.0, 1000.0, &probe));
+    XN_CHECK_EQ(probe.hasResidual, 0);
+    XN_CHECK_NEAR(probe.capThk, 0.0, 0.0, "模型之外无残料 ⇒ 帽厚度 0");
+
+    /* 厚度与柱顶：量测基准是**调用方给的 z**。 */
+    double thk = -1.0;
+    XN_CHECK_STATUS(XnStockQuery_Thickness(model, 0.0, 0.0, 0.0, &thk));
+    XN_CHECK_NEAR(thk, 30.0, 1e-12, "自 z=0 向上量测 = 全高");
+    XN_CHECK_STATUS(XnStockQuery_Thickness(model, 0.0, 0.0, 25.0, &thk));
+    XN_CHECK_NEAR(thk, 5.0, 1e-12, "自 z=25 向上量测 = 5mm");
+    double topZ = -1.0;
+    XN_CHECK_STATUS(XnStockQuery_TopZ(model, 0.0, 0.0, &topZ));
+    XN_CHECK_NEAR(topZ, 30.0, 1e-12, "柱顶高度 = 毛坯顶面");
+
+    /* ── ④ 写入面：来源声明**拒绝 NONE**（纪律落在写入面） ────────────── */
+    XN_CHECK_STATUS_EQ(XnStockModel_SetSource(model, XN_STOCKSRC_NONE), XN_BAD_PARAM);
+    src = XN_STOCKSRC_NONE;
+    XN_CHECK_STATUS(XnStockQuery_Source(model, &src));
+    XN_CHECK_EQ(static_cast<long long>(src), static_cast<long long>(XN_STOCKSRC_NONE));
+
+    XN_CHECK_STATUS(XnStockModel_SetSource(model, XN_STOCKSRC_MEASURED));
+    XN_CHECK_STATUS(XnStockQuery_Source(model, &src));
+    XN_CHECK_EQ(static_cast<long long>(src), static_cast<long long>(XN_STOCKSRC_MEASURED));
+    int32_t authoritative = 0;
+    XN_CHECK_STATUS(XnStockQuery_IsAuthoritative(model, &authoritative));
+    XN_CHECK_EQ(authoritative, 1);           // 实测来源是权威的
+
+    /* 幂等：同一来源重复声明不改结果。 */
+    XN_CHECK_STATUS(XnStockModel_SetSource(model, XN_STOCKSRC_MEASURED));
+
+    /* ── ⑤ 列级已加工标记 + 残料推进（单调） ───────────────────────────── */
+    XnMachinedState machined = XN_MACHINED_NA;
+    XN_CHECK_STATUS(XnStockQuery_Machined(model, 0.0, 0.0, &machined));
+    XN_CHECK_EQ(static_cast<long long>(machined), static_cast<long long>(XN_MACHINED_NO));
+
+    XN_CHECK_STATUS(XnStockModel_MarkMachinedColumn(model, 0.0, 0.0));
+    XN_CHECK_STATUS(XnStockQuery_Machined(model, 0.0, 0.0, &machined));
+    XN_CHECK_EQ(static_cast<long long>(machined), static_cast<long long>(XN_MACHINED_YES));
+
+    XN_CHECK_STATUS(XnStockModel_TrimColumn(model, 0.0, 0.0, 20.0));
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(model, 0.0, 0.0, &probe));
+    XN_CHECK_NEAR(probe.topZ, 20.0, 1e-12, "推进后柱顶 = 20mm");
+    /* 冻结契约明写"把该列的**已加工基准面抬到 zFloor**"⇒ `floorZ = 20`、
+     * 帽厚度 = `topZ − floorZ` = 0 ⇒ 该列报"无残料"。
+     * ⚠️ **该口径与体量账互相矛盾**（`residualVol` 仍计入 zFloor 以下的
+     *    20mm 材料），也与 06 篇 §4.3"列顶高度 ⇒ 判断该位置是否还有料"矛盾
+     *    ——登记为契约缺口（见交付报告），**不在测试里偷偷改判据**。 */
+    XN_CHECK_NEAR(probe.floorZ, 20.0, 1e-12, "已加工基准面被抬到 zFloor（冻结契约措辞）");
+    XN_CHECK_NEAR(probe.capThk, 0.0, 0.0, "帽厚度 = 顶 − 基准面 = 0");
+    XN_CHECK_EQ(probe.hasResidual, 0);
+    XN_NOTE("残料推进后逐列状态（floorZ 抬到 zFloor ⇒ capThk=0 ⇒ hasResidual=0）"
+            "与体量账（residualVol 仍计入 zFloor 以下的材料）互相矛盾；"
+            "待裁：floorZ 的语义（材料底面 vs 已加工基准面）与 TrimColumn 契约措辞对齐。");
+
+    /* **回填被拒**（残料不能凭空长回去）；低于底面同样被拒。 */
+    XN_CHECK_STATUS_EQ(XnStockModel_TrimColumn(model, 0.0, 0.0, 25.0), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnStockModel_TrimColumn(model, 0.0, 0.0, -1.0), XN_BAD_PARAM);
+    /* 幂等：推进到同一高度不改结果。 */
+    XN_CHECK_STATUS(XnStockModel_TrimColumn(model, 0.0, 0.0, 20.0));
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(model, 0.0, 0.0, &probe));
+    XN_CHECK_NEAR(probe.topZ, 20.0, 1e-12, "重复推进到同一高度 ⇒ 结果不变");
+
+    /* ── ⑥ 区域查询："区域内无残料"是**正常结果**（XN_OK + hasResidual==0） ── */
+    XnStockRegion region;
+    memset(&region, 0, sizeof(region));
+    region.structSize = static_cast<int32_t>(sizeof(XnStockRegion));
+    region.face = -1;                        // 不限面
+    region.geomSet = XN_HANDLE_NULL;
+    region.bbMin = XnVec3{ -1.0, -1.0, 0.0 };
+    region.bbMax = XnVec3{ 1.0, 1.0, 30.0 };
+
+    XnStockRegionStat stat;
+    memset(&stat, 0, sizeof(stat));
+    XN_CHECK_STATUS_EQ(XnStockQuery_Region(model, &region, &stat), XN_BAD_PARAM);  // 未预置
+    stat.structSize = static_cast<int32_t>(sizeof(XnStockRegionStat));
+    XN_CHECK_STATUS(XnStockQuery_Region(model, &region, &stat));
+    XN_CHECK_EQ(stat.hasResidual, 1);
+    XN_CHECK_TRUE(stat.nSampled > 0);
+    XN_CHECK_EQ(stat.nMachined, 1);          // 区域里只有那一列被标记过
+    XN_CHECK_TRUE(stat.residualVol > 0.0);
+
+    /* 区域完全在模型之外 ⇒ `XN_OK` + `hasResidual == 0`（与"查询失败"可区分）。 */
+    region.bbMin = XnVec3{ 100.0, 100.0, 0.0 };
+    region.bbMax = XnVec3{ 101.0, 101.0, 1.0 };
+    stat.structSize = static_cast<int32_t>(sizeof(XnStockRegionStat));
+    XN_CHECK_STATUS(XnStockQuery_Region(model, &region, &stat));
+    XN_CHECK_EQ(stat.hasResidual, 0);
+    XN_CHECK_EQ(stat.nSampled, 0);
+    XN_CHECK_NEAR(stat.residualVol, 0.0, 0.0, "无残料区域 ⇒ 体积为 0（不是失败）");
+
+    /* ── ⑦ 角区与可达性：诚实桩（XN_NOT_IMPLEMENTED），且**不改写** `*n` ── */
+    XnStockCornerQuery corner;
+    memset(&corner, 0, sizeof(corner));
+    corner.structSize = static_cast<int32_t>(sizeof(XnStockCornerQuery));
+    corner.face = -1;
+    corner.geomSet = XN_HANDLE_NULL;
+    corner.prevToolR = 1.0;
+    corner.tMin = 0.0;
+    corner.tMax = 10.0;
+    corner.minPocketR = 1.0;
+    XnStockCorner cornerBuf[4];
+    int32_t nCorner = kCountSentinel;
+    XN_CHECK_STATUS_EQ(XnStockQuery_Corner(model, &corner, cornerBuf, 4, &nCorner),
+                        XN_NOT_IMPLEMENTED);
+    XN_CHECK_EQ(nCorner, kCountSentinel);   // 失败路径不改写出参
+
+    XnStockReachQuery reach;
+    memset(&reach, 0, sizeof(reach));
+    reach.structSize = static_cast<int32_t>(sizeof(XnStockReachQuery));
+    reach.nUnreach = 0;
+    reach.unreach = nullptr;
+    reach.toolR = 1.0;
+    reach.tMin = 0.0;
+    reach.tMax = 10.0;
+    XnStockReach reachBuf[4];
+    int32_t nReach = kCountSentinel;
+    XN_CHECK_STATUS_EQ(XnStockQuery_Reach(model, &reach, reachBuf, 4, &nReach),
+                        XN_NOT_IMPLEMENTED);
+    XN_CHECK_EQ(nReach, kCountSentinel);
+
+    /* ── ⑧ 统计：与模型内部恒一致（体积随推进递减） ───────────────────── */
+    XnStockModel stats;
+    memset(&stats, 0, sizeof(stats));
+    XN_CHECK_STATUS_EQ(XnStockModel_Stats(model, &stats), XN_BAD_PARAM);   // 未预置
+    stats.structSize = static_cast<int32_t>(sizeof(XnStockModel));
+    XN_CHECK_STATUS(XnStockModel_Stats(model, &stats));
+    XN_CHECK_TRUE(stats.removedVol > 0.0);   // 推进移除过材料
+    XN_CHECK_TRUE(stats.residualVol > 0.0);
+    XN_CHECK_TRUE(stats.residualVol < 10.0 * 20.0 * 30.0);
+
+    XnArena_Destroy(arena);
+    TeardownPartition(&fx);
+}
+
+// ── 毛坯自洽：荒谬毛坯在**导入期**被拦下（含 NaN） ────────────────────────
+XN_TEST(Unit, ProcessStockValidate)
+{
+    /* 合法毛坯 ⇒ 通过。 */
+    XnStock stock = BaseStock();
+    XnPrepFault fault = XN_PREPFAULT_OTHER;
+    XN_CHECK_STATUS(XnStock_Validate(&stock, &fault));
+    XN_CHECK_EQ(static_cast<long long>(fault), static_cast<long long>(XN_PREPFAULT_OK));
+
+    /* 无毛坯（钣金/增材/线切割）⇒ 恒通过（没有包围盒可校验）。 */
+    XnStock none = stock;
+    none.type = XN_STOCK_NONE;
+    fault = XN_PREPFAULT_OTHER;
+    XN_CHECK_STATUS(XnStock_Validate(&none, &fault));
+    XN_CHECK_EQ(static_cast<long long>(fault), static_cast<long long>(XN_PREPFAULT_OK));
+
+    /* 负尺寸 ⇒ 拒绝（**不代为修正**）。 */
+    XnStock neg = stock;
+    neg.size.x = -1.0;
+    fault = XN_PREPFAULT_OK;
+    XN_CHECK_STATUS_EQ(XnStock_Validate(&neg, &fault), XN_PREP_FAULT);
+    XN_CHECK_EQ(static_cast<long long>(fault), static_cast<long long>(XN_PREPFAULT_STOCK_SMALL));
+
+    /* 零尺寸（零体积）⇒ 拒绝。 */
+    XnStock zero = stock;
+    zero.size.z = 0.0;
+    fault = XN_PREPFAULT_OK;
+    XN_CHECK_STATUS_EQ(XnStock_Validate(&zero, &fault), XN_PREP_FAULT);
+    XN_CHECK_EQ(static_cast<long long>(fault), static_cast<long long>(XN_PREPFAULT_STOCK_SMALL));
+
+    /* **NaN 尺寸必须被拦下**：判据写成 `!(x > 0.0)` 正是为此
+     * （写成 `x <= 0.0` 会对 NaN 判假 ⇒ 荒谬输入被漏放）。 */
+    XnStock nanStock = stock;
+    nanStock.size.y = nan("");
+    fault = XN_PREPFAULT_OK;
+    XN_CHECK_STATUS_EQ(XnStock_Validate(&nanStock, &fault), XN_PREP_FAULT);
+    XN_CHECK_EQ(static_cast<long long>(fault), static_cast<long long>(XN_PREPFAULT_STOCK_SMALL));
+
+    /* 实体/网格毛坯：尺寸由几何决定，本层只校验句柄在位。 */
+    XnStock solid = stock;
+    solid.type = XN_STOCK_SOLID;
+    solid.solid = XN_HANDLE_NULL;
+    fault = XN_PREPFAULT_OK;
+    XN_CHECK_STATUS_EQ(XnStock_Validate(&solid, &fault), XN_PREP_FAULT);
+    XN_CHECK_EQ(static_cast<long long>(fault), static_cast<long long>(XN_PREPFAULT_NO_BODY));
+
+    /* 空指针 ⇒ 参数非法（不动原因出参）。 */
+    fault = XN_PREPFAULT_OK;
+    XN_CHECK_STATUS_EQ(XnStock_Validate(nullptr, &fault), XN_BAD_PARAM);
+    XN_CHECK_EQ(static_cast<long long>(fault), static_cast<long long>(XN_PREPFAULT_OK));
+
+    /* 残料模型入口同样受毛坯自洽约束（导入期拦下，不让荒谬毛坯进残料层）。 */
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+    XnStockModel* model = nullptr;
+    XN_CHECK_STATUS_EQ(XnStockModel_Create(fx.id, &neg, arena, &model), XN_PREP_FAULT);
+    XN_CHECK_TRUE(model == nullptr);
+    XnArena_Destroy(arena);
+    TeardownPartition(&fx);
+}
+
+// ── 跳过原因（D-42）：落库 ⇒ 工序属性上读得回来（**持久化路径**） ──────────
+XN_TEST(Unit, ProcessSkipReason)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnProcessChain chain;
+    XN_REQUIRE_TRUE(BuildChain(fx.id, &chain));
+    XnHandle strat = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_ZLEVEL, &strat));
+    XnOperation op = BaseOperation(strat, chain.tool);
+    XnHandle oph = kHandleSentinel;
+    XN_CHECK_STATUS(XnOperation_Create(fx.id, chain.group, &op, &oph));
+
+    /* 新建工序：未跳过。 */
+    XnOperation view;
+    memset(&view, 0, sizeof(view));
+    XN_CHECK_STATUS(XnOperation_Ask(oph, &view));
+    XN_CHECK_EQ(view.skipReason, static_cast<long long>(XN_SKIP_NONE));
+
+    /* 落库 ⇒ **工序属性上读得回来**（D-42 的持久化载体）。 */
+    XN_CHECK_STATUS(XnWorkflow_SetSkip(oph, XN_SKIP_CONDITION, "W33 条件不成立"));
+    XN_CHECK_STATUS(XnOperation_Ask(oph, &view));
+    XN_CHECK_EQ(view.skipReason, static_cast<long long>(XN_SKIP_CONDITION));
+
+    /* 跳过**不丢参数**（参数是工艺资产）。 */
+    XN_CHECK_EQ(view.strategy, strat);
+    XN_CHECK_EQ(view.tool, chain.tool);
+
+    /* 取消跳过 ⇒ 回到 NONE。 */
+    XN_CHECK_STATUS(XnWorkflow_SetSkip(oph, XN_SKIP_NONE, nullptr));
+    XN_CHECK_STATUS(XnOperation_Ask(oph, &view));
+    XN_CHECK_EQ(view.skipReason, static_cast<long long>(XN_SKIP_NONE));
+
+    /* 抑制路径同样留痕（`XnWorkflow_SetEnabled` ⇒ `XN_SKIP_DISABLED`）。 */
+    XN_CHECK_STATUS(XnWorkflow_SetEnabled(oph, 0));
+    XN_CHECK_STATUS(XnOperation_Ask(oph, &view));
+    XN_CHECK_EQ(view.enabled, 0);
+    XN_CHECK_EQ(view.skipReason, static_cast<long long>(XN_SKIP_DISABLED));
+
+    /* 悬空句柄 ⇒ 报错，且不改写工序属性。 */
+    const XnHandle stale = oph ^ static_cast<XnHandle>(0x1000000);
+    XN_CHECK_STATUS_EQ(XnWorkflow_SetSkip(stale, XN_SKIP_CONDITION, nullptr),
+                        XN_STALE_HANDLE);
+
+    TeardownPartition(&fx);
+}

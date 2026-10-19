@@ -44,6 +44,7 @@ add_executable(xn_tests
     Unit/TestMotion.cpp
     Unit/TestPost.cpp
     Unit/TestIO.cpp
+    Unit/TestProcess.cpp
 )
 
 # 按 00 篇 §3 的层序链接（xn_io 依赖全栈，其余由 target 依赖图保证次序）。

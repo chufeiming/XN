@@ -34,6 +34,9 @@
  *  线程:   单线程（单元层；并发用例自带同步，另行登记）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W33 测试组：登记 L5 工艺建模的 6 条运行期用例
+ *                    （TestProcess.cpp：策略引用链路 / 工艺树往返 / 失败契约 /
+ *                    残料模型 / 毛坯自洽 / 跳过原因落库）
  *      2026-10-20  rev2  W27 测试组：移除两个已过期的实现占位用例
  *                    （Unit.CoreStatusPending / Unit.MathPending），改写为
  *                    真实行为断言并迁出本清单（TestCore.cpp / TestMath.cpp）。
@@ -134,6 +137,14 @@ int main(int argc, char** argv)
         {"Unit", "IoFormatScalars"},
         {"Unit", "IoFormatFailurePaths"},
         {"Unit", "IoArchiveMarks"},
+        /* L5 工艺建模：策略引用链路（D-49）/ 工艺树往返 / 失败契约 /
+         * 残料模型运行期 / 毛坯自洽 / 跳过原因落库（tests/Unit/TestProcess.cpp） */
+        {"Unit", "ProcessStrategyReference"},
+        {"Unit", "ProcessTreeRoundTrip"},
+        {"Unit", "ProcessFailureContract"},
+        {"Unit", "ProcessStockModelRuntime"},
+        {"Unit", "ProcessStockValidate"},
+        {"Unit", "ProcessSkipReason"},
     };
 
     return xntest::RunAll(kDeclared,
