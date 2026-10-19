@@ -142,6 +142,11 @@ namespace {
 constexpr double kDefaultBaseAngleDeg = 15.0; ///< 底面/侧壁分界角（度）
 constexpr double kDefaultMinFaceArea  = 0.5;  ///< 最小面面积（mm²）
 
+// ⚠️ 以下六个常量**只在 `XN_HAVE_XK` 块内被使用**（余量核算与粗网格档位都在
+//    XK 路径里）⇒ 必须与使用点**同块**，否则**未接 XK 的构型**下它们是未使用常量
+//    ⇒ clang 的 `-Wunused-const-variable` 判红（**gcc 默认不报这个告警**
+//    ⇒ **只有 clang 构型能发现**）。D-111 记录。
+#ifdef XN_HAVE_XK
 /// 引擎默认最小切深 A_p_min（mm；《04 篇》§2.2；与 `Defeature.cpp` 同值）。
 constexpr double kDefaultApMin = 0.5;
 
@@ -154,6 +159,7 @@ constexpr int32_t kMeshSegMin   = 4;    ///< 段数下限（最长边再短也�
 constexpr int32_t kMeshSegMax   = 64;   ///< 段数上限（最长边再长也不高于此）
 constexpr double kMeshChordDiv  = 4.0;  ///< 弦高公差 = 段长 / 4
 constexpr double kMeshDegenerate = 1.0; ///< 退化包围盒（最长边 <= 0）的兜底尺度（mm）
+#endif  // XN_HAVE_XK
 
 // ── 诚实桩的**唯一**返回码（未接几何内核时"能力缺失"的标准表达）──────────
 //
@@ -959,6 +965,15 @@ XnStatus XnGpFaceMetrics(const XkTessParams* params,
 XnStatus XnGpMakeStockBody(XnPartition* part, const XnStock* def, XkBody* out,
                            bool* owned);
 
+// ⚠️ `#pragma GCC diagnostic pop` 必须与 177 行的 `push` **在同一预处理分支内**
+//    （push 在 `#ifdef XN_HAVE_XK` 块**内**）。若把 pop 放在块**外**，
+//    则**未接 XK 的构型**下"push 被编译掉、pop 还在"
+//    ⇒ clang 报 `pragma diagnostic pop could not pop, no matching push`
+//    ⇒ **只有 clang 构型能发现**（gcc 容忍）。D-111 记录。
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
 #endif  // XN_HAVE_XK
 
 /// 写一条阶段结果（**经类型可辨的指针访问**）。
@@ -1649,8 +1664,4 @@ XnStatus XnGeomPrep_Build(int32_t part, XnHandle partBody, const XnStock* stock,
     return XN_OK;
 #endif
 }
-
-#if defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
 

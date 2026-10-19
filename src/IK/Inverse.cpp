@@ -114,7 +114,10 @@
 namespace xn_ik {
 
 // ── 常量 ────────────────────────────────────────────────────────────────────
-constexpr double kPi        = 3.14159265358979323846;
+// ⚠️ 原先此处有 `constexpr double kPi = 3.14159265358979323846;`，但**全文件无任何使用点**
+//    ⇒ 未接 XK 的构型下它是未使用常量 ⇒ clang 的 `-Wunused-const-variable` 判红
+//    （**gcc 默认不报 ⇒ 只有 clang 构型能发现**）⇒ **已删**（死常量，不是行为变更）。
+//    D-111 记录。
 constexpr double kRadToDegC = 57.29577951308232087680;  ///< 弧度 → 度
 constexpr double kDegToRadC = 0.01745329251994329577;  ///< 度 → 弧度
 constexpr double kTiny      = 1e-12;  ///< 数值零阈（长度 / 角度归一）

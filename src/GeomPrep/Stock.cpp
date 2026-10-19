@@ -144,7 +144,12 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr XnStatus kHonestStub = XN_NOT_IMPLEMENTED;
 
 /// 引擎默认最小切深 A_p_min（mm；《04 篇》§2.2；与 `Defeature.cpp` 同值）。
+// ⚠️ 该常量**只在 `XN_HAVE_XK` 块内被使用**（余量核算在 XK 路径里）
+//    ⇒ 必须与使用点同块，否则未接 XK 的构型下它是未使用常量
+//    ⇒ clang 的 `-Wunused-const-variable` 判红（gcc 默认不报 ⇒ 只有 clang 构型能发现）。
+#ifdef XN_HAVE_XK
 constexpr double kDefaultApMin = 0.5;
+#endif  // XN_HAVE_XK
 
 /// 毛坯的**标称**体积（mm³）：盒 = x·y·z；棒 = π·(d/2)²·h。
 ///
@@ -873,15 +878,13 @@ XnStatus XnStock_BuildClamp(int32_t part, const XnStock* stock,
     }
     *out = handle;
     return XN_OK;
-#endif
-}
-
 // ⚠️ `#pragma GCC diagnostic pop` 必须与 185 行的 `push` **在同一预处理分支内**
 //    （push 在 `#ifdef XN_HAVE_XK` 块**内**）。若把 pop 放在块**外**，
 //    则**未接 XK 的构型**下"push 被编译掉、pop 还在"
 //    ⇒ clang 报 `pragma diagnostic pop could not pop, no matching push`
-//    ⇒ **只有 clang 构型能发现**（gcc 容忍）。D-109 记录。
+//    ⇒ **只有 clang 构型能发现**（gcc 容忍）。D-109 / D-111 记录。
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
+#endif  // XN_HAVE_XK
 }
