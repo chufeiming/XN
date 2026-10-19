@@ -68,6 +68,17 @@ r"""============================================================================
  *                   补 2 组 selftest（超长但格式正确的盒式头**不得**判红 /
  *                   无收尾**仍须**判红）⇒ **selftest 12 组正反例首次全绿**；
  *                   全树 **0 结构违规**。
+ *      2026-10-20  rev4  **盒式头判定要认 Python 的字符串前缀**（负责人修正）：
+ *                   rev3 把本工具与 `tools/abi.py` 的模块 docstring 改成
+ *                   **raw 字符串**（原文有 `\s` / `\n` / `\1` / `\*` 等**无效
+ *                   转义序列** ⇒ Python 3.12+ 起告警、**未来版本直接
+ *                   SyntaxError** ⇒ 门禁脚本连解析都过不去；且 `\n` 在非 raw
+ *                   字符串里被吃成**真换行** ⇒ 工具自己文档里那条正则示例
+ *                   **本来就是坏的**）⇒ 盒式头的三处判定（起始行 / 收尾行 /
+ *                   是否 Python）若不认前缀 ⇒ **工具自己判红自己**
+ *                   （本轮实测：两个 Python 工具各报 2 条 L011 ⇒ 已修）。
+ *                   补 1 组 selftest（Python raw docstring 的盒式头**不得**判红）
+ *                   ⇒ **13 组正反例全绿**；全树 **0 结构违规**。
  *      2026-10-13  rev1  初版（契约冻结期：G4 结构门禁落地）。落实
  *                   L007 盒式头 11 字段、L011 形状（`╔═╗` 不判红）、
  *                   L014 include 守卫、L015 include 顺序按层升序
@@ -141,11 +152,24 @@ RE_LOCAL = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
 # 两种引擎对同一模式的解释不一致的门禁判据是不能接受的。字符类 `[<dq><sq>]{3}`
 # 两边解释相同，且**不含任何转义**——本机无 Python，无法实测的模式一律不写进代码。
 _QUOTES = '"' + chr(39)                     # " 与 '，写成字符类以避开转义与引擎差异
-RE_BOX_TOP = re.compile(r"^(?:[" + _QUOTES + r"]{3}|/\*)?={6,}\s*$")
 RE_BOX_BOT = re.compile(r"^\s*\*={6,}\*/(?:\s*[" + _QUOTES + r"]{3})?\s*$")
+
+# ⚠️ **Python docstring 允许字符串前缀**（rev4，2026-10-20 负责人修正）：
+# `r"""…"""` / `b"""…"""` / `rb"""…"""` 都是合法 docstring 写法。
+# 本工具的 `tools/abi.py` 与 `tools/plancheck.py` 自 rev3 起把模块 docstring
+# 改成了 **raw 字符串**（原文里有 `\s` / `\n` / `\1` 等**无效转义序列**，
+# Python 3.12+ 起告警、**未来版本直接 SyntaxError** ⇒ 门禁脚本连解析都过不去；
+# 且 `\n` 在非 raw 字符串里被吃成**真换行** ⇒ 工具自己文档里那条正则示例
+# **本来就是坏的**）。
+# ⇒ 盒式头的三处判定（起始行 / 收尾行 / 是否 Python）**都要认前缀**，
+# 否则**自己判红自己**（本轮实测：两个 Python 工具各报 2 条 L011）。
+_STR_PREFIX = r"[rRbBuUfF]{0,2}"                 # 字符串前缀（至多两个字母）
+RE_PY_DOCSTRING = re.compile(r"^" + _STR_PREFIX + r"(?:[" + _QUOTES + r"]{3})")
+RE_BOX_TOP = re.compile(r"^(?:" + _STR_PREFIX + r"(?:[" + _QUOTES + r"]{3})?|/\*)?={6,}\s*$")
 # Python 盒式头：**模块级 docstring**，故起止定界符都是裸三引号行，且起始行不是
 # 文件第 0 行（前面有 shebang 与 coding 声明）。
-RE_BOX_BOT_PY = re.compile(r"^\s*[" + _QUOTES + r"]{3}\s*$")
+RE_BOX_BOT_PY = re.compile(r"^\s*" + _STR_PREFIX
+                           + r"(?:[" + _QUOTES + r"]{3})\s*$")
 # 盒式头**横线行**：星号后紧跟 4 个以上 `-`/`=` 的行（分隔线与首尾线）。
 # ⚠️ **横线行必须容忍 `*` 与横线之间的空白、且组间可能夹 `*`**（rev3，2026-10-20
 # 负责人修正）。本仓的横线行形态是 ` * --------…`（星号后**有空格**）⇒ 原式
@@ -205,7 +229,7 @@ def check_box(rel: str, src: str) -> list[str]:
         out.append(f"[L011] {rel}: 未找到盒式头起始行（`/*====...` 或 `\"\"\"====...`）")
         box = lines[:BOX_SCAN_LINES]
     else:
-        is_py = lines[top].lstrip().startswith(('"""', "'''"))
+        is_py = bool(RE_PY_DOCSTRING.match(lines[top].lstrip()))
         bot_re = RE_BOX_BOT_PY if is_py else RE_BOX_BOT
         end = next((i for i in range(top, min(top + BOX_SCAN_LINES, len(lines)))
                     if bot_re.match(lines[i].rstrip())), None)
@@ -491,6 +515,22 @@ def selftest() -> int:
          box(full).replace(" *" + "-" * 77 + "\n", " *==-" * 15 + "\n"), False),
         ("缺盒式头标识", "int x;\n", False),
     ]
+    # rev4：**Python raw docstring**（`r"""…"""`）的盒式头**不得**判红。
+    # （rev3 把本工具自己的模块 docstring 改成 raw 字符串以消除无效转义序列 ⇒
+    #   若盒式头判定不认字符串前缀，本工具会**自己判红自己**。）
+    py_fields = ["文件:   t.py", "模块:   tools / t", "职责:   测试",
+                 "版权:   Copyright (c)", "说明:   为什么", "依赖:   无",
+                 "导出:   无", "不变量:   无", "线程:   immutable",
+                 "变更:   2026-10-20 rev1"]
+    py_raw = ('#!/usr/bin/env python3\n'
+              'r"""' + "=" * 78 + '\n'
+              ' *  ' + TITLE_MARK + '\n'
+              ' *' + "-" * 77 + '\n')
+    for _f in py_fields:
+        py_raw += " *  " + _f + "\n"
+    py_raw += (' *' + "-" * 77 + '\n'
+               '"""\n')
+    cases.append(("Python raw docstring 的盒式头不得判红", py_raw, True))
     # rev3：**长盒式头不得判红**（扫描窗口不是行数上限），但**无收尾仍须判红**。
     long_full = full[:]
     long_box = box(long_full)
