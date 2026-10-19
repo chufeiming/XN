@@ -55,6 +55,25 @@
  *      错误码通道）；新入口 `…Ex` 报 `XN_BAD_PARAM` 且**不改写出参**。
  *      `XnTool` 的其余 13 个 `double` 本层**不读** ⇒ 不拒（不误拒）。
  *
+ *      **Move 载荷侧的浮点也必须有限**（D-94 第三类浮点入参，W70）：`mv->feed` /
+ *      `mv->rpm` / `mv->rpmMax` 是**刀路 IR 的载荷**（本层只读、不拥有）⇒
+ *      浮点藏在签名之外 ⇒ 非有限时的后果与 `tool->dia` **同一类**：
+ *        · `mv->feed = +Inf` ⇒ 旧行为返回 `inf` ⇒ `段长/inf = 0` ⇒ **工时被
+ *          静默算成 0**（D-89 ③ 要消灭的那个错数）；`NaN` ⇒ `fNom <= 0.0` 恒假
+ *          ⇒ 进给为 NaN ⇒ 下游 `feed > kTimeEps` 恒假 ⇒ 该段**不参与切削**；
+ *        · `mv->rpm` / `mv->rpmMax` 非有限 ⇒ 恒线速封顶判据被**静默跳过**
+ *          （`n > cap` / `cap > 0.0` 恒假）⇒ 实际进给退化为名义进给 ⇒ 该段
+ *          工时被**系统性低估**。
+ *      旧入口**无错误码通道** ⇒ 沿 D-89 ③ 的既定口径**返回 NaN**（并发一条
+ *      诊断）；新入口 `…Ex` 报 `XN_BAD_PARAM` 且**失败不改写出参**。
+ *
+ *      **其余三项全局浮点入参也必须有限**（W70）：`opts->rapidOverride` /
+ *      `opts->rapidRateMmPerMin` / `opts->toolChangeSec` / `opts->orientSec`
+ *      与 W55 修掉的 `feedOverride` **同类、同入口、同语义** ⇒ **沿用同一
+ *      口径**：逐项**各发一条诊断** + **相应工时显式 NaN**（不夹 0、不夹 1.0）。
+ *      逐项各一条的理由：倍率 / 速率是**全局**入参，逐 Move 发会把诊断环形
+ *      缓冲（`XN_DIAG_MAX_RECORDS`）冲掉，真正的告警反被挤掉。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **`capped` 的口径歧义**：`Time.h` 的 @note 写"capped 置位 ⟺ f < f_nom"，
  *         而同头的结构体字段写"**因封顶而降速**的 Move 数"。二者只在"进给倍率
@@ -84,11 +103,13 @@
  *         冻结，私有头不在本组归属内）⇒ 本文件复制了同一套段长/弧长算法。
  *         两处必须逐位一致；改动其一必须同步另一（登记待裁：把段长算法提到
  *         L9 的公共头或一个内部头）。
- *      ⑦ **旧入口对非有限的 `mv->feed` 仍原样返回**（`inf` / `NaN`）：D-89 ③
- *         裁定的审计条目 7 **只列了 `feedOverride`**（它是入参，本层可校验），
- *         而 `mv->feed` 是**刀路 IR 的载荷**（本层只读，不拥有）⇒ 本轮**不**
- *         改它，登记待裁（其后果见缺口 ⑧：`Compute` 侧已显式传播）。
- *         旧入口的倍率判据**不**因 Move 载荷而变——那是另一条契约。
+ *      ⑦ ~~旧入口对非有限的 `mv->feed` 仍原样返回~~（**W70 已闭合**）：本缺口
+ *         由 W70 补齐——`mv->feed` / `mv->rpm` / `mv->rpmMax` 非有限时，旧入口
+ *         **返回 NaN**（并发一条诊断）、新入口 `…Ex` 报 `XN_BAD_PARAM`（失败不改
+ *         写出参），口径与 `feedOverride` / `tool->dia` **同源**。IR 写入门侧
+ *         另有 `XnToolpath_Push` 的 `sMoveFinite`（拒非有限的 `feed` / `rpm` /
+ *         `rpmMax`）⇒ 本层的守卫是**读边界**上的纵深防御（对绕过 IR 直接构造
+ *         `XnMove` 的调用方可见）。
  *      ⑧ **`Compute` 对非有限有效进给把该段工时传播为 NaN**：无论来源是倍率
  *         （缺口外的本轮修复）还是 `mv->feed`（缺口 ⑦），**有效进给非有限 ⇒
  *         该段工时未知 ⇒ 传播 NaN**，**不得**夹 0（`len/inf = 0` 即"静默低估"，
@@ -107,6 +128,13 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W70：补齐 L9 工时层的**浮点入参守卫**（D-94 第三类）——
+ *                     ① Move 载荷侧（`mv->feed` / `mv->rpm` / `mv->rpmMax`）：
+ *                     旧入口非有限 ⇒ 返回 NaN 并发诊断；`…Ex` ⇒ `XN_BAD_PARAM`
+ *                     （失败不改写出参）；② `XnSimTimeOpts` 的其余四项
+ *                     （`rapidOverride` / `rapidRateMmPerMin` / `toolChangeSec` /
+ *                     `orientSec`）：沿 W55 的 `feedOverride` 同口径——逐项各发
+ *                     **一条**诊断 + 相应工时**显式 NaN**
  *      2026-10-20  rev3  W62：刀具侧（`tool->dia`）浮点入参——旧入口非有限 ⇒
  *                     返回 NaN（D-89 ③ 同口径）；`…Ex` ⇒ `XN_BAD_PARAM`（D-94）
  *      2026-10-20  rev2  W55：进给倍率有限性判据（D-89 ③）——旧入口非有限
@@ -399,6 +427,52 @@ double XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool,
                       "XnSimTime_EffectiveFeedEx 以取得状态码");
         return sNaN();
     }
+    /* **第三类浮点入参（D-94）·Move 载荷侧**（W70）：`mv->feed` / `mv->rpm` /
+       `mv->rpmMax` 是**刀路 IR 的载荷**（本层只读、不拥有）⇒ 浮点藏在签名
+       之外 ⇒ 非有限时的后果与 `tool->dia` **同一类**：
+         · `mv->feed = +Inf` ⇒ 旧行为返回 `inf` ⇒ `段长/inf = 0` ⇒ **工时被
+           静默算成 0**（D-89 ③ 要消灭的那个错数）；`NaN` ⇒ `fNom <= 0.0` 恒假
+           ⇒ 进给为 NaN ⇒ 下游 `feed > kTimeEps` 恒假 ⇒ 该段**不参与切削**；
+         · `mv->rpm` / `mv->rpmMax` 非有限 ⇒ 恒线速封顶判据被**静默跳过**
+           （`n > cap` / `cap > 0.0` 恒假）⇒ 实际进给退化为名义进给 ⇒ 该段
+           工时被**系统性低估**。
+       旧入口**没有错误码通道**（返回 `double`）⇒ 沿 D-89 ③ 的既定口径
+       "非有限 ⇒ 返回 NaN"处理：NaN 是唯一能让"不知道"显式传出去的载体
+       （不夹 1.0 = 掩盖问题；不夹 0.0 = 机床不动）。
+       ⚠️ 判据**追加在既有守卫之后**（D-102 ①：既有守卫的判据与错误码不动）
+       ⇒ 同一 Move 若同时带坏倍率与坏载荷，报出来的仍是**倍率**那条诊断。 */
+    if (mv != nullptr) {
+        if (!std::isfinite(mv->feed)) {
+            if (capped != nullptr) {
+                *capped = 0;  // 出参仍被清零（不留调用方的旧值）
+            }
+            XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                          "XnSimTime_EffectiveFeed: mv->feed 非有限（NaN/±Inf）"
+                          " ⇒ 返回 NaN（工时显式失真）；请改用 "
+                          "XnSimTime_EffectiveFeedEx 以取得状态码");
+            return sNaN();
+        }
+        if (!std::isfinite(mv->rpm)) {
+            if (capped != nullptr) {
+                *capped = 0;  // 出参仍被清零（不留调用方的旧值）
+            }
+            XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                          "XnSimTime_EffectiveFeed: mv->rpm 非有限（NaN/±Inf）"
+                          " ⇒ 返回 NaN（恒线速封顶判据失效，工时显式失真）；"
+                          "请改用 XnSimTime_EffectiveFeedEx 以取得状态码");
+            return sNaN();
+        }
+        if (!std::isfinite(mv->rpmMax)) {
+            if (capped != nullptr) {
+                *capped = 0;  // 出参仍被清零（不留调用方的旧值）
+            }
+            XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                          "XnSimTime_EffectiveFeed: mv->rpmMax 非有限（NaN/±Inf）"
+                          " ⇒ 返回 NaN（恒线速封顶判据失效，工时显式失真）；"
+                          "请改用 XnSimTime_EffectiveFeedEx 以取得状态码");
+            return sNaN();
+        }
+    }
     return sEffectiveFeed(mv, tool, spindle, feedOverride, capped);
 }
 
@@ -440,6 +514,20 @@ XnStatus XnSimTime_EffectiveFeedEx(const XnMove* mv, const XnTool* tool,
        **逐字节未改写**。 */
     if (tool != nullptr && !std::isfinite(tool->dia)) {
         return XN_BAD_PARAM;
+    }
+    /* **第三类浮点入参（D-94）·Move 载荷侧**（W70）：`mv->feed` / `mv->rpm` /
+       `mv->rpmMax` 非有限一律 `XN_BAD_PARAM`（不夹值、不换缺省、不静默忽略）。
+       危害：非有限进给使 `fNom <= 0.0` 恒假 ⇒ 进给为 inf / NaN ⇒ `段长/inf = 0`
+       ⇒ **工时被静默算成 0**；非有限转速使恒线速封顶判据被**静默跳过** ⇒
+       实际进给退化为名义进给 ⇒ 该段工时被**系统性低估**。校验置于**任何落笔
+       之前** ⇒ 失败时 `*out` 与 `*capped` **逐字节未改写**。
+       ⚠️ `mv == nullptr` **不拒**（旧入口对它的语义是"无 Move ⇒ 无进给 ⇒ 0"，
+       本入口**平移**该语义，见下方 @note）。 */
+    if (mv != nullptr) {
+        if (!std::isfinite(mv->feed) || !std::isfinite(mv->rpm) ||
+            !std::isfinite(mv->rpmMax)) {
+            return XN_BAD_PARAM;
+        }
     }
     *out = sEffectiveFeed(mv, tool, spindle, feedOverride, capped);
     return XN_OK;
@@ -576,6 +664,46 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
     if (rapidRate <= 0.0) {
         rapidRate = sRapidRate(machPtr);
     }
+    /* ── **W70：其余三项全局浮点入参的有限性判据**（口径与上面同源）─────────
+       判据放在**归一之后**：归一会采纳机床的 `rapidOverride` 与
+       `limit.rapidMax`（那些也是倍率 / 速率）⇒ 同样要判。逐项**各发一条
+       诊断**：倍率 / 速率是**全局**入参，逐 Move 发会把诊断环形缓冲
+       （`XN_DIAG_MAX_RECORDS`）冲掉，真正的告警反被挤掉。
+         · `rapidOverride` 非有限 ⇒ 快移倍率未知 ⇒ **快移工时未知** ⇒ 显式
+           NaN（`+Inf` 时 `len/inf = 0` ⇒ **快移工时被静默算成 0**；`NaN` 时
+           `rapidRate > kTimeEps` 恒假 ⇒ 整段快移工时**静默漏算**）；
+         · `rapidRateMmPerMin` 非有限 ⇒ 快移速率未知 ⇒ 同上；
+         · `toolChangeSec` / `orientSec` 非有限 ⇒ 换刀 / 定向工时未知 ⇒ 显式
+           NaN（`+Inf` 时该段工时为 `+Inf` ⇒ **总工时为无穷大**；`NaN` 时该段
+           被 IEEE 运算**静默染成** NaN ⇒ 调用方**分辨不出是哪一项坏了**）。
+       ⚠️ **不夹 0、不夹 1.0**（D-89 ③ 已明文否决）：`0` 是"静默低估"，
+       `1.0` 是"掩盖问题"。本入口**不因非有限而报错**（报错会把仍可算的段
+       一并丢掉）⇒ 以 NaN 传播 + 一条诊断报告。 */
+    const bool rapidOverrideUnknown = !std::isfinite(rapidOverride);
+    if (rapidOverrideUnknown) {
+        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                      "XnSimTime_Compute: rapidOverride 非有限（NaN/±Inf）⇒ 快移"
+                      "倍率未知（快移工时显式失真为 NaN，总工时不可用于报价）");
+    }
+    const bool rapidRateUnknown = !std::isfinite(rapidRate);
+    if (rapidRateUnknown) {
+        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                      "XnSimTime_Compute: rapidRateMmPerMin 非有限（NaN/±Inf）⇒ "
+                      "快移速率未知（快移工时显式失真为 NaN，总工时不可用于报价）");
+    }
+    const bool toolChgUnknown = !std::isfinite(o.toolChangeSec);
+    if (toolChgUnknown) {
+        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                      "XnSimTime_Compute: toolChangeSec 非有限（NaN/±Inf）⇒ 换刀"
+                      "工时未知（总工时显式失真为 NaN，不可用于报价）");
+    }
+    const bool orientUnknown = !std::isfinite(o.orientSec);
+    if (orientUnknown) {
+        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                      "XnSimTime_Compute: orientSec 非有限（NaN/±Inf）⇒ 定向工时"
+                      "未知（总工时显式失真为 NaN，不可用于报价）");
+    }
+    const bool rapidUnknown = rapidOverrideUnknown || rapidRateUnknown;
     if (rapidRate > 0.0) {
         rapidRate *= rapidOverride;
     }
@@ -692,8 +820,15 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
                 }
             }
         } else if (mv->kind == XN_MOVE_RAPID) {
-            if (rapidRate > kTimeEps && len > kLenEps) {
-                rapidTimeSec += len / rapidRate * kMinToSec;
+            if (len > kLenEps) {
+                if (rapidUnknown) {
+                    // ── 快移倍率 / 速率**未知** ⇒ 该段快移工时**未知** ⇒ 显式
+                    // NaN（**不得**夹 0：`len/inf = 0` 正是 D-89 ③ 要消灭的
+                    // 那个错数——一个"看起来合理"的 0 会进报价与排程）。
+                    rapidTimeSec += sNaN();
+                } else if (rapidRate > kTimeEps) {
+                    rapidTimeSec += len / rapidRate * kMinToSec;
+                }
             }
         }
 
@@ -723,12 +858,21 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
     }
 
     // ── 换刀 / 定向 / 定位稳定三段 ────────────────────────────────────────
-    const double toolChangeTimeSec = o.toolChangeSec * static_cast<double>(nToolChanges);
+    // 非有限的 `toolChangeSec` / `orientSec` ⇒ 该段工时**未知** ⇒ 显式 NaN
+    // （不夹 0、不夹 1.0；理由见上面的判据块）。
+    // ⚠️ 计数为 0 时该段本无贡献，本实现**仍给 NaN** ⇒ 换来一条**可判别的
+    //    不变式**：「**任一**非有限的全局入参 ⇒ 总工时恒为 NaN」⇒ 调用方
+    //    一眼可辨"这份工时不可用"，不必逐项追问是哪一项坏了。
+    const double toolChangeTimeSec = toolChgUnknown
+        ? sNaN()
+        : o.toolChangeSec * static_cast<double>(nToolChanges);
     int32_t nOrientEvents = 0;
     if (machPtr != nullptr && machPtr->spindle.orientable != 0) {
         nOrientEvents = nToolChanges;  // 可定向机床：每次换刀都要定向
     }
-    const double orientTimeSec = o.orientSec * static_cast<double>(nOrientEvents);
+    const double orientTimeSec = orientUnknown
+        ? sNaN()
+        : o.orientSec * static_cast<double>(nOrientEvents);
     const double settleTimeSec = settleSec * static_cast<double>(nSettleEvents);
     const double totalTimeSec = cutTimeSec + toolChangeTimeSec + orientTimeSec +
                                 rapidTimeSec + settleTimeSec;

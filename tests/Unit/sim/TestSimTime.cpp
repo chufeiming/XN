@@ -34,15 +34,34 @@
  *      签名之外。恒线速段的进给反算读 `tool->dia` ⇒ 非有限时封顶判据**静默失效**
  *      （pristine 树返回名义进给 ⇒ 工时低估）。旧入口沿 D-89 ③ 的既定口径返回
  *      **NaN**（无错误码通道），新入口 `…Ex` 返回 `XN_BAD_PARAM` 且不改写出参。
+ *
+ *      **Move 载荷侧与全局选项侧**（W70 / D-94 第三类）：① `mv->feed` /
+ *      `mv->rpm` / `mv->rpmMax` 是**刀路 IR 的载荷**（本层只读）⇒ 非有限 ⇒
+ *      旧入口 **NaN**、新入口 `XN_BAD_PARAM`（与刀具侧**同口径**）；
+ *      ② `XnSimTimeOpts` 的 `rapidOverride` / `rapidRateMmPerMin` /
+ *      `toolChangeSec` / `orientSec` 与 `feedOverride` **同类、同入口、同语义**
+ *      ⇒ 沿用同一口径：**逐项一条诊断** + **相应工时显式 NaN**（不夹 0 / 1.0）。
+ *      **`<= 0` 在这些字段上仍是合法值**（0 = 不计 / 用机床默认）⇒ 只判非有限。
+ *
+ *      **本文件是"before/after 的判别器"**：新断言在 pristine 树上**必红**
+ *      （旧行为给出的是"看起来合理"的错数：0 / inf / 名义进给），在本树上
+ *      **必绿**；合法路径的产出**逐位指纹**在两棵树上**逐字节相同**。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Diag,Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/Toolpath.h、XN/Sim/Time.h
  *  导出:   用例 Unit.SimTimeFeedOverride
  *  不变量: 非有限倍率 ⇒ 旧入口返回 NaN、新入口返回 XN_BAD_PARAM 且不改写出参；
- *          合法倍率 ⇒ 两入口逐位相同；总工时对非有限倍率显式失真（NaN）
+ *          合法倍率 ⇒ 两入口逐位相同；总工时对非有限倍率显式失真（NaN）；
+ *          非有限的 Move 载荷 ⇒ 同上；非有限的全局选项 ⇒ 相应段工时为 NaN
+ *          且逐项一条诊断
  *  线程:   单线程（测试工具；诊断环形缓冲是进程级全局，本用例独占其读写窗口）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W70：并入 D-94 第三类浮点入参的**Move 载荷侧**断言
+ *                     （`mv->feed` / `mv->rpm` / `mv->rpmMax` ⇒ 旧入口 NaN /
+ *                     新入口 BAD_PARAM）与**全局选项侧**断言（`rapidOverride` /
+ *                     `rapidRateMmPerMin` / `toolChangeSec` / `orientSec` ⇒
+ *                     逐项一条诊断 + 相应工时显式 NaN；含 0 值合法路径）
  *      2026-10-20  rev2  W62：并入 D-94 第三类浮点入参的**刀具侧**断言
  *                     （`tool->dia` 非有限 ⇒ 旧入口 NaN / 新入口 BAD_PARAM）
  *      2026-10-20  rev1  初版（W55 测试组：进给倍率有限性判据 + 新旧入口
@@ -116,6 +135,43 @@ XnStatus MakeLineToolpath(XnArena* arena, XnToolpath** out)
     st = XnToolpath_Push(tp, &m0);
     if (st == XN_OK) {
         st = XnToolpath_Push(tp, &m1);
+    }
+    if (st != XN_OK) {
+        return st;
+    }
+    *out = tp;
+    return XN_OK;
+}
+
+/// 造一条**"切削 + 快移 + 换刀"**的刀路（各段长 **100 mm 逐位精确**）。
+///
+/// @note 结构：`move0` = FEED @ (0,0,0) 刀号 1；`move1` = FEED @ (100,0,0)
+///       刀号 1；`move2` = RAPID @ (200,0,0) 刀号 2。
+///       ⇒ 切削长 100 mm、快移长 100 mm、换刀 **2** 次（刀号 1→2，含首次
+///       0→1 的一次）；无机床 ⇒ 定向次数 0；`settleOn*` 全 0 ⇒ 稳定事件 0。
+/// @param arena 内存池（刀路归属之）
+/// @param out   接收刀路指针
+/// @return `XN_OK`；分配或写入失败时返回相应状态码
+XnStatus MakeMixedToolpath(XnArena* arena, XnToolpath** out)
+{
+    XnToolpath* tp = nullptr;
+    XnStatus st = XnToolpath_Create(arena, &tp);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnMove m0 = MakeFeedMove(0.0, 0.0, 0.0, 100.0);
+    m0.tool = 1;
+    XnMove m1 = MakeFeedMove(100.0, 0.0, 0.0, 100.0);
+    m1.tool = 1;
+    XnMove m2 = MakeFeedMove(200.0, 0.0, 0.0, 0.0);
+    m2.kind = XN_MOVE_RAPID;
+    m2.tool = 2;
+    st = XnToolpath_Push(tp, &m0);
+    if (st == XN_OK) {
+        st = XnToolpath_Push(tp, &m1);
+    }
+    if (st == XN_OK) {
+        st = XnToolpath_Push(tp, &m2);
     }
     if (st != XN_OK) {
         return st;
@@ -435,6 +491,263 @@ XN_TEST(Unit, SimTimeFeedOverride)
             XN_NOTE("Compute(ov=+Inf) => totalTimeSec=%.17g cutTimeSec=%.17g "
                     "minActualFeed=%.17g", bd.totalTimeSec, bd.cutTimeSec,
                     bd.minActualFeed);
+        }
+    }
+
+    /* ── ⑩ `XnSimTime_Compute` 的其余四项全局浮点入参（W70）─────────────────
+     *    口径与 W55 的 `feedOverride` **同源**：**逐项一条诊断** + **相应工时
+     *    显式 NaN**（不夹 0 / 不夹 1.0）。pristine 树（修复前）的实测行为：
+     *      · `rapidOverride = +Inf` ⇒ 快移倍率无穷 ⇒ `段长/inf = 0` ⇒ **快移
+     *        工时被静默算成 0**（该段 1.2 s **整段丢失** ⇒ 总工时低估）；
+     *      · `rapidRateMmPerMin = NaN` ⇒ `rapidRate > kTimeEps` 恒假 ⇒ **整段
+     *        快移工时被静默漏算**（同上）；
+     *      · `toolChangeSec = +Inf` ⇒ 换刀段工时 = `+Inf` ⇒ **总工时 = 无穷大**。
+     *    修复后：对应段工时**显式 NaN** ⇒ 总工时 NaN ⇒ **这份工时不可用于
+     *    报价**；**仍可算的段照常如实给出**（不因一段坏就丢掉全部）。 */
+    {
+        XnToolpath* tp = nullptr;
+        XN_CHECK_STATUS(MakeMixedToolpath(arena, &tp));
+        XN_REQUIRE_TRUE(tp != nullptr);
+
+        const double kSix = 6.0;      // 换刀 2 次 × 3 s
+        const double kOneTwo = 1.2;   // 快移 100 mm @ 5000 mm/min
+
+        XnSimTimeOpts base;
+        memset(&base, 0, sizeof(base));
+        base.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
+        base.feedOverride = 1.0;
+        base.rapidRateMmPerMin = 5000.0;
+        base.rapidOverride = 1.0;
+        base.toolChangeSec = 3.0;
+        base.orientSec = 2.0;
+
+        XnSimTimeBreakdown bd;
+        memset(&bd, 0, sizeof(bd));
+        bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+
+        /* ── 合法基准（**逐位钉死**）：切削 100 mm @ 100 mm/min = 60 s；快移
+         *    100 mm @ 5000 mm/min = 1.2 s；换刀 2 次 × 3 s = 6 s；定向 0 次
+         *    （无机床 ⇒ 不可定向）⇒ 0 s；稳定事件 0 ⇒ 0 s。 */
+        XN_CHECK_STATUS(XnSimTime_Compute(0, &base, tp, &bd));
+        XN_CHECK_EQ(bd.nMoves, 3);
+        XN_CHECK_EQ(bd.nCutMoves, 2);
+        XN_CHECK_EQ(bd.nRapidMoves, 1);
+        XN_CHECK_EQ(bd.nToolChanges, 2);
+        XN_CHECK_EQ(bd.nOrientEvents, 0);
+        XN_CHECK_EQ(bd.nSettleEvents, 0);
+        XN_CHECK_TRUE(BitsOf(&bd.cutTimeSec) == BitsOf(&kSixty));
+        XN_CHECK_TRUE(BitsOf(&bd.materialCutTimeSec) == BitsOf(&kSixty));
+        XN_CHECK_NEAR(bd.rapidTimeSec, kOneTwo, 1e-12, "快移 100 mm @ 5000 mm/min = 1.2 s");
+        XN_CHECK_TRUE(BitsOf(&bd.toolChangeTimeSec) == BitsOf(&kSix));
+        XN_CHECK_TRUE(BitsOf(&bd.orientTimeSec) == BitsOf(&kZero));
+        XN_CHECK_NEAR(bd.totalTimeSec, 67.2, 1e-12, "总工时 = 60 + 6 + 0 + 1.2 + 0");
+        /* **逐位指纹**：合法路径的产出逐位打印 ⇒ pristine 树与本树的这一行
+         * **逐字节相同** ⇒ 即"合法入参逐位不变"的可执行证据。 */
+        XN_NOTE("legal-fingerprint: cut=%.17g rapid=%.17g toolchg=%.17g orient=%.17g "
+                "total=%.17g", bd.cutTimeSec, bd.rapidTimeSec, bd.toolChangeTimeSec,
+                bd.orientTimeSec, bd.totalTimeSec);
+
+        /* ── ⑩-a `rapidOverride = +Inf` ⇒ 快移工时**显式 NaN**（pristine：0）── */
+        {
+            XnSimTimeOpts o = base;
+            o.rapidOverride = kInf;
+            memset(&bd, 0, sizeof(bd));
+            bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XnDiag_Clear();
+            XN_CHECK_STATUS(XnSimTime_Compute(0, &o, tp, &bd));
+            XN_CHECK_TRUE(std::isnan(bd.rapidTimeSec));
+            XN_CHECK_TRUE(std::isnan(bd.totalTimeSec));
+            XN_CHECK_TRUE(BitsOf(&bd.cutTimeSec) == BitsOf(&kSixty));
+            XN_CHECK_TRUE(BitsOf(&bd.toolChangeTimeSec) == BitsOf(&kSix));
+            XN_CHECK_TRUE(BitsOf(&bd.rapidLength) == BitsOf(&kHundred));
+            XN_CHECK_EQ(CountDiagMentioning("rapidOverride"), 1);
+            XN_CHECK_EQ(CountDiagMentioning("rapidRateMmPerMin"), 0);
+            XN_NOTE("rapidOverride=+Inf => rapidTimeSec=%.17g totalTimeSec=%.17g "
+                    "(pristine 树：0 / 66)", bd.rapidTimeSec, bd.totalTimeSec);
+        }
+
+        /* ── ⑩-b `rapidRateMmPerMin = NaN` ⇒ 快移工时**显式 NaN**（pristine：0）─ */
+        {
+            XnSimTimeOpts o = base;
+            o.rapidRateMmPerMin = kNan;
+            memset(&bd, 0, sizeof(bd));
+            bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XnDiag_Clear();
+            XN_CHECK_STATUS(XnSimTime_Compute(0, &o, tp, &bd));
+            XN_CHECK_TRUE(std::isnan(bd.rapidTimeSec));
+            XN_CHECK_TRUE(std::isnan(bd.totalTimeSec));
+            XN_CHECK_TRUE(BitsOf(&bd.cutTimeSec) == BitsOf(&kSixty));
+            XN_CHECK_EQ(CountDiagMentioning("rapidRateMmPerMin"), 1);
+            XN_CHECK_EQ(CountDiagMentioning("rapidOverride"), 0);
+            XN_NOTE("rapidRateMmPerMin=NaN => rapidTimeSec=%.17g totalTimeSec=%.17g "
+                    "(pristine 树：0 / 66)", bd.rapidTimeSec, bd.totalTimeSec);
+        }
+
+        /* ── ⑩-c `toolChangeSec = +Inf` ⇒ 换刀工时**显式 NaN**（pristine：inf）─ */
+        {
+            XnSimTimeOpts o = base;
+            o.toolChangeSec = kInf;
+            memset(&bd, 0, sizeof(bd));
+            bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XnDiag_Clear();
+            XN_CHECK_STATUS(XnSimTime_Compute(0, &o, tp, &bd));
+            XN_CHECK_TRUE(std::isnan(bd.toolChangeTimeSec));
+            XN_CHECK_TRUE(std::isnan(bd.totalTimeSec));
+            XN_CHECK_TRUE(BitsOf(&bd.cutTimeSec) == BitsOf(&kSixty));
+            XN_CHECK_NEAR(bd.rapidTimeSec, kOneTwo, 1e-12, "快移段仍如实给出");
+            XN_CHECK_EQ(CountDiagMentioning("toolChangeSec"), 1);
+            XN_NOTE("toolChangeSec=+Inf => toolChangeTimeSec=%.17g totalTimeSec=%.17g "
+                    "(pristine 树：inf / inf)", bd.toolChangeTimeSec, bd.totalTimeSec);
+        }
+
+        /* ── ⑩-d `orientSec = +Inf` ⇒ 定向工时**显式 NaN** ───────────────────
+         *    ⚠️ 本项与前三项的**差别在诊断**：无机床 ⇒ 定向次数 0 ⇒ pristine
+         *    树的 `+Inf × 0` 已按 IEEE 算出 NaN ⇒ 总量在改前**也是** NaN；
+         *    但改前**没有任何诊断** ⇒ 调用方**分辨不出是哪一项坏了**。改后
+         *    定向段**显式**为 NaN 且**指名字段**的诊断 1 条。 */
+        {
+            XnSimTimeOpts o = base;
+            o.orientSec = kInf;
+            memset(&bd, 0, sizeof(bd));
+            bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XnDiag_Clear();
+            XN_CHECK_STATUS(XnSimTime_Compute(0, &o, tp, &bd));
+            XN_CHECK_TRUE(std::isnan(bd.orientTimeSec));
+            XN_CHECK_TRUE(std::isnan(bd.totalTimeSec));
+            XN_CHECK_TRUE(BitsOf(&bd.cutTimeSec) == BitsOf(&kSixty));
+            XN_CHECK_EQ(CountDiagMentioning("orientSec"), 1);
+            XN_NOTE("orientSec=+Inf => orientTimeSec=%.17g totalTimeSec=%.17g "
+                    "(pristine 树同为 nan ⇒ 差别在诊断：改前 0 条 / 改后 1 条)",
+                    bd.orientTimeSec, bd.totalTimeSec);
+        }
+
+        /* ── ⑩-e 合法入参（0 值 = "用缺省"语义）**逐位不变** ─────────────────── */
+        {
+            XnSimTimeOpts o = base;
+            o.rapidRateMmPerMin = 0.0;  // 0 = 由机床 limit 推导（无机床 ⇒ 无速率）
+            o.rapidOverride = 0.0;      // 0 = 用机床默认（无机床 ⇒ 1.0）
+            o.toolChangeSec = 0.0;      // 0 = 不计
+            o.orientSec = 0.0;          // 0 = 不计
+            memset(&bd, 0, sizeof(bd));
+            bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XnDiag_Clear();
+            XN_CHECK_STATUS(XnSimTime_Compute(0, &o, tp, &bd));
+            XN_CHECK_TRUE(BitsOf(&bd.cutTimeSec) == BitsOf(&kSixty));
+            XN_CHECK_TRUE(BitsOf(&bd.rapidTimeSec) == BitsOf(&kZero));
+            XN_CHECK_TRUE(BitsOf(&bd.toolChangeTimeSec) == BitsOf(&kZero));
+            XN_CHECK_TRUE(BitsOf(&bd.orientTimeSec) == BitsOf(&kZero));
+            XN_CHECK_TRUE(BitsOf(&bd.totalTimeSec) == BitsOf(&kSixty));
+            XN_CHECK_EQ(CountDiagMentioning("rapid"), 0);
+            XN_CHECK_EQ(CountDiagMentioning("toolChangeSec"), 0);
+            XN_CHECK_EQ(CountDiagMentioning("orientSec"), 0);
+            XN_NOTE("legal-zero-fingerprint: cut=%.17g rapid=%.17g toolchg=%.17g "
+                    "orient=%.17g total=%.17g", bd.cutTimeSec, bd.rapidTimeSec,
+                    bd.toolChangeTimeSec, bd.orientTimeSec, bd.totalTimeSec);
+        }
+    }
+
+    /* ── ⑪ Move 载荷侧的浮点守卫（W70）：`mv->feed` / `mv->rpm` / `mv->rpmMax` ──
+     *    两个入口的口径**不同且已定**（D-89 ③）：旧入口（**无错误码通道**）⇒
+     *    非有限 ⇒ **返回 NaN**（并发一条诊断）；新入口 `…Ex`（**有错误码通道**）
+     *    ⇒ 非有限 ⇒ `XN_BAD_PARAM`（**失败不改写调用方出参**）。 */
+    {
+        XnTool tool;
+        memset(&tool, 0, sizeof(tool));
+        tool.number = 1;
+        tool.geom = XN_GEOM_FLAT;
+        tool.dia = 10.0;         // 合法刀径 ⇒ 恒线速封顶**生效**（否则测不到封顶失效）
+        tool.fluteLen = 30.0;
+        tool.fluteZ = 3.0;
+        tool.shankDia = 10.0;
+
+        /* 恒线速基准：名义 1000 mm/min、请求 6000 rpm、封顶 4000 rpm ⇒ 有效
+         * 进给 = π·10·4000/1000 = 125.66370614359172（**被封顶** ⇒ capped=1）。 */
+        XnMove surf = MakeFeedMove(0.0, 0.0, 0.0, 1000.0);
+        surf.speedMode = XN_SPEED_SURFACE;
+        surf.rpm = 6000.0;
+        surf.rpmMax = 4000.0;
+
+        /* ① `mv->feed` 非有限（NaN / +Inf / −Inf **逐个**喂，不抽样） */
+        for (int b = 0; b < 3; ++b) {
+            XnMove bad = MakeFeedMove(0.0, 0.0, 0.0, 100.0);
+            bad.feed = kBadFloat(b);
+            /* 旧入口 ⇒ NaN + 一条诊断（pristine：`+Inf` ⇒ 返回 `inf` ⇒
+             *   `段长/inf = 0` ⇒ **工时被静默算成 0**） */
+            int32_t capped = 7;
+            XnDiag_Clear();
+            const double r = XnSimTime_EffectiveFeed(&bad, nullptr, nullptr, 1.0, &capped);
+            XN_CHECK_TRUE(std::isnan(r));
+            XN_CHECK_EQ(capped, 0);
+            XN_CHECK_EQ(CountDiagMentioning("mv->feed 非"), 1);
+            /* 新入口 ⇒ `XN_BAD_PARAM` + 出参**逐字节未改写**（哨兵） */
+            double out = kSentinel;
+            int32_t cappedEx = 7;
+            const uint64_t bitsBefore = BitsOf(&out);
+            const XnStatus st = XnSimTime_EffectiveFeedEx(&bad, nullptr, nullptr, 1.0,
+                                                          &cappedEx, &out);
+            XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+            XN_CHECK_TRUE(BitsOf(&out) == bitsBefore);
+            XN_CHECK_TRUE(BitsOf(&out) == BitsOf(&kSentinel));
+            XN_CHECK_EQ(cappedEx, 7);
+            XN_NOTE("mv->feed 坏值 %d => old=%.17g (isnan=1)", b, r);
+        }
+
+        /* ② `mv->rpm` 非有限 ⇒ **恒线速封顶判据被静默跳过** ⇒ 工时低估 */
+        for (int b = 0; b < 3; ++b) {
+            XnMove bad = surf;
+            bad.rpm = kBadFloat(b);
+            int32_t capped = 7;
+            XnDiag_Clear();
+            const double r = XnSimTime_EffectiveFeed(&bad, &tool, nullptr, 1.0, &capped);
+            XN_CHECK_TRUE(std::isnan(r));
+            XN_CHECK_EQ(capped, 0);
+            XN_CHECK_EQ(CountDiagMentioning("mv->rpm 非"), 1);
+            double out = kSentinel;
+            int32_t cappedEx = 7;
+            const uint64_t bitsBefore = BitsOf(&out);
+            const XnStatus st = XnSimTime_EffectiveFeedEx(&bad, &tool, nullptr, 1.0,
+                                                          &cappedEx, &out);
+            XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+            XN_CHECK_TRUE(BitsOf(&out) == bitsBefore);
+            XN_CHECK_EQ(cappedEx, 7);
+            XN_NOTE("mv->rpm 坏值 %d => old=%.17g (isnan=1; pristine 树此处为 "
+                    "名义进给或封顶后的值)", b, r);
+        }
+
+        /* ③ `mv->rpmMax` 非有限 ⇒ 封顶上限失效 ⇒ 实际进给偏大 ⇒ 工时低估 */
+        for (int b = 0; b < 3; ++b) {
+            XnMove bad = surf;
+            bad.rpmMax = kBadFloat(b);
+            int32_t capped = 7;
+            XnDiag_Clear();
+            const double r = XnSimTime_EffectiveFeed(&bad, &tool, nullptr, 1.0, &capped);
+            XN_CHECK_TRUE(std::isnan(r));
+            XN_CHECK_EQ(capped, 0);
+            XN_CHECK_EQ(CountDiagMentioning("mv->rpmMax 非"), 1);
+            double out = kSentinel;
+            int32_t cappedEx = 7;
+            const uint64_t bitsBefore = BitsOf(&out);
+            const XnStatus st = XnSimTime_EffectiveFeedEx(&bad, &tool, nullptr, 1.0,
+                                                          &cappedEx, &out);
+            XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+            XN_CHECK_TRUE(BitsOf(&out) == bitsBefore);
+            XN_CHECK_EQ(cappedEx, 7);
+            XN_NOTE("mv->rpmMax 坏值 %d => old=%.17g (isnan=1)", b, r);
+        }
+
+        /* ④ 合法载荷 ⇒ 两入口**逐位相同**、封顶照常生效（守卫**不误拒**） */
+        {
+            int32_t cappedOld = 0;
+            const double old = XnSimTime_EffectiveFeed(&surf, &tool, nullptr, 1.0,
+                                                       &cappedOld);
+            double out = -1.0;
+            int32_t cappedNew = 7;
+            XN_CHECK_STATUS(XnSimTime_EffectiveFeedEx(&surf, &tool, nullptr, 1.0,
+                                                      &cappedNew, &out));
+            XN_CHECK_TRUE(BitsOf(&out) == BitsOf(&old));
+            XN_CHECK_EQ(cappedOld, 1);
+            XN_CHECK_EQ(cappedNew, 1);
+            XN_NOTE("legal-surface-fingerprint: feed=%.17g capped=%d", old, cappedOld);
         }
     }
 

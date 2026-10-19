@@ -45,22 +45,31 @@
  *      **L9-④ 进给倍率的有限性判据（D-89 ③）**：本文件并入了**工时层**的
  *      判别性核心（旧入口非有限 ⇒ NaN；新入口非有限 ⇒ `XN_BAD_PARAM` 且出参
  *      逐字节未改写；总工时 0 ⇒ NaN），**完整版**在
- *      `tests/Unit/sim/TestSimTime.cpp`（用例 `Unit.SimTimeFeedOverride`，
- *      **待负责人登记**：需 `tests/CMakeLists.txt` 与
- *      `tests/Framework/TestMain.cpp` 各加一行）。并入本文件的原因：新增
- *      用例名须经 `TestMain.cpp` 的声明清单（不在本组路权）⇒ 并入**已登记**
- *      用例可让判据**本轮即执行**。
+ *      `tests/Unit/sim/TestSimTime.cpp`（用例 `Unit.SimTimeFeedOverride`）。
+ *      并入本文件的原因：新增用例名须经 `TestMain.cpp` 的声明清单（不在本组
+ *      路权）⇒ 并入**已登记**用例可让判据**本轮即执行**。
+ *
+ *      **L9-⑤ 残料选项的浮点入参守卫（W70；D-94 / D-102 ①）**：`XnRemoveOpts`
+ *      的 `cellXY` / `layerDZ` / `minThk` 三个 `double` **逐字段**判**非有限**
+ *      ⇒ `XN_BAD_PARAM`（失败时出参 `cursor` / `stat` 逐字节未改写）。**`<= 0`
+ *      合法**（"用残料模型自身分辨率 / 自身层厚"）⇒ 只判非有限。两条推进入口
+ *      （`XnRemove_Predict` / `XnRemove_Apply`）**共用**同一校验 ⇒ 两路都测。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
- *           XN/Math/Pos.h、XN/Motion/Toolpath.h、XN/Setup/Setup.h、XN/Sim/Sim.h
+ *           XN/Math/Pos.h、XN/Motion/Toolpath.h、XN/Setup/Setup.h、
+ *           XN/Setup/StockQuery.h、XN/Sim/{Remove,Sim,Time}.h、XN/Tool/Tool.h
  *  导出:   用例 Unit.SimVoxelUnitSemantics、Unit.SimVoxelAutoDerive、
  *          Unit.SimFailureContract
  *  不变量: 用户体素值按 µm 解释；自动派生按内部 mm 口径；失败不改写调用方出参
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W70：并入 `XnRemoveOpts` 的**浮点入参守卫**断言
+ *                     （`cellXY` / `layerDZ` / `minThk` 非有限 ⇒ XN_BAD_PARAM
+ *                     且出参未改写；0 值 / 正常值 / 负值**不拒**；预测与权威
+ *                     两条推进入口都测；D-94 / D-102 ①）
  *      2026-10-20  rev2  W55：并入 L9-④ 进给倍率有限性判据的判别性核心
- *                     （D-89 ③；完整版见 `Unit/sim/TestSimTime.cpp`，待登记）
+ *                     （D-89 ③；完整版见 `Unit/sim/TestSimTime.cpp`）
  *      2026-10-20  rev1  初版（W52 测试组：L9 仿真首个单元测试文件；D-63 /
  *                     D-91 判别性测试 + 自动派生逐位不变 + 失败契约哨兵）
  *============================================================================*/
@@ -69,8 +78,11 @@
 #include "XN/Math/Pos.h"
 #include "XN/Motion/Toolpath.h"
 #include "XN/Setup/Setup.h"
+#include "XN/Setup/StockQuery.h"
+#include "XN/Sim/Remove.h"
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Time.h"
+#include "XN/Tool/Tool.h"
 
 #include <cmath>
 #include <limits>
@@ -491,6 +503,141 @@ XN_TEST(Unit, SimFailureContract)
             XN_NOTE("Compute(ov=+Inf) => totalTimeSec=%.17g cutTimeSec=%.17g "
                     "(pristine 树此处为 0：静默低估)", bd.totalTimeSec, bd.cutTimeSec);
         }
+    }
+
+    /* ── L9-⑤ `XnRemoveOpts` 的浮点入参守卫（W70；D-94 / D-102 ①）────────────
+     *    `cellXY` / `layerDZ` / `minThk` 三个 `double` **逐字段**判**非有限**
+     *    ⇒ `XN_BAD_PARAM`（**失败时出参 `cursor` / `stat` 逐字节未改写**）。
+     *    **`<= 0` 是合法值**（`Remove.h` 明写"用残料模型自身分辨率 / 自身层
+     *    厚"）⇒ 守卫**只判非有限**、**不判 0**。
+     *    危害：残料模型被**非有限**阈值污染 ⇒ 网格边长 / 层厚失效 ⇒ 退化网格
+     *    ⇒ "列被永久楔死"那类 P0；`minThk` 非有限 ⇒ 厚度判据恒假 ⇒ **判不出
+     *    该停下的地方** ⇒ 必须在**入口**就拒（不是"推进时再看"）。
+     *    ⚠️ 推进引擎在本构建是**诚实桩**（`XN_NOT_IMPLEMENTED`）⇒ 改前的可
+     *    观测差异是**返回码**（`XN_NOT_IMPLEMENTED` ⇒ `XN_BAD_PARAM`）；深层
+     *    后果（模型被永久污染）要等推进引擎落地才可复现。 */
+    {
+        /* 毛坯（盒 4×4×4 mm）与残料模型：预测模型走预测路径，权威模型走
+         * 权威路径（两条路径**分路**，是 06 篇 §4.6 的核心纪律）。 */
+        XnStock stock;
+        memset(&stock, 0, sizeof(stock));
+        stock.type = XN_STOCK_BLOCK;
+        stock.frame.origin = XnVec3{ 0.0, 0.0, 0.0 };
+        stock.frame.z = XnVec3{ 0.0, 0.0, 1.0 };
+        stock.frame.x = XnVec3{ 1.0, 0.0, 0.0 };
+        stock.frame.y = XnVec3{ 0.0, 1.0, 0.0 };
+        stock.size = XnVec3{ 4.0, 4.0, 4.0 };
+        stock.solid = XN_HANDLE_NULL;
+        XnStockModel* predModel = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(0, &stock, arena, &predModel));
+        XN_REQUIRE_TRUE(predModel != nullptr);
+        XN_CHECK_STATUS(XnStockModel_SetSource(predModel, XN_STOCKSRC_PREDICTED));
+        XnStockModel* authModel = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(0, &stock, arena, &authModel));
+        XN_REQUIRE_TRUE(authModel != nullptr);
+        XN_CHECK_STATUS(XnStockModel_SetSource(authModel, XN_STOCKSRC_SIMULATED));
+
+        XnTool tool;
+        memset(&tool, 0, sizeof(tool));
+        tool.number = 1;
+        tool.geom = XN_GEOM_FLAT;
+        tool.dia = 10.0;
+
+        XnRemoveOpts opts;
+        memset(&opts, 0, sizeof(opts));
+        XN_CHECK_STATUS(XnRemove_DefaultOpts(&opts));
+        /* 缺省 = 0 / 0 / 0 = **合法**的"用残料模型自身分辨率 / 自身层厚" */
+        XN_CHECK_EQ(static_cast<long long>(opts.precision),
+                    static_cast<long long>(XN_REMOVE_HYBRID));
+        XN_CHECK_NEAR(opts.cellXY, 0.0, 0.0, "缺省 cellXY = 0（容差 0）");
+        XN_CHECK_NEAR(opts.layerDZ, 0.0, 0.0, "缺省 layerDZ = 0（容差 0）");
+        XN_CHECK_NEAR(opts.minThk, 0.0, 0.0, "缺省 minThk = 0（容差 0）");
+
+        /* 出参哨兵：失败路径**不改写**调用方出参 */
+        XnRemoveCursor cursor;
+        memset(&cursor, 0, sizeof(cursor));
+        cursor.structSize = static_cast<int32_t>(sizeof(XnRemoveCursor));
+        cursor.lastMove = 4242;
+        XnRemoveStat stat;
+        memset(&stat, 0, sizeof(stat));
+        stat.structSize = static_cast<int32_t>(sizeof(XnRemoveStat));
+        stat.nMoves = 777;
+
+        XnRemoveRequest req;
+        memset(&req, 0, sizeof(req));
+        req.structSize = static_cast<int32_t>(sizeof(XnRemoveRequest));
+        req.tp = tp;
+        req.tool = &tool;
+        req.opts = &opts;
+        req.cursor = &cursor;
+        req.stat = &stat;
+
+        /* ── 合法入参（0 值 + 正常值）⇒ 返回码与改前**一致** ────────────────
+         *    推进引擎是诚实桩 ⇒ 合法路径恒 `XN_NOT_IMPLEMENTED`（**不是**
+         *    `XN_BAD_PARAM`）⇒ 守卫**不误拒**合法入参。 */
+        {
+            const XnStatus stP = XnRemove_Predict(0, &req, predModel);
+            XN_CHECK_STATUS_EQ(stP, XN_NOT_IMPLEMENTED);
+            XN_CHECK_EQ(cursor.lastMove, 4242);
+            XN_CHECK_EQ(stat.nMoves, 777);
+            const XnStatus stA = XnRemove_Apply(0, &req, authModel);
+            XN_CHECK_STATUS_EQ(stA, XN_NOT_IMPLEMENTED);
+            XN_CHECK_EQ(cursor.lastMove, 4242);
+            XN_CHECK_EQ(stat.nMoves, 777);
+
+            XnRemoveOpts normal = opts;
+            normal.cellXY = 0.25;
+            normal.layerDZ = 0.1;
+            normal.minThk = 0.05;
+            XnRemoveRequest r2 = req;
+            r2.opts = &normal;
+            XN_CHECK_STATUS_EQ(XnRemove_Predict(0, &r2, predModel), XN_NOT_IMPLEMENTED);
+            XN_CHECK_STATUS_EQ(XnRemove_Apply(0, &r2, authModel), XN_NOT_IMPLEMENTED);
+            XN_CHECK_EQ(cursor.lastMove, 4242);
+            XN_CHECK_EQ(stat.nMoves, 777);
+        }
+
+        /* ── 非有限 ⇒ `XN_BAD_PARAM` + 出参**逐字节未改写**（哨兵实测）─────
+         *    逐字段（cellXY / layerDZ / minThk）× 逐坏值（NaN / +Inf / −Inf）。 */
+        const double bads[3] = { std::numeric_limits<double>::quiet_NaN(),
+                                 std::numeric_limits<double>::infinity(),
+                                 -std::numeric_limits<double>::infinity() };
+        for (int f = 0; f < 3; ++f) {
+            for (int b = 0; b < 3; ++b) {
+                XnRemoveOpts bad = opts;
+                if (f == 0) {
+                    bad.cellXY = bads[b];
+                } else if (f == 1) {
+                    bad.layerDZ = bads[b];
+                } else {
+                    bad.minThk = bads[b];
+                }
+                XnRemoveRequest r3 = req;
+                r3.opts = &bad;
+                XN_CHECK_STATUS_EQ(XnRemove_Predict(0, &r3, predModel), XN_BAD_PARAM);
+                XN_CHECK_EQ(cursor.lastMove, 4242);   // 出参哨兵未被改写
+                XN_CHECK_EQ(stat.nMoves, 777);
+                XN_CHECK_STATUS_EQ(XnRemove_Apply(0, &r3, authModel), XN_BAD_PARAM);
+                XN_CHECK_EQ(cursor.lastMove, 4242);
+                XN_CHECK_EQ(stat.nMoves, 777);
+            }
+        }
+
+        /* ── **负值仍是合法值**（不是"非有限"）⇒ 只判非有限，不判 0/负 ──── */
+        {
+            XnRemoveOpts neg = opts;
+            neg.cellXY = -1.0;
+            neg.layerDZ = -2.0;
+            neg.minThk = -0.5;
+            XnRemoveRequest r4 = req;
+            r4.opts = &neg;
+            XN_CHECK_STATUS_EQ(XnRemove_Predict(0, &r4, predModel), XN_NOT_IMPLEMENTED);
+            XN_CHECK_EQ(cursor.lastMove, 4242);
+            XN_CHECK_EQ(stat.nMoves, 777);
+        }
+
+        XN_NOTE("remove-opts guard: 9 组非有限（3 字段 × 3 坏值）⇒ XN_BAD_PARAM；"
+                "合法 0 值 / 正常值 / 负值 ⇒ XN_NOT_IMPLEMENTED（未误拒）");
     }
 
     XnArena_Destroy(arena);

@@ -15,12 +15,15 @@
 #   **只登记真正审计并处理完的条目**；不得把全树一次性登记为已审计（那是假绿）
 #   ⇒ 未登记的条目让门禁**如实红着**，作为下一批清零的驱动。
 #
-# ── 当前状态（W67 补登后，2026-10-20；**唯一**的实时统计段）────────────────
+# ── 当前状态（W70 补登后，2026-10-20；**唯一**的实时统计段）────────────────
 #   全树清单 989 条（64 个公共头 / 116 个含 double 的结构体 / 159 个入参方向入口）
-#   本台账已登记 364 条（逐条）+ 15 条（族级 / 不可枚举）
-#   ⇒ 未审计 625 条 + 盲区 17 个 ⇒ 待处理 642 条 ⇒ 门禁**故意红**（未审计即红）
+#   本台账已登记 374 条（逐条）+ 16 条（族级 / 不可枚举）
+#   ⇒ 未审计 615 条 + 盲区 16 个 ⇒ 待处理 631 条 ⇒ 门禁**故意红**（未审计即红）
 #   台账陈旧 0 条 / 坏条目 0 条。
 #   （下方各批次的"未审计 N 条"是该批次的**历史快照**，不是当前值。）
+#   W70 批次的实测：未审计 625 → 615（-10 条：4 条 `XnSimTimeOpts` + 3 条
+#   `XnMove`×2 入口）、盲区 17 → 16（-1：`XnRemoveOpts` 族级登记）、
+#   陈旧 0 条 / 坏条目 0 条。
 #
 # ── 本台账覆盖范围（W56 批次）──────────────────────────────────────────
 #   src/Math/Speed.cpp（XnSpeedIn）、src/Math/Entry.cpp（XnHelixOpts /
@@ -477,17 +480,54 @@ STRUCTFLOAT-FAMILY | XnMultiAxisOpts@include/XN/Strategy/MultiAxis.h | 族级登
 #      "看起来合理的错数"）⇒ 需**新一批**补守卫，本轮不虚登记。
 #      （`toolChangeSec` / `orientSec` 非有限只让总工时变 NaN/Inf ⇒ 显式失真，
 #      不属静默错数一类，但同样**未审**。）
+#      ✅ **W70 已闭合**：四字段**逐条**补齐 isfinite 守卫（口径同 W55 的
+#      `feedOverride`：**逐项一条诊断** + **相应工时显式 NaN**；`<= 0` 合法 ⇒
+#      只判非有限）⇒ 逐条登记见本文件末尾 W70 批次。实测：改前快移段工时
+#      **0.0**（总工时 66.0）⇒ 改后 **NaN**（总工时 NaN）；改前换刀段
+#      **+Inf**（总工时 +Inf）⇒ 改后 **NaN**。
 #   ② `XnSimTime_EffectiveFeed` / `…Ex` 的 `XnMove.feed` / `XnMove.rpm` /
 #      `XnMove.rpmMax`（各 2 条）：本入口**读**但**无守卫**；`mv->feed` 是 W55
 #      自己登记的**缺口⑦**（IR 写入面由 `XnToolpath_Push` 校验，而该面尚未审计）
 #      ⇒ 不登记。`mv->rpm` / `mv->rpmMax` 非有限 ⇒ 恒线速封顶判据被静默跳过
 #      ⇒ 实际进给退化为名义进给 ⇒ 该段工时**低估**（与 `tool->dia` 同一类）。
+#      ✅ **W70 已闭合**：两入口**各 3 条**补齐守卫——旧入口（无错误码通道）
+#      非有限 ⇒ **返回 NaN** 并发一条诊断（D-89 ③ 的既定口径）；新入口
+#      `…Ex` ⇒ `XN_BAD_PARAM` 且**失败不改写出参** ⇒ 逐条登记见本文件末尾
+#      W70 批次。实测：改前 `mv->feed = +Inf` ⇒ 旧入口返回 **inf**（⇒ 段长/inf
+#      = 0 ⇒ 工时被静默算成 0）；`mv->rpm = NaN` ⇒ 返回 **1000.0**（名义进给 ⇒
+#      封顶判据被静默跳过 ⇒ 工时低估）；`mv->rpmMax` 非有限 ⇒ 返回
+#      **188.4955592153876**（封顶上限失效 ⇒ 用 6000 rpm ⇒ 进给偏大 ⇒ 低估）；
+#      改后三者皆 **NaN** + 诊断 1 条。
 #   ③ `XnRemoveOpts@include/XN/Sim/Remove.h`（A 类盲区）：`src/Sim/Remove.cpp`
 #      **无任何 isfinite 守卫**（3 个 double：cellXY / layerDZ / minThk 全不审）
 #      ⇒ **不登记**，盲区保持开放。
+#      ✅ **W70 已闭合**：`sCheckRequest` 补**逐字段** isfinite 守卫 ⇒ 非有限
+#      ⇒ `XN_BAD_PARAM`（D-102 ① 新增的非有限拒绝统一错误码）；`<= 0` 合法 ⇒
+#      只判非有限；两条推进入口共用 ⇒ 族级登记见本文件末尾 W70 批次。
+#      实测：改前 9 组（3 字段 × 3 坏值）非有限**全部**返回 `XN_NOT_IMPLEMENTED`
+#      （**不拒**）⇒ 改后 `XN_BAD_PARAM` 且出参 `cursor` / `stat` 逐字节未改写。
 #   ④ Post 层其余入口（Dialect / Modal / NcWriter / Emitter / Macro）：
 #      `src/Post/Modal.cpp` 的 rev3 / rev4（D-64 全树浮点入参审计，**非**本轮
 #      四批）确有 `isfinite` 守卫，但只覆盖 `XnModal_FitArcCheck` 的部分字段，
 #      且 `sweepDeg` 的口径**待裁**（非有限 ⇒ 返回 `XN_OK` 且 `acceptable = 0`，
 #      不是 `XN_BAD_PARAM`；见 Modal.cpp 说明段缺口 ⑩）⇒ 需**逐字段裁决**后
 #      再登记，本轮不动。
+#
+# ── W70 批次补登（L9 仿真层：工时 / 残料；实测数据来自两棵树的对照构建）────
+#   对照口径：pristine = `git archive HEAD`（未含本批改动的 HEAD 树）+ 本批
+#   **新测试**（⇒ 新断言在 pristine 树上**必红**，共 79 条红：工时 61 + 残料
+#   18）；本批树 = HEAD + 本批 4 个源/头文件改动 ⇒ **全绿**。下表的"改前"列
+#   即 pristine 树的**实测值**（`xn_tests` 的 NOTE 行），"改后"列是本批树的
+#   实测值。合法入参的**逐位指纹**（legal-fingerprint / legal-zero-fingerprint /
+#   legal-surface-fingerprint）在两棵树上**逐字节相同**。
+STRUCTFLOAT | XnSimTime_Compute | XnSimTimeOpts.rapidOverride | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ 记一条 XN_DIAG_ERROR 级诊断（XN_BAD_PARAM 级）且**快移段**工时**显式传播为 NaN**（D-89 ③ 同口径：不夹 0 / 不夹 1.0）；守卫在 `XnSimTime_Compute`（src/Sim/Time.cpp，判 `!std::isfinite(rapidOverride)`），判在**倍率归一之后**（归一会采纳机床 `rapidOverride`，那也是倍率 ⇒ 同样要判）；**实测**：改前 `+Inf` ⇒ 快移段工时 **0.0**（`段长/inf = 0`）⇒ 总工时 **66.0**（快移段整段静默丢失，工时低估 1.2 s），改后快移段工时与总工时皆 **NaN** + 诊断 **1 条**（倍率是全局入参 ⇒ 逐项一条，不逐 Move 发）；**`<= 0` 合法（0 = 用机床默认）⇒ 只判非有限** | W70 | W70 Sim/Time组
+STRUCTFLOAT | XnSimTime_Compute | XnSimTimeOpts.rapidRateMmPerMin | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ 记一条 XN_DIAG_ERROR 级诊断（XN_BAD_PARAM 级）且**快移段**工时**显式传播为 NaN**（D-89 ③ 同口径：不夹 0 / 不夹 1.0）；守卫在 `XnSimTime_Compute`（src/Sim/Time.cpp，判 `!std::isfinite(rapidRate)`），判在**速率归一之后**（归一会采纳机床 `limit.rapidMax`，那也是速率 ⇒ 同样要判）；**实测**：改前 `NaN` ⇒ `rapidRate > kTimeEps` 恒假 ⇒ 整段快移工时**静默漏算**（快移段工时 **0.0**、总工时 **66.0**，低估 1.2 s），改后快移段工时与总工时皆 **NaN** + 诊断 **1 条**；**`<= 0` 合法（0 = 由机床 `limit` 推导）⇒ 只判非有限** | W70 | W70 Sim/Time组
+STRUCTFLOAT | XnSimTime_Compute | XnSimTimeOpts.toolChangeSec | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ 记一条 XN_DIAG_ERROR 级诊断（XN_BAD_PARAM 级）且**换刀段**工时**显式为 NaN**（D-89 ③ 同口径：不夹 0 / 不夹 1.0；不报无穷大）；守卫在 `XnSimTime_Compute`（src/Sim/Time.cpp，判 `!std::isfinite(o.toolChangeSec)`），置于任何计算之前；**实测**：改前 `+Inf` ⇒ 换刀段工时 **+Inf** ⇒ 总工时 **+Inf**（报价无穷大），改后换刀段工时与总工时皆 **NaN** + 诊断 **1 条**；**`<= 0` 合法（0 = 不计）⇒ 只判非有限** | W70 | W70 Sim/Time组
+STRUCTFLOAT | XnSimTime_Compute | XnSimTimeOpts.orientSec | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ 记一条 XN_DIAG_ERROR 级诊断（XN_BAD_PARAM 级）且**定向段**工时**显式为 NaN**（D-89 ③ 同口径：不夹 0 / 不夹 1.0）；守卫在 `XnSimTime_Compute`（src/Sim/Time.cpp，判 `!std::isfinite(o.orientSec)`），置于任何计算之前；**实测**：无机床 ⇒ 定向次数 0 ⇒ 改前 `+Inf × 0` 已按 IEEE 得 **-nan**（总量亦 NaN）⇒ 改前的**可观测缺陷是零诊断**（调用方分辨不出是哪一项坏了），改后定向段显式 **NaN** + **指名字段**的诊断 **1 条**；**`<= 0` 合法（0 = 不计）⇒ 只判非有限** | W70 | W70 Sim/Time组
+STRUCTFLOAT | XnSimTime_EffectiveFeed | XnMove.feed | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ 旧入口**返回 NaN** 并发一条诊断（D-89 ③ 的既定口径：旧入口无错误码通道，NaN 是唯一能让『不知道』显式传出去的载体；不夹 1.0 / 不夹 0.0），失败时出参 `capped` 逐字节未改写（实测）；守卫在 `XnSimTime_EffectiveFeed`（src/Sim/Time.cpp，判 `!std::isfinite(mv->feed)`），置于任何计算之前（**追加在既有守卫之后**，D-102 ①：既有守卫的判据与错误码不动）；**实测**：改前 `+Inf` ⇒ 返回 **inf** ⇒ `段长/inf = 0` ⇒ **工时被静默算成 0**；`-Inf` ⇒ 返回 **0.0**（`fNom <= 0.0` 恒真 ⇒ 被判『无进给信息』⇒ 该段不参与切削 ⇒ **工时静默漏算**）；`NaN` ⇒ 返回 **nan** 但**零诊断**；改后三者皆 **nan** + 诊断 **1 条** | W70 | W70 Sim/Time组
+STRUCTFLOAT | XnSimTime_EffectiveFeed | XnMove.rpm | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ 旧入口**返回 NaN** 并发一条诊断（D-89 ③ 的既定口径：旧入口无错误码通道，NaN 是唯一能让『不知道』显式传出去的载体；不夹 1.0 / 不夹 0.0），失败时出参 `capped` 逐字节未改写（实测）；守卫在 `XnSimTime_EffectiveFeed`（src/Sim/Time.cpp，判 `!std::isfinite(mv->rpm)`），置于任何计算之前；**实测**：改前 `NaN` ⇒ `n > 0.0` 恒假 ⇒ **恒线速封顶判据被静默跳过** ⇒ 实际进给退化为名义进给 **1000.0** ⇒ 该段工时被**系统性低估**；`-Inf` 同为 **1000.0**；`+Inf` 恰被 `min` 夹到封顶值 **125.66370614359172**（看起来『对』，但那是**静默修正** ⇒ 依 D-102 ① 一律拒）；改后三者皆 **nan** + 诊断 **1 条** | W70 | W70 Sim/Time组
+STRUCTFLOAT | XnSimTime_EffectiveFeed | XnMove.rpmMax | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ 旧入口**返回 NaN** 并发一条诊断（D-89 ③ 的既定口径：旧入口无错误码通道，NaN 是唯一能让『不知道』显式传出去的载体；不夹 1.0 / 不夹 0.0），失败时出参 `capped` 逐字节未改写（实测）；守卫在 `XnSimTime_EffectiveFeed`（src/Sim/Time.cpp，判 `!std::isfinite(mv->rpmMax)`），置于任何计算之前；**实测**：改前 NaN / +Inf / −Inf 三者**同值**：封顶上限失效 ⇒ 用了请求转速 6000 rpm ⇒ 实际进给 **188.4955592153876**（应为封顶后的 125.66370614359172）⇒ 进给偏大 ⇒ 该段工时**低估**；改后三者皆 **nan** + 诊断 **1 条** | W70 | W70 Sim/Time组
+STRUCTFLOAT | XnSimTime_EffectiveFeedEx | XnMove.feed | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ `XN_BAD_PARAM`，失败时出参 `*out` 与 `*capped` **逐字节未改写**（实测，哨兵 -12345.0 / 7）；守卫在 `XnSimTime_EffectiveFeedEx`（src/Sim/Time.cpp，判 `!std::isfinite(mv->feed)`），置于任何落笔之前；本入口**不重复发诊断**（状态码即报告，旧入口无状态码通道才必须靠诊断发声）；**实测**：改前 `+Inf` / `NaN` / `-Inf` **全部返回 `XN_OK` 并把坏值当结果交付**（`+Inf` ⇒ `*out = inf` ⇒ 段长/inf = 0 ⇒ 工时被静默算成 0），改后一律 `XN_BAD_PARAM` 且出参未动 | W70 | W70 Sim/Time组
+STRUCTFLOAT | XnSimTime_EffectiveFeedEx | XnMove.rpm | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ `XN_BAD_PARAM`，失败时出参 `*out` 与 `*capped` **逐字节未改写**（实测，哨兵 -12345.0 / 7）；守卫在 `XnSimTime_EffectiveFeedEx`（src/Sim/Time.cpp，判 `!std::isfinite(mv->rpm)`），置于任何落笔之前；本入口**不重复发诊断**（状态码即报告）；**实测**：改前 `NaN` / `+Inf` / `-Inf` **全部返回 `XN_OK`**，且 `NaN` / `-Inf` 交付的是**退化为名义进给的错值 1000.0**（恒线速封顶判据被静默跳过 ⇒ 该段工时低估），改后一律 `XN_BAD_PARAM` 且出参未动 | W70 | W70 Sim/Time组
+STRUCTFLOAT | XnSimTime_EffectiveFeedEx | XnMove.rpmMax | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ `XN_BAD_PARAM`，失败时出参 `*out` 与 `*capped` **逐字节未改写**（实测，哨兵 -12345.0 / 7）；守卫在 `XnSimTime_EffectiveFeedEx`（src/Sim/Time.cpp，判 `!std::isfinite(mv->rpmMax)`），置于任何落笔之前；本入口**不重复发诊断**（状态码即报告）；**实测**：改前 `NaN` / `+Inf` / `-Inf` **全部返回 `XN_OK`** 且交付封顶失效后的错值 **188.4955592153876**（应为 125.66370614359172 ⇒ 该段工时低估），改后一律 `XN_BAD_PARAM` 且出参未动 | W70 | W70 Sim/Time组
+STRUCTFLOAT-FAMILY | XnRemoveOpts@include/XN/Sim/Remove.h | 族级登记：3 个 double（cellXY / layerDZ / minThk）已全部审计并修复（W70 实测：逐字段 isfinite 守卫 ⇒ 非有限 ⇒ `XN_BAD_PARAM`（D-102 ① 新增的非有限拒绝统一错误码），失败时出参 `cursor` / `stat` **逐字节未改写**（哨兵 lastMove=4242 / nMoves=777）；**`<= 0` 合法**（0 = 用残料模型自身分辨率 / 自身层厚；负值亦合法）⇒ 守卫**只判非有限**、**不判 0 / 负**；守卫在 `sCheckRequest`（src/Sim/Remove.cpp，判 `!std::isfinite(req->opts->cellXY)` / `…layerDZ` / `…minThk` 三项），`XnRemove_Predict` 与 `XnRemove_Apply` **两入口共用**（逐项 9 组 = 3 字段 × 3 坏值 × 2 入口，共 18 条断言）；**实测**：改前 9 组非有限**全部**返回 `XN_NOT_IMPLEMENTED`（**不拒**）⇒ 非有限阈值可直达残料推进层（网格边长 / 层厚失效 ⇒ 退化网格 ⇒ 列被永久楔死那类 P0；`minThk` 非有限 ⇒ 厚度判据恒假 ⇒ 判不出该停下的地方），改后一律 `XN_BAD_PARAM`；合法 0 值 / 正常值 / 负值在两树上**同为 `XN_NOT_IMPLEMENTED`**（**未误拒**）；**不可逐字段枚举** ⇒ 该结构体经 `XnRemoveRequest.opts` 承载，而宿主形参 `XnRemoveRequest*` 是**出参方向**（非 const）⇒ 门禁的入参方向枚举看不到它 ⇒ 按结构体整体登记 | W70 | W70 Sim/Time组

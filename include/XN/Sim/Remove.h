@@ -36,6 +36,12 @@
  *
  *      **本层不做的事**：不做全 B-Rep 精确布尔过切检测（时间成本三个数量级）；
  *      不自动修正过切（与 ADR"不自动修正"一致）；不在机测量闭环（属 MES 层）。
+ *
+ *      **选项的浮点必须有限**（D-94 / D-102 ①；W70）：`XnRemoveOpts` 的
+ *      `cellXY` / `layerDZ` / `minThk` **逐字段**判**非有限** ⇒ 推进入口返回
+ *      `XN_BAD_PARAM`；**`<= 0` 合法**（"用残料模型自身分辨率 / 自身层厚"）
+ *      ⇒ **只判非有限**。理由见 `XnRemoveOpts` 的 @note：残料模型被非有限
+ *      阈值污染 ⇒ **模型被永久污染**（不是一次算错）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、tool/tool、motion/toolpath、setup/setup、
  *           setup/stockquery
@@ -47,6 +53,9 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W70：`XnRemoveOpts` 的三个浮点（`cellXY` / `layerDZ` /
+ *                     `minThk`）**非有限 ⇒ `XN_BAD_PARAM`** 的契约明文化
+ *                     （D-94 / D-102 ①）；**`<= 0` 仍合法**；**纯注释、零 ABI**
  *      2026-10-19  rev1  初版（阶段一：L9 材料去除契约冻结；残料模型组）
  *============================================================================*/
 #ifndef XN_SIM_REMOVE_H
@@ -72,7 +81,21 @@ typedef enum XnRemovePrecision {
     XN_REMOVE_HYBRID = 3   ///< 分级：网格推进 + B-Rep 精化残差轮廓
 } XnRemovePrecision;
 
-/// 残料推进选项（版本化）[EVOLVING]
+/** 残料推进选项（版本化）[EVOLVING]
+ *
+ *  @note **三个浮点字段必须有限**（D-94 第三类浮点入参 / D-102 ①）：`cellXY` /
+ *        `layerDZ` / `minThk` **逐字段**判**非有限**（NaN / ±Inf）⇒ 推进入口
+ *        返回 `XN_BAD_PARAM`（**失败时出参 `cursor` / `stat` 逐字节未改写**）。
+ *        **`<= 0` 仍是合法值**（`cellXY` / `layerDZ` = 用残料模型自身分辨率 /
+ *        自身层厚；`minThk` = 不设门槛）⇒ 守卫**只判非有限**，**不判 0**。
+ *  @note 理由：残料模型被**非有限**阈值污染的后果**不是一次算错，而是模型被
+ *        永久污染**——网格边长 / 层厚非有限 ⇒ 可能制造退化网格（零长 /
+ *        负长 / NaN 步距）⇒ 触发"列被永久楔死"那类 P0；最小可加工厚度非
+ *        有限 ⇒ 厚度判据失效（`NaN` ⇒ 比较恒假 ⇒ **判不出该停下的地方**）。
+ *  @note 本选项经 `XnRemoveRequest.opts` 承载（宿主形参是**出参方向** ⇒
+ *        浮点**不可逐字段枚举**）⇒ 门禁按**族级**登记（见
+ *        `tools/structfloat-audit.txt` 的 `XnRemoveOpts` 族级条目）。
+ */
 typedef struct XnRemoveOpts {
     int32_t structSize;  ///< 必须为 `sizeof(XnRemoveOpts)`；版本化打头
     int32_t precision;   ///< 精度分级（`XnRemovePrecision`）
@@ -143,7 +166,9 @@ XnStatus XnRemove_DefaultOpts(XnRemoveOpts* opts);
  * @param[in,out] req   推进请求（`cursor` / `stat` 由本入口改写）。
  * @param[in,out] stock 残料模型（就地更新）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法，或 `req->opts->precision` 为哨兵值。
+ * @retval XN_BAD_PARAM 参数非法，或 `req->opts->precision` 为哨兵值，或
+ *         `req->opts` 的**三个浮点字段非有限**（`cellXY` / `layerDZ` /
+ *         `minThk`；NaN / ±Inf）——**`<= 0` 不拒**（是合法的"用缺省"语义）。
  * @retval XN_NOT_IMPLEMENTED 残料推进引擎尚未实现（骨架期桩）。
  * @note **本入口的结果必须带 `predicted` 标记**：推进后模型的
  *       `predicted` 恒为非 0，来源为 `XN_STOCKSRC_PREDICTED`。
@@ -164,7 +189,10 @@ XnStatus XnRemove_Predict(int32_t part, XnRemoveRequest* req, XnStockModel* stoc
  * @param[in,out] req   推进请求（`cursor` / `stat` 由本入口改写）。
  * @param[in,out] stock 残料模型（就地更新）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法，或**模型已被预测更新污染**。
+ * @retval XN_BAD_PARAM 参数非法，或 `req->opts->precision` 为哨兵值，或
+ *         `req->opts` 的**三个浮点字段非有限**（`cellXY` / `layerDZ` /
+ *         `minThk`；NaN / ±Inf）——**`<= 0` 不拒**（是合法的"用缺省"语义），
+ *         或**模型已被预测更新污染**。
  * @retval XN_NOT_IMPLEMENTED 残料推进引擎尚未实现（骨架期桩）。
  * @note **本入口是残料模型的唯一权威更新源**（10 篇 §3）。推进后模型的
  *       `predicted` 恒为 0，来源为 `XN_STOCKSRC_SIMULATED`。

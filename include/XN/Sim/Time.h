@@ -32,6 +32,19 @@
  *      需要**可报错**的调用方请用 `XnSimTime_EffectiveFeedEx`（返回 `XnStatus`，
  *      非有限 ⇒ `XN_BAD_PARAM`，失败不改写出参）。
  *
+ *      **Move 载荷与全局选项的浮点也必须有限**（D-94 第三类浮点入参；W70）：
+ *      ① **Move 载荷侧**（`mv->feed` / `mv->rpm` / `mv->rpmMax`）是**刀路 IR
+ *      的载荷**（本层只读、不拥有）⇒ 浮点藏在签名之外 ⇒ 非有限时：`feed`
+ *      ⇒ `段长/inf = 0` ⇒ **工时被静默算成 0**（`NaN` ⇒ 该段被判"不参与
+ *      切削"⇒ 工时被静默漏算）；`rpm` / `rpmMax` ⇒ **恒线速封顶判据被静默
+ *      跳过** ⇒ 实际进给退化为名义进给 ⇒ 该段工时被**系统性低估**。旧入口
+ *      **返回 NaN**（并发一条诊断），`…Ex` **报 `XN_BAD_PARAM`**。
+ *      ② **全局选项侧**（`opts->rapidOverride` / `opts->rapidRateMmPerMin` /
+ *      `opts->toolChangeSec` / `opts->orientSec`）与 `feedOverride` **同类、
+ *      同入口、同语义** ⇒ 沿用同一口径（**诊断 + 相应工时显式 NaN**）。
+ *      **`<= 0` 在这些字段上仍是合法值**（0 = 不计 / 用机床默认）⇒ 守卫
+ *      **只判非有限**。
+ *
  *      **换刀时间必须含 ATC 换刀与主轴定向**（10 篇 §6）。漏掉定向时间会让
  *      五轴机（每次换刀都要 M19 定向）的工时明显偏低；而"定向"是否需要取决于
  *      `XnSpindle.orientable`，不是所有机床都有。
@@ -66,6 +79,13 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W70：补齐 L9 工时层的**浮点入参守卫**（D-94 第三类）——
+ *                     ① Move 载荷侧（`mv->feed` / `mv->rpm` / `mv->rpmMax`）：
+ *                     旧入口非有限 ⇒ 返回 NaN 并发诊断；`…Ex` ⇒ `XN_BAD_PARAM`
+ *                     （失败不改写出参）；② `XnSimTimeOpts` 的其余四项
+ *                     （`rapidOverride` / `rapidRateMmPerMin` / `toolChangeSec` /
+ *                     `orientSec`）：沿 W55 的 `feedOverride` 同口径——逐项各发
+ *                     **一条**诊断 + 相应工时**显式 NaN**；**纯注释、零 ABI**
  *      2026-10-20  rev3  W62：刀具侧（`tool->dia`）浮点入参的语义明文化——
  *                     旧入口非有限 ⇒ 返回 NaN；`…Ex` ⇒ `XN_BAD_PARAM`（D-94）
  *      2026-10-20  rev2  进给倍率有限性判据（D-89 ③）：旧入口非有限 ⇒ 返回
@@ -228,6 +248,15 @@ typedef struct XnSimTimeOpts {
  *        （报 `XN_BAD_PARAM`）。
  * @note 本入口**没有错误码通道**（返回类型是 `double`）⇒ 需要状态码的调用方
  *        请用 `XnSimTime_EffectiveFeedEx`（只追加，不破 ABI）。
+ * @note **Move 载荷的浮点也必须有限**（D-94 第三类浮点入参，W70）：本入口读
+ *        `mv->feed` / `mv->rpm` / `mv->rpmMax`（IR 载荷 ⇒ 浮点藏在签名之外）⇒
+ *        非有限（NaN / ±Inf）时：· `mv->feed` ⇒ `段长/inf = 0` ⇒ **工时被
+ *        静默算成 0**（`NaN` 时该段被判"不参与切削"⇒ 工时被静默漏算）；
+ *        · `mv->rpm` / `mv->rpmMax` ⇒ **恒线速封顶判据被静默跳过** ⇒ 实际
+ *        进给退化为名义进给 ⇒ 该段工时被**系统性低估**。旧入口**没有错误码
+ *        通道** ⇒ 沿 D-89 ③ 的既定口径**返回 NaN**（并发一条诊断），**不**
+ *        夹 1.0（掩盖）、**不**夹 0.0（零进给 = 机床不动）。**需要区分错误
+ *        请用 `XnSimTime_EffectiveFeedEx`**（报 `XN_BAD_PARAM`）。
  */
 double XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool,
                                const XnSpindle* spindle, double feedOverride,
@@ -246,6 +275,12 @@ double XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool,
  * @retval XN_BAD_PARAM `tool` 的**被本入口读取的浮点字段非有限**（NaN / ±Inf）：
  *         `dia`（恒线速段的进给反算）。`XnTool` 的其余 13 个 `double` 本入口
  *         **不读** ⇒ 不拒（不误拒）。
+ * @retval XN_BAD_PARAM `mv` 的**被本入口读取的浮点字段非有限**（NaN / ±Inf）：
+ *         `feed` / `rpm` / `rpmMax`（IR 载荷）。危害：非有限进给 ⇒
+ *         `段长/inf = 0` ⇒ **工时被静默算成 0**（`NaN` ⇒ 该段被判"不参与
+ *         切削"）；非有限转速 ⇒ 恒线速封顶判据被**静默跳过** ⇒ 该段工时被
+ *         **系统性低估**。`mv == nullptr` **不拒**（旧入口对它的语义是
+ *         "无 Move ⇒ 无进给 ⇒ 0"，本入口**平移**该语义）。
  * @note **与 `XnSimTime_EffectiveFeed` 同源**：两者走**同一条**计算路径 ⇒ 对
  *        **合法**入参，`*out` 与旧入口的返回值**逐位相同**（不是"约定相同"，
  *        是**同一条代码**的两次执行）。
@@ -282,6 +317,22 @@ XnStatus XnSimTime_EffectiveFeedEx(const XnMove* mv, const XnTool* tool,
  *       ⇒ **这份工时不可用于报价**。**不得**把 NaN 夹回 0（那是"静默低估"，
  *       D-89 ③ 要消灭的错数）或 1.0（那是"掩盖问题"），两种做法均已被否决。
  *       快移 / 换刀 / 定向 / 稳定四段与进给倍率无关，仍**如实给出**。
+ * @note **其余三项全局浮点入参也必须有限**（W70）：`opts->rapidOverride` /
+ *       `opts->rapidRateMmPerMin` / `opts->toolChangeSec` / `opts->orientSec`
+ *       与上面那条 `feedOverride` **同类、同入口、同语义** ⇒ **沿用同一口径**：
+ *       **逐项各发一条诊断**（倍率 / 速率是**全局**入参，逐 Move 发会冲掉
+ *       诊断环形缓冲）+ **相应工时显式 NaN**（不夹 0、不夹 1.0）：
+ *         · `rapidOverride` / `rapidRateMmPerMin` 非有限 ⇒ 快移倍率 / 速率
+ *           **未知** ⇒ **快移工时显式 NaN**（`+Inf` ⇒ `段长/inf = 0` ⇒ **快移
+ *           工时被静默算成 0**；`NaN` ⇒ `rapidRate > kTimeEps` 恒假 ⇒ 整段
+ *           快移工时**静默漏算**）；
+ *         · `toolChangeSec` / `orientSec` 非有限 ⇒ 换刀 / 定向工时**未知** ⇒
+ *           该段工时显式 NaN（`+Inf` ⇒ 该段工时为 `+Inf` ⇒ **总工时为无穷
+ *           大**；`NaN` ⇒ 该段被 IEEE 运算静默染成 NaN ⇒ 调用方**分辨不出
+ *           是哪一项坏了**）。
+ *       **`<= 0` 仍是合法值**（0 = 不计 / 用机床默认）⇒ 守卫**只判非有限**。
+ *       判据在**归一之后**（归一会采纳机床的 `rapidOverride` 与
+ *       `limit.rapidMax`）——与 `feedOverride` 同口径。
  * @note **换刀与定向时间是选项而非机床字段**：`XnMachine` / `XnAtc` 当前**没有**
  *       换刀时间与定向时间字段（待契约，见 01 篇 §11 缺口清单），故由
  *       `opts->toolChangeSec` / `opts->orientSec` 提供，缺省为 0（**不计**）。
