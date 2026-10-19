@@ -1,0 +1,1316 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Template.cpp
+ *  模块:   plan（L11 工艺规划） / template（工艺模板）
+ *  职责:   工艺模板注册表、继承链扁平化、变量引用、规范化序列化与模板 diff
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **模板注册表归本层（D-22）**：L6 策略层只提供**策略描述符**（键 + 参数表
+ *      + 族），本层负责把它们**组合成可复用的工艺模板**。注册表是**引擎级共享
+ *      的静态表**，与策略注册表同构——模板键的全局唯一性是跨零件复用的前提，
+ *      按分区隔离会让"同一套模板跑不同机台"必须复制三份。
+ *
+ *      **同名不覆盖**：同一 (键, 版本) 已存在即创建失败，绝不替换。静默覆盖会让
+ *      已存档的工艺文件指向另一个模板，而这种错误在工件上表现为"参数莫名变了"。
+ *
+ *      **只存差异 + 显式来源标记**（12 篇 §2.2）：模板记录里只有本层显式声明的
+ *      那些项；解析时按父链深度优先**扁平化一次**，得到"根 → … → 本层"的覆盖序。
+ *      扁平化之所以必要，是因为"未声明"与"显式声明了默认值"**必须可区分**——
+ *      前者由 XN_OVR_NONE 表示（其 src 为 XN_PSRC_DEFAULT），后者由
+ *      XN_PSRC_TEMPLATE 区分。变型审阅要能回答"这一项是继承来的，还是这一层
+ *      恰好也写了默认值"。
+ *
+ *      **解析结果覆盖策略的每一个参数，恰好一条记录**：未被任何层声明的参数以
+ *      XN_OVR_NONE 出现。**区间约束不产生值**：区间只约束——继承值落在区间外
+ *      返回 XN_PLAN_FAULT（区间冲突），落在区间内则沿用继承值。
+ *
+ *      **规范化序列化是契约的一部分**（12 篇 §2.3）：键序固定（参数键名字典序）、
+ *      浮点定点 6 位小数、负零归一为 0.000000、**无时间戳**、无绝对路径、
+ *      无机器标识 ⇒ 同一语义的模板序列化结果**逐字节相同**，外部 diff 工具
+ *      才能 diff 出"真正的工艺变更"。本实现**不用 printf 系格式化浮点**
+ *      （受 locale 影响 ⇒ 不确定），改用自实现的定点格式化器。
+ *
+ *      **模板版本独立于内核版本**（12 篇 §2.4）：模板只依赖参数键的**名字与
+ *      单位**，不依赖任何结构体布局——本文件因此**不引用任何 offset**。
+ *
+ *      **不做什么**：本层不替工艺人员决定"用哪个模板、参数填多少"（12 篇 §7）
+ *      ——继承 / 覆盖 / 校验是机制，决策在上层。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① **模板键的唯一性粒度**：冻结头 `Template.h` 的 Create 写"模板键已被
+ *         占用"，而 Find 写"版本不匹配"与"取该键的最新版本"——两者只有在
+ *         **同一键可存在多个版本**时才自洽。故本实现按 **(键, 版本) 二元组**
+ *         判重：同键同版本 ⇒ XN_PLAN_FAULT；同键不同版本 ⇒ 允许（那正是
+ *         "模板版本独立演进"的意义）。待裁：若裁决要求"同键只许一个版本"，
+ *         改判重条件即可，Find 的版本分支随之退化为恒等匹配。
+ *      ② **父链按"键"而非"(键, 版本)"链接**：`XnTemplateOpts.parentKey` 只有键。
+ *         本实现按**该键的最新版本**解析父模板（与 Find 传空版本同规则），
+ *         并做**成环检测**（父链上出现重复键 ⇒ XN_PLAN_FAULT）。待裁：若要求
+ *         父链精确定版本，`XnTemplateOpts` 需**追加**父版本字段（不得插入）。
+ *      ③ **策略参数布局版本不参与裁决**：`XnTemplateOpts.stratVersion` 只登记。
+ *         冻结头 `Template.h` 的 AskParams 明写"策略改版新增参数不会让旧模板
+ *         失效"，而 `Strategy.h` 又要求"布局变更必须递增 version"——两者相加
+ *         会让"模板绑定的策略版本 ≠ 当前登记版本"成为常态。故本实现**不因
+ *         版本不等而失败**（只登记、不裁决），以免与"新增参数不使旧模板失效"
+ *         这条硬约束打架。待裁：若要求强校验，须先在 `Template.h` 追加一个
+ *         "版本不匹配"的专属失败分类。
+ *      ④ **区间约束在解析结果中不可见**：`XnOverride` 的 v / hi 在区间形式下
+ *         承载的是**上下界**而非有效值，故解析结果里"被区间约束过的参数"只能
+ *         保留其继承值与来源标记（区间本身无处安放）。待裁：若需在解析结果中
+ *         体现"受区间约束"，须在 `XnOverride` **末尾追加**约束字段（不得插入）。
+ *      ⑤ **失败分类无承载通道**：`XnPlanFault` 是本段的结构化失败分类，但
+ *         冻结头的入口只返回 `XnStatus`，没有出参可承载该分类。本实现按契约
+ *         返回 XN_PLAN_FAULT，并在实现内保留分类判定（供宿主按阶段区分）。
+ *         待裁：是否把 `XnPlanFault` 作为出参追加到各入口。
+ *      ⑥ **XK 几何未接入**：本层**不依赖**几何——模板的增删查、参数表读取与
+ *         diff、变量引用标记全部是纯簿记，故**无诚实桩**：本文件不返回
+ *         XN_NOT_IMPLEMENTED。真正需要几何的是"刀轨实体重算"，那属 L6/L7。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/handle、core/mem、core/status、strategy/strategy、plan/template
+ *  导出:   XnTemplate_Create、XnTemplate_Ask、XnTemplate_Delete、
+ *          XnTemplate_SetOverride、XnTemplate_Resolve、XnTemplate_Serialize、
+ *          XnTemplate_Diff、XnTemplate_Find、XnTemplate_AskParams
+ *          （层内协作符号 XnPlan_CondHolds 供 Workflow 复用条件语义，
+ *            **不在公共头**——公共头是冻结的 ABI 面）
+ *  不变量: 模板实体只存仅差异（未声明的参数不出现在模板记录里）；解析结果中
+ *          每个策略参数恰好一条记录，未声明者为 XN_OVR_NONE；序列化对同一语义
+ *          的模板逐字节相同（键序固定、精度固定、无时间戳）；覆盖链按父链深度
+ *          优先扁平化一次；失败路径不改写调用方出参
+ *  线程:   ctx-confined（注册表在引擎初始化期写、运行期只读；无锁）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（L11 工艺规划实现组：模板注册表 / 继承链 /
+ *                         规范化序列化 / 模板 diff）
+ *============================================================================*/
+
+#include "XN/Core/Handle.h"
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Strategy/Strategy.h"
+#include "XN/Plan/Template.h"
+
+#include <math.h>
+#include <stddef.h>
+#include <string.h>
+
+namespace {
+
+// ── 容量常量（固定容量 ⇒ 运行期零分配 ⇒ 零异常的前提之一）────────────────────
+constexpr int32_t kTmplMaxEntries   = 64;    ///< 模板注册表槽位数
+constexpr int32_t kTmplMaxOverrides = 24;    ///< 单模板覆盖条数上限
+constexpr int32_t kTmplKeyMax       = 64;    ///< 模板键长度上限（ASCII，<= 64）
+constexpr int32_t kTmplStratKeyMax  = 48;    ///< 策略键长度上限（ASCII，<= 48）
+constexpr int32_t kTmplParamKeyMax  = 32;    ///< 参数键长度上限（ASCII，<= 32）
+constexpr int32_t kTmplVarNameMax   = 32;    ///< 变量名长度上限（ASCII，<= 32）
+constexpr int32_t kTmplUnitMax      = 16;    ///< 单位串长度上限
+constexpr int32_t kTmplChainMax     = 32;    ///< 父链最大深度
+constexpr int32_t kTmplMergeMax     = 512;   ///< diff 合并键表上限
+
+/// 字符串缓冲尺寸（含结尾 `\0`）。
+constexpr size_t kTmplKeyBuf   = static_cast<size_t>(kTmplKeyMax) + 1u;
+constexpr size_t kTmplStratBuf = static_cast<size_t>(kTmplStratKeyMax) + 1u;
+constexpr size_t kTmplParamBuf = static_cast<size_t>(kTmplParamKeyMax) + 1u;
+constexpr size_t kTmplVarBuf   = static_cast<size_t>(kTmplVarNameMax) + 1u;
+constexpr size_t kTmplUnitBuf  = static_cast<size_t>(kTmplUnitMax) + 1u;
+
+/// 覆盖记录的**自有字符串**（记录本身用 `const char*` 借用视图，故须另存实体）。
+struct XnTmplStr {
+    char paramKey[kTmplParamBuf];  ///< 参数键名副本
+    char unit[kTmplUnitBuf];       ///< 单位副本
+    char origin[kTmplKeyBuf];      ///< 来源标识副本（模板键）
+    char varName[kTmplVarBuf];     ///< 变量名副本（空 = 非变量引用）
+};
+
+/// 模板注册表槽位（引擎级共享；索引升序遍历 ⇒ 确定性）。
+struct XnTmplSlot {
+    char        key[kTmplKeyBuf];      ///< 模板键
+    char        parentKey[kTmplKeyBuf];///< 父模板键（空 = 根模板）
+    char        stratKey[kTmplStratBuf];///< 绑定的策略键
+    XnSemVer    version;               ///< 模板版本
+    uint32_t    stratVersion;          ///< 绑定的策略参数布局版本（登记用）
+    int32_t     nOverrides;            ///< 覆盖条数（仅差异）
+    XnOverride  ovs[kTmplMaxOverrides];///< 覆盖记录（字符串字段指向 strs）
+    XnTmplStr   strs[kTmplMaxOverrides];///< 覆盖记录的自有字符串
+    XnHandle    handle;                ///< 对外句柄
+    int32_t     gen;                   ///< 世代号（槽位复用时递增）
+    int32_t     used;                  ///< 非 0 = 槽位已占用
+};
+
+XnTmplSlot s_slots[kTmplMaxEntries];  ///< 注册表（索引升序遍历）
+int32_t    s_slotCount = 0;           ///< 已占用槽位数
+
+// ── ASCII 键合法性（可打印、无空白；长度受限）───────────────────────────────
+bool sAsciiOk(const char* s, int32_t maxLen)
+{
+    if (s == nullptr) {
+        return false;
+    }
+    int32_t n = 0;
+    for (; s[n] != '\0'; ++n) {
+        const unsigned char c = static_cast<unsigned char>(s[n]);
+        if (c < 0x21u || c > 0x7Eu) {
+            return false;
+        }
+        if (n >= maxLen) {
+            return false;
+        }
+    }
+    return n > 0;
+}
+
+/// 字符串拷贝（截断到容量；返回是否发生截断）。
+bool sCopyBounded(char* dst, size_t cap, const char* src)
+{
+    if (dst == nullptr || cap == 0u) {
+        return false;
+    }
+    size_t i = 0;
+    if (src != nullptr) {
+        for (; src[i] != '\0' && i + 1u < cap; ++i) {
+            dst[i] = src[i];
+        }
+    }
+    const bool truncated = (src != nullptr && src[i] != '\0');
+    dst[i] = '\0';
+    return truncated;
+}
+
+// ── 版本比较（语义化版本：主 > 次 > 修订）────────────────────────────────────
+int32_t sVerCmp(const XnSemVer& a, const XnSemVer& b)
+{
+    if (a.major != b.major) {
+        return (a.major < b.major) ? -1 : 1;
+    }
+    if (a.minor != b.minor) {
+        return (a.minor < b.minor) ? -1 : 1;
+    }
+    if (a.patch != b.patch) {
+        return (a.patch < b.patch) ? -1 : 1;
+    }
+    return 0;
+}
+
+// ── 注册表查找（线性扫描，索引升序 ⇒ 与哈希表迭代序无关）────────────────────
+/// 按 (键, 版本) 精确查找；`ver` 为空时取该键的**最新**版本。
+int32_t sFindSlot(const char* key, const XnSemVer* ver)
+{
+    int32_t best = -1;
+    for (int32_t i = 0; i < s_slotCount; ++i) {
+        const XnTmplSlot& s = s_slots[i];
+        if (s.used == 0 || strcmp(s.key, key) != 0) {
+            continue;
+        }
+        if (ver != nullptr) {
+            if (sVerCmp(s.version, *ver) == 0) {
+                return i;
+            }
+            continue;
+        }
+        if (best < 0 || sVerCmp(s.version, s_slots[best].version) > 0) {
+            best = i;                      // 版本更大者胜；同版本取先登记者
+        }
+    }
+    return best;
+}
+
+/// 句柄反查（分区 + 槽位 + 世代三重比对 ⇒ 悬空句柄可判）。
+int32_t sFindByHandle(XnHandle h)
+{
+    if (XnHandle_Valid(h) == 0) {
+        return -1;
+    }
+    const int64_t slot = XN_HANDLE_SLOT(h);
+    if (slot < 0 || slot >= static_cast<int64_t>(s_slotCount)) {
+        return -1;
+    }
+    const XnTmplSlot& s = s_slots[slot];
+    if (s.used == 0 || s.handle != h) {
+        return -1;                          // 世代或分区不符 ⇒ 句柄已悬空
+    }
+    return static_cast<int32_t>(slot);
+}
+
+/// 分配槽位（优先复用已释放槽位；世代号随之递增 ⇒ 旧句柄不可命中）。
+int32_t sAllocSlot(void)
+{
+    for (int32_t i = 0; i < s_slotCount; ++i) {
+        if (s_slots[i].used == 0) {
+            return i;
+        }
+    }
+    if (s_slotCount >= kTmplMaxEntries) {
+        return -1;
+    }
+    const int32_t idx = s_slotCount;
+    s_slotCount = idx + 1;
+    return idx;
+}
+
+// ── Arena 分配助手（类型化；经 void* 中转以避免常量性歧义）─────────────────
+template <typename T>
+XnStatus sAllocArray(XnArena* arena, int64_t count, T** out)
+{
+    if (arena == nullptr || out == nullptr || count <= 0) {
+        return XN_BAD_PARAM;
+    }
+    void* raw = nullptr;
+    const XnStatus st = XnArena_AllocArray(arena, count,
+                                           static_cast<int64_t>(sizeof(T)), &raw);
+    if (st != XN_OK) {
+        return st;                          // XN_OOM（配额不足）
+    }
+    *out = static_cast<T*>(raw);
+    return XN_OK;
+}
+
+// ── 文本构建器（data 为空时只计数，不写）───────────────────────────────────
+struct XnTextBuf {
+    char*   data;   ///< 目标缓冲（空 = 只计数）
+    int32_t cap;    ///< 容量（字节）
+    int32_t len;    ///< 已用长度
+};
+
+/// 追加字符串（返回 false = 容量不足）。
+bool sTextPut(XnTextBuf& b, const char* s)
+{
+    if (s == nullptr) {
+        return true;
+    }
+    int32_t i = 0;
+    for (; s[i] != '\0'; ++i) {
+        if (b.data != nullptr) {
+            if (b.len + 1 >= b.cap) {
+                return false;               // 留一位给结尾 `\0`
+            }
+            b.data[b.len] = s[i];
+        }
+        ++b.len;
+    }
+    return true;
+}
+
+/// 追加一个字符。
+bool sTextChar(XnTextBuf& b, char c)
+{
+    if (b.data != nullptr) {
+        if (b.len + 1 >= b.cap) {
+            return false;
+        }
+        b.data[b.len] = c;
+    }
+    ++b.len;
+    return true;
+}
+
+/// 追加十进制整数。
+bool sTextInt(XnTextBuf& b, int64_t v)
+{
+    char tmp[24];
+    int32_t n = 0;
+    bool neg = (v < 0);
+    uint64_t u = neg ? (0u - static_cast<uint64_t>(v)) : static_cast<uint64_t>(v);
+    if (u == 0u) {
+        tmp[n] = '0';
+        ++n;
+    }
+    while (u > 0u && n < static_cast<int32_t>(sizeof(tmp))) {
+        tmp[n] = static_cast<char>('0' + static_cast<int32_t>(u % 10u));
+        ++n;
+        u /= 10u;
+    }
+    if (neg && n < static_cast<int32_t>(sizeof(tmp))) {
+        tmp[n] = '-';
+        ++n;
+    }
+    for (int32_t i = n - 1; i >= 0; --i) {
+        if (!sTextChar(b, tmp[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// 定点 6 位小数格式化（**自实现，不用 printf**：printf 的小数点受 locale 影响，
+/// 会让"同一语义的模板逐字节相同"这条契约在非 C locale 下失效）。
+///
+/// @note 负零归一为 0.000000；超出定点表示范围（|v| >= 1e12）写 "overflow"
+///       —— 参数域不会出现这种量级，但**必须**有确定行为，不能写 NaN/Inf。
+bool sFormatFixed6(double v, char* out, int32_t cap)
+{
+    if (out == nullptr || cap < 16) {
+        return false;
+    }
+    if (isnan(v)) {
+        sCopyBounded(out, static_cast<size_t>(cap), "nan");
+        return true;
+    }
+    if (isinf(v)) {
+        sCopyBounded(out, static_cast<size_t>(cap), (v > 0.0) ? "inf" : "-inf");
+        return true;
+    }
+    const bool neg = (v < 0.0);
+    const double x = neg ? -v : v;
+    if (!(x < 1.0e12)) {
+        sCopyBounded(out, static_cast<size_t>(cap), neg ? "-overflow" : "overflow");
+        return true;
+    }
+    /* 四舍五入到 6 位小数：先放大 1e6 再加 0.5 后截断（x >= 0 ⇒ 截断即向下取整）。*/
+    const double scaled = x * 1.0e6;
+    const int64_t r = static_cast<int64_t>(scaled + 0.5);
+    const int64_t intPart = r / 1000000;
+    const int32_t frac = static_cast<int32_t>(r % 1000000);
+
+    int32_t n = 0;
+    if (neg && r != 0) {                    // 负零（r == 0）不写负号
+        out[n] = '-';
+        ++n;
+    }
+    char digits[24];
+    int32_t nd = 0;
+    uint64_t ui = (intPart < 0) ? 0u : static_cast<uint64_t>(intPart);
+    if (ui == 0u) {
+        digits[nd] = '0';
+        ++nd;
+    }
+    while (ui > 0u && nd < static_cast<int32_t>(sizeof(digits))) {
+        digits[nd] = static_cast<char>('0' + static_cast<int32_t>(ui % 10u));
+        ++nd;
+        ui /= 10u;
+    }
+    for (int32_t i = nd - 1; i >= 0; --i) {
+        out[n] = digits[i];
+        ++n;
+    }
+    out[n] = '.';
+    ++n;
+    for (int32_t div = 100000; div > 0; div /= 10) {
+        out[n] = static_cast<char>('0' + ((frac / div) % 10));
+        ++n;
+    }
+    out[n] = '\0';
+    return true;
+}
+
+/// 追加定点 6 位小数。
+bool sTextFixed6(XnTextBuf& b, double v)
+{
+    char tmp[32];
+    if (!sFormatFixed6(v, tmp, static_cast<int32_t>(sizeof(tmp)))) {
+        return false;
+    }
+    return sTextPut(b, tmp);
+}
+
+// ── 条件求值（12 篇 §3.2：条件只取上下文属性，不引入参数间耦合）────────────
+/// 判据维度是否为**数值维度**（数值维度才允许 GE / LE）。
+bool sCondDimIsNumeric(XnCondDim dim)
+{
+    return (dim == XN_COND_STOCKTYPE || dim == XN_COND_STOCKDIM);
+}
+
+/// 求值单条判据（上下文缺项 ⇒ 判据**不成立**：查不出不等于成立）。
+bool sCondHolds(const XnCond& c, const XnResolveCtx* ctx)
+{
+    if (ctx == nullptr || c.dim == XN_COND_NONE) {
+        return false;
+    }
+    switch (c.dim) {
+        case XN_COND_MATERIAL: {
+            if (ctx->material == nullptr || c.key == nullptr) {
+                return false;
+            }
+            const int cmp = strcmp(ctx->material, c.key);
+            return (c.cmp == XN_CONDOP_EQ) ? (cmp == 0) : (cmp != 0);
+        }
+        case XN_COND_MACHINE: {
+            if (ctx->machine == nullptr || c.key == nullptr) {
+                return false;
+            }
+            const int cmp = strcmp(ctx->machine, c.key);
+            return (c.cmp == XN_CONDOP_EQ) ? (cmp == 0) : (cmp != 0);
+        }
+        case XN_COND_STOCKTYPE: {
+            if (ctx->stockType < 0) {
+                return false;               // 未知毛坯类型 ⇒ 判据不成立
+            }
+            const double cur = static_cast<double>(ctx->stockType);
+            switch (c.cmp) {
+                case XN_CONDOP_EQ:  return (cur == c.num);
+                case XN_CONDOP_NEQ: return (cur != c.num);
+                case XN_CONDOP_GE:  return (cur >= c.num);
+                case XN_CONDOP_LE:  return (cur <= c.num);
+                default:            return false;
+            }
+        }
+        case XN_COND_STOCKDIM: {
+            switch (c.cmp) {
+                case XN_CONDOP_EQ:  return (ctx->stockDim == c.num);
+                case XN_CONDOP_NEQ: return (ctx->stockDim != c.num);
+                case XN_CONDOP_GE:  return (ctx->stockDim >= c.num);
+                case XN_CONDOP_LE:  return (ctx->stockDim <= c.num);
+                default:            return false;
+            }
+        }
+        default:
+            return false;
+    }
+}
+
+// ── 参数表查找（线性扫描，索引升序）────────────────────────────────────────
+int32_t sFindParam(const XnParamDesc* params, int32_t n, const char* key)
+{
+    if (params == nullptr || key == nullptr) {
+        return -1;
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        if (strcmp(params[i].name, key) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// ── 父链构建（根 → … → 本层；成环与断裂均判为链断裂）──────────────────────
+/// @param chain 输出：根 → … → 本层的槽位下标序列。
+XnStatus sBuildChain(int32_t selfIdx, int32_t* chain, int32_t* nChain)
+{
+    int32_t n = 0;
+    int32_t cur = selfIdx;
+    for (;;) {
+        if (n >= kTmplChainMax) {
+            return XN_PLAN_FAULT;           // 父链过深 ⇒ 链断裂
+        }
+        /* 成环检测：新层不得与父链上的任一层同键（同键即同版本链的自我引用）。*/
+        for (int32_t i = 0; i < n; ++i) {
+            if (strcmp(s_slots[chain[i]].key, s_slots[cur].key) == 0) {
+                return XN_PLAN_FAULT;       // 父链成环
+            }
+        }
+        chain[n] = cur;
+        ++n;
+        const char* pk = s_slots[cur].parentKey;
+        if (pk[0] == '\0') {
+            break;                         // 根模板
+        }
+        const int32_t pidx = sFindSlot(pk, nullptr);
+        if (pidx < 0) {
+            return XN_PLAN_FAULT;           // 父模板不存在 ⇒ 链断裂
+        }
+        cur = pidx;
+    }
+    /* chain 收集的是"本层 → 根"，需反转为"根 → 本层"（覆盖序）。*/
+    for (int32_t i = 0, j = n - 1; i < j; ++i, --j) {
+        const int32_t t = chain[i];
+        chain[i] = chain[j];
+        chain[j] = t;
+    }
+    *nChain = n;
+    return XN_OK;
+}
+
+// ── 排序键（参数键名字典序 ⇒ 序列化与 diff 的键序固定）─────────────────────
+/// 对下标数组按其指向的键名做插入排序（稳定、确定性、无分配）。
+void sSortIndicesByKey(const char* const* keys, int32_t* idx, int32_t n)
+{
+    for (int32_t i = 1; i < n; ++i) {
+        const int32_t cur = idx[i];
+        int32_t j = i - 1;
+        while (j >= 0 && strcmp(keys[idx[j]], keys[cur]) > 0) {
+            idx[j + 1] = idx[j];
+            --j;
+        }
+        idx[j + 1] = cur;
+    }
+}
+
+// ── 字符串辅助（长度 / 拷贝到 Arena 池）────────────────────────────────────
+int64_t sStrLen(const char* s)
+{
+    return (s == nullptr) ? 0 : static_cast<int64_t>(strlen(s));
+}
+
+/// 把字符串拷进 Arena 池并返回其**池内**地址（`src` 为空 ⇒ 返回空指针）。
+const char* sCopyToPool(char*& cursor, const char* src)
+{
+    if (src == nullptr) {
+        return nullptr;
+    }
+    const size_t n = strlen(src);
+    memcpy(cursor, src, n + 1u);
+    const char* addr = cursor;
+    cursor += (n + 1u);
+    return addr;
+}
+
+}  // namespace
+
+// ── 层内内部入口：条件求值（供 Workflow 求值工序条件复用同一套语义）───────
+//
+// **不进公共头**：它是 L11 内部的共享机制，不是对外契约（同 Strategy 族生成
+//   入口的处置方式——公共头是冻结的 ABI 面，层内协作符号只在本层可见）。
+//   两处各写一份条件语义 ⇒ 迟早漂移，故在此单点实现。
+extern "C" int32_t XnPlan_CondHolds(const XnCond* c, const XnResolveCtx* ctx)
+{
+    if (c == nullptr) {
+        return 0;
+    }
+    return sCondHolds(*c, ctx) ? 1 : 0;
+}
+
+// ── 创建模板（同名同版本不覆盖；父模板须存在）──────────────────────────────
+extern "C" XnStatus XnTemplate_Create(int32_t part, const XnTemplateOpts* opts,
+                                       XnHandle* out)
+{
+    if (opts == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnTemplateOpts))) {
+        return XN_BAD_PARAM;
+    }
+    if (part < 0 || part > 0xFFFF) {
+        return XN_BAD_PARAM;                // 分区号须落在句柄分区位内
+    }
+    if (!sAsciiOk(opts->key, kTmplKeyMax)) {
+        return XN_BAD_PARAM;
+    }
+    if (!sAsciiOk(opts->stratKey, kTmplStratKeyMax)) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->version.major < 0 || opts->version.minor < 0 || opts->version.patch < 0) {
+        return XN_BAD_PARAM;
+    }
+    const bool hasParent = (opts->parentKey != nullptr && opts->parentKey[0] != '\0');
+    if (hasParent && !sAsciiOk(opts->parentKey, kTmplKeyMax)) {
+        return XN_BAD_PARAM;
+    }
+    /* 同名同版本不覆盖（判重粒度见文件头缺口 ①）。*/
+    if (sFindSlot(opts->key, &opts->version) >= 0) {
+        return XN_PLAN_FAULT;
+    }
+    if (hasParent) {
+        const int32_t pidx = sFindSlot(opts->parentKey, nullptr);
+        if (pidx < 0) {
+            return XN_PLAN_FAULT;           // 父模板不存在 ⇒ 链断裂
+        }
+        int32_t chain[kTmplChainMax];
+        int32_t nChain = 0;
+        if (sBuildChain(pidx, chain, &nChain) != XN_OK) {
+            return XN_PLAN_FAULT;
+        }
+        for (int32_t i = 0; i < nChain; ++i) {
+            if (strcmp(s_slots[chain[i]].key, opts->key) == 0) {
+                return XN_PLAN_FAULT;       // 父链成环
+            }
+        }
+    }
+    const int32_t idx = sAllocSlot();
+    if (idx < 0) {
+        return XN_OVERFLOW;                // 注册表已满
+    }
+    XnTmplSlot& s = s_slots[idx];
+    (void)sCopyBounded(s.key, kTmplKeyBuf, opts->key);
+    (void)sCopyBounded(s.parentKey, kTmplKeyBuf, hasParent ? opts->parentKey : "");
+    (void)sCopyBounded(s.stratKey, kTmplStratBuf, opts->stratKey);
+    s.version = opts->version;
+    s.stratVersion = opts->stratVersion;
+    s.nOverrides = 0;
+    s.gen = (s.gen > 0) ? (s.gen + 1) : 1; // 复用槽位 ⇒ 世代号递增（旧句柄失效）
+    s.used = 1;
+    s.handle = XN_MAKE_HANDLE(part, idx, s.gen);
+    *out = s.handle;
+    return XN_OK;
+}
+
+// ── 读取模板属性（标量值拷贝；覆盖数组为借用视图）──────────────────────────
+extern "C" XnStatus XnTemplate_Ask(XnHandle h, XnTemplate* out)
+{
+    if (out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (out->structSize != static_cast<int32_t>(sizeof(XnTemplate))) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t idx = sFindByHandle(h);
+    if (idx < 0) {
+        return XN_STALE_HANDLE;
+    }
+    const XnTmplSlot& s = s_slots[idx];
+    out->key = s.key;
+    out->version = s.version;
+    out->parentKey = (s.parentKey[0] != '\0') ? s.parentKey : nullptr;
+    out->stratKey = s.stratKey;
+    out->stratVersion = s.stratVersion;
+    out->nOverrides = s.nOverrides;
+    out->overrides = (s.nOverrides > 0) ? &s.ovs[0] : nullptr;
+    return XN_OK;
+}
+
+// ── 删除模板（**不级联**：子模板的父键不改写，其覆盖链随之断裂）────────────
+extern "C" XnStatus XnTemplate_Delete(XnHandle h)
+{
+    const int32_t idx = sFindByHandle(h);
+    if (idx < 0) {
+        return XN_STALE_HANDLE;
+    }
+    XnTmplSlot& s = s_slots[idx];
+    s.used = 0;
+    s.nOverrides = 0;
+    s.handle = XN_HANDLE_NULL;
+    return XN_OK;
+}
+
+// ── 追加 / 替换一条覆盖声明（同一参数键最多一条）──────────────────────────
+extern "C" XnStatus XnTemplate_SetOverride(XnHandle h, const XnOverride* ov)
+{
+    if (ov == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (ov->structSize != static_cast<int32_t>(sizeof(XnOverride))) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t idx = sFindByHandle(h);
+    if (idx < 0) {
+        return XN_STALE_HANDLE;
+    }
+    if (!sAsciiOk(ov->paramKey, kTmplParamKeyMax)) {
+        return XN_BAD_PARAM;
+    }
+    /* 变量名允许带前导 '@'（书写约定），归一后存储（不含 '@'）。*/
+    const char* varRaw = ov->varName;
+    if (varRaw != nullptr && varRaw[0] == '@') {
+        varRaw = varRaw + 1;
+    }
+    if (varRaw != nullptr && !sAsciiOk(varRaw, kTmplVarNameMax)) {
+        return XN_BAD_PARAM;
+    }
+    switch (ov->kind) {
+        case XN_OVR_VALUE:
+            if (!isfinite(ov->v)) {
+                return XN_BAD_PARAM;
+            }
+            break;
+        case XN_OVR_RANGE:
+            if (!isfinite(ov->v) || !isfinite(ov->hi)) {
+                return XN_BAD_PARAM;
+            }
+            if (ov->hi < ov->v) {
+                return XN_PLAN_FAULT;       // 区间上下界倒置
+            }
+            break;
+        case XN_OVR_COND:
+            if (ov->cond.dim == XN_COND_NONE) {
+                return XN_BAD_PARAM;        // 哨兵维度非法
+            }
+            if (ov->cond.cmp != XN_CONDOP_EQ && ov->cond.cmp != XN_CONDOP_NEQ &&
+                ov->cond.cmp != XN_CONDOP_GE && ov->cond.cmp != XN_CONDOP_LE) {
+                return XN_BAD_PARAM;
+            }
+            if ((ov->cond.cmp == XN_CONDOP_GE || ov->cond.cmp == XN_CONDOP_LE) &&
+                !sCondDimIsNumeric(ov->cond.dim)) {
+                return XN_BAD_PARAM;        // GE / LE 仅数值维度
+            }
+            if (sCondDimIsNumeric(ov->cond.dim)) {
+                if (!isfinite(ov->cond.num)) {
+                    return XN_BAD_PARAM;
+                }
+            } else if (ov->cond.key == nullptr) {
+                return XN_BAD_PARAM;        // 字符串维度须给出取值
+            }
+            if (!isfinite(ov->v)) {
+                return XN_BAD_PARAM;
+            }
+            break;
+        default:
+            return XN_BAD_PARAM;            // XN_OVR_NONE 不是"声明"
+    }
+    if (varRaw != nullptr && ov->kind != XN_OVR_VALUE) {
+        return XN_BAD_PARAM;                // 变量引用只对值形式有意义
+    }
+
+    XnTmplSlot& s = s_slots[idx];
+    int32_t at = -1;
+    for (int32_t i = 0; i < s.nOverrides; ++i) {
+        if (strcmp(s.ovs[i].paramKey, ov->paramKey) == 0) {
+            at = i;                          // 同一参数键再次声明 ⇒ 替换
+            break;
+        }
+    }
+    if (at < 0) {
+        if (s.nOverrides >= kTmplMaxOverrides) {
+            return XN_OVERFLOW;             // 单模板覆盖条数已满
+        }
+        at = s.nOverrides;
+        ++s.nOverrides;
+    }
+    XnOverride& dst = s.ovs[at];
+    XnTmplStr& str = s.strs[at];
+    dst.structSize = static_cast<int32_t>(sizeof(XnOverride));
+    dst.kind = ov->kind;
+    dst.v = ov->v;
+    dst.hi = ov->hi;
+    dst.src = (varRaw != nullptr) ? XN_PSRC_VARIABLE : XN_PSRC_TEMPLATE;
+    dst.cond = ov->cond;
+    (void)sCopyBounded(str.paramKey, kTmplParamBuf, ov->paramKey);
+    (void)sCopyBounded(str.origin, kTmplKeyBuf, s.key);
+    if (ov->unit != nullptr) {
+        (void)sCopyBounded(str.unit, kTmplUnitBuf, ov->unit);
+        dst.unit = str.unit;
+    } else {
+        str.unit[0] = '\0';
+        dst.unit = nullptr;                 // 未声明单位 ⇒ 不参与单位漂移判定
+    }
+    if (varRaw != nullptr) {
+        (void)sCopyBounded(str.varName, kTmplVarBuf, varRaw);
+        dst.varName = str.varName;
+    } else {
+        str.varName[0] = '\0';
+        dst.varName = nullptr;
+    }
+    dst.paramKey = str.paramKey;
+    dst.origin = str.origin;
+    return XN_OK;
+}
+
+// ── 解析覆盖链（一次扁平化；结果覆盖策略的每一个参数，恰好一条记录）──────
+extern "C" XnStatus XnTemplate_Resolve(XnHandle h, const XnResolveCtx* ctx,
+                                        XnArena* arena, XnParamSet** out)
+{
+    if (arena == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t idx = sFindByHandle(h);
+    if (idx < 0) {
+        return XN_STALE_HANDLE;
+    }
+    const XnTmplSlot& self = s_slots[idx];
+
+    /* 参数表即唯一事实源：取绑定策略的参数描述表。*/
+    XnHandle strat = XN_HANDLE_NULL;
+    if (XnStrategy_Find(self.stratKey, &strat) != XN_OK) {
+        return XN_PLAN_FAULT;              // 策略未登记
+    }
+    const XnParamDesc* params = nullptr;
+    int32_t nParams = 0;
+    int32_t optsSize = 0;
+    if (XnStrategy_AskParams(strat, &params, &nParams, &optsSize) != XN_OK) {
+        return XN_PLAN_FAULT;
+    }
+    if (nParams < 0 || (nParams > 0 && params == nullptr)) {
+        return XN_PLAN_FAULT;
+    }
+
+    int32_t chain[kTmplChainMax];
+    int32_t nChain = 0;
+    const XnStatus stChain = sBuildChain(idx, chain, &nChain);
+    if (stChain != XN_OK) {
+        return stChain;                    // 父链断裂 / 成环
+    }
+
+    XnOverride* items = nullptr;
+    if (nParams > 0) {
+        const XnStatus stAlloc = sAllocArray<XnOverride>(arena, nParams, &items);
+        if (stAlloc != XN_OK) {
+            return stAlloc;                // XN_OOM
+        }
+    }
+
+    /* 初值：引擎默认值（未声明 = XN_OVR_NONE，与"显式声明了默认值"可区分）。*/
+    for (int32_t i = 0; i < nParams; ++i) {
+        XnOverride& rec = items[i];
+        rec.structSize = static_cast<int32_t>(sizeof(XnOverride));
+        rec.kind = XN_OVR_NONE;
+        rec.paramKey = params[i].name;
+        rec.unit = params[i].unit;
+        rec.v = params[i].defVal;
+        rec.hi = 0.0;
+        rec.src = XN_PSRC_DEFAULT;
+        rec.origin = nullptr;
+        rec.varName = nullptr;
+        rec.cond.dim = XN_COND_NONE;
+        rec.cond.cmp = XN_CONDOP_EQ;
+        rec.cond.key = nullptr;
+        rec.cond.num = 0.0;
+    }
+
+    /* 覆盖序：根 → … → 本层（深度优先扁平化一次，运行期不再逐层查表）。*/
+    for (int32_t c = 0; c < nChain; ++c) {
+        const XnTmplSlot& layer = s_slots[chain[c]];
+        for (int32_t k = 0; k < layer.nOverrides; ++k) {
+            const XnOverride& ov = layer.ovs[k];
+            const int32_t pi = sFindParam(params, nParams, ov.paramKey);
+            if (pi < 0) {
+                return XN_PLAN_FAULT;       // 参数键不在策略参数表内
+            }
+            if (ov.unit != nullptr) {
+                const char* pu = params[pi].unit;
+                if (pu == nullptr || strcmp(pu, ov.unit) != 0) {
+                    return XN_PLAN_FAULT;   // 单位漂移
+                }
+            }
+            XnOverride& rec = items[pi];
+            if (ov.kind == XN_OVR_VALUE) {
+                rec.kind = XN_OVR_VALUE;
+                rec.v = ov.v;
+                rec.hi = 0.0;
+                rec.src = (ov.varName != nullptr) ? XN_PSRC_VARIABLE : XN_PSRC_TEMPLATE;
+                rec.origin = layer.key;
+                rec.varName = ov.varName;
+                rec.cond = ov.cond;
+            } else if (ov.kind == XN_OVR_RANGE) {
+                /* 区间只约束：继承值落在区间外 ⇒ 冲突；落在区间内则沿用继承值。*/
+                if (rec.v < ov.v || rec.v > ov.hi) {
+                    return XN_PLAN_FAULT;
+                }
+            } else if (ov.kind == XN_OVR_COND) {
+                if (!sCondHolds(ov.cond, ctx)) {
+                    continue;               // 条件不成立 ⇒ 本层不声明该项
+                }
+                rec.kind = XN_OVR_VALUE;
+                rec.v = ov.v;
+                rec.hi = 0.0;
+                rec.src = (ov.varName != nullptr) ? XN_PSRC_VARIABLE : XN_PSRC_TEMPLATE;
+                rec.origin = layer.key;
+                rec.varName = ov.varName;
+                rec.cond = ov.cond;
+            } else {
+                return XN_PLAN_FAULT;       // 覆盖形式不自洽
+            }
+        }
+    }
+
+    /* 字符串归入 Arena：模板槽位可能被释放 / 复用 ⇒ 解析结果不得借用其内存。*/
+    int64_t total = 0;
+    for (int32_t i = 0; i < nParams; ++i) {
+        total += sStrLen(items[i].paramKey) + 1;
+        total += sStrLen(items[i].unit) + 1;
+        total += sStrLen(items[i].origin) + 1;
+        total += sStrLen(items[i].varName) + 1;
+    }
+    char* pool = nullptr;
+    if (total > 0) {
+        const XnStatus stPool = sAllocArray<char>(arena, total, &pool);
+        if (stPool != XN_OK) {
+            return stPool;
+        }
+    }
+    char* cursor = pool;
+    for (int32_t i = 0; i < nParams; ++i) {
+        items[i].paramKey = sCopyToPool(cursor, items[i].paramKey);
+        items[i].unit = sCopyToPool(cursor, items[i].unit);
+        items[i].origin = sCopyToPool(cursor, items[i].origin);
+        items[i].varName = sCopyToPool(cursor, items[i].varName);
+    }
+
+    XnParamSet* set = nullptr;
+    const XnStatus stSet = sAllocArray<XnParamSet>(arena, 1, &set);
+    if (stSet != XN_OK) {
+        return stSet;
+    }
+    set->structSize = static_cast<int32_t>(sizeof(XnParamSet));
+    set->n = nParams;
+    set->items = items;
+    *out = set;
+    return XN_OK;
+}
+
+namespace {
+
+/// 排序 / 合并键表上限（参数表规模上限；超出即显式溢出，不静默截断）。
+constexpr int32_t kTmplMaxSort = 512;
+
+/// diff 合并表项（同一参数键在左右两侧的下标）。
+struct XnTmplMerge {
+    const char* key;  ///< 参数键（借用视图）
+    int32_t     ia;   ///< 左侧下标（-1 = 左侧无）
+    int32_t     ib;   ///< 右侧下标（-1 = 右侧无）
+};
+
+/// 来源标记名（序列化用；固定字面量 ⇒ 逐字节可复现）。
+const char* sSrcName(XnParamSource s)
+{
+    switch (s) {
+        case XN_PSRC_NONE:      return "none";
+        case XN_PSRC_DEFAULT:   return "default";
+        case XN_PSRC_TEMPLATE:  return "template";
+        case XN_PSRC_OPERATION: return "operation";
+        case XN_PSRC_VARIABLE:  return "variable";
+        default:                return "unknown";
+    }
+}
+
+/// 判据维度名（序列化用）。
+const char* sCondDimName(XnCondDim d)
+{
+    switch (d) {
+        case XN_COND_NONE:      return "none";
+        case XN_COND_MATERIAL:  return "material";
+        case XN_COND_MACHINE:   return "machine";
+        case XN_COND_STOCKTYPE: return "stocktype";
+        case XN_COND_STOCKDIM:  return "stockdim";
+        default:                return "unknown";
+    }
+}
+
+/// 比较算子名（序列化用）。
+const char* sCondOpName(XnCondOp o)
+{
+    switch (o) {
+        case XN_CONDOP_EQ:  return "eq";
+        case XN_CONDOP_NEQ: return "neq";
+        case XN_CONDOP_GE:  return "ge";
+        case XN_CONDOP_LE:  return "le";
+        default:            return "unknown";
+    }
+}
+
+/// 输出一条参数行（`resolved` 非 0 = 解析模式，追加来源标识）。
+bool sEmitParam(XnTextBuf& b, const XnOverride& ov, int32_t resolved)
+{
+    if (!sTextPut(b, "param: ") || !sTextPut(b, ov.paramKey) || !sTextPut(b, " = ")) {
+        return false;
+    }
+    if (ov.varName != nullptr) {
+        if (!sTextPut(b, "@") || !sTextPut(b, ov.varName)) {
+            return false;
+        }
+    } else if (ov.kind == XN_OVR_RANGE) {
+        if (!sTextPut(b, "in [") || !sTextFixed6(b, ov.v) || !sTextPut(b, ", ") ||
+            !sTextFixed6(b, ov.hi) || !sTextPut(b, "]")) {
+            return false;
+        }
+    } else if (!sTextFixed6(b, ov.v)) {
+        return false;
+    }
+    if (ov.unit != nullptr && ov.unit[0] != '\0') {
+        if (!sTextPut(b, " ") || !sTextPut(b, ov.unit)) {
+            return false;
+        }
+    }
+    if (ov.kind == XN_OVR_COND) {
+        if (!sTextPut(b, " if ") || !sTextPut(b, sCondDimName(ov.cond.dim)) ||
+            !sTextPut(b, " ") || !sTextPut(b, sCondOpName(ov.cond.cmp)) ||
+            !sTextPut(b, " ")) {
+            return false;
+        }
+        if (sCondDimIsNumeric(ov.cond.dim)) {
+            if (!sTextFixed6(b, ov.cond.num)) {
+                return false;
+            }
+        } else if (!sTextPut(b, ov.cond.key)) {
+            return false;
+        }
+    }
+    if (resolved != 0) {
+        if (!sTextPut(b, " src=") || !sTextPut(b, sSrcName(ov.src))) {
+            return false;
+        }
+        if (ov.origin != nullptr) {
+            if (!sTextPut(b, " origin=") || !sTextPut(b, ov.origin)) {
+                return false;
+            }
+        }
+    }
+    return sTextChar(b, '\n');
+}
+
+/// 输出抬头（键 / 版本 / 父键 / 策略行；无时间戳、无绝对路径）。
+bool sEmitHeader(XnTextBuf& b, const XnTmplSlot& s, XnSerializeMode mode)
+{
+    if (!sTextPut(b, "xn-template/1\n") || !sTextPut(b, "key: ") ||
+        !sTextPut(b, s.key) || !sTextChar(b, '\n')) {
+        return false;
+    }
+    if (!sTextPut(b, "version: ") || !sTextInt(b, s.version.major) ||
+        !sTextChar(b, '.') || !sTextInt(b, s.version.minor) ||
+        !sTextChar(b, '.') || !sTextInt(b, s.version.patch) ||
+        !sTextChar(b, '\n')) {
+        return false;
+    }
+    if (!sTextPut(b, "parent: ") ||
+        !sTextPut(b, (s.parentKey[0] != '\0') ? s.parentKey : "-") ||
+        !sTextChar(b, '\n')) {
+        return false;
+    }
+    if (!sTextPut(b, "strategy: ") || !sTextPut(b, s.stratKey) ||
+        !sTextChar(b, '@') || !sTextInt(b, static_cast<int64_t>(s.stratVersion)) ||
+        !sTextChar(b, '\n')) {
+        return false;
+    }
+    return sTextPut(b, (mode == XN_SERMODE_OWN) ? "mode: own\n" : "mode: resolved\n");
+}
+
+/// 两条解析记录是否等价（形式 + 值；区间另比上界）。
+bool sOverrideSame(const XnOverride& a, const XnOverride& b)
+{
+    if (a.kind != b.kind) {
+        return false;
+    }
+    if (a.v != b.v) {                      // 精确比较（-0.0 == 0.0 视为相同）
+        return false;
+    }
+    if (a.kind == XN_OVR_RANGE && a.hi != b.hi) {
+        return false;
+    }
+    return true;
+}
+
+/// 合并表按键名字典序排序（插入排序；稳定、确定性、无分配）。
+void sSortMerged(XnTmplMerge* m, int32_t n)
+{
+    for (int32_t i = 1; i < n; ++i) {
+        const XnTmplMerge cur = m[i];
+        int32_t j = i - 1;
+        while (j >= 0 && strcmp(m[j].key, cur.key) > 0) {
+            m[j + 1] = m[j];
+            --j;
+        }
+        m[j + 1] = cur;
+    }
+}
+
+}  // namespace
+
+// ── 规范化序列化（键序固定、精度固定、无时间戳 ⇒ 逐字节可复现）────────────
+extern "C" XnStatus XnTemplate_Serialize(XnHandle h, XnSerializeMode mode,
+                                         const XnResolveCtx* ctx, XnArena* arena,
+                                         char** out, int32_t* len)
+{
+    if (arena == nullptr || out == nullptr || len == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t idx = sFindByHandle(h);
+    if (idx < 0) {
+        return XN_STALE_HANDLE;
+    }
+    const XnTmplSlot& s = s_slots[idx];
+
+    XnParamSet* resolved = nullptr;
+    if (mode == XN_SERMODE_RESOLVED) {
+        const XnStatus stRes = XnTemplate_Resolve(h, ctx, arena, &resolved);
+        if (stRes != XN_OK) {
+            return stRes;                  // 解析失败（父链断裂 / 键非法 / 单位漂移）
+        }
+    } else if (mode != XN_SERMODE_OWN) {
+        return XN_BAD_PARAM;
+    }
+
+    const XnOverride* recs = (mode == XN_SERMODE_OWN) ? s.ovs : resolved->items;
+    const int32_t nRecs = (mode == XN_SERMODE_OWN) ? s.nOverrides : resolved->n;
+    if (nRecs > kTmplMaxSort) {
+        return XN_OVERFLOW;                // 参数表规模超限（显式溢出，不截断）
+    }
+    int32_t order[kTmplMaxSort];
+    const char* keys[kTmplMaxSort];
+    for (int32_t i = 0; i < nRecs; ++i) {
+        order[i] = i;
+        keys[i] = recs[i].paramKey;
+    }
+    sSortIndicesByKey(keys, order, nRecs);
+
+    /* 两遍：先计数（决定 Arena 分配量），再落字。*/
+    XnTextBuf counter{nullptr, 0, 0};
+    if (!sEmitHeader(counter, s, mode)) {
+        return XN_OVERFLOW;
+    }
+    for (int32_t i = 0; i < nRecs; ++i) {
+        if (!sEmitParam(counter, recs[order[i]],
+                        (mode == XN_SERMODE_RESOLVED) ? 1 : 0)) {
+            return XN_OVERFLOW;
+        }
+    }
+    const int32_t need = counter.len + 1;   // 含结尾 `\0`
+    char* text = nullptr;
+    const XnStatus stAlloc = sAllocArray<char>(arena, need, &text);
+    if (stAlloc != XN_OK) {
+        return stAlloc;
+    }
+    XnTextBuf b{text, need, 0};
+    if (!sEmitHeader(b, s, mode)) {
+        return XN_OVERFLOW;
+    }
+    for (int32_t i = 0; i < nRecs; ++i) {
+        if (!sEmitParam(b, recs[order[i]],
+                        (mode == XN_SERMODE_RESOLVED) ? 1 : 0)) {
+            return XN_OVERFLOW;
+        }
+    }
+    text[b.len] = '\0';
+    *out = text;
+    *len = b.len;
+    return XN_OK;
+}
+
+// ── 模板 diff（比较**解析后的有效值**，并给出旧/新来源标识）────────────────
+extern "C" XnStatus XnTemplate_Diff(XnHandle a, XnHandle b, const XnResolveCtx* ctx,
+                                    XnArena* arena, XnDiff** out)
+{
+    if (arena == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (sFindByHandle(a) < 0 || sFindByHandle(b) < 0) {
+        return XN_STALE_HANDLE;
+    }
+    XnParamSet* sa = nullptr;
+    XnParamSet* sb = nullptr;
+    XnStatus st = XnTemplate_Resolve(a, ctx, arena, &sa);
+    if (st != XN_OK) {
+        return st;
+    }
+    st = XnTemplate_Resolve(b, ctx, arena, &sb);
+    if (st != XN_OK) {
+        return st;
+    }
+
+    XnTmplMerge merged[kTmplMaxSort];
+    int32_t nMerged = 0;
+    for (int32_t i = 0; i < sa->n; ++i) {
+        if (nMerged >= kTmplMaxSort) {
+            return XN_OVERFLOW;
+        }
+        merged[nMerged].key = sa->items[i].paramKey;
+        merged[nMerged].ia = i;
+        merged[nMerged].ib = -1;
+        ++nMerged;
+    }
+    for (int32_t j = 0; j < sb->n; ++j) {
+        int32_t found = -1;
+        for (int32_t k = 0; k < nMerged; ++k) {
+            if (strcmp(merged[k].key, sb->items[j].paramKey) == 0) {
+                found = k;
+                break;
+            }
+        }
+        if (found >= 0) {
+            merged[found].ib = j;
+            continue;
+        }
+        if (nMerged >= kTmplMaxSort) {
+            return XN_OVERFLOW;
+        }
+        merged[nMerged].key = sb->items[j].paramKey;
+        merged[nMerged].ia = -1;
+        merged[nMerged].ib = j;
+        ++nMerged;
+    }
+    sSortMerged(merged, nMerged);
+
+    int32_t nDiff = 0;
+    int32_t nSame = 0;
+    for (int32_t k = 0; k < nMerged; ++k) {
+        const XnTmplMerge& m = merged[k];
+        if (m.ia < 0 || m.ib < 0) {
+            ++nDiff;                        // 一侧缺项 ⇒ 新增 / 删除
+            continue;
+        }
+        if (sOverrideSame(sa->items[m.ia], sb->items[m.ib])) {
+            ++nSame;
+            continue;
+        }
+        ++nDiff;
+    }
+
+    XnDiffItem* items = nullptr;
+    if (nDiff > 0) {
+        const XnStatus stItems = sAllocArray<XnDiffItem>(arena, nDiff, &items);
+        if (stItems != XN_OK) {
+            return stItems;
+        }
+    }
+    int32_t w = 0;
+    for (int32_t k = 0; k < nMerged; ++k) {
+        const XnTmplMerge& m = merged[k];
+        if (m.ia < 0 && m.ib < 0) {
+            continue;
+        }
+        XnDiffItem& it = items[w];
+        it.paramKey = m.key;
+        it.oldV = 0.0;
+        it.newV = 0.0;
+        it.oldOrigin = nullptr;
+        it.newOrigin = nullptr;
+        if (m.ia < 0) {
+            it.kind = XN_DIFF_ADDED;
+            it.newV = sb->items[m.ib].v;
+            it.newOrigin = sb->items[m.ib].origin;
+        } else if (m.ib < 0) {
+            it.kind = XN_DIFF_REMOVED;
+            it.oldV = sa->items[m.ia].v;
+            it.oldOrigin = sa->items[m.ia].origin;
+        } else {
+            const XnOverride& oa = sa->items[m.ia];
+            const XnOverride& ob = sb->items[m.ib];
+            if (sOverrideSame(oa, ob)) {
+                continue;                    // 未变化（不计入差异数组）
+            }
+            it.kind = XN_DIFF_CHANGED;
+            it.oldV = oa.v;
+            it.newV = ob.v;
+            it.oldOrigin = oa.origin;
+            it.newOrigin = ob.origin;
+        }
+        ++w;
+    }
+
+    XnDiff* diff = nullptr;
+    const XnStatus stDiff = sAllocArray<XnDiff>(arena, 1, &diff);
+    if (stDiff != XN_OK) {
+        return stDiff;
+    }
+    diff->structSize = static_cast<int32_t>(sizeof(XnDiff));
+    diff->nItems = nDiff;
+    diff->nSame = nSame;
+    diff->items = items;
+    *out = diff;
+    return XN_OK;
+}
+
+// ── 按键（可选按版本）查找模板句柄 ────────────────────────────────────────
+extern "C" XnStatus XnTemplate_Find(const char* key, const XnSemVer* ver, XnHandle* out)
+{
+    if (key == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (!sAsciiOk(key, kTmplKeyMax)) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t idx = sFindSlot(key, ver);
+    if (idx < 0) {
+        return XN_PLAN_FAULT;               // 模板不存在或版本不匹配
+    }
+    *out = s_slots[idx].handle;
+    return XN_OK;
+}
+
+// ── 取模板所绑策略的参数描述表（同时是一次模板 ↔ 策略一致性检查）──────────
+extern "C" XnStatus XnTemplate_AskParams(XnHandle h, const XnParamDesc** params,
+                                         int32_t* n)
+{
+    if (params == nullptr || n == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t idx = sFindByHandle(h);
+    if (idx < 0) {
+        return XN_STALE_HANDLE;
+    }
+    const XnTmplSlot& s = s_slots[idx];
+    XnHandle strat = XN_HANDLE_NULL;
+    if (XnStrategy_Find(s.stratKey, &strat) != XN_OK) {
+        return XN_PLAN_FAULT;               // 绑定的策略未登记
+    }
+    const XnParamDesc* table = nullptr;
+    int32_t nParams = 0;
+    int32_t optsSize = 0;
+    if (XnStrategy_AskParams(strat, &table, &nParams, &optsSize) != XN_OK) {
+        return XN_PLAN_FAULT;
+    }
+    for (int32_t i = 0; i < s.nOverrides; ++i) {
+        if (sFindParam(table, nParams, s.ovs[i].paramKey) < 0) {
+            return XN_PLAN_FAULT;           // 模板声明了参数表里没有的键
+        }
+    }
+    *params = table;
+    *n = nParams;
+    return XN_OK;
+}
