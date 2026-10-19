@@ -32,6 +32,23 @@
 #   `const void*`（类型被擦除）⇒ 门禁看不见 ⇒ 本批对该三结构的审计成果
 #   **无法登记**（登记纪律：只登记真正审计并处理完的条目 ⇒ 不虚登记）。
 
+#
+# ── 本台账覆盖范围（W59 批次：L7 角点族）──────────────────────────────────
+#   src/Motion/Corner.cpp（`XnCornerOpts` 8 个 double + `XnTool` 14 个 double）
+#   —— 入口 `XnCorner_Apply` / `XnCorner_LimitSpeed` 两个。本批的实质处置：
+#   逐字段 `isfinite` 守卫（非有限 ⇒ `XN_BAD_PARAM`，校验置于**任何落笔之前**
+#   ⇒ 失败时输出流仍为空流、调用方原值未改写；**不自动修正**）。守卫范围按
+#   **各入口实际读取的字段**划分：`Apply` 只读**圆角域**（`radius` /
+#   `radiusFactor` / `maxTurnDeg` / `minSegRatio` / `maxGrowFactor`）、
+#   `LimitSpeed` 只读**限速域**（`accelMax` / `jerkMax` / `feedMinRatio` /
+#   `maxTurnDeg`）⇒ 两域互不引用 ⇒ 跨域字段记 `NA`（不误拒）；`XnTool` 侧
+#   `sToolRadius` 只读 `dia` / `cornerR` / `wearR` ⇒ 其余 11 个记 `NA`。
+#   ⚠️ **`XnTool` 的 14 个字段属 Tool 层**：`src/Tool/Tool.cpp`（刀具实体侧）
+#   **不在本批**；其余携带 `const XnTool*` 的入口（`XnEntry_Build` /
+#   `XnEntry_DeriveDepth` / `XnEntry_LeadLength`（src/Motion/Entry.cpp，W56
+#   已提交）、`XnSchedule_ToolLife`（src/Plan/Schedule.cpp，W57 在飞）、
+#   `XnSimTime_EffectiveFeed` / `XnSimTime_EffectiveFeedEx`（src/Sim/Time.cpp））
+#   **不在本组路权** ⇒ 其 `XnTool.*` 条目**未审计** ⇒ 门禁**如实红着**。
 STRUCTFLOAT | XnEntry_Build | XnEntryOpts.arcAngleDeg | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W56 | W56
 STRUCTFLOAT | XnEntry_Build | XnEntryOpts.arcRadius | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W56 | W56
 STRUCTFLOAT | XnEntry_Build | XnEntryOpts.entryDir.x | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W56 | W56
@@ -184,7 +201,7 @@ STRUCTFLOAT | XnZLevel_AskParams | XnParamDesc.minVal | NA | 该入口不读该�
 #   （`XnMachineOpts` 经 `XnMachine_Create`）、src/Post/Post.cpp（`XnPostOpts` 经
 #   `XnPost_Run`）、src/Plan/Template.cpp（`XnOverride` 经 `XnTemplate_SetOverride`、
 #   `XnResolveCtx` 经 `XnTemplate_Resolve` / `_Serialize` / `_Diff`）——
-#   本批登记 **21 条**（清单键逐字取自 `tools/structfloat.py --list`）。
+#   本批登记 **23 条**（清单键逐字取自 `tools/structfloat.py --list`）：上列四处 + `src/Plan/Workflow.cpp` 的 `XnWorkflow_Evaluate`（负责人授权扩路权）。
 #   本批的实质处置：**逐字段 `isfinite` 闸门置于任何落笔之前**，非有限 ⇒
 #   `XN_BAD_PARAM`（形态非法），失败时出参逐字节未改写（实测）；**既有判据与
 #   错误码原样保留**（有限但越界仍走各段原有的 TOOL / MACH / PLAN 段码）。
@@ -193,24 +210,77 @@ STRUCTFLOAT | XnZLevel_AskParams | XnParamDesc.minVal | NA | 该入口不读该�
 #   `XnToolLibEntry.offX/offY/offZ`（经 `XnToolLib` 的**指针**间接承载）——
 #   本批**已逐字段校验**，但键不在清单里 ⇒ **无法登记**（登记纪律：键须与门禁
 #   清单逐字一致 ⇒ 不虚登记；否则会变成"台账陈旧条目"反而判红）。
-STRUCTFLOAT | XnTool_Create | XnToolOpts.dia | GUARD | 既有守卫已覆盖（曾报 XN_TOOL_FAULT）⇒ 本批统一为 XN_BAD_PARAM（形态非法）；有限但 <= 0 仍走 XN_TOOL_FAULT（判据与错误码原样保留）：实测出参逐字节未改写 | W57 | W57
-STRUCTFLOAT | XnTool_Create | XnToolOpts.cornerR | GUARD | 既有守卫已覆盖（曾报 XN_TOOL_FAULT）⇒ 本批统一为 XN_BAD_PARAM（形态非法）；有限但越界仍走 XN_TOOL_FAULT（判据与错误码原样保留）：实测出参逐字节未改写 | W57 | W57
-STRUCTFLOAT | XnTool_Create | XnToolOpts.shankDia | GUARD | 既有守卫已覆盖（曾报 XN_TOOL_FAULT）⇒ 本批统一为 XN_BAD_PARAM（形态非法）；有限但小于刃径仍走 XN_TOOL_FAULT（判据与错误码原样保留）：实测出参逐字节未改写 | W57 | W57
-STRUCTFLOAT | XnTool_Create | XnToolOpts.fluteToHolder | GUARD | 本批补逐字段 isfinite 守卫：此前**无任何守卫** ⇒ NaN 被"0 = 默认取刃长"三元式**静默换成缺省**、+Inf 被**原样存进实体**；现非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W57 | W57
-STRUCTFLOAT | XnTool_Create | XnToolOpts.maxVc | GUARD | 既有守卫已覆盖（曾报 XN_TOOL_FAULT）⇒ 本批统一为 XN_BAD_PARAM（形态非法）；有限但 <= 0 仍表示"不限"（语义原样保留）：实测出参逐字节未改写 | W57 | W57
-STRUCTFLOAT | XnTool_Create | XnToolOpts.maxFz | GUARD | 既有守卫已覆盖（曾报 XN_TOOL_FAULT）⇒ 本批统一为 XN_BAD_PARAM（形态非法）；有限但 <= 0 仍表示"不限"（语义原样保留）：实测出参逐字节未改写 | W57 | W57
-STRUCTFLOAT | XnMachine_Create | XnMachineOpts.spindle.powerKw | GUARD | 既有守卫已覆盖（曾报 XN_MACH_TOPO_BAD）⇒ 本批统一为 XN_BAD_PARAM（形态非法）；有限但越界仍走 XN_MACH_TOPO_BAD（判据与错误码原样保留）：实测出参逐字节未改写 | W57 | W57
-STRUCTFLOAT | XnMachine_Create | XnMachineOpts.spindle.torqueNm | GUARD | 既有守卫已覆盖（曾报 XN_MACH_TOPO_BAD）⇒ 本批统一为 XN_BAD_PARAM（形态非法）；有限但越界仍走 XN_MACH_TOPO_BAD（判据与错误码原样保留）：实测出参逐字节未改写 | W57 | W57
-STRUCTFLOAT | XnMachine_Create | XnMachineOpts.wcs.rotary | GUARD | 本批补逐字段 isfinite 守卫：工件坐标系的旋转角此前**无守卫** ⇒ 非有限值静默进实体、条件变换判据随之失效；现非有限 ⇒ XN_BAD_PARAM（实测出参未改写） | W57 | W57
-STRUCTFLOAT | XnPost_Run | XnPostOpts.preRotDeg | GUARD | 本批补逐字段 isfinite 守卫：此前由写出层兜住但报 XN_POST_UNREPRESENTABLE（**诊断误导**：把"入参非法"报成"控制器无法表达该段运动"）⇒ 本批门面在**任何落笔之前**拒 ⇒ XN_BAD_PARAM，失败时 res 逐字节未改写（实测） | W57 | W57
-STRUCTFLOAT | XnTemplate_SetOverride | XnOverride.v | PRE-EXISTING | 既有守卫已覆盖（`isfinite(ov->v)` ⇒ XN_BAD_PARAM，判据与错误码原样保留，本批未改写）；本批的逐字段闸门覆盖其余字段 | W57 | W57
-STRUCTFLOAT | XnTemplate_SetOverride | XnOverride.hi | GUARD | 既有守卫只覆盖**区间形式** ⇒ 值/条件形式的 `hi` 此前非有限值被静默存进声明；本批逐字段闸门补齐 ⇒ XN_BAD_PARAM（实测） | W57 | W57
-STRUCTFLOAT | XnTemplate_SetOverride | XnOverride.cLo | GUARD | 本批补守卫：累积约束区间是**解析期**产物（声明层一律清零）⇒ 非有限值此前被**静默丢弃**（不静默忽略）⇒ 现 XN_BAD_PARAM（实测） | W57 | W57
-STRUCTFLOAT | XnTemplate_SetOverride | XnOverride.cHi | GUARD | 本批补守卫：累积约束区间是**解析期**产物（声明层一律清零）⇒ 非有限值此前被**静默丢弃**（不静默忽略）⇒ 现 XN_BAD_PARAM（实测） | W57 | W57
-STRUCTFLOAT | XnTemplate_SetOverride | XnOverride.cond.num | GUARD | 既有守卫只覆盖**数值维度** ⇒ 字符串维度的非有限阈值此前被静默存进声明；本批逐字段闸门补齐 ⇒ XN_BAD_PARAM（实测） | W57 | W57
-STRUCTFLOAT | XnTemplate_Resolve | XnResolveCtx.stockDim | GUARD | 本批补守卫：`stockDim` 参与条件判据求值 ⇒ NaN 让 `>=`/`<=` **恒不成立**（条件覆盖被静默跳过 ⇒ 声明的工艺参数退回默认值）⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W57 | W57
-STRUCTFLOAT | XnTemplate_Serialize | XnResolveCtx.stockDim | GUARD | 本批补守卫：`stockDim` 参与条件判据求值 ⇒ NaN 让 `>=`/`<=` **恒不成立**（条件覆盖被静默跳过 ⇒ 声明的工艺参数退回默认值）⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W57 | W57
-STRUCTFLOAT | XnTemplate_Diff | XnResolveCtx.stockDim | GUARD | 本批补守卫：`stockDim` 参与条件判据求值 ⇒ NaN 让 `>=`/`<=` **恒不成立**（条件覆盖被静默跳过 ⇒ 声明的工艺参数退回默认值）⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W57 | W57
+STRUCTFLOAT | XnTool_Create | XnToolOpts.dia | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_TOOL_FAULT，判据与错误码**原样保留**，D-102 ①：全树统一到 XN_BAD_PARAM 是下一版本的专门动作，不夹带在缺陷清扫里） | W57 | W57
+STRUCTFLOAT | XnTool_Create | XnToolOpts.cornerR | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_TOOL_FAULT，判据与错误码**原样保留**，D-102 ①） | W57 | W57
+STRUCTFLOAT | XnTool_Create | XnToolOpts.shankDia | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_TOOL_FAULT，判据与错误码**原样保留**，D-102 ①） | W57 | W57
+STRUCTFLOAT | XnTool_Create | XnToolOpts.fluteToHolder | GUARD | 本批**新增覆盖**（此前无任何守卫）：NaN 被"0 = 默认取刃长"三元式**静默换成缺省**、+Inf 被**原样存进实体** ⇒ 非有限 ⇒ XN_BAD_PARAM（形态非法），失败时出参逐字节未改写（实测） | W57 | W57
+STRUCTFLOAT | XnTool_Create | XnToolOpts.maxVc | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_TOOL_FAULT，判据与错误码**原样保留**，D-102 ①） | W57 | W57
+STRUCTFLOAT | XnTool_Create | XnToolOpts.maxFz | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_TOOL_FAULT，判据与错误码**原样保留**，D-102 ①） | W57 | W57
+STRUCTFLOAT | XnMachine_Create | XnMachineOpts.spindle.powerKw | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_MACH_TOPO_BAD，判据与错误码**原样保留**，D-102 ①） | W57 | W57
+STRUCTFLOAT | XnMachine_Create | XnMachineOpts.spindle.torqueNm | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_MACH_TOPO_BAD，判据与错误码**原样保留**，D-102 ①） | W57 | W57
+STRUCTFLOAT | XnMachine_Create | XnMachineOpts.wcs.rotary | GUARD | 本批**新增覆盖**（此前无守卫）：工件坐标系的旋转角非有限 ⇒ 坐标变换判据静默失效 ⇒ 非有限 ⇒ XN_BAD_PARAM（形态非法），失败时出参逐字节未改写（实测） | W57 | W57
+STRUCTFLOAT | XnPost_Run | XnPostOpts.preRotDeg | GUARD | 本批**新增覆盖**：此前由写出层兜住但报 XN_POST_UNREPRESENTABLE（**诊断误导**：把"入参非法"报成"控制器无法表达该段运动"）⇒ 本批门面在**任何落笔之前**拒 ⇒ XN_BAD_PARAM，失败时 res 逐字节未改写（实测） | W57 | W57
+STRUCTFLOAT | XnTemplate_SetOverride | XnOverride.v | PRE-EXISTING | 既有守卫已覆盖（`isfinite(ov->v)` ⇒ XN_BAD_PARAM，判据与错误码**原样保留**，本批未改写） | W57 | W57
+STRUCTFLOAT | XnTemplate_SetOverride | XnOverride.hi | GUARD | 既有守卫只覆盖**区间形式**；本批**新增覆盖**值/条件形式（此前非有限值被静默存进声明）⇒ 非有限 ⇒ XN_BAD_PARAM（实测） | W57 | W57
+STRUCTFLOAT | XnTemplate_SetOverride | XnOverride.cLo | GUARD | 本批**新增覆盖**：累积约束区间是**解析期**产物（声明层一律清零）⇒ 非有限值此前被**静默丢弃**（不静默忽略）⇒ 非有限 ⇒ XN_BAD_PARAM（实测） | W57 | W57
+STRUCTFLOAT | XnTemplate_SetOverride | XnOverride.cHi | GUARD | 本批**新增覆盖**：累积约束区间是**解析期**产物（声明层一律清零）⇒ 非有限值此前被**静默丢弃**（不静默忽略）⇒ 非有限 ⇒ XN_BAD_PARAM（实测） | W57 | W57
+STRUCTFLOAT | XnTemplate_SetOverride | XnOverride.cond.num | GUARD | 既有守卫只覆盖**数值维度**；本批**新增覆盖**字符串维度（此前非有限阈值被静默存进声明）⇒ 非有限 ⇒ XN_BAD_PARAM（实测） | W57 | W57
+STRUCTFLOAT | XnTemplate_Resolve | XnResolveCtx.stockDim | GUARD | 本批**新增覆盖**：`stockDim` 参与条件判据求值 ⇒ NaN 让 `>=`/`<=` **恒不成立**（条件覆盖被静默跳过 ⇒ 声明的工艺参数退回默认值）⇒ 非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W57 | W57
+STRUCTFLOAT | XnTemplate_Serialize | XnResolveCtx.stockDim | GUARD | 同 `XnTemplate_Resolve`（序列化走同一上下文）：本批**新增覆盖** ⇒ 非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W57 | W57
+STRUCTFLOAT | XnTemplate_Diff | XnResolveCtx.stockDim | GUARD | 同 `XnTemplate_Resolve`（diff 走同一上下文）：本批**新增覆盖** ⇒ 非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W57 | W57
 STRUCTFLOAT | XnTemplate_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**策略登记入口** `XnStrategy_Register` 拒 | W57 | W57
 STRUCTFLOAT | XnTemplate_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**策略登记入口** `XnStrategy_Register` 拒 | W57 | W57
 STRUCTFLOAT | XnTemplate_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**策略登记入口** `XnStrategy_Register` 拒 | W57 | W57
+STRUCTFLOAT | XnCorner_Apply | XnCornerOpts.accelMax | NA | 该入口不读该字段（**圆角域**与**限速域**互不引用）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnCornerOpts.feedMinRatio | NA | 该入口不读该字段（**圆角域**与**限速域**互不引用）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnCornerOpts.jerkMax | NA | 该入口不读该字段（**圆角域**与**限速域**互不引用）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnCornerOpts.maxGrowFactor | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnCornerOpts.maxTurnDeg | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnCornerOpts.minSegRatio | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnCornerOpts.radius | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnCornerOpts.radiusFactor | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.balance | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.cornerR | GUARD | 本批补逐字段 isfinite 守卫（该字段被 `sToolRadius` 读取）：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.dia | GUARD | 本批补逐字段 isfinite 守卫（该字段被 `sToolRadius` 读取）：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.fluteHelix | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.fluteLen | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.fluteRake | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.fluteToHolder | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.fluteZ | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.maxAe | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.maxAp | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.maxFz | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.maxVc | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.shankDia | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_Apply | XnTool.wearR | GUARD | 本批补逐字段 isfinite 守卫（该字段被 `sToolRadius` 读取）：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnCornerOpts.accelMax | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnCornerOpts.feedMinRatio | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnCornerOpts.jerkMax | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnCornerOpts.maxGrowFactor | NA | 该入口不读该字段（**圆角域**与**限速域**互不引用）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnCornerOpts.maxTurnDeg | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnCornerOpts.minSegRatio | NA | 该入口不读该字段（**圆角域**与**限速域**互不引用）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnCornerOpts.radius | NA | 该入口不读该字段（**圆角域**与**限速域**互不引用）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnCornerOpts.radiusFactor | NA | 该入口不读该字段（**圆角域**与**限速域**互不引用）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.balance | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.cornerR | GUARD | 本批补逐字段 isfinite 守卫（该字段被 `sToolRadius` 读取）：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.dia | GUARD | 本批补逐字段 isfinite 守卫（该字段被 `sToolRadius` 读取）：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.fluteHelix | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.fluteLen | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.fluteRake | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.fluteToHolder | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.fluteZ | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.maxAe | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.maxAp | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.maxFz | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.maxVc | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.shankDia | NA | 该入口不读该字段（`sToolRadius` 只读 `dia` / `cornerR` / `wearR`）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
+STRUCTFLOAT | XnCorner_LimitSpeed | XnTool.wearR | GUARD | 本批补逐字段 isfinite 守卫（该字段被 `sToolRadius` 读取）：非有限 ⇒ XN_BAD_PARAM，失败时输出流逐字节未改写（实测） | W59 | W59
+STRUCTFLOAT | XnWorkflow_Evaluate | XnResolveCtx.stockDim | GUARD | 本批**新增覆盖**（负责人授权扩路权）：`stockDim` 经共享的 `XnPlan_CondHolds`参与条件判据求值 ⇒ NaN 让 `>=`/`<=` **恒不成立** ⇒ **该工序被静默跳过**（漏报 ⇒ 过切侧）⇒ 守卫落在 `XnWorkflow_Evaluate`（不改共享助手签名，它返回 int32_t 承载不了错误码）⇒ 非有限 ⇒ XN_BAD_PARAM，出参未改写（实测） | W57 | W57
+STRUCTFLOAT | XnWorkflow_Evaluate | XnOpCondition.cond.num | GUARD | 本批**新增覆盖**（负责人授权扩路权）：条件表**数值维度**的阈值非有限 ⇒ 同上（判据恒不成立 ⇒ 工序被静默跳过）⇒ 非有限 ⇒ XN_BAD_PARAM，出参未改写（实测） | W57 | W57
+STRUCTFLOAT-FAMILY | XnSwarfOpts@include/XN/Strategy/Swarf.h | 族级登记：4 个 double（leadAngle / trailAngle / offset / resThk）已全部审计并修复（W58 实测：非有限拒绝 + rc 分流 + safeZ 首次校验）；**不可逐字段枚举** ⇒ 擦除路径 = `XnStrategy_Run`（include/XN/Strategy/Strategy.h:204）的 `const void*` opts 形参（类型被擦除）⇒ 门禁枚举不到 ⇒ 按结构体整体登记 | W58 | W58
+STRUCTFLOAT-FAMILY | XnTrochoidOpts@include/XN/Strategy/Trochoid.h | 族级登记：8 个 double（rc / apRad / apRatio / arcMinDeg / arcMaxDeg / axisTiltDeg / fz / stepDown）已全部审计并修复（W58 实测）；**不可逐字段枚举** ⇒ 擦除路径 = `XnStrategy_Run`（include/XN/Strategy/Strategy.h:204）的 `const void*` opts 形参；**同名消歧**：`@头路径` 指向 Strategy 族（Math 族的同名结构体是 5 个 double，已由 W56 逐条登记） | W58 | W58
+STRUCTFLOAT-FAMILY | XnZLevelOpts@include/XN/Strategy/ZLevel.h | 族级登记：6 个 double（stepDown / stepOver / cutAngle / rampAngle / helixDiaFactor / steepAngle）已全部审计并修复（W58 实测）；**不可逐字段枚举** ⇒ 擦除路径 = `XnStrategy_Run`（include/XN/Strategy/Strategy.h:204）的 `const void*` opts 形参 | W58 | W58
+STRUCTFLOAT-FAMILY | XnPostOpts@include/XN/Post/Post.h | 族级登记：浮点经**数组**承载 ⇒ 静态不可逐字段枚举（W57 已逐字段校验，含非有限拒绝）；间接路径 = `XnPostOpts.wcsShift[3]`（工件坐标系偏移数组）；标量字段 `preRotDeg` 由 W57 逐条登记 | W57 | W57
+STRUCTFLOAT-FAMILY | XnLimit@include/XN/Machine/Machine.h | 族级登记：浮点经**数组**承载 ⇒ 静态不可逐字段枚举（W57 已逐元素校验，含非有限拒绝）；间接路径 = 四组 6 元数组 `travel[6]` / `feedMax[6]` / `rapidMax[6]` / `accel[6]`（各轴行程与速度上限） | W57 | W57
+STRUCTFLOAT-FAMILY | XnJoint@include/XN/Machine/Machine.h | 族级登记：浮点经**槽位数组**间接到达 ⇒ 静态不可逐字段枚举（W57 已逐字段校验，含非有限拒绝）；间接路径 = `XnKinChain.joints[]`（每关节 `minT` / `maxT` 行程上下界），宿主只暴露指针 | W57 | W57
+STRUCTFLOAT-FAMILY | XnToolLibEntry@include/XN/Tool/Tool.h | 族级登记：浮点经**指针数组**间接到达 ⇒ 静态不可逐字段枚举（W57 已逐字段校验，含非有限拒绝）；间接路径 = `XnToolLib.entries`（刀位条目数组）里的 `offX` / `offY` / `offZ` 刀长补偿偏置 | W57 | W57
