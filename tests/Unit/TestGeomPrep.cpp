@@ -55,6 +55,12 @@
  *  线程:   单线程（测试工具；每个用例自建上下文与分区，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  补 `XnDefeat_AskLogs` 判决轨迹读出口的回归覆盖（D-116）：
+ *                    两构型可测的失败契约（空 `n` / `cap < 0` / 有容量无缓冲 /
+ *                    悬垂句柄 / 句柄类别不符 ⇒ 失败且**不改写 `*n`**）；XK 构型额外
+ *                    测完整往返（`keepLog == 0` ⇒ `XN_OK` 且 `*n == 0` 且缓冲不被
+ *                    写；`keepLog != 0` ⇒ 轨迹条数 == 记录条数、逐条 `elem` 相等、
+ *                    判决值落在取值域内；`cap` 不足 ⇒ `XN_OVERFLOW` 且写需求数）。
  *      2026-10-20  rev1  初版（W31 测试组：L4 几何准备覆盖）
  *============================================================================*/
 #include "XN/Core/Handle.h"
@@ -457,6 +463,122 @@ XN_TEST(Unit, GeomPrepHonestStub)
         XN_CHECK_TRUE(dr.tolEff > 0.0);
     }
 
+    /* ── ⑤-b 判决轨迹读出口（`keepLog`）：关闭 ⇒ "没有轨迹"**不是错误**；
+     *       开启 ⇒ 轨迹与记录**同序一一对应**（`logs[i].elem == recs[i].elem`）
+     *
+     * **为什么用一把"大刀"造出特征**：判据只在特征**违规**时才产生记录 ⇒
+     * 默认 3mm 刀的 20×30×40 盒**零记录**（轨迹也就零条，测不出对应关系）。
+     * 取 `R_eff = 20mm`（盒的 20×30 面的横向尺度 30mm < 2·R_eff = 40mm ⇒ 窄槽
+     * 违规）⇒ 记录与判决值同时出现，轨迹读出口才有可核对的实物。
+     * **实测（本构型）**：2 条窄槽记录（elem 0/1，size 30），判决均为"不可达"。
+     * （薄壁/台阶的**平面成对判据**在本构型下未触发——实测 0 条：其平行判据是
+     *  `fabs(n·m) >= cos(angTol)`，`angTol` 取 XK 角度容差（兜底 1e-6 rad ⇒
+     *  cos ≈ 1 − 5e-13，近乎"严格反平行"）——属既有实现事实，本用例不断言它。）
+     */
+    {
+        XnDefeatOpts logOpts = MakeDefeatOpts();
+        logOpts.toolREff = 20.0;
+        logOpts.keepLog = 0;
+
+        XnStoreUsage u0;
+        memset(&u0, 0, sizeof(u0));
+        u0.structSize = static_cast<int32_t>(sizeof(XnStoreUsage));
+        XN_CHECK_STATUS(XnContext_Stats(fx.ctx, &u0));
+
+        /* 关闭：日志区**根本不存在** ⇒ XN_OK 且 `*n == 0`，缓冲一个字节都不写 */
+        XnHandle defeatOff = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &logOpts, &defeatOff));
+        XN_REQUIRE_TRUE(defeatOff != XN_HANDLE_NULL);
+
+        XnStoreUsage u1;
+        memset(&u1, 0, sizeof(u1));
+        u1.structSize = static_cast<int32_t>(sizeof(XnStoreUsage));
+        XN_CHECK_STATUS(XnContext_Stats(fx.ctx, &u1));
+        const int64_t bytesOff = u1.bytes - u0.bytes;
+
+        XnDefeatLogEntry logs[64];
+        memset(logs, 0x5A, sizeof(logs));
+        int32_t n = 4242;                            // 哨兵
+        XN_CHECK_STATUS(XnDefeat_AskLogs(defeatOff, logs, 64, &n));
+        XN_CHECK_EQ(n, 0);
+        XN_CHECK_EQ(logs[0].elem, 0x5A5A5A5A);
+
+        /* 开启：轨迹条数 == 记录条数；逐条 `elem` 相等；判决值落在取值域内 */
+        logOpts.keepLog = 1;
+        XnHandle defeatOn = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &logOpts, &defeatOn));
+        XN_REQUIRE_TRUE(defeatOn != XN_HANDLE_NULL);
+
+        XnStoreUsage u2;
+        memset(&u2, 0, sizeof(u2));
+        u2.structSize = static_cast<int32_t>(sizeof(XnStoreUsage));
+        XN_CHECK_STATUS(XnContext_Stats(fx.ctx, &u2));
+        const int64_t bytesOn = u2.bytes - u1.bytes;
+
+        XnDefeatRec recs[64];
+        memset(recs, 0, sizeof(recs));
+        int32_t nRec = 0;
+        XN_CHECK_STATUS(XnDefeat_AskRecs(defeatOn, recs, 64, &nRec));
+        XN_REQUIRE_TRUE(nRec > 0);                   // 零记录 ⇒ 轨迹对应关系无从核对
+        XN_REQUIRE_TRUE(nRec <= 64);
+
+        memset(logs, 0, sizeof(logs));
+        n = 4242;                                    // 哨兵
+        XN_CHECK_STATUS(XnDefeat_AskLogs(defeatOn, logs, 64, &n));
+        XN_CHECK_EQ(n, nRec);
+
+        int32_t mismatch = 0;
+        int32_t badVerdict = 0;
+        int32_t nReach = 0;
+        int32_t nUnreach = 0;
+        int32_t nUnlayer = 0;
+        for (int32_t i = 0; i < nRec; ++i) {
+            if (logs[i].elem != recs[i].elem) {
+                ++mismatch;                         // 同序一一对应被破坏
+            }
+            const int32_t v = static_cast<int32_t>(logs[i].verdict);
+            if (v == XN_DEFEAT_VERDICT_REACHABLE) {
+                ++nReach;
+            } else if (v == XN_DEFEAT_VERDICT_UNREACHABLE) {
+                ++nUnreach;
+            } else if (v == XN_DEFEAT_VERDICT_UNLAYERABLE) {
+                ++nUnlayer;
+            } else {
+                ++badVerdict;                        // 判决值跑出取值域
+            }
+            /* 轨迹与记录同源：类别 / 量化值 / 所需刀半径 / 容差逐条相同 */
+            XN_CHECK_EQ(static_cast<int32_t>(logs[i].kind),
+                        static_cast<int32_t>(recs[i].kind));
+            XN_CHECK_NEAR(logs[i].size, recs[i].size, 0.0, "同源：量化值逐位相同");
+            XN_CHECK_NEAR(logs[i].reqREff, recs[i].reqREff, 0.0, "同源：所需刀半径逐位相同");
+            XN_CHECK_NEAR(logs[i].tolEff, recs[i].tolEff, 0.0, "同源：有效容差逐位相同");
+            XN_NOTE("记录 %d：elem=%d kind=%d size=%.6f reqREff=%.6f verdict=%d",
+                    i, recs[i].elem, static_cast<int32_t>(recs[i].kind), recs[i].size,
+                    recs[i].reqREff, v);
+        }
+        XN_CHECK_EQ(mismatch, 0);
+        XN_CHECK_EQ(badVerdict, 0);
+
+        /* `cap` 不足 ⇒ XN_OVERFLOW，且 `*n` 写入**需求数**（不是已写入数） */
+        n = 4242;
+        XN_CHECK_STATUS_EQ(XnDefeat_AskLogs(defeatOn, logs, 0, &n), XN_OVERFLOW);
+        XN_CHECK_EQ(n, nRec);
+
+        /* 载荷占用实测（分区 Arena 的已分配字节）：`keepLog` 关闭 vs 开启。
+         * **差值就是日志区大小**（2048 条 × 40 B = 81920 B）⇒ 公共类型与 rev2 的
+         * 私有结构逐字节同形（`sizeof` 仍 40）⇒ 占用口径未被类型归一改动。 */
+        XN_CHECK_TRUE(bytesOff > 0);
+        XN_CHECK_EQ(bytesOn - bytesOff, 2048 * 40);
+
+        XN_NOTE("判决轨迹实测：记录 %d 条 / 轨迹 %d 条 / elem 不等 %d 条 / 判决越界 %d 条"
+                " / 判决分布 可达 %d・不可达 %d・不可分层 %d",
+                nRec, nRec, mismatch, badVerdict, nReach, nUnreach, nUnlayer);
+        XN_NOTE("载荷占用实测（`XnContext_Stats().bytes` 增量）：keepLog=0 ⇒ %lld B；"
+                "keepLog=1 ⇒ %lld B；差值 %lld B（= 2048 × 40）",
+                static_cast<long long>(bytesOff), static_cast<long long>(bytesOn),
+                static_cast<long long>(bytesOn - bytesOff));
+    }
+
     /* ── ⑥ 毛坯体构造：XN_OK，句柄**能解回 XK 体**，包围盒与标称尺寸逐位相同 */
     {
         XnHandle stockBody = XN_HANDLE_NULL;
@@ -740,6 +862,11 @@ XN_TEST(Unit, GeomPrepFailureContract)
     XN_CHECK_STATUS_EQ(XnDefeat_AskRecs(dead, nullptr, 0, &n), XN_STALE_HANDLE);
     XN_CHECK_EQ(n, 4242);
 
+    /* 判决轨迹读出口（`XnDefeat_AskLogs`）：同一套失败契约（悬垂句柄不写 `*n`） */
+    n = 4242;
+    XN_CHECK_STATUS_EQ(XnDefeat_AskLogs(dead, nullptr, 0, &n), XN_STALE_HANDLE);
+    XN_CHECK_EQ(n, 4242);
+
     XN_CHECK_STATUS_EQ(XnDefeat_CheckTool(dead, body), XN_STALE_HANDLE);
     XN_CHECK_STATUS_EQ(XnDefeat_Delete(dead), XN_STALE_HANDLE);
 
@@ -766,6 +893,23 @@ XN_TEST(Unit, GeomPrepFailureContract)
     XN_CHECK_STATUS_EQ(XnGeomSet_AskFaceGroup(body, 0, nullptr), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnPrep_AskDefaults(nullptr), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, nullptr, nullptr), XN_BAD_PARAM);
+
+    /* 判决轨迹读出口：参数校验与 `AskRecs` 同口径（空 `n` / `cap < 0` /
+     * 有容量却无缓冲），且**一律不写 `*n`**。 */
+    n = 4242;
+    XN_CHECK_STATUS_EQ(XnDefeat_AskLogs(body, nullptr, 0, nullptr), XN_BAD_PARAM);
+    XN_CHECK_EQ(n, 4242);
+    n = 4242;
+    XN_CHECK_STATUS_EQ(XnDefeat_AskLogs(body, nullptr, -1, &n), XN_BAD_PARAM);
+    XN_CHECK_EQ(n, 4242);
+    n = 4242;
+    XN_CHECK_STATUS_EQ(XnDefeat_AskLogs(body, nullptr, 1, &n), XN_BAD_PARAM);
+    XN_CHECK_EQ(n, 4242);
+
+    /* 句柄类别不符：BODY 槽位不是判定实体 ⇒ BAD_PARAM，不写 `*n`（同 `AskRecs`） */
+    n = 4242;
+    XN_CHECK_STATUS_EQ(XnDefeat_AskLogs(body, nullptr, 0, &n), XN_BAD_PARAM);
+    XN_CHECK_EQ(n, 4242);
 
     /* 判定选项的 structSize 不符 ⇒ BAD_PARAM（绝不静默按旧布局解释）。 */
     XnDefeatOpts badOpts = MakeDefeatOpts();
