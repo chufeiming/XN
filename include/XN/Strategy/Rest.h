@@ -87,6 +87,8 @@
  *  线程:   ctx-confined（纯数据头；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W63：补**非有限浮点入参的拒绝契约**（纯注释，零 ABI；
+ *                    D-94 第三类浮点入参）。
  *      2026-10-19  rev1  初版（阶段一：L6 策略契约冻结；策略组 B）
  *============================================================================*/
 #ifndef XN_STRATEGY_REST_H
@@ -140,6 +142,16 @@ typedef enum XnRestUnreach {
  *  @note **残料厚度窗口必须覆盖前刀留下的余量**：`resMinThk` 不得大于
  *        `XnOperation.stockAllow`（否则该留的量没清掉），`resMaxThk` 不得小于
  *        它（否则越权清掉别的工序该留的量）。
+ *  @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：本结构的 6 个
+ *        double（`restDia` / `resMinThk` / `resMaxThk` / `restClear` /
+ *        `relayRatio` / `relayVolEps`）与通用参数 `XnStratCommon` 的 3 个
+ *        double（`chordTol` / `stepover` / `safeZ`）任一为 NaN / ±Inf ⇒ 消费方
+ *        （`XnStrategy_Run` 与**本族族入口**）返回 `XN_BAD_PARAM`，**失败时出参
+ *        逐字节未改写**。理由：NaN 与任何值比较**恒为 false** ⇒ 穿过所有
+ *        `> tol` 类判据 ⇒ **判据静默失效**（残料厚度窗口判据失效 ⇒ 残留超差；
+ *        离散步长判据失效 ⇒ 刀轨点分布不受控；`safeZ` 非有限 ⇒ 抬刀判据失效
+ *        ⇒ 抬不过腔口 ⇒ 快移穿工件）。**不夹值、不换缺省**。`safeZ` 的**负值
+ *        合法**（负值 = 取毛坯顶面）⇒ 只拒**非有限**，不拒负值。
  */
 typedef struct XnRestOpts {
     int32_t          structSize; ///< 必须为 `sizeof(XnRestOpts)`；版本化打头

@@ -47,10 +47,10 @@
  *      **族入口自己的守卫**（W60 / D-94 第三类浮点入参）：统一入口
  *      `XnStrategy_Run` 在分派前已审过一遍通用参数（`Strategy.cpp` 的
  *      `sValidateCommon`）⇒ **只有直调族入口**才能证明"族入口自己的守卫"生效。
- *      本文件为此直接声明四个族（HSM / Contour / Flowline / Parallel）的
- *      **导出 C 符号**——它们**不在公共头里**（公共头只给族特有侧的数据与
- *      缺省）⇒ 本文件的声明是**测试专用**的外部声明，**不构成公共 API 承诺**，
- *      也不改变公共头的 ABI 契约。
+ *      本文件为此直接声明八个族（HSM / Contour / Flowline / Parallel / Pocket /
+ *      Rest / Spiral / MultiAxis）的**导出 C 符号**——它们**不在公共头里**
+ *      （公共头只给族特有侧的数据与缺省）⇒ 本文件的声明是**测试专用**的外部
+ *      声明，**不构成公共 API 承诺**，也不改变公共头的 ABI 契约。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Handle.h、
  *           XN/Core/Mem.h、XN/Strategy/ 下的 11 个族契约头 + 注册表 + 通用参数
@@ -61,6 +61,11 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W63：后四族（Pocket / Rest / Spiral / MultiAxis）的
+ *                    **族入口**通用参数校验（**并入既有用例**，不新增用例名）：
+ *                    **直调族入口**的通用参数 NaN / ±Inf 矩阵（3 字段 × 3 坏值
+ *                    × 4 族 = 36 组）⇒ XN_BAD_PARAM + 出参哨兵未改写；既有
+ *                    "非正"那支错误码**不变**；`safeZ` 负值（缺省 −1.0）仍合法。
  *      2026-10-20  rev4  W60：四个族（HSM / Contour / Flowline / Parallel）的
  *                    **族入口**通用参数校验（**并入既有用例**，不新增用例名）：
  *                    **直调族入口**的通用参数 NaN / ±Inf 矩阵（3 字段 × 3 坏值
@@ -116,6 +121,14 @@ extern "C" XnStatus XnFlowline_Generate(const void* opts, const XnStratCommon* c
                                         XnHandle op, XnArena* arena, XnToolpath** out);
 extern "C" XnStatus XnParallelStrat_Generate(const void* opts, const XnStratCommon* common,
                                              XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnPocket_Generate(const void* opts, const XnStratCommon* common,
+                                      XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnRest_Generate(const void* opts, const XnStratCommon* common,
+                                    XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnSpiral_Generate(const void* opts, const XnStratCommon* common,
+                                       XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnMultiAxis_Generate(const void* opts, const XnStratCommon* common,
+                                          XnHandle op, XnArena* arena, XnToolpath** out);
 
 namespace {
 
@@ -913,6 +926,65 @@ XN_TEST(Unit, StrategyRunLayoutGuard)
                                               &sOk.out),
                                 XN_NOT_IMPLEMENTED);
             XN_CHECK_TRUE(SentinelIntact(&sOk));
+        }
+    }
+
+    /* ── W63：后四族（Pocket / Rest / Spiral / MultiAxis）的**族入口**通用参数
+     * 校验（D-94 第三类浮点入参） ─────────────────────────────────────────────
+     * 防的回归：与 W60 同一族缺陷——族入口的通用参数判据写作
+     *   `c->chordTol <= 0.0 || c->stepover <= 0.0 || c->passes < 1`
+     * ⇒ **NaN 与任何值比较恒为 false** ⇒ 整个判据的**开关恒假** ⇒ NaN 穿过；
+     *   `+Inf` 穿得过 `!(x > 0.0)` 这类判据；且 `safeZ` 此前**根本没查**。
+     * ⇒ 族入口对 `chordTol` / `stepover` / `safeZ` 的 NaN 与 ±Inf 一律
+     *   `XN_BAD_PARAM`，**失败时出参逐字节未改写**。
+     * ⚠️ **直调族入口**（不是统一入口）：统一入口 `XnStrategy_Run` 在分派前已审过
+     *   一遍通用参数 ⇒ 只有直调才能验"族入口自己的守卫"。*/
+    {
+        XnPocketOpts pocketOpts;
+        XnPocket_DefaultOpts(&pocketOpts);
+        XnRestOpts restOpts;
+        XnRest_DefaultOpts(&restOpts);
+        XnSpiralOpts spiralOpts;
+        XnSpiral_DefaultOpts(&spiralOpts);
+        XnMultiAxisOpts multiAxisOpts;
+        XnMultiAxis_DefaultOpts(&multiAxisOpts);
+
+        const FamilyGenerate gens[4] = {
+            &XnPocket_Generate, &XnRest_Generate, &XnSpiral_Generate, &XnMultiAxis_Generate,
+        };
+        const void* optsList[4] = {
+            &pocketOpts, &restOpts, &spiralOpts, &multiAxisOpts,
+        };
+
+        /* 通用参数的 NaN / ±Inf 矩阵（3 字段 × 3 坏值 × 4 族 = 36 组）。 */
+        for (size_t i = 0; i < 4; ++i) {
+            CheckFamilyCommonNonFinite(gens[i], optsList[i]);
+        }
+        /* 既有"非正"那支：错误码**不变**（加强不是放松）。 */
+        for (size_t i = 0; i < 4; ++i) {
+            CheckFamilyCommonNonPositive(gens[i], optsList[i]);
+        }
+        /* **合法入参**：族入口仍走到诚实桩（`XN_NOT_IMPLEMENTED`）且出参未改写
+         * ⇒ 新增的有限性校验**没有误伤**合法入参（`safeZ` 缺省 −1.0 仍合法）。 */
+        for (size_t i = 0; i < 4; ++i) {
+            XnStratCommon c;
+            XN_CHECK_STATUS(XnStratCommon_Default(&c));
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            XN_CHECK_STATUS_EQ(gens[i](optsList[i], &c, XN_HANDLE_NULL, nullptr, &s.out),
+                                XN_NOT_IMPLEMENTED);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+        /* `safeZ` 的**负值**（"取毛坯顶面"语义）**仍合法** ⇒ 只拒非有限、不拒负值。 */
+        for (size_t i = 0; i < 4; ++i) {
+            XnStratCommon c;
+            XN_CHECK_STATUS(XnStratCommon_Default(&c));
+            c.safeZ = -1.0;
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            XN_CHECK_STATUS_EQ(gens[i](optsList[i], &c, XN_HANDLE_NULL, nullptr, &s.out),
+                                XN_NOT_IMPLEMENTED);
+            XN_CHECK_TRUE(SentinelIntact(&s));
         }
     }
 
