@@ -25,44 +25,81 @@
  *      模型的**区域级**余量查询，而 L5 当前只提供统计量。故报告里单列**未判定
  *      计数**——把"查不出"报成"没问题"是本仓明令禁止的假绿（01 篇 §2.3 纪律三）。
  *
+ *      **装夹属性只走 L5 的读入口（rev2，负责人裁决 D-41）**：排序键第一级
+ *      （`Setup.seq`）与机床能力检查所需的 `Setup.machine` 都在装夹属性里。
+ *      rev1 曾为拿这两个字段**直接经存储层直读装夹载荷**——那是**存储层后门**：
+ *      绕过层接口读私有载荷，使 L5 各字段的语义**失去唯一出处**。L5 已补装夹
+ *      读入口，本实现**全部改走它**，后门已删。
+ *
+ *      **跳过原因落在工序属性上（rev2，负责人裁决 D-42）**：跳过原因是**持久
+ *      语义**，不是运行期状态——"这步为什么没跑"必须**随工程文件持久化**，
+ *      否则重启后只剩一道空洞的缺口（12 篇 §3.2：抑制与跳过**保留参数**，
+ *      参数是工艺资产）。故本层**不再自持"跳过原因"侧表**（rev1 的侧表不随
+ *      工程文件持久化 ⇒ 语义在持久化边界处丢失），而是把原因写在工序属性的
+ *      `skipReason` 字段（L5 的持久载体）上，经 L5 的层内写入口回写。
+ *      **唯一真源**：工序属性上的 `skipReason`；本层的侧表只留**说明文本**
+ *      （`XnWorkflow_SetSkip` 的 `detail`，Plan 层、不持久）——两者语义不同，
+ *      **不合并**。
+ *
+ *      **跳过原因的判定与落库**：本层有**一处**落库入口（`XnWorkflow_SetSkip`），
+ *      各判定点经它落库，判定与落库**分离**（12 篇 §7：机制与决策分离）：
+ *        · `XnWorkflow_SetEnabled(op, 0)` ⇒ `XN_SKIP_DISABLED`（用户抑制）；
+ *          `SetEnabled(op, 1)` ⇒ `XN_SKIP_NONE`（取消跳过）。
+ *        · `XnWorkflow_Order` ⇒ 刀具不可用 ⇒ `XN_SKIP_NO_TOOL`（无刀在库）。
+ *        · `XnWorkflow_Check` ⇒ 硬约束冲突 ⇒ `XN_SKIP_CONSTRAINT`；**逐工序**
+ *          的判据不可得 ⇒ `XN_SKIP_UNRESOLVED`（**未判定 ≠ 无违反**，绝不可
+ *          写成 `XN_SKIP_NONE`）。
+ *        · 条件不成立 ⇒ `XN_SKIP_CONDITION`：`XnWorkflow_Evaluate` 依冻结头
+ *          约定**只读**（"求值只读……判定结果交由上层决定是否调用
+ *          `XnWorkflow_SetSkip` 落库"），故由**上层**经 `XnWorkflow_SetSkip`
+ *          落库——本入口不自行改写工序状态。
+ *      **自动落库只升不降**：已记录的更强原因不被后来的弱原因覆盖（见
+ *      `sSkipRank`）；`XnWorkflow_SetSkip` 本身是**显式**入口，无条件写入。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
- *      ① **Setup 层无读入口**：冻结头 `Setup.h` 提供 `XnGroup_Ask` 与
- *         `XnOperation_Ask`，但**没有装夹读入口**（无 XnSetup_Ask）——而排序
- *         键的第一级（`Setup.seq`）与机床能力检查所需的 `Setup.machine` 都在
- *         装夹属性里。
- *         本实现因此经 `XnStore_Lookup` 直接读 `XN_STORE_SETUP` 的载荷
- *         （载荷布局即 `Setup.h` 的 `XnSetup`），并用 `XnStore_ClassOf` 核对
- *         类别，确保不会把别的实体当装夹读。**建议 Setup 层补一个装夹读入口**
- *         （追加式，不动既有 ABI），届时本处可退回公共读入口。
- *      ② **跳过原因无处落库**：`XnOperation` 无"跳过原因"字段，L5 也没有对应
- *         的写入口。本层因此**自持一张跳过原因侧表**（工序句柄 → 原因 + 说明）。
- *         代价如实登记：该侧表**不随工程文件持久化**——"这一道为什么没跑"在
- *         存档往返后会丢失。**建议 `Setup.h` 在 `XnOperation` 末尾追加**跳过
- *         原因字段（**不得插入**：插入会让已存档的工序整体错位）。
+ *      ① ~~**Setup 层无读入口**~~（**rev2 已关闭**，负责人裁决 D-41）：L5 已补
+ *         装夹读入口；本实现**全部改走该入口**，经存储层直读载荷的后门**已删**。
+ *         理由——那是**存储层后门**：绕过层接口读私有载荷，使 L5 各字段的语义
+ *         **失去唯一出处**（今天读 `stock` 走 Setup 头、明天读 `stock` 走 Store
+ *         载荷，两条路可以给出不同答案）。
+ *      ② ~~**跳过原因无处落库**~~（**rev2 已关闭**，负责人裁决 D-42）：原因落在
+ *         `XnOperation.skipReason`（L5 的**持久载体**）上，经 L5 的层内写入口
+ *         回写。rev1 的侧表（**不随工程文件持久化** ⇒ 语义在持久化边界处丢失）
+ *         已降级为**只存说明文本**（Plan 层、不持久）。
  *      ③ **机床能力表缺"测头"项**：`XnMachine` 无测头字段，故 `needProbe` 一项
- *         **判不了**——计入 `nUndetermined`，**不**计入"无违反"。
- *      ④ **无几何依赖 ⇒ 无诚实桩**：排序、抑制、条件跳过与三类可判的约束检查
+ *         **判不了**——计入 `nUndetermined`，**不**计入"无违反"；该工序的跳过
+ *         原因记为 `XN_SKIP_UNRESOLVED`（判据不可得，**不是**"无违反"）。
+ *      ④ **残料依赖判据是"整树级"的未判定**（**待裁**）：该判据需残料模型的
+ *         **区域级**余量查询，而 L5 只提供统计量 ⇒ 对**每道工序**都判不了。
+ *         本实现把它计入报告的 `nUndetermined`（**不**计入"无违反"），但
+ *         **不**逐工序记 `XN_SKIP_UNRESOLVED`——那会让**每一道**工序都带上
+ *         "未判定"标记，把逐工序的信号淹掉（且"未判定"并不等于"这一步没跑"）。
+ *         待裁：是否把"整树级未判定"也上到逐工序的跳过原因上。
+ *      ⑤ **无几何依赖 ⇒ 无诚实桩**：排序、抑制、条件跳过与三类可判的约束检查
  *         全是纯簿记，全部真实实现；本文件**不返回** XN_NOT_IMPLEMENTED。
  *         残料依赖一类判据**判不了**（需区域级余量查询），按纪律计入未判定。
  *------------------------------------------------------------------------------
- *  依赖:   core/handle、core/mem、core/status、core/store、core/thread、
- *           tool/tool、machine/machine、setup/setup、plan/template、plan/workflow
+ *  依赖:   core/handle、core/mem、core/status、core/thread、tool/tool、
+ *           machine/machine、setup/setup、plan/template、plan/workflow
  *  导出:   XnWorkflow_Order、XnWorkflow_Check、XnWorkflow_SetEnabled、
  *          XnWorkflow_SetSkip、XnWorkflow_Evaluate
  *  不变量: 排序结果中同一装夹的工序连续（不同装夹不混排）；抑制 / 跳过不改变
- *          任何工艺参数（只改标志与跳过原因）；报告中每条违反都带定位下标与
- *          严重级；未判定的约束单列计数，不计入"无违反"
- *  线程:   ctx-confined（数据；跳过原因侧表在引擎级共享，初始化期写、运行期读写）
+ *          任何工艺参数（只改标志与跳过原因）；**跳过原因的唯一真源是工序
+ *          属性上的 skipReason**（持久），侧表只存不持久的说明文本；报告中每条
+ *          违反都带定位下标与严重级；未判定的约束单列计数，不计入"无违反"
+ *  线程:   ctx-confined（数据；说明文本侧表在引擎级共享，初始化期写、运行期读写）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L11 工艺规划实现组：工序排序 / 约束检查 /
  *                         抑制与跳过）
+ *      2026-10-20  rev2  装夹属性改走 L5 读入口（负责人裁决 D-41，删存储层后门）；
+ *                         跳过原因回写工序属性（负责人裁决 D-42，持久化载体），
+ *                         侧表降级为只存说明文本；补 7 值跳过原因的判定与落库
  *============================================================================*/
 
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
-#include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
 #include "XN/Tool/Tool.h"
 #include "XN/Machine/Machine.h"
@@ -77,14 +114,19 @@ namespace {
 // ── 容量常量（固定容量 ⇒ 运行期零分配）────────────────────────────────────
 constexpr int32_t kWfMaxGroups   = 256;  ///< 单装夹的组数上限
 constexpr int32_t kWfMaxOps      = 256;  ///< 单组的工序数上限
-constexpr int32_t kWfMaxSkipRows = 256;  ///< 跳过原因侧表条目数上限
+constexpr int32_t kWfMaxSkipRows = 256;  ///< 跳过说明侧表条目数上限
 
-/// 跳过原因侧表条目（工序句柄 → 原因 + 说明；见文件头缺口 ②）。
+/// 跳过**说明文本**侧表条目（工序句柄 → 说明；**不持久**）。
+///
+/// @note **rev2（D-42）**：跳过**原因**不再存在这里——它的**唯一真源**是工序
+///       属性上的 `skipReason`（L5 的持久载体，随工程文件持久化）。本表只留
+///       **说明文本**（`XnWorkflow_SetSkip` 的 `detail`）：那是 Plan 层的运行时
+///       信息，与持久的原因**语义不同、不合并**（12 篇 §3.2 要求"留痕"，但
+///       要求留痕的是**原因**，说明文字不必持久）。
 struct XnSkipRow {
-    XnHandle     op;      ///< 工序句柄
-    XnSkipReason reason;  ///< 跳过原因
-    const char*  detail;  ///< 说明（借用视图；须为常量或长期存活）
-    int32_t      used;    ///< 非 0 = 已被占用
+    XnHandle    op;      ///< 工序句柄
+    const char* detail;  ///< 说明（借用视图；须为常量或长期存活）
+    int32_t     used;    ///< 非 0 = 已被占用
 };
 
 XnSkipRow s_skips[kWfMaxSkipRows];  ///< 侧表（索引升序遍历 ⇒ 确定性）
@@ -107,73 +149,66 @@ XnStatus sAllocArray(XnArena* arena, int64_t count, T** out)
     return XN_OK;
 }
 
-/// 解析"当前线程绑定的分区"，并校验其分区号与调用方传入的一致。
+/// 跳过原因的**优先级**（数值大者 = 更强）。
 ///
-/// @note 分区对象只能经绑定关系取（`Store.h`：本引擎不设全局上下文注册表），
-///       故"分区号 → 分区对象"这条路上唯一的入口是 `XnThread_Current`。
-XnStatus sResolvePartition(int32_t part, XnPartition** out)
+/// @note 用于"自动落库只升不降"：已记录的**更强**原因不被后来的弱原因覆盖。
+///       排序依据是"离'这一步没跑'更近"：用户抑制最直接，条件不成立次之，
+///       工具不可用 / 硬约束冲突是物理阻塞，"判据不可得"最弱（只是不知道）。
+int32_t sSkipRank(XnSkipReason r)
 {
-    if (out == nullptr || part < 0) {
-        return XN_BAD_PARAM;
+    switch (r) {
+        case XN_SKIP_NONE:       return 0;
+        case XN_SKIP_UNRESOLVED: return 1;
+        case XN_SKIP_CONSTRAINT: return 2;
+        case XN_SKIP_NO_TOOL:    return 3;
+        case XN_SKIP_CONDITION:  return 4;
+        case XN_SKIP_DISABLED:   return 5;
+        default:                 return 0;     // 非法值按"无跳过"处理
     }
-    XnPartition* bound = nullptr;
-    const XnStatus st = XnThread_Current(&bound);
-    if (st != XN_OK) {
-        return st;
-    }
-    if (bound == nullptr) {
-        return XN_WRONG_PARTITION;           // 线程未绑定分区
-    }
-    int32_t id = 0;
-    const XnStatus stId = XnThread_PartitionId(bound, &id);
-    if (stId != XN_OK) {
-        return stId;
-    }
-    if (id != part) {
-        return XN_WRONG_PARTITION;           // 绑到的分区不是调用方指定的那个
-    }
-    *out = bound;
-    return XN_OK;
 }
 
-/// 读装夹属性（`seq` / `machine`）——经实体表读载荷，见文件头缺口 ①。
-XnStatus sAskSetup(XnHandle setup, XnSetup* out)
-{
-    if (out == nullptr) {
-        return XN_BAD_PARAM;
-    }
-    const int32_t part = XN_HANDLE_PARTITION(setup);
-    XnPartition* p = nullptr;
-    const XnStatus stPart = sResolvePartition(part, &p);
-    if (stPart != XN_OK) {
-        return stPart;
-    }
-    XnStoreClass cls = XN_STORE_NONE;
-    const XnStatus stCls = XnStore_ClassOf(p, setup, &cls);
-    if (stCls != XN_OK) {
-        return stCls;                        // XN_STALE_HANDLE（句柄悬空）
-    }
-    if (cls != XN_STORE_SETUP) {
-        return XN_BAD_PARAM;                 // 句柄不是装夹
-    }
-    void* payload = nullptr;
-    const XnStatus st = XnStore_Lookup(p, setup, &payload);
-    if (st != XN_OK) {
-        return st;
-    }
-    *out = *static_cast<const XnSetup*>(payload);
-    return XN_OK;
-}
-
-/// 查跳过原因（未登记 ⇒ 无跳过）。
+/// 读工序上**已记录**的跳过原因（未记录 ⇒ 无跳过）。
+///
+/// @note **rev2（D-42）**：原因的真源是**工序属性**（持久），不再是本层的
+///       侧表（不持久）——侧表只存说明文本。
 XnSkipReason sSkipReasonOf(XnHandle op)
 {
-    for (int32_t i = 0; i < s_skipCount; ++i) {
-        if (s_skips[i].used != 0 && s_skips[i].op == op) {
-            return s_skips[i].reason;
-        }
+    XnOperation o;
+    if (XnOperation_Ask(op, &o) != XN_OK) {
+        return XN_SKIP_NONE;                    // 句柄悬空 ⇒ 按"无跳过"读
     }
-    return XN_SKIP_NONE;
+    if (o.skipReason < static_cast<int32_t>(XN_SKIP_NONE) ||
+        o.skipReason > static_cast<int32_t>(XN_SKIP_UNRESOLVED)) {
+        return XN_SKIP_NONE;                    // 非法值按"无跳过"读
+    }
+    return static_cast<XnSkipReason>(o.skipReason);
+}
+
+/// 该工序的**有效**跳过原因（用户抑制优先于系统判定）。
+///
+/// @note 抑制是**用户意图**（`enabled == 0`），系统判定（条件 / 无刀 / 约束）
+///       是另一回事；二者同在时，"这一步为什么没跑"的答案就是抑制——用户按下的
+///       那个按钮。D-42 明确二者**不合并**，但**显示**时用户意图优先。
+XnSkipReason sEffectiveReason(XnHandle handle, const XnOperation& op)
+{
+    if (op.enabled == 0) {
+        return XN_SKIP_DISABLED;
+    }
+    return sSkipReasonOf(handle);
+}
+
+/// 工序所需的刀具**是否在位**（可读 ⇒ 在位；句柄为空或实体已删 ⇒ 无刀在库）。
+///
+/// @note 本层没有"刀库在位表"契约，故以**刀具实体可读性**为准。**如实登记**：
+///       "刀具被删除"与"刀库中无此刀"在本层**不可区分**，两者都记为
+///       `XN_SKIP_NO_TOOL`——从"这一步跑不了"的角度看，处置相同。
+bool sToolAvailable(XnHandle tool)
+{
+    if (tool == XN_HANDLE_NULL) {
+        return false;
+    }
+    XnTool t;
+    return XnTool_Ask(tool, &t) == XN_OK;
 }
 
 /// 排序键比较（装夹序 → 组序 → 工序序 → 工序号；全等则保持原序 ⇒ 稳定）。
@@ -262,6 +297,35 @@ int32_t sRotaryJoints(const XnMachine& m)
 //   实体**，放进匿名命名空间会让读者误以为它是本 TU 的内部副本。
 extern "C" int32_t XnPlan_CondHolds(const XnCond* c, const XnResolveCtx* ctx);
 
+// ── 层内协作入口（L5 侧）：写工序属性上的**跳过原因**（**不进公共头**）─────
+//
+// **为什么需要它**：D-42 裁定跳过原因是**持久语义**——`skipReason` 字段落在
+// **L5** 的工序属性上，而 L5 **不得**依赖 L11（依赖只向下）⇒ L11 无法直接
+// 改写 L5 的实体载荷。本符号是 L5 暴露给 L11 的**唯一**合法写路径
+// （实现见 src/Setup/Setup.cpp）。
+// **声明在文件作用域**（不放匿名命名空间内）：`extern "C"` 声明必须指向**外部
+// 实体**，放进匿名命名空间会让读者误以为它是本 TU 的内部副本。
+extern "C" XnStatus XnSetup_SetOperationSkipReason(XnHandle h, int32_t reason);
+
+namespace {
+
+/// 自动落库跳过原因：**只升不降**（已记录的更强原因不被弱原因覆盖）。
+///
+/// @note 显式入口（`XnWorkflow_SetSkip`）**无条件**写入——那是调用方的明确
+///       决定；本辅助只服务于**引擎自身的判定**，故取"只升不降"以免弱判据
+///       覆盖强判据（例如：已记"用户抑制"的工序，不该被后来的"无刀在库"改写）。
+/// @note 落库失败（句柄悬空）**不静默**：本辅助的失败交由调用点按纪律处理。
+XnStatus sRecordSkip(XnHandle op, XnSkipReason reason)
+{
+    const XnSkipReason cur = sSkipReasonOf(op);
+    if (sSkipRank(cur) >= sSkipRank(reason)) {
+        return XN_OK;                           // 已有更强或同等的原因
+    }
+    return XnWorkflow_SetSkip(op, reason, nullptr);
+}
+
+}  // namespace
+
 // ── 按三级排序键排出一装夹的工序次序（被抑制的工序仍出现在结果里）────────
 extern "C" XnStatus XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder** out)
 {
@@ -273,7 +337,7 @@ extern "C" XnStatus XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder**
         return XN_BAD_PARAM;
     }
     XnSetup s;
-    const XnStatus stSetup = sAskSetup(setup, &s);
+    const XnStatus stSetup = XnSetup_Ask(setup, &s);
     if (stSetup != XN_OK) {
         return stSetup;                      // XN_STALE_HANDLE
     }
@@ -335,6 +399,13 @@ extern "C" XnStatus XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder**
             if (stOp != XN_OK) {
                 return stOp;                  // XN_STALE_HANDLE
             }
+            /* **无刀在库**的判定：工序所需的刀具在实体表里取不到（已被删除 /
+             *  从未在位）⇒ 这道工序**跑不了**。判据是"刀具实体不可读"——本层
+             *  没有"刀库在位表"这一契约，故以刀具实体的可读性为准（**如实
+             *  登记**：刀具被删与刀库无刀在本层不可区分）。*/
+            if (op.enabled != 0 && !sToolAvailable(op.tool)) {
+                (void)sRecordSkip(ops[k], XN_SKIP_NO_TOOL);
+            }
             XnOpOrderItem& it = items[w];
             it.op = ops[k];
             it.tool = op.tool;
@@ -342,7 +413,7 @@ extern "C" XnStatus XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder**
             it.groupSeq = grp.seq;
             it.opSeq = op.seq;
             it.enabled = op.enabled;
-            it.skipReason = sSkipReasonOf(ops[k]);
+            it.skipReason = sEffectiveReason(ops[k], op);
             opNumbers[w] = op.number;
             ++w;
         }
@@ -373,7 +444,7 @@ extern "C" XnStatus XnWorkflow_Check(XnHandle setup, const XnOpOrder* order,
         return XN_BAD_PARAM;
     }
     XnSetup s;
-    const XnStatus stSetup = sAskSetup(setup, &s);
+    const XnStatus stSetup = XnSetup_Ask(setup, &s);
     if (stSetup != XN_OK) {
         return stSetup;                      // XN_STALE_HANDLE
     }
@@ -472,7 +543,14 @@ extern "C" XnStatus XnWorkflow_Check(XnHandle setup, const XnOpOrder* order,
         }
     }
 
-    /* ④ 机床能力：策略所需能力机床须支持。*/
+    /* ④ 机床能力：策略所需能力机床须支持。
+     *
+     * **跳过原因落库**（D-42）：
+     *   · 硬约束冲突（`XN_WFSEV_ERROR`：机床能力不足）⇒ `XN_SKIP_CONSTRAINT`
+     *     ——这道工序在这台机床上**跑不了**（会撞刀 / 会超额定），是"约束未解"。
+     *   · **判据不可得**（机床能力表缺项 / 机床读不到）⇒ `XN_SKIP_UNRESOLVED`
+     *     ——**未判定 ≠ 无违反**，绝不可写成 `XN_SKIP_NONE`（那是假绿）。
+     * 落库只升不降（`sRecordSkip`）：已记录的更强原因不被弱判据覆盖。*/
     {
         XnMachine m;
         const bool haveMachine = (XnMachine_Ask(s.machine, &m) == XN_OK);
@@ -481,6 +559,7 @@ extern "C" XnStatus XnWorkflow_Check(XnHandle setup, const XnOpOrder* order,
             if (reqs[i].needOrient != 0) {
                 if (!haveMachine) {
                     ++nUndet;
+                    (void)sRecordSkip(reqs[i].op, XN_SKIP_UNRESOLVED);
                 } else if (m.spindle.orientable == 0) {
                     XnWfViolation& v = viols[nViol];
                     v.kind = XN_WFC_MACHINE;
@@ -488,11 +567,13 @@ extern "C" XnStatus XnWorkflow_Check(XnHandle setup, const XnOpOrder* order,
                     v.opIndex = idx;
                     v.detail = "machine does not support spindle orientation";
                     ++nViol;
+                    (void)sRecordSkip(reqs[i].op, XN_SKIP_CONSTRAINT);
                 }
             }
             if (reqs[i].need5Axis != 0) {
                 if (!haveMachine) {
                     ++nUndet;
+                    (void)sRecordSkip(reqs[i].op, XN_SKIP_UNRESOLVED);
                 } else if (sRotaryJoints(m) < 3) {
                     XnWfViolation& v = viols[nViol];
                     v.kind = XN_WFC_MACHINE;
@@ -500,10 +581,12 @@ extern "C" XnStatus XnWorkflow_Check(XnHandle setup, const XnOpOrder* order,
                     v.opIndex = idx;
                     v.detail = "machine lacks 5-axis linkage capability";
                     ++nViol;
+                    (void)sRecordSkip(reqs[i].op, XN_SKIP_CONSTRAINT);
                 }
             }
             if (reqs[i].needProbe != 0) {
                 ++nUndet;                    // 机床模型无测头字段 ⇒ 判不了
+                (void)sRecordSkip(reqs[i].op, XN_SKIP_UNRESOLVED);
             }
         }
     }
@@ -530,37 +613,63 @@ extern "C" XnStatus XnWorkflow_SetEnabled(XnHandle op, int32_t enabled)
         return XN_BAD_PARAM;
     }
     /* L5 的写入口只改 `enabled` 标志，不触碰任何工艺参数（抑制 ≠ 删除）。*/
-    return XnOperation_SetEnabled(op, enabled);
+    const XnStatus stSet = XnOperation_SetEnabled(op, enabled);
+    if (stSet != XN_OK) {
+        return stSet;
+    }
+    /* **跳过原因随抑制落库**（D-42）：抑制 ⇒ `XN_SKIP_DISABLED`（用户意图）；
+     * 恢复 ⇒ `XN_SKIP_NONE`（取消跳过——冻结头："`XN_SKIP_NONE` = 取消跳过"）。
+     * 恢复时复位而非保留旧值：旧的系统判定（条件 / 无刀 / 约束）**已经过期**，
+     * 须由下一轮判定重写；留着旧的"用户抑制"更糟（工序明明在跑，却写着被抑制）。
+     * 注意：这**只清原因、不碰参数**——参数是工艺资产（12 篇 §3.2）。*/
+    return XnWorkflow_SetSkip(op, (enabled != 0) ? XN_SKIP_NONE : XN_SKIP_DISABLED,
+                               nullptr);
 }
 
 // ── 记录一道工序的跳过原因（**保留全部参数**）──────────────────────────────
+//
+// **本层唯一的落库入口**（D-42）：各判定点经它落库，落库与判定**分离**
+// （12 篇 §7：机制与决策分离）。**两处载体，语义不同、不合并**：
+//   · **持久**：工序属性上的 `skipReason`（L5，随工程文件持久化）——"这步为什么
+//     没跑"必须**重启后仍答得出来**，否则只剩一道空洞的缺口。
+//   · **不持久**：本层的说明文本侧表（`detail`）——Plan 层的运行时说明。
 extern "C" XnStatus XnWorkflow_SetSkip(XnHandle op, XnSkipReason reason,
                                         const char* detail)
 {
     if (op == XN_HANDLE_NULL) {
         return XN_BAD_PARAM;
     }
-    if (reason != XN_SKIP_NONE && reason != XN_SKIP_DISABLED &&
-        reason != XN_SKIP_CONDITION) {
-        return XN_BAD_PARAM;
+    if (reason < XN_SKIP_NONE || reason > XN_SKIP_UNRESOLVED) {
+        return XN_BAD_PARAM;                     // 非法枚举值
     }
     XnOperation o;
     const XnStatus st = XnOperation_Ask(op, &o);
     if (st != XN_OK) {
         return st;                          // XN_STALE_HANDLE
     }
+    /* ① **持久载体**：回写工序属性上的跳过原因（L5 的层内写入口）。
+     *    回写失败 ⇒ **不得报成功**（"落库失败却返回成功"= 假绿）；此时侧表
+     *    也**不动**（两处载体不允许一个成一、一个不成）。*/
+    const XnStatus stWrite = XnSetup_SetOperationSkipReason(op,
+                                                             static_cast<int32_t>(reason));
+    if (stWrite != XN_OK) {
+        return stWrite;                      // XN_STALE_HANDLE / XN_BAD_PARAM
+    }
+    /* ② **不持久载体**：说明文本（`detail`）。取消跳过（`XN_SKIP_NONE`）⇒
+     *    一并清掉说明，免得留下与现状矛盾的旧文字。*/
     for (int32_t i = 0; i < s_skipCount; ++i) {
         if (s_skips[i].used != 0 && s_skips[i].op == op) {
-            s_skips[i].reason = reason;
-            s_skips[i].detail = detail;
+            s_skips[i].detail = (reason == XN_SKIP_NONE) ? nullptr : detail;
             return XN_OK;
         }
     }
+    if (reason == XN_SKIP_NONE) {
+        return XN_OK;                        // 无需登记说明
+    }
     if (s_skipCount >= kWfMaxSkipRows) {
-        return XN_OVERFLOW;                 // 侧表已满
+        return XN_OVERFLOW;                 // 侧表已满（**原因已落库**）
     }
     s_skips[s_skipCount].op = op;
-    s_skips[s_skipCount].reason = reason;
     s_skips[s_skipCount].detail = detail;
     s_skips[s_skipCount].used = 1;
     ++s_skipCount;
@@ -579,7 +688,7 @@ extern "C" XnStatus XnWorkflow_Evaluate(XnHandle setup, const XnOpCondition* con
         return XN_BAD_PARAM;
     }
     XnSetup s;
-    const XnStatus stSetup = sAskSetup(setup, &s);
+    const XnStatus stSetup = XnSetup_Ask(setup, &s);
     if (stSetup != XN_OK) {
         return stSetup;                      // XN_STALE_HANDLE
     }

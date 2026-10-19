@@ -23,8 +23,21 @@
  *      恰好也写了默认值"。
  *
  *      **解析结果覆盖策略的每一个参数，恰好一条记录**：未被任何层声明的参数以
- *      XN_OVR_NONE 出现。**区间约束不产生值**：区间只约束——继承值落在区间外
- *      返回 XN_PLAN_FAULT（区间冲突），落在区间内则沿用继承值。
+ *      XN_OVR_NONE 出现。**区间约束不产生值**：区间只约束——最终生效值落在累积
+ *      区间外返回 XN_PLAN_FAULT（区间冲突），落在区间内则沿用继承值。
+ *
+ *      **继承链累积区间约束（rev2，负责人裁决 D-43）**：区间约束在继承链上
+ *      **逐层累积、取交集**——父层 [1.0, 2.0] 与子层 [1.5, 3.0] ⇒ 累积约束
+ *      [1.5, 2.0]；交集为空 ⇒ 解析报错。累积约束**不产生值**，但**必须可见**：
+ *      解析结果里 `constrained != 0` 且 `cLo` / `cHi` 给出该区间。它与 `v` / `hi`
+ *      **语义正交**（前者 = "最终值受什么约束"，后者 = "这一条声明了什么值"）。
+ *      典型场景：父模板写"切深 ∈ [1.0, 2.0]"（稳健约束），子模板写"切深 = 1.5"
+ *      ⇒ 生效值是单值 1.5，而**区间约束仍在**——缺了它，父层的稳健意图在解析后
+ *      **静默消失**。
+ *      **校验时机**：累积区间在**整条链走完、最终生效值确定之后**统一校验——
+ *      中途的"继承值"尚未终局，拿它判冲突会误伤（父层区间 + 子层单值正是
+ *      终局才合法的组合）。越界 ⇒ **报错，绝不钳位/裁剪**（12 篇 §4 第 3 条：
+ *      钳位会让使用者以为参数已被合理化）。
  *
  *      **规范化序列化是契约的一部分**（12 篇 §2.3）：键序固定（参数键名字典序）、
  *      浮点定点 6 位小数、负零归一为 0.000000、**无时间戳**、无绝对路径、
@@ -56,10 +69,19 @@
  *         版本不等而失败**（只登记、不裁决），以免与"新增参数不使旧模板失效"
  *         这条硬约束打架。待裁：若要求强校验，须先在 `Template.h` 追加一个
  *         "版本不匹配"的专属失败分类。
- *      ④ **区间约束在解析结果中不可见**：`XnOverride` 的 v / hi 在区间形式下
- *         承载的是**上下界**而非有效值，故解析结果里"被区间约束过的参数"只能
- *         保留其继承值与来源标记（区间本身无处安放）。待裁：若需在解析结果中
- *         体现"受区间约束"，须在 `XnOverride` **末尾追加**约束字段（不得插入）。
+ *      ④ **区间约束在解析结果中不可见**（**rev2 已关闭**，负责人裁决 D-43）：
+ *         现象——`XnOverride` 的 v / hi 在区间形式下承载的是**上下界**而非有效
+ *         值，故解析结果里"被区间约束过的参数"只能保留其继承值与来源标记。
+ *         裁决——`XnOverride` **末尾追加** `constrained` / `cLo` / `cHi`（不插入），
+ *         承载**继承链累积下来的校验区间**（与 v / hi 语义正交，不可合并）。
+ *         本实现据此逐层累积（取交集）、终局校验并回填该三字段。
+ *      ④' **累积约束未进入规范化文本 / diff**（**待裁**，D-43 的连带缺口）：
+ *         现象——`XnTemplate_Serialize` 的文本格式 `xn-template/1` 是**冻结的
+ *         契约**（"规范化是契约的一部分"，12 篇 §2.3），本实现**不改**它；
+ *         `XnTemplate_Diff` 的 `XnDiffItem` 亦无承载约束的字段。
+ *         后果——累积区间在**API 面**（`XnTemplate_Resolve` 的 `XnParamSet`）可见，
+ *         但在**文本面**与**diff 面**不可见。待裁：若要求文本/diff 也可见，须
+ *         由负责人裁定文本格式版本（`xn-template/2`）与 `XnDiffItem` 的追加字段。
  *      ⑤ **失败分类无承载通道**：`XnPlanFault` 是本段的结构化失败分类，但
  *         冻结头的入口只返回 `XnStatus`，没有出参可承载该分类。本实现按契约
  *         返回 XN_PLAN_FAULT，并在实现内保留分类判定（供宿主按阶段区分）。
@@ -83,6 +105,9 @@
  *  变更:
  *      2026-10-20  rev1  初版（L11 工艺规划实现组：模板注册表 / 继承链 /
  *                         规范化序列化 / 模板 diff）
+ *      2026-10-20  rev2  继承链累积区间约束（负责人裁决 D-43）：逐层累积取交集、
+ *                         终局校验（不钳位）、回填 constrained / cLo / cHi；
+ *                         关闭文件头缺口 ④
  *============================================================================*/
 
 #include "XN/Core/Handle.h"
@@ -750,6 +775,11 @@ extern "C" XnStatus XnTemplate_SetOverride(XnHandle h, const XnOverride* ov)
     dst.kind = ov->kind;
     dst.v = ov->v;
     dst.hi = ov->hi;
+    /* 累积约束是**解析期**的产物（继承链上逐层累积而来），声明本身不带约束
+     * ⇒ 存储时一律清零（否则槽位复用会把上一次的解析残留带进声明里）。*/
+    dst.constrained = 0;
+    dst.cLo = 0.0;
+    dst.cHi = 0.0;
     dst.src = (varRaw != nullptr) ? XN_PSRC_VARIABLE : XN_PSRC_TEMPLATE;
     dst.cond = ov->cond;
     (void)sCopyBounded(str.paramKey, kTmplParamBuf, ov->paramKey);
@@ -832,6 +862,10 @@ extern "C" XnStatus XnTemplate_Resolve(XnHandle h, const XnResolveCtx* ctx,
         rec.cond.cmp = XN_CONDOP_EQ;
         rec.cond.key = nullptr;
         rec.cond.num = 0.0;
+        /* 累积区间约束：初始无约束（rev2 / D-43）。*/
+        rec.constrained = 0;
+        rec.cLo = 0.0;
+        rec.cHi = 0.0;
     }
 
     /* 覆盖序：根 → … → 本层（深度优先扁平化一次，运行期不再逐层查表）。*/
@@ -859,10 +893,30 @@ extern "C" XnStatus XnTemplate_Resolve(XnHandle h, const XnResolveCtx* ctx,
                 rec.varName = ov.varName;
                 rec.cond = ov.cond;
             } else if (ov.kind == XN_OVR_RANGE) {
-                /* 区间只约束：继承值落在区间外 ⇒ 冲突；落在区间内则沿用继承值。*/
-                if (rec.v < ov.v || rec.v > ov.hi) {
-                    return XN_PLAN_FAULT;
+                /* 区间只约束：**不产生值**，只把区间累积到继承链约束上。
+                 * 累积规则 = **取交集**（rev2 / D-43）：父层 [1.0, 2.0] 与子层
+                 * [1.5, 3.0] ⇒ 累积约束 [1.5, 2.0]——父层的稳健意图不因子层
+                 * 声明了单值而消失。交集为空 ⇒ 解析报错（子层的稳健区间与父层
+                 * 不可兼容，此时"沿用继承值"无解）。
+                 * **不在此处判冲突**：中途的"继承值"尚未终局（子层可能随后声明
+                 * 单值），拿它判冲突会误伤"父层区间 + 子层单值"这一**合法**组合。
+                 * 终局校验在整条链走完之后统一做（见下）。*/
+                double lo = ov.v;
+                double hi = ov.hi;
+                if (rec.constrained != 0) {
+                    if (rec.cLo > lo) {
+                        lo = rec.cLo;              // 下界取交集
+                    }
+                    if (rec.cHi < hi) {
+                        hi = rec.cHi;              // 上界取交集
+                    }
                 }
+                if (lo > hi) {
+                    return XN_PLAN_FAULT;           // 区间交集为空
+                }
+                rec.constrained = 1;
+                rec.cLo = lo;
+                rec.cHi = hi;
             } else if (ov.kind == XN_OVR_COND) {
                 if (!sCondHolds(ov.cond, ctx)) {
                     continue;               // 条件不成立 ⇒ 本层不声明该项
@@ -877,6 +931,21 @@ extern "C" XnStatus XnTemplate_Resolve(XnHandle h, const XnResolveCtx* ctx,
             } else {
                 return XN_PLAN_FAULT;       // 覆盖形式不自洽
             }
+        }
+    }
+
+    /* 终局校验：最终生效值必须落在**继承链累积下来的区间约束**内。
+     * 越界 ⇒ XN_PLAN_FAULT（XN_PLANFAULT_RANGE）——**报错，绝不钳位/裁剪**
+     * （12 篇 §4 第 3 条：钳位会让使用者以为参数已被合理化）。
+     * 走完整条链才判，是因为"最终生效值"此时才确定（父层区间 + 子层单值正是
+     * 终局才合法的组合）。未受约束的参数不受影响（constrained == 0）。*/
+    for (int32_t i = 0; i < nParams; ++i) {
+        const XnOverride& rec = items[i];
+        if (rec.constrained == 0) {
+            continue;
+        }
+        if (rec.v < rec.cLo || rec.v > rec.cHi) {
+            return XN_PLAN_FAULT;                   // 生效值落在累积区间外
         }
     }
 

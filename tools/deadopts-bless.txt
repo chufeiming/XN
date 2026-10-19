@@ -1,0 +1,62 @@
+# XN 死选项豁免台账（门禁"死选项"；tools/deadopts.py --bless 读取）
+#
+# ── 格式（六段，缺一即判红；与 tools/lint-bless.txt 同形）─────────────────────
+#   DEADOPT | <项路径> | <类别> | <豁免理由> | <登记轮次> | <负责人>
+#   **一行一条，不得折行**。理由/轮次/负责人三项缺一即判红——"裸条目进不来"。
+#
+# ── 类别（四类，只此四类）────────────────────────────────────────────────────
+#   SER  仅用于序列化/反序列化（逐字段编解码，ADR-11）
+#   OVF  仅用于 XN_OVERFLOW 写出"需求数"
+#   OUT  仅用于回填出参、供调用方读取的字段（结构性出参）
+#   RSV  纯预留/对齐字段
+#
+# ── 纪律 ──────────────────────────────────────────────────────────────────────
+#   ① 逐项豁免，**禁止目录级与通配豁免**。
+#   ② **存量只减不增**：本文件中未被任何违规命中的条目，每次运行都判红并要求
+#      删除——豁免是登记，不是额度。
+#   ③ RSV 类由**命名约定**（`pad*` / `reserved*`）机械免登记，不进本台账：
+#      那是命名层面的既成事实，不是逐项判断。
+#
+# ── 当前状态 ──────────────────────────────────────────────────────────────────
+#   本轮为**首次登记**。下列条目已逐条核对源码确认：这些字段由实现回填或由
+#   调用方拥有，**引擎不解释其语义**，在 src/ 里"从不读"是正常的
+#   （结构性出参 / 调用方自有的数据记录）。
+#   与之相对，`XnTrochoidOpts.stepDown` 等 24 条**未登记**——按真缺陷处理。
+#
+# ── 阻断项（**未登记为豁免**，按真缺陷处理）────────────────────────────────────
+#   · XnTrochoidOpts.stepDown —— D-37（2026-10-20）追加到摆线/HSM 共享 opts
+#     末尾的 z 向层高。实现只在默认值函数里写它、在参数表里 offsetof 它，
+#     **验证与生成路径都不读**（src/Strategy/families/Trochoid.cpp 与
+#     HSM.cpp 均如此）。契约缺口关闭了，实现缺口还在。
+#   · XnPostOpts.macroPath / XnPostOpts.wcsIndex —— src/Post/Post.cpp 的
+#     文件头自己登记了"工件坐标系号与工位号无处输出"的缺口。
+#   · XnSimOpts.voxel / checkHolder / parallel —— src/Sim/Sim.cpp 文件头
+#     登记的"门面级选项缺几何后端注入点"缺口。
+#   · XnProbe_Result_Create(part) / XnMaterial_Account(part) /
+#     XnMaterial_AskAirRuns(part) —— 分区号形参被 `(void)part;` 显式丢弃。
+#     Probe 那处的注释写"分区号仅用于诊断路由"，但实现并未拿它做诊断路由；
+#     Material 那两处的注释自己写明是"文件头缺口 ④"。
+#   · XnParallelOpts.slotBytes / slots、XnDefeatOpts.keepLog、
+#     XnChunkPlan.maxChunk 之外的 XnArcFit / XnNcBlock / XnModal* /
+#     XnMacroOpts / XnSimReportDetail —— 多数来自**在飞文件**
+#     （src/Post/{Modal,Macro}.cpp、src/Sim/Report.cpp 等，他组在写），
+#     落地后可能自行消解；在那之前按真缺陷记账。
+DEADOPT | XnHostProgress.stage | OUT | 宿主进度结构体由调用方填写、宿主回调读取，引擎只校验 structSize 后整体透传（src/Core/Host.cpp 的 cb.progress(progress, cb.user)），不经引擎语义 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnHostProgress.stageCount | OUT | 同上：宿主进度结构体由调用方填写、宿主回调读取 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnHostProgress.cancelable | OUT | 同上：宿主进度结构体由调用方填写、宿主回调读取 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnHostProgress.done | OUT | 同上：宿主进度结构体由调用方填写、宿主回调读取 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnHostProgress.total | OUT | 同上：宿主进度结构体由调用方填写、宿主回调读取 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnHostProgress.fraction | OUT | 同上：宿主进度结构体由调用方填写、宿主回调读取 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnTool.fluteRake | OUT | 刀具定义记录：刃倾角由刀具库（宿主）读，引擎只用刀径/刀尖半径等做加工计算 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnTool.fluteHelix | OUT | 刀具定义记录：螺旋角由刀具库（宿主）读，引擎不解释 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnTool.balance | OUT | 刀具定义记录：动平衡等级由刀具库（宿主）读，引擎不解释 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnTool.gauge | OUT | 刀具定义记录：规类由刀具库（宿主）读，引擎不解释 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnParamDesc.group | OUT | 参数描述表的 UI 元数据（分组名），由宿主参数面板读；引擎只用键/类型/界值 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnParamDesc.label | OUT | 参数描述表的 UI 元数据（显示名），由宿主参数面板读；引擎只用键/类型/界值 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnSingularReport.cause | OUT | 奇异报告由引擎回填（src/IK/Singular.cpp），由调用方读；引擎不据其再决策 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnSingularReport.lockedAxis | OUT | 奇异报告由引擎回填（src/IK/Singular.cpp），由调用方读 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnProbeResult.source | OUT | 探测结果由引擎回填（src/Plan/Probe.cpp），由调用方读 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnProbeResult.accuracy | OUT | 探测结果由引擎回填（src/Plan/Probe.cpp），由调用方读 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnFormatView.header | OUT | 存档视图由引擎回填（src/IO/XNFormat.cpp），由调用方读 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnChunkPlan.maxChunk | OUT | 分块计划由引擎回填（src/Core/Thread.cpp 的 XnThread_MakePlan），由调用方读 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnIkStation.part | OUT | 工位清单由调用方提供，引擎只按 seq 选站，part 由调用方读 | 2026-10-20 rev1 | 门禁工具组

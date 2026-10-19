@@ -490,13 +490,29 @@ XnStatus XnStockModel_Stats(const XnStockModel* model, XnStockModel* stats)
 //
 // `XN_STOCKSRC_NONE` 是哨兵（"来源未指定"），**不会被写出**：模型尚未声明
 // 来源时本入口不回答来源（`XN_BAD_PARAM`），而不是把哨兵当成答案。
+// **rev3（2026-10-20，负责人裁决 D-48）——本入口**如实读出**当前来源，包括
+// "来源未指定"（`XN_STOCKSRC_NONE`）**。
+//
+// **rev2 的做法是错的**：它对 `XN_STOCKSRC_NONE` 返回 `XN_BAD_PARAM`（"哨兵不
+// 作为答案"）。但 `XnStockModel_Create` 产出的模型**正是**该状态（"待调用方
+// 声明来源"）⇒ **新建模型永远读不出自己的来源**。而 D-44 改判后的
+// `XnProbe_ApplyMeasured` 的来源闸门正是靠本入口判"是不是 `XN_STOCKSRC_PREDICTED`"
+// ⇒ 闸门对**任何新建模型**都恒失败 ⇒ 实测回写**恒不可用**（入口从"恒
+// `XN_NOT_IMPLEMENTED`"变成"恒 `XN_BAD_PARAM`"——把一个明白的诚实桩换成隐蔽的
+// 失败，**这比原桩更坏**）。
+//
+// **裁决依据**：`StockQuery.h` 的 `XnStockQuery_Source` 的 `@retval` **只列"空指
+// 针"**为失败原因，**并未规定"来源为 NONE 时报错"** ⇒ 那是实现自加的规则，
+// 而它与 `XnStockModel_Create` 的"新模型处于来源未指定"**直接冲突**。
+//
+// **"拒绝 NONE"的纪律不变，但落在写入面**：`XN_STOCKSRC_NONE` 作为**输入声明**
+// 仍被拒绝（`XnStockModel_SetSource` 明写"不得为 `XN_STOCKSRC_NONE`"）——
+// **不接受 NONE 作为声明**与**读不出 NONE 状态**是两件事，前者管住写入，后者
+// 不该让读取失败。
 XnStatus XnStockQuery_Source(const XnStockModel* model, XnStockSource* out)
 {
     if (model == nullptr || out == nullptr) {
         return XN_BAD_PARAM;
-    }
-    if (sourceOf(model) == XN_STOCKSRC_NONE) {
-        return XN_BAD_PARAM;                      // 哨兵不作为答案
     }
     *out = sourceOf(model);
     return XN_OK;

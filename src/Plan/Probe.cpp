@@ -3,14 +3,20 @@
  *------------------------------------------------------------------------------
  *  文件:   Probe.cpp
  *  模块:   plan（L11 工艺规划） / probe（探测与在机补偿预留）
- *  职责:   探测数据契约与"实测残料"回写残料模型的接口（本期仅定义接口）
+ *  职责:   探测数据契约与"实测残料"回写残料模型（列级残料更新）
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **本期不做探测，只定义接口**（12 篇 §6，14 矩阵标 ✗）：在机测量需要接
- *      测量机 / 探针与在机控制器，属 MES / 产线层。故本层**如实标注**"本期仅
- *      定义接口，实现待接设备"——入口在设备接入前返回 `XN_NOT_IMPLEMENTED`
- *      （MILD 级），**不产出半可信的残料**。
+ *      **本期不做在机测量闭环，但数据落地与回写两条链是完整的**（12 篇 §6，
+ *      14 矩阵标 ✗）：在机测量需要接测量机 / 探针与在机控制器，属 MES / 产线层。
+ *      **rev2（2026-10-20，负责人裁决 D-44）**：rev1 曾把 `XnProbe_ApplyMeasured`
+ *      整体标为"本期仅定义接口、恒返回 `XN_NOT_IMPLEMENTED`"。该结论的唯一依据
+ *      （残料模型缺"来源"字段 ⇒ 实测与仿真不可区分）**已由 D-15 rev2 关闭**
+ *      （`source` 三态已落地），而真正的阻塞——**写入面的调用方限定**只写了
+ *      L9 残料更新路径——**已由 D-44 放宽**为"L9 残料更新路径 **与** L11 实测
+ *      回写路径"（`Setup/StockQuery.h` rev2，纯注释、零 ABI）。故本入口**改判为
+ *      真实实现**。被排除在外的仍只是**在机测量闭环本身**（设备驱动与测量协议
+ *      属 MES / 产线层），待建的只有设备驱动。
  *
  *      **但它不是空头**：10 篇 §3 已定义残料模型的三条更新路径，而本层是第三
  *      条——**实测回写**（来源标记 + 精度最高）的承载点：
@@ -23,35 +29,66 @@
  *      实测回写的意义不是"更准的残料"，而是**工艺闭环的校准**：把"实际切掉了
  *      多少"与"预测切掉了多少"的偏差喂回去，模板与余量分配才有依据。
  *
- *      **本层两件事是真实实现的**（不依赖 XK，故无诚实桩）：
+ *      **本层三件事是真实实现的**（不依赖 XK，故无诚实桩）：
  *      ① 探测结果集的构造（**必带来源标识与设备标称精度**——无来源的实测数据
  *         不可采信：三个月后没人说得清这批数据是哪台测量机、什么标称精度下测的）；
- *      ② 偏差统计（最大 / 平均偏差，只覆盖非哨兵采样）。
+ *      ② 偏差统计（最大 / 平均偏差，只覆盖非哨兵采样）；
+ *      ③ **实测残料回写**（rev2）：残料类采样逐点转成列级残料更新，写入后模型
+ *         来源置 `XN_STOCKSRC_MEASURED`、`predicted` 恒为 0（它是 `source` 的
+ *         派生量）。
  *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
- *      ① **冻结头给出的"暂不实现"理由已部分过期**：`Probe.h` 说"`XnStockModel`
- *         只有 `predicted` 标志，没有来源字段"——但 `Setup.h` 的 rev2（D-15）
- *         已在 `XnStockModel` **末尾追加** `source` 字段（0=预测 / 1=仿真权威 /
- *         2=实测）。故"残料模型表达不了来源"已**不再是**阻塞项。
- *      ② **真正的阻塞项是残料模型没有落点**：`XnStockModel` 只承载**聚合统计**
- *         （包围盒 / 剩余体积 / 已去除体积 / 工序数），**没有按面 / 按区域的
- *         残料存储**。逐点实测残料**无处可写**——写进聚合统计等于把"局部实测"
- *         冒充"整体实测"。故本入口**如实返回** `XN_NOT_IMPLEMENTED` 且
- *         **不改动** `stock`，而不是把采样折算成总体积变化糊进去。
- *         待裁：`XnStockModel` 需**追加**区域级残料存储（**不得插入**：插入会
- *         让已存档的残料模型整体错位），或明确"实测回写只改聚合统计"的语义。
+ *      ① **rev1 的"暂不实现"理由已过期（已关闭）**：`Probe.h` rev1 说
+ *         "`XnStockModel` 只有 `predicted` 标志，没有来源字段"——该缺口**已由
+ *         D-15 rev2 关闭**（`source` 字段与三态已落地）。据此推出的"恒返回
+ *         `XN_NOT_IMPLEMENTED`"**一并订正**（rev2 真实实现）。
+ *      ② **rev1 的"残料模型无处可写"是误判（已驳回）**：现象——`XnStockModel`
+ *         只承载聚合统计，"逐点实测残料无处可写"。核查结论——**列级写入面一直
+ *         都有**（`XnStockModel_TrimColumn` / `_MarkMachinedColumn` /
+ *         `_SetSource`），D-44 驳回"追加区域级残料存储"的建议（那会造出与既有
+ *         写入面**重复**的第二套残料存储——两套真相源，且新的那套还没有写入面）。
+ *         本实现据此走**既有列级写入面**，不新增任何公共 API。
+ *      ③ **"残余厚度"的口径冻结头未写死（采用口径已登记，待裁）**：现象——
+ *         `XnProbeSample` 的 `measured` 在头注释里写的是"实测值（mm）"，而
+ *         `nominal` 写的是"名义值（理论面位置 / 理论留量）"——**头没有写死
+ *         `measured` 到底是"面位置"还是"厚度"，也没写死该列的"已加工基准面"
+ *         从哪来**。处置——本实现采用的口径是：**`measured` = 该测点处残余材料
+ *         的厚度**（基准面之上还剩多少料），`nominal` = **理论留量**（与
+ *         `measured` 同量纲 ⇒ 偏差 `measured − nominal` 有意义），**已加工基准面
+ *         取模型中该列当前记录的基准面**（`XnStockQuery_Probe.floorZ`——测量量
+ *         的是"基准面之上剩多少"，基准面本身是已有信息）。依据：12 篇 §3 的
+ *         残料三态把本路径定义为"实测回写"，量的对象是**残余厚度**；基准面取
+ *         模型既有记录是**唯一**无需几何、无需猜测的来源。
+ *         **待裁**：若上游约定 `measured` 为**面位置**（而非厚度），则写入高度
+ *         公式应改为"直接取 `measured`"——该改动只落在本文件的一处公式上。
+ *      ④ **L5 的列推进把残料帽厚度压成 0（模型层限制，非本层可修）**：现象——
+ *         `XnStockModel_TrimColumn` 把该列的 `topZ` 与 `floorZ` **同时**置为
+ *         截断面高度 ⇒ 截断后 `capThk == 0`，模型**无法表达"已加工到某面、
+ *         其上还剩一层薄料"**。后果——实测回写把残余厚度记在 **`topZ`**（残余
+ *         柱顶 = 基准面 + 实测残余厚度）上，而 `capThk` 恒为 0；下游若只读
+ *         `capThk` 会看不到残余。待裁：是否给 `XnStockModel` 追加"目标面"字段
+ *         （**不得插入**），或由 L5 另立"只抬基准面、不压柱顶"的列写入面。
+ *      ⑤ **回填方向不可表达**：L5 的残料推进是**单向**的（明写拒绝"高于已推进
+ *         到的高度"）⇒ 实测残余柱顶**高于**模型现有顶面时**无法表达**，本实现
+ *         **报错**（不静默忽略、不改写模型）。这意味着"实测比模型多留了料"这一
+ *         情形当前**写不进去**。待裁：L5 是否需要一个显式的"回填/修正"面。
+ *      ⑥ **XK 几何未接入**：本层**不依赖**几何——回写只做**列级**更新，不做
+ *         区域级余量判定，故**无诚实桩**：本文件不返回 XN_NOT_IMPLEMENTED。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、math/pos、geomprep/geomset、setup/setup、
- *           plan/probe
+ *           setup/stockquery（残料列级查询面与写入面）、plan/probe
  *  导出:   XnProbe_Result_Create、XnProbe_ApplyMeasured、XnProbe_Result_Summary
- *  不变量: 探测结果必带来源标识与设备标称精度；实测回写只在残料模型带来源
- *          标记且有区域级落点后启用（当前不启用）；本期的回写入口返回
- *          XN_NOT_IMPLEMENTED，**不产出**任何残料更新
+ *  不变量: 探测结果必带来源标识与设备标称精度；实测回写**只**在残料模型带来源
+ *          标记后启用（预测来源的模型不得被贴权威标签——须从毛坯重建）；
+ *          回写**失败不留半写状态**（先全量校验、后落笔）
  *  线程:   ctx-confined（纯数据；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L11 工艺规划实现组：探测结果集 / 偏差统计 /
  *                         实测回写诚实桩）
+ *      2026-10-20  rev2  实测回写**改判为真实实现**（负责人裁决 D-44）：残料类
+ *                         采样逐点转成列级残料更新，来源置实测、`predicted` 恒
+ *                         为 0，失败不留半写状态；登记口径与 L5 模型层限制
  *============================================================================*/
 
 #include "XN/Core/Mem.h"
@@ -59,6 +96,7 @@
 #include "XN/Math/Pos.h"
 #include "XN/GeomPrep/GeomSet.h"
 #include "XN/Setup/Setup.h"
+#include "XN/Setup/StockQuery.h"
 #include "XN/Plan/Probe.h"
 
 #include <math.h>
@@ -138,24 +176,169 @@ extern "C" XnStatus XnProbe_Result_Create(int32_t part, const XnProbeSample* sam
     return XN_OK;
 }
 
-// ── 把实测残料回写进残料模型（**本期仅定义接口**：恒返回未实现）──────────
+// ── 把实测残料回写进残料模型（**rev2 真实实现**：负责人裁决 D-44）─────────
 //
-// **诚实桩**：设备未接入（12 篇 §6）且残料模型无区域级落点（见文件头缺口②）。
-// 本入口**不改动** `stock`——写一条无法追溯来源、也无法定位到面的"高精度残料"
-// 比不写更坏。
+// **不是诚实桩了**：rev1 的"不实现"理由（残料模型无来源字段）已由 D-15 rev2
+// 关闭（`source` 三态已落地），而真正的阻塞——**写入面的调用方限定**——已由
+// D-44 放宽为"L9 残料更新路径 **与** L11 实测回写路径"（`Setup/StockQuery.h`
+// rev2，纯注释改动，零 ABI）。列级写入面一直都在：
+// `XnStockModel_TrimColumn` / `_MarkMachinedColumn` / `_SetSource`。
+//
+// **采用的口径（冻结头未写死，如实登记）**：
+//   · `XN_PROBE_RESIDUAL` 采样的 `measured` = **该测点处残余材料的厚度**（mm）
+//     ——即"基准面之上还剩多少料"（12 篇 §3 的残料三态里"实测回写"是精度最高的
+//     一条，量的正是残余厚度）。`nominal` = **理论留量**（mm，与 `measured`
+//     **同量纲** ⇒ `XnProbe_Result_Summary` 的偏差 `measured − nominal` 有意义：
+//     正值 = 比计划多留了料）。
+//   · 该列的**已加工基准面**取**模型中该列当前记录的基准面**
+//     （`XnStockQuery_Probe.floorZ`）——测量量的是"基准面之上剩多少"，基准面本身
+//     是**已有**信息，不在本次测量里。冻结头未规定该基准面从哪来，此处取模型
+//     的既有记录（**唯一**无需几何、无需猜测的来源）。
+//   · ⇒ 该列**残余柱顶** = `floorZ + measured`；写入
+//     `XnStockModel_TrimColumn(model, x, y, floorZ + measured)` ⇒ 该列材料被截到
+//     实测高度。**`topZ` 反映实测值** = 基准面 + 实测残余厚度。
+//   · `XnStockModel_MarkMachinedColumn` **按需**调用：当本次截断**确实切掉了
+//     材料**（目标高度低于该列原顶面）时标记——"被切削过"是清根资格的前提
+//     （06 篇 §4.5），而没有发生切削的列不该被贴上该标记（那是伪造权威）。
+//
+// **失败不留半写状态**（`stock` 是就地更新的入参）：实现分**两段**——
+//   ① **校验段**：逐个采样校验（数值合法、列存在、截断合法、同列不矛盾），
+//      **一个字节都不写**；② **落笔段**：全部校验通过后才依次截列、标记、置来源。
+//      半写残料比不写更危险：它既不预测也不权威，却看不出异常。
+//
+// **不接设备**：12 篇 §6 排除的是"在机测量闭环"（设备驱动与测量协议属 MES /
+// 产线层）。宿主从设备读出数据 → `XnProbe_Result_Create` 落地 → 本入口回写，
+// 这条链在本引擎内是完整的；待建的只有设备驱动。
 extern "C" XnStatus XnProbe_ApplyMeasured(int32_t part, XnStockModel* stock,
                                           const XnProbeResult* meas, XnArena* arena)
 {
     (void)part;
-    (void)arena;
+    (void)arena;                               // 本入口不分配模型数据
     if (stock == nullptr || meas == nullptr) {
         return XN_BAD_PARAM;
     }
     if (meas->structSize != static_cast<int32_t>(sizeof(XnProbeResult))) {
         return XN_BAD_PARAM;
     }
-    /* 参数校验先行；能力缺失如实报未实现（MILD），且不改写 stock。*/
-    return XN_NOT_IMPLEMENTED;
+    if (meas->nSamples < 0 || (meas->samples == nullptr && meas->nSamples > 0)) {
+        return XN_BAD_PARAM;                    // 采样数与数组不一致
+    }
+
+    /* ① 来源闸门（L5 纪律）：**预测来源的模型不得被贴权威标签**——实测回写是
+     *    权威更新，预测模型必须**从毛坯重建**（`XnStockModel_Create`）后再来。
+     *    否则"上层再也显示不出未经仿真验证"这件事就不可逆了（06 篇 §4.6）。*/
+    XnStockSource src = XN_STOCKSRC_NONE;
+    if (XnStockQuery_Source(stock, &src) != XN_OK) {
+        return XN_BAD_PARAM;
+    }
+    if (src == XN_STOCKSRC_PREDICTED) {
+        return XN_BAD_PARAM;                    // 须从毛坯重建模型后再回写
+    }
+
+    /* ② 模型能力视图（网格尺寸 ⇒ 列下标可复算，用于同列冲突检测）。*/
+    XnStockModelInfo info;
+    info.structSize = static_cast<int32_t>(sizeof(XnStockModelInfo));
+    if (XnStockQuery_Info(stock, &info) != XN_OK) {
+        return XN_BAD_PARAM;
+    }
+    if (!(info.cellXY > 0.0)) {
+        return XN_BAD_PARAM;                    // 非本实现创建的模型
+    }
+
+    /* ③ 残料采样计数：无残料类采样 ⇒ 本入口无事可做（契约列为失败）。*/
+    int32_t nResidual = 0;
+    for (int32_t i = 0; i < meas->nSamples; ++i) {
+        if (meas->samples[i].kind == XN_PROBE_RESIDUAL) {
+            ++nResidual;
+        }
+    }
+    if (nResidual == 0) {
+        return XN_BAD_PARAM;                    // 无残料类采样
+    }
+
+    /* ── 校验段（**不写任何东西**）───────────────────────────────────────────
+     * 逐个残料采样：① 数值合法；② 列存在（可查）；③ 截断合法（不得回填）；
+     * ④ 同一列不得出现互相矛盾的量值。任一不通过 ⇒ 整体失败且 `stock` 原样。*/
+    for (int32_t i = 0; i < meas->nSamples; ++i) {
+        const XnProbeSample& sm = meas->samples[i];
+        if (sm.kind != XN_PROBE_RESIDUAL) {
+            continue;                           // 只处理残料类采样
+        }
+        if (!isfinite(sm.pt.x) || !isfinite(sm.pt.y) || !isfinite(sm.pt.z)) {
+            return XN_BAD_PARAM;                // 测点位置非有限值
+        }
+        if (!isfinite(sm.measured) || sm.measured < 0.0) {
+            return XN_BAD_PARAM;                // 残余厚度非法（负厚 = 材料凭空）
+        }
+        if (!isfinite(sm.nominal)) {
+            return XN_BAD_PARAM;                // 理论留量非有限值
+        }
+        XnStockProbe probe;
+        probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+        if (XnStockQuery_Probe(stock, sm.pt.x, sm.pt.y, &probe) != XN_OK) {
+            return XN_BAD_PARAM;                // 列坐标越界 / 模型不可查
+        }
+        const double target = probe.floorZ + sm.measured;
+        if (target > probe.topZ) {
+            /* 实测残余柱顶**高于**模型现有顶面 ⇒ 需要"回填"（残料凭空长回去）。
+             * L5 的残料推进是**单向**的（`XnStockModel_TrimColumn` 明写拒绝回填），
+             * 故此处**报错**——不静默忽略、也不改写模型。*/
+            return XN_BAD_PARAM;
+        }
+        /* 同一列的多个残料采样：量值必须一致。L5 的列推进在一条列上只能落到
+         * 一个高度（第二次推进必然违反单调性）⇒ 量值矛盾即**不可表达**，
+         * 按"不可表达一律报错"处置（**不取均值、不挑一个**）。*/
+        const int32_t ci = static_cast<int32_t>(std::floor((sm.pt.x - info.bbMin.x) /
+                                                           info.cellXY));
+        const int32_t cj = static_cast<int32_t>(std::floor((sm.pt.y - info.bbMin.y) /
+                                                           info.cellXY));
+        for (int32_t j = 0; j < i; ++j) {
+            const XnProbeSample& other = meas->samples[j];
+            if (other.kind != XN_PROBE_RESIDUAL) {
+                continue;
+            }
+            const int32_t oi = static_cast<int32_t>(
+                std::floor((other.pt.x - info.bbMin.x) / info.cellXY));
+            const int32_t oj = static_cast<int32_t>(
+                std::floor((other.pt.y - info.bbMin.y) / info.cellXY));
+            if (oi == ci && oj == cj && other.measured != sm.measured) {
+                return XN_BAD_PARAM;            // 同列量值矛盾
+            }
+        }
+    }
+
+    /* ── 落笔段（全部校验通过 ⇒ 此处不再失败）───────────────────────────────*/
+    for (int32_t i = 0; i < meas->nSamples; ++i) {
+        const XnProbeSample& sm = meas->samples[i];
+        if (sm.kind != XN_PROBE_RESIDUAL) {
+            continue;
+        }
+        XnStockProbe probe;
+        probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+        if (XnStockQuery_Probe(stock, sm.pt.x, sm.pt.y, &probe) != XN_OK) {
+            return XN_BAD_PARAM;                // 理论上不可达（校验段已查过）
+        }
+        const double target = probe.floorZ + sm.measured;
+        const XnStatus stTrim = XnStockModel_TrimColumn(stock, sm.pt.x, sm.pt.y,
+                                                         target);
+        if (stTrim != XN_OK) {
+            return stTrim;                      // 理论上不可达（校验段已查过）
+        }
+        if (target < probe.topZ) {
+            /* 本次**确实切掉了材料** ⇒ 该列被切削过 ⇒ 有清根资格（06 篇 §4.5）。*/
+            const XnStatus stMark = XnStockModel_MarkMachinedColumn(stock, sm.pt.x,
+                                                                    sm.pt.y);
+            if (stMark != XN_OK) {
+                return stMark;                  // 理论上不可达（非预测来源）
+            }
+        }
+    }
+    /* 来源置"实测回写"（三态之一）；`predicted` 是它的派生量 ⇒ 恒为 0。*/
+    const XnStatus stSrc = XnStockModel_SetSource(stock, XN_STOCKSRC_MEASURED);
+    if (stSrc != XN_OK) {
+        return stSrc;
+    }
+    return XN_OK;
 }
 
 // ── 汇总一次探测结果的偏差统计（只覆盖非哨兵采样）─────────────────────────

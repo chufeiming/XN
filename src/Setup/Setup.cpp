@@ -59,10 +59,12 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/store、core/thread、math/pos、
  *          geomprep/stock（毛坯自洽性校验）、setup/setup
- *  导出:   XnSetup_Create、XnSetup_Delete、XnSetup_CanDelete、XnGroup_Create、
- *          XnGroup_Ask、XnOperation_Ask、XnOperation_SetEnabled、
+ *  导出:   XnSetup_Create、XnSetup_Delete、XnSetup_CanDelete、XnSetup_Ask、
+ *          XnGroup_Create、XnGroup_Ask、XnOperation_Ask、XnOperation_SetEnabled、
  *          XnOperation_SetSeq、XnSetup_EnumerateGroups、
- *          XnGroup_EnumerateOperations、XnOperation_Create、XnOperation_Generate
+ *          XnGroup_EnumerateOperations、XnOperation_Create、XnOperation_Generate；
+ *          层内协作符号 XnSetup_SetOperationSkipReason（**不进公共头**，
+ *          供 L11 `Plan/Workflow.cpp` 回写 `XnOperation.skipReason`）
  *  不变量: 每个 Setup / Group / Operation 恰占用一个实体槽位；Group 必挂在某个
  *          Setup 下；Operation 必挂在某个 Group 下；列举结果按槽位号严格升序
  *  线程:   partition-confined（实体表不做内部加锁；调用线程须已绑定分区）
@@ -312,6 +314,41 @@ XnStatus XnSetup_CanDelete(XnHandle h, int32_t* out)
     return XN_OK;
 }
 
+// ── 读取 Setup 属性（**rev2 追加**：负责人裁决 D-41）───────────────────────
+//
+// 与 `XnGroup_Ask` / `XnOperation_Ask` **同形**：读属性拷贝、失败**不改写**出参
+// （`XN_BAD_PARAM` 空指针、`XN_STALE_HANDLE` 句柄悬空）。
+//
+// **为什么补这个入口**（D-41）：12 篇 §3 的排序键**第一条**就是"装夹顺序
+// （`Setup.seq`）——硬约束：不同装夹不能混排"，而机床能力检查还需要
+// `Setup.machine`。L11 因此绕开本层公共接口，直接经 `XnStore_Lookup` 读
+// `XN_STORE_SETUP` 的载荷——那是**存储层后门**：绕过层接口读私有载荷，使
+// 本层各字段的语义**失去唯一出处**（今天读 `stock` 走 Setup 头、明天读
+// `stock` 走 Store 载荷，两条路可以给出不同答案）。本入口是装夹属性的
+// **唯一**合法出处。
+//
+// **无 `part` 形参**：与 `XnGroup_Ask` / `XnOperation_Ask` 同族——句柄自带
+// 分区号（`partition:16`），分区归属由实体表校验，失败返回 `XN_STALE_HANDLE`。
+XnStatus XnSetup_Ask(XnHandle h, XnSetup* out)
+{
+    if (out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t part = XN_HANDLE_PARTITION(h);
+    XnPartition* p = nullptr;
+    const XnStatus stPart = resolvePartition(part, &p);
+    if (stPart != XN_OK) {
+        return stPart;
+    }
+    void* payload = nullptr;
+    const XnStatus stLookup = lookupPayload(p, h, XN_STORE_SETUP, &payload);
+    if (stLookup != XN_OK) {
+        return stLookup;                           // XN_STALE_HANDLE
+    }
+    *out = *static_cast<const XnSetup*>(payload);
+    return XN_OK;
+}
+
 // ── 创建 Group 并挂到 Setup 下───────────────────────────────────────────────
 //
 // `geomSet == 0` 表示"用零件整体"（`XN/Setup/Setup.h:182`），此时不校验。
@@ -427,6 +464,43 @@ XnStatus XnOperation_SetEnabled(XnHandle h, int32_t enabled)
         return stLookup;
     }
     static_cast<XnOperation*>(payload)->enabled = (enabled != 0) ? 1 : 0;
+    return XN_OK;
+}
+
+// ── 层内内部入口：写工序的跳过原因（**不进公共头**）────────────────────────
+//
+// **为什么需要它**：D-42 裁定"跳过原因是**持久语义**，不是运行期状态"——
+// `XnOperation.skipReason` 落在 **L5** 的工序属性上，而 L5 **不得**依赖 L11
+// （依赖只向下，`00 篇` §3）⇒ L11 无法直接改写 L5 的实体载荷。本入口是 L5
+// 暴露给 L11 的**唯一**合法写路径（L11 `Plan/Workflow.cpp` 的
+// `XnWorkflow_SetSkip` 回写时经它）。
+//
+// **为什么不是公共 API**：冻结头里"跳过原因"与"抑制标志"是**两件事**
+// （D-42：`enabled == 0` 是用户意图，`skipReason` 是系统判定结果），故不能
+// 借 `XnOperation_SetEnabled` 夹带；而公共头是**冻结的 ABI 面**，新增公开
+// 入口须走负责人的 ABI 裁决流程。故按本仓既有处置（同本层与 L11 之间共用的
+// 条件求值入口那样）走**层内协作符号**：只在层内可见，不进公共头。
+//
+// **失败契约**：句柄悬空 ⇒ `XN_STALE_HANDLE`；`reason` 越界 ⇒ `XN_BAD_PARAM`。
+// 两者都**不改写**任何调用方出参（本入口无出参）；失败时载荷**保持原样**。
+extern "C" XnStatus XnSetup_SetOperationSkipReason(XnHandle h, int32_t reason)
+{
+    if (reason < static_cast<int32_t>(XN_SKIP_NONE) ||
+        reason > static_cast<int32_t>(XN_SKIP_UNRESOLVED)) {
+        return XN_BAD_PARAM;                     // 枚举值越界
+    }
+    const int32_t part = XN_HANDLE_PARTITION(h);
+    XnPartition* p = nullptr;
+    const XnStatus stPart = resolvePartition(part, &p);
+    if (stPart != XN_OK) {
+        return stPart;
+    }
+    void* payload = nullptr;
+    const XnStatus stLookup = lookupPayload(p, h, XN_STORE_OPERATION, &payload);
+    if (stLookup != XN_OK) {
+        return stLookup;                          // XN_STALE_HANDLE
+    }
+    static_cast<XnOperation*>(payload)->skipReason = reason;
     return XN_OK;
 }
 

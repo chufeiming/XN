@@ -44,6 +44,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（负责人：把"波末验收"前移为"落盘即验"）
+ *      2026-10-20  rev2  D-45 协调：显式 -DXN_WITH_XK=OFF 进 cmake 命令行
 """
 
 from __future__ import annotations
@@ -154,10 +155,11 @@ def one_round(root: Path, outdir: Path, cfg_index: int, build_dir: Path) -> dict
 
     env = dict(os.environ)
     env.update(env_extra or {})
-    env["XN_WITH_XK"] = "OFF"
+    env["XN_WITH_XK"] = "OFF"  # 注：option() 有默认值时不读环境变量（实测）
 
     rc, out = run(["cmake", "-S", ".", "-B", str(bdir), "-G", "Ninja",
-                   *cmake_args, "-DXN_BUILD_TESTS=ON", "-DXN_BUILD_BENCH=ON"],
+                   *cmake_args, "-DXN_BUILD_TESTS=ON", "-DXN_BUILD_BENCH=ON",
+                   "-DXN_WITH_XK=OFF"],
                   root, log, env=env)
     result["steps"]["configure"] = rc
     if rc != 0:

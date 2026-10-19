@@ -1,0 +1,37 @@
+{
+  "_comment": "XN G6 性能门禁 —— 自造样例（非真实 xn_bench 输出）。JSON 形态的 bench 输出，用于验证解析器的 JSON 分支。宿主无 C++ 工具链，release 全量 bench 未实跑。",
+  "cases": [
+    {
+      "id": "T-01",
+      "metric": "ms",
+      "min_ms": 100.0,
+      "name": "轮廓(1000点)",
+      "status": "OK",
+      "target": "< 1 s"
+    },
+    {
+      "id": "T-02",
+      "metric": "ms",
+      "min_ms": 250.0,
+      "name": "型腔(5000点)",
+      "status": "OK",
+      "target": "< 3 s"
+    },
+    {
+      "id": "N-02",
+      "metric": "check",
+      "min_ms": 1.0,
+      "name": "模态压缩前后语义等价性",
+      "status": "OK",
+      "target": "PASS"
+    }
+  ],
+  "meta": {
+    "aggregate": "min",
+    "build_tag": "synthetic-fixture",
+    "build_type": "Release",
+    "compiler": "synthetic-fixture",
+    "cpu_cores": "8",
+    "cpu_model": "synthetic-fixture"
+  }
+}

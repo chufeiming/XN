@@ -1,0 +1,30 @@
+{
+  "aggregate": "min",
+  "build_tag": "synthetic-fixture",
+  "build_type": "Release",
+  "cases": {
+    "N-02": {
+      "metric": "check",
+      "min_ms": 1.0,
+      "name": "模态压缩前后语义等价性",
+      "target": "PASS"
+    },
+    "T-01": {
+      "metric": "ms",
+      "min_ms": 100.0,
+      "name": "轮廓(1000点)",
+      "target": "< 1 s"
+    },
+    "T-02": {
+      "metric": "ms",
+      "min_ms": 250.0,
+      "name": "型腔(5000点)",
+      "target": "< 3 s"
+    }
+  },
+  "compiler": "synthetic-fixture",
+  "cpu_cores": "8",
+  "cpu_model": "synthetic-fixture",
+  "created": "2026-10-20",
+  "schema": "xn-bench-baseline/1"
+}

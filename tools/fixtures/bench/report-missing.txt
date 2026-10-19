@@ -1,0 +1,22 @@
+# ============================================================
+# XN G6 性能门禁 —— 自造样例（非真实 xn_bench 输出）
+# 文件:   report-missing.txt
+# 用途:   T-02 变成 MISSING（基线里有、这次没测到）→ 期望判红
+# 说明:   基准消失是回退，不得静默放行。
+#         数字是自造的：宿主无 C++ 工具链，release 全量 bench 未实跑。
+# ============================================================
+# XN bench report v1
+# build_type : Release
+# build_tag  : synthetic-fixture
+# compiler   : synthetic-fixture
+# cpu_model  : synthetic-fixture
+# cpu_cores  : 8
+# samples    : 3
+# warmup     : 1
+# aggregate  : min
+# fp_contract: off (synthetic fixture)
+# columns    : id|name|metric|target|min_ms|median_ms|max_ms|samples|status
+T-01|轮廓(1000点)|ms|< 1 s|100.000|101.000|102.000|3|OK
+T-02|型腔(5000点)|ms|< 3 s|-|-|-|3|MISSING
+N-02|模态压缩前后语义等价性|check|PASS|1.000|1.000|1.000|3|OK
+# suites=3 implemented=2 missing=1

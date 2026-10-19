@@ -1,0 +1,23 @@
+# ============================================================
+# XN G6 性能门禁 —— 自造样例（非真实 xn_bench 输出）
+# 文件:   report-ok.txt
+# 用途:   与 baseline.json 完全一致的 bench 报告 → 期望通过
+# 说明:   格式照抄 bench/Bench.cpp 的 "# XN bench report v1" 文本报告
+#         （id|name|metric|target|min_ms|median_ms|max_ms|samples|status）。
+#         **数据是自造的**：宿主无 C++ 工具链，release 全量 bench 未实跑。
+# ============================================================
+# XN bench report v1
+# build_type : Release
+# build_tag  : synthetic-fixture
+# compiler   : synthetic-fixture
+# cpu_model  : synthetic-fixture
+# cpu_cores  : 8
+# samples    : 3
+# warmup     : 1
+# aggregate  : min
+# fp_contract: off (synthetic fixture)
+# columns    : id|name|metric|target|min_ms|median_ms|max_ms|samples|status
+T-01|轮廓(1000点)|ms|< 1 s|100.000|101.000|102.000|3|OK
+T-02|型腔(5000点)|ms|< 3 s|250.000|251.000|252.000|3|OK
+N-02|模态压缩前后语义等价性|check|PASS|1.000|1.000|1.000|3|OK
+# suites=3 implemented=3 missing=0

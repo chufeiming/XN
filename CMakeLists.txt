@@ -28,7 +28,7 @@ set(XN_BENCH_BASELINE "${CMAKE_CURRENT_SOURCE_DIR}/docs/BENCH/current-bench.txt"
 
 # ── 构型判定 ────────────────────────────────────────────────────────────────
 string(TOLOWER "${CMAKE_BUILD_TYPE}" XN_BUILD_TYPE_LOWER)
-option(XN_WITH_XK      "链接同族几何内核 XK（L2 以上各层的几何来源）" ON)
+option(XN_WITH_XK      "链接同族几何内核 XK（L2 以上各层的几何来源）" OFF)
 option(XN_WITH_LUA     "L10 后处理组件可选链接 Lua（用户宏；ADR-7）"        ON)
 option(XN_WITH_GTEST   "拉取 GoogleTest 作为生态兼容运行器"                 OFF)
 option(XN_SANITIZE     "启用消毒器（address|undefined|thread|all）"        OFF)
@@ -323,17 +323,26 @@ add_library(XN::suite ALIAS xn_suite)
 target_link_libraries(xn_suite INTERFACE xn_io)
 
 # ── XK 接入 ────────────────────────────────────────────────────────────────
+# ⚠️ **默认 OFF**（D-45）：此前默认 ON，而 find_package 失败只 message(WARNING)
+# ⇒ 构建「成功」但几何来源全无 ⇒ 全部几何入口静默返回 XN_NOT_IMPLEMENTED
+# ⇒ 违反 AGENTS.md §3.3「覆盖披露上到门面」。**要接就必须接到；接不到就报错。**
 if(XN_WITH_XK)
     find_package(XK CONFIG QUIET)
     if(XK_FOUND)
-        target_link_libraries(xn_geomprep PUBLIC XK::xk_core)
+        # 网格能力（三角化 / BVH）在 xk_mesh，只链 xk_core 不够。
+        target_link_libraries(xn_geomprep PUBLIC XK::xk_core XK::xk_mesh)
+        # XN_HAVE_XK 是**公开降级契约宏**：公共头刻意不 #ifdef（见 lint-bless 登记），
+        # 条件只约束实现。PUBLIC ⇒ 沿依赖链向下游各层传播（L4 适配器 → L6 策略族
+        # → L9 仿真），无须在每个目标上重复声明。
         target_compile_definitions(xn_geomprep PUBLIC XN_HAVE_XK=1)
         message(STATUS "XN: 已接入几何内核 XK ${XK_VERSION}")
     else()
-        message(WARNING
-            "XN: 未找到 XK。L0/L1 仍可完整构建；L2 以上各层将缺少几何来源。\n"
-            "     请 -DXN_WITH_XK=OFF 显式确认，或提供 XK_DIR 指向其 CMake 配置文件。\n"
-            "     本消息不阻断配置，但后续几何相关门禁将如实报失败而非静默跳过。")
+        message(FATAL_ERROR
+            "XN: XN_WITH_XK=ON 但未找到几何内核 XK —— 拒绝静默降级（D-45）。\n"
+            "     找不到 XK 时几何来源缺失，全部几何入口会返回 XN_NOT_IMPLEMENTED，\n"
+            "     而构建却「成功」⇒ 覆盖披露失效（AGENTS.md §3.3）。\n"
+            "     请用 -DCMAKE_PREFIX_PATH=<XK 安装前缀> 指定 XK，\n"
+            "     或用 -DXN_WITH_XK=OFF 显式声明本次构建不接几何。")
     endif()
 endif()
 
