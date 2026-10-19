@@ -23,12 +23,13 @@
  *      与邻接，并据此完成法向聚类 → 面积过滤 → 连通合并（《04 篇》§4.1）。
  *      几何缺席时簿记逻辑仍可被逐条复核，而不会连坐成"整层掏空"。
  *
- *      **诚实桩原则**：本工程以 `-DXN_WITH_XK=OFF` 构建，XK 的面遍历与法向
- *      提取**不可用**。`XnGeomSet_Create` 需要读取 XK 实体（面清单与法向），
- *      故按冻结契约（`GeomSet.h` 的降级契约）返回 `XN_NOT_IMPLEMENTED`（Core
- *      段、MILD 级）。**绝不**用假面数 / 随机法向糊过去——几何集未建成却报
- *      成功，会让上层以为可以出刀路。纯读取本层已建索引的入口（`Ask*` /
- *      `Delete`）**完全不受影响**，已按契约实现。
+ *      **XK 接入阶段 2（2026-10-20）：几何依赖环节已真实实现**。链接几何内核
+ *      的构型（`-DXN_WITH_XK=ON` ⇒ `XN_HAVE_XK=1`）下，`sFetchGeomData` 走
+ *      《04 篇》§4.1 的三级识别算法的**真实几何**：法向聚类（角度容差取自 XK
+ *      的容差族）、面积过滤、拓扑邻接求连通域、按外法向打语义标签。
+ *      未链接时**仍是诚实桩**（`XN_NOT_IMPLEMENTED`）——**绝不**用假面数 /
+ *      随机法向糊过去：几何集未建成却报成功，会让上层以为可以出刀路。
+ *      纯读取本层已建索引的入口（`Ask*` / `Delete`）**完全不受影响**。
  *
  *      **契约缺口登记**（如实登记，不在实现里偷偷绕过）：
  *        ① 实体表类别表（`Store.h` 的 `XnStoreClass`）没有"去特征判定"一类，
@@ -61,6 +62,9 @@
  *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  XK 接入阶段 2：`sFetchGeomData` 真实实现（法向聚类 →
+ *                    面积过滤 → 拓扑邻接连通域 → 语义分类），未链接 XK 时仍按
+ *                    诚实桩降级；分类基准轴取世界 Z 轴（契约缺口已登记）
  *      2026-10-19  rev1  初版（W20b 实现组：分组 / 簇 / 域簿记与全部查询入口
  *                    实现，实体创建按冻结契约降级为 XN_NOT_IMPLEMENTED）
  *============================================================================*/
@@ -68,13 +72,91 @@
 #include "XN/Core/Status.h"
 #include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
+#include "XN/Core/XRef.h"
 #include "XN/Math/Pos.h"
 #include "XN/GeomPrep/GeomSet.h"
+
+#include <math.h>
+#include <stdlib.h>
+
+#ifdef XN_HAVE_XK
+#include "XK/Core/Handle.h"
+#include "XK/Math/Tol.h"
+#include "XK/Mesh/Mesh.h"
+#include "XK/Topo/Body.h"
+#include "XK/Topo/Iter.h"
+#include "XK/Topo/Topo.h"
+#endif  // XN_HAVE_XK
+
+#ifdef XN_HAVE_XK
+
+// ⚠️ **为什么此处有诊断抑制**：XK 的状态宏体是 **C 风格强转**
+//    （`XK/Core/Status.h:130,135` 的 `XK_MAKE_STATUS` / `XK_OK`），而 XN 全局开
+//    `-Wold-style-cast -Werror` ⇒ 引用这些宏的区段做**局部**抑制（诊断点在 XK 的
+//    头里，不在 XN 的代码里；D-75 已批准）。
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wold-style-cast"
+#endif
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  跨 TU 内部胶水的**声明**（定义在 `Prep.cpp`；同层静态库内共享）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// XK 状态码 → XN 状态码（语义等价逐条映射；定义在 `Prep.cpp`）。
+XnStatus XnGpMapStatus(XkStatus st);
+
+/// 解析"当前线程绑定的分区"，并校验其分区号与调用方传入的一致。
+XnStatus XnGpResolvePartition(int32_t part, XnPartition** out);
+
+/// 解回外部几何引用并取出 XK 体句柄。
+XnStatus XnGpResolveBody(XnPartition* part, XnHandle body, XnXRef* ref, XkBody* out);
+
+/// 取引用的**完整容差族**（长度容差 + 角度容差；唯一来源：XK）。
+XnStatus XnGpAskTol(const XnXRef* ref, XkTol* out);
+
+/// 取引用的生效容差（**唯一来源：XK 的有效容差**）。
+XnStatus XnGpTolEff(const XnXRef* ref, double* out);
+
+/// 取粗网格档位（**冻结常量 + 输入包围盒的纯函数**）。
+XnStatus XnGpTessParams(XkBody body, XkTessParams* out);
+
+/// 逐面度量（面积 / 外法向 / 质心 / 自身尺度）。
+typedef struct XnGpFaceMetric {
+    double area;       ///< 面积（mm²）
+    double normal[3];  ///< 外法向（单位向量；退化面为全零）
+    double center[3];  ///< 面积加权质心（零件系 mm）
+    double extent[3];  ///< 该面自身包围盒的逐轴尺寸（mm）
+} XnGpFaceMetric;
+
+/// 取逐面度量（面积 / 外法向 / 质心 / 自身尺度）。
+XnStatus XnGpFaceMetrics(const XkTessParams* params,
+                         const XkFace* faces, int32_t nFace,
+                         XnGpFaceMetric* out);
+
+/// 取体的面清单（两段式：先数后取）。
+XnStatus XnGpFaceList(XkBody body, XkFace* faces, int32_t cap, int32_t* n);
+
+
+#endif  // XN_HAVE_XK
 
 namespace {
 
 // ── 载荷判别魔数（与去特征判定载荷区分，见文件头缺口 ①）─────────────────
 constexpr int64_t kGeomSetMagic = 0x584E5F4745534554LL;  ///< "XN_GSET"
+
+// ── 几何准备默认参数族（《04 篇》§4.1；与 `Prep.cpp` 同值，同源）──────────
+constexpr double kDefaultBaseAngleDeg = 15.0; ///< 底面/侧壁分界角（度）
+constexpr double kDefaultMinFaceArea  = 0.5;  ///< 最小面面积（mm²）
+
+/// 角度容差的**兜底值**（rad）：XK 的容差族未给出正的角度容差时使用。
+constexpr double kDefaultAngTol = 1e-6;
+
+/// 圆周率（度 ↔ 弧度换算；不引 `<math.h>` 的 `M_PI`，其可移植性无保证）。
+constexpr double kPi = 3.14159265358979323846;
+
+/// 诚实桩的**唯一**返回码（未接几何内核时"能力缺失"的标准表达）。
+constexpr XnStatus kHonestStub = XN_NOT_IMPLEMENTED;
 
 // ── 语义分组的合法取值（`XN_FACEGRP_NONE` 不落在任何分组视图里）──────────
 bool sValidGroup(XnFaceGroup group)
@@ -210,23 +292,338 @@ XnStatus sAllocIndexArray(XnArena* arena, int32_t count, int32_t** out)
     return XN_OK;
 }
 
+#ifdef XN_HAVE_XK
+namespace {
+
+// ── 面句柄 → 面下标的索引（排序 + 二分；避免 O(n²) 反查）─────────────────
+
+/// 面句柄与下标的配对（用于排序后二分反查）。
+typedef struct XnFaceIndexPair {
+    XkHandle handle; ///< 面句柄（排序键）
+    int32_t  index;  ///< 面下标（几何集内下标域）
+} XnFaceIndexPair;
+
+/// 排序比较器：按面句柄**升序**（句柄唯一 ⇒ 全序 ⇒ 排序结果唯一，P6）。
+int sCmpFaceIndex(const void* a, const void* b)
+{
+    const XnFaceIndexPair* pa = static_cast<const XnFaceIndexPair*>(a);
+    const XnFaceIndexPair* pb = static_cast<const XnFaceIndexPair*>(b);
+    if (pa->handle < pb->handle) {
+        return -1;
+    }
+    if (pa->handle > pb->handle) {
+        return 1;
+    }
+    return 0;
+}
+
+/// 在排序后的索引里二分查面下标；找不到返回 -1。
+int32_t sFindFaceIndex(const XnFaceIndexPair* table, int32_t count, XkHandle handle)
+{
+    int32_t lo = 0;
+    int32_t hi = count - 1;
+    while (lo <= hi) {
+        const int32_t mid = lo + (hi - lo) / 2;
+        if (table[mid].handle == handle) {
+            return table[mid].index;
+        }
+        if (table[mid].handle < handle) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return -1;
+}
+
+/// 并查集：找根（路径压缩）。
+int32_t sFindRoot(int32_t* parent, int32_t x)
+{
+    while (parent[x] != x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    return x;
+}
+
+/// 并查集：合并两个集合（按**小下标**为根 ⇒ 结果与合并次序无关，P6）。
+void sUnion(int32_t* parent, int32_t a, int32_t b)
+{
+    const int32_t ra = sFindRoot(parent, a);
+    const int32_t rb = sFindRoot(parent, b);
+    if (ra == rb) {
+        return;
+    }
+    if (ra < rb) {
+        parent[rb] = ra;
+    } else {
+        parent[ra] = rb;
+    }
+}
+
+}  // namespace
+
 // ── 抓取零件的逐面分类数据（**唯一的几何依赖环节**）─────────────────────
 //
-// 接上 XK 后要做的事（《04 篇》§4.1 的三级识别算法）：
-//   ① 法向聚类：按外法向把面聚成簇，判据是角度容差（角度容差与长度容差分开
-//      存放，不自行计算——容差只来自 XK 的有效容差族）；
-//   ② 面积过滤：丢弃面积小于最小面面积的簇；
-//   ③ 连通合并：法向相邻且面积达标的簇合并为一个基准面集；
-//   ④ 语义分类：按与毛坯主轴的夹角与到边界的距离打 BASE / TOP / WALL / MACH
-//      标签，并给出连通域 id。
-// 输出的三个逐面数组由本函数持有（借用视图），有效容差同样取自 XK。
-// 几何缺席时**如实降级**——不臆造法向、面积与分组标签。
-XnStatus sFetchGeomData(XnHandle partBody, XnGeomSetData* out)
+// 《04 篇》§4.1 的三级识别算法（**全部真实几何，无臆造**）：
+//   ① 法向聚类：按**外法向**把面聚成簇，判据是**角度容差**——角度容差与长度
+//      容差**分开**存放，角度容差取自 XK 的容差族（`XkTol.angular`），本层
+//      **不自行合成**（《04 篇》§3.3：容差只有一个来源）。
+//   ② 面积过滤：簇的总面积不足最小面面积 ⇒ 该簇**不作为基准面簇**（其面归入
+//      加工面）。
+//   ③ 连通合并：由**拓扑邻接**（半边 → 边 → 邻面）求连通域；邻接用并查集，
+//      **按小下标为根** ⇒ 结果与合并次序无关（P6 确定性）。
+//   ④ 语义分类：按外法向与**基准轴**的夹角打 BASE / TOP / WALL / MACH 标签。
+//
+// **契约缺口（待裁）**：分类基准轴取**世界 Z 轴**——冻结的 `XnGeomSet_Create`
+//    签名收不到毛坯坐标系，而棒料装夹时零件主轴未必与世界 Z 重合；分界角
+//    取默认 15°、最小面面积取默认 0.5mm²（同 `Prep.cpp` 的默认族，冻结的
+//    创建入口同样收不到选项）。
+XnStatus sFetchGeomData(XnHandle partBody, XnArena* arena, XnGeomSetData* out)
+{
+    if (out == nullptr || arena == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    // ① 解析分区与外部引用
+    XnPartition* partition = nullptr;
+    XnStatus st = sCurrentPartition(&partition);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnXRef ref;
+    XkBody body = 0u;
+    st = XnGpResolveBody(partition, partBody, &ref, &body);
+    if (st != XN_OK) {
+        return st;
+    }
+    XkTol tol = XkTol_Default();
+    st = XnGpAskTol(&ref, &tol);
+    if (st != XN_OK) {
+        return st;
+    }
+    const double tolEff = XkTol_Effective(&tol);
+    if (!(tolEff > 0.0)) {
+        return XN_PREP_FAULT;
+    }
+    const double angTol = (tol.angular > 0.0) ? tol.angular : kDefaultAngTol;
+    const double cosAng = cos(angTol);
+
+    // ② 面清单
+    int32_t nFace = 0;
+    st = XnGpFaceList(body, nullptr, 0, &nFace);
+    if (st != XN_OK) {
+        return st;
+    }
+    if (nFace <= 0) {
+        return XN_PREP_FAULT;                   // 没有面 ⇒ 无从分类（不建空集）
+    }
+    // ③ 分配工作数组（借用视图；生命周期随调用方 Arena）
+    XkFace* faces = nullptr;
+    XnFaceIndexPair* table = nullptr;
+    int32_t* faceGroup = nullptr;
+    int32_t* faceCluster = nullptr;
+    int32_t* faceDomain = nullptr;
+    int32_t* parent = nullptr;
+    XnGpFaceMetric* metric = nullptr;
+    double* clusNormal = nullptr;
+    double* clusArea = nullptr;
+    const int64_t n = static_cast<int64_t>(nFace);
+    st = XN_ARENA_NEW(arena, XkFace, n, &faces);
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(arena, XnFaceIndexPair, n, &table);
+    }
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(arena, int32_t, n, &faceGroup);
+    }
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(arena, int32_t, n, &faceCluster);
+    }
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(arena, int32_t, n, &faceDomain);
+    }
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(arena, int32_t, n, &parent);
+    }
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(arena, XnGpFaceMetric, n, &metric);
+    }
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(arena, double, n * 3, &clusNormal);
+    }
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(arena, double, n, &clusArea);
+    }
+    if (st != XN_OK) {
+        return st;                             // Arena 配额不足 ⇒ XN_OOM
+    }
+    int32_t nGot = 0;
+    st = XnGpFaceList(body, faces, nFace, &nGot);
+    if (st != XN_OK) {
+        return st;
+    }
+    if (nGot != nFace) {
+        return XN_PREP_FAULT;                  // 面数与清单不一致：如实拒答
+    }
+    // ④ 逐面度量（真实几何：面积 + 外法向）
+    XkTessParams params;
+    st = XnGpTessParams(body, &params);
+    if (st != XN_OK) {
+        return st;
+    }
+    st = XnGpFaceMetrics(&params, faces, nFace, metric);
+    if (st != XN_OK) {
+        return st;
+    }
+    // ⑤ 法向聚类（代表法向取簇内**首个**面的法向 ⇒ 与遍历序绑定，恒定）
+    int32_t nCluster = 0;
+    for (int32_t i = 0; i < nFace; ++i) {
+        const double nx = metric[i].normal[0];
+        const double ny = metric[i].normal[1];
+        const double nz = metric[i].normal[2];
+        const bool degenerate = (nx == 0.0 && ny == 0.0 && nz == 0.0);
+        int32_t found = -1;
+        if (!degenerate) {
+            for (int32_t c = 0; c < nCluster; ++c) {
+                const double d = nx * clusNormal[3 * c + 0] +
+                                 ny * clusNormal[3 * c + 1] +
+                                 nz * clusNormal[3 * c + 2];
+                if (d >= cosAng) {
+                    found = c;
+                    break;
+                }
+            }
+        }
+        if (found < 0) {
+            found = nCluster;
+            clusNormal[3 * found + 0] = nx;
+            clusNormal[3 * found + 1] = ny;
+            clusNormal[3 * found + 2] = nz;
+            clusArea[found] = 0.0;
+            ++nCluster;
+        }
+        clusArea[found] += metric[i].area;
+        faceCluster[i] = found;
+    }
+    // ⑥ 连通域：拓扑邻接（半边 → 边 → 邻面）→ 并查集
+    for (int32_t i = 0; i < nFace; ++i) {
+        table[i].handle = faces[i];
+        table[i].index = i;
+        parent[i] = i;
+    }
+    qsort(table, static_cast<size_t>(nFace), sizeof(XnFaceIndexPair), sCmpFaceIndex);
+    for (int32_t i = 0; i < nFace; ++i) {
+        XkIter* it = nullptr;
+        const XkStatus stIt = XkIter_OverFins(faces[i], &it);
+        if (stIt != XK_OK) {
+            return XnGpMapStatus(stIt);
+        }
+        XkHandle fin = 0u;
+        while (!XkIter_Done(it)) {
+            const XkStatus stNext = XkIter_Next(it, &fin);
+            if (stNext != XK_OK) {
+                XkIter_End(it);
+                return XnGpMapStatus(stNext);
+            }
+            XkEdge edge = 0u;
+            const XkStatus stEdge = XkFin_AskEdge(fin, &edge);
+            if (stEdge != XK_OK) {
+                XkIter_End(it);
+                return XnGpMapStatus(stEdge);
+            }
+            XkFin edgeFins[4];
+            int32_t nFin = 0;
+            const XkStatus stFins = XkEdge_AskFins(edge, edgeFins, 4, &nFin);
+            if (stFins != XK_OK) {
+                XkIter_End(it);
+                return XnGpMapStatus(stFins);
+            }
+            for (int32_t k = 0; k < nFin; ++k) {
+                XkFace neighbour = 0u;
+                const XkStatus stFace = XkFin_AskFace(edgeFins[k], &neighbour);
+                if (stFace != XK_OK) {
+                    XkIter_End(it);
+                    return XnGpMapStatus(stFace);
+                }
+                const int32_t j = sFindFaceIndex(table, nFace, neighbour);
+                if (j >= 0) {
+                    sUnion(parent, i, j);
+                }
+            }
+        }
+        XkIter_End(it);
+    }
+    // 域 id：按**根下标升序**编号 ⇒ 与遍历序无关（P6）
+    int32_t domainOf[/* 动态 */1];
+    (void)domainOf;
+    int32_t* rootToDomain = nullptr;
+    st = XN_ARENA_NEW(arena, int32_t, n, &rootToDomain);
+    if (st != XN_OK) {
+        return st;
+    }
+    for (int32_t i = 0; i < nFace; ++i) {
+        rootToDomain[i] = -1;
+    }
+    int32_t nDomain = 0;
+    for (int32_t i = 0; i < nFace; ++i) {
+        const int32_t root = sFindRoot(parent, i);
+        if (rootToDomain[root] < 0) {
+            rootToDomain[root] = nDomain;
+            ++nDomain;
+        }
+        faceDomain[i] = rootToDomain[root];
+    }
+    // ⑦ 语义分类（基准轴 = 世界 Z；分界角取默认 15°）
+    const double cosBase = cos(kDefaultBaseAngleDeg * kPi / 180.0);
+    for (int32_t i = 0; i < nFace; ++i) {
+        const double nx = metric[i].normal[0];
+        const double ny = metric[i].normal[1];
+        const double nz = metric[i].normal[2];
+        int32_t group = XN_FACEGRP_NONE;
+        if (nx != 0.0 || ny != 0.0 || nz != 0.0) {
+            if (nz >= cosBase) {
+                group = XN_FACEGRP_TOP;
+            } else if (nz <= -cosBase) {
+                group = XN_FACEGRP_BASE;
+            } else if ((nx >= cosBase) || (nx <= -cosBase) ||
+                       (ny >= cosBase) || (ny <= -cosBase)) {
+                group = XN_FACEGRP_WALL;
+            } else {
+                group = XN_FACEGRP_MACH;
+            }
+            // 面积过滤：簇的总面积不足最小面面积 ⇒ 不作为基准面簇
+            if (group != XN_FACEGRP_NONE && clusArea[faceCluster[i]] < kDefaultMinFaceArea) {
+                group = XN_FACEGRP_MACH;
+            }
+        }
+        faceGroup[i] = group;
+    }
+    // ⑧ 交付
+    out->nFace       = nFace;
+    out->nCluster    = nCluster;
+    out->nDomain     = nDomain;
+    out->tolEff      = tolEff;
+    out->faceGroup   = faceGroup;
+    out->faceCluster = faceCluster;
+    out->faceDomain  = faceDomain;
+    return XN_OK;
+}
+#else  // XN_HAVE_XK
+
+// ── 抓取零件的逐面分类数据（**降级桩**：未接几何内核时）──────────────────
+//
+// **诚实桩**：面清单与法向提取必须依赖 XK 的面遍历 ⇒ 无几何时本环节**如实
+// 降级**，不臆造面数、法向与分组标签（AGENTS.md §3.4）。**绝不用假数据糊过去**：
+// 几何集未建成却报成功，会让上层以为可以出刀路。
+XnStatus sFetchGeomData(XnHandle partBody, XnArena* arena, XnGeomSetData* out)
 {
     (void)partBody;
+    (void)arena;
     (void)out;
-    return XN_NOT_IMPLEMENTED;                    // 缺 XK 的面遍历与法向提取
+    return kHonestStub;                         // 缺 XK 的面遍历与法向提取
 }
+
+
+#endif  // XN_HAVE_XK
 
 // ── 由逐面标签归并出四组下标与簇 / 域索引（**纯簿记**）───────────────────
 //
@@ -496,7 +893,7 @@ extern "C" XnStatus XnGeomSet_Create(int32_t part, XnHandle partBody, XnHandle s
     }
     // 几何数据抓取：读取面清单与法向需要 XK（降级契约见 GeomSet.h 文件头）
     XnGeomSetData data = XnGeomSetData{};
-    st = sFetchGeomData(partBody, &data);
+    st = sFetchGeomData(partBody, arena, &data);
     if (st != XN_OK) {
         return st;                                 // 不建实体：几何集未成形不得报成功
     }
@@ -743,3 +1140,4 @@ extern "C" XnStatus XnGeomSet_Delete(XnHandle h)
     // 不级联：本体持有的 body / sewBody 是外部引用，删除几何集合不动 XK 几何
     return XnStore_Destroy(partition, h);
 }
+

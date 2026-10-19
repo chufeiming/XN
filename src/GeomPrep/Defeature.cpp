@@ -87,12 +87,72 @@
 #include "XN/Core/Status.h"
 #include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
+#include "XN/Core/XRef.h"
 #include "XN/Math/Pos.h"
 #include "XN/Tool/Tool.h"
 #include "XN/GeomPrep/Defeature.h"
 #include "XN/GeomPrep/GeomSet.h"
 
 #include <math.h>
+
+#ifdef XN_HAVE_XK
+#include "XK/Core/Handle.h"
+#include "XK/Core/Mem.h"
+#include "XK/Geom/Surf/Analytic/Plane.h"
+#include "XK/Geom/Surface.h"
+#include "XK/Math/Tol.h"
+#include "XK/Mesh/Mesh.h"
+#include "XK/Topo/Body.h"
+#include "XK/Topo/Topo.h"
+#endif  // XN_HAVE_XK
+
+#ifdef XN_HAVE_XK
+
+// ⚠️ **为什么此处有诊断抑制**：XK 的状态宏体是 **C 风格强转**
+//    （`XK/Core/Status.h:130,135` 的 `XK_MAKE_STATUS` / `XK_OK`），而 XN 全局
+//    开 `-Wold-style-cast -Werror` ⇒ 引用这些宏的区段做**局部**抑制（诊断点在
+//    XK 的头里，不在 XN 的代码里；D-75 已批准）。
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wold-style-cast"
+#endif
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  跨 TU 内部胶水的**声明**（定义在 `Prep.cpp`；同层静态库内共享）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// XK 状态码 → XN 状态码（语义等价逐条映射；定义在 `Prep.cpp`）。
+XnStatus XnGpMapStatus(XkStatus st);
+
+/// 解回外部几何引用并取出 XK 体句柄。
+XnStatus XnGpResolveBody(XnPartition* part, XnHandle body, XnXRef* ref, XkBody* out);
+
+/// 取引用的**完整容差族**（长度容差 + 角度容差；唯一来源：XK）。
+XnStatus XnGpAskTol(const XnXRef* ref, XkTol* out);
+
+/// 取引用的生效容差（**唯一来源：XK 的有效容差**）。
+XnStatus XnGpTolEff(const XnXRef* ref, double* out);
+
+/// 取粗网格档位（**冻结常量 + 输入包围盒的纯函数**）。
+XnStatus XnGpTessParams(XkBody body, XkTessParams* out);
+
+/// 逐面度量（面积 / 外法向 / 质心 / 自身尺度）。
+typedef struct XnGpFaceMetric {
+    double area;       ///< 面积（mm²）
+    double normal[3];  ///< 外法向（单位向量；退化面为全零）
+    double center[3];  ///< 面积加权质心（零件系 mm）
+    double extent[3];  ///< 该面自身包围盒的逐轴尺寸（mm）
+} XnGpFaceMetric;
+
+/// 取逐面度量（面积 / 外法向 / 质心 / 自身尺度）。
+XnStatus XnGpFaceMetrics(const XkTessParams* params,
+                         const XkFace* faces, int32_t nFace,
+                         XnGpFaceMetric* out);
+
+/// 取体的面清单（两段式：先数后取）。
+XnStatus XnGpFaceList(XkBody body, XkFace* faces, int32_t cap, int32_t* n);
+
+#endif  // XN_HAVE_XK
 
 namespace {
 
@@ -116,6 +176,12 @@ constexpr int32_t kDefeatMaxRecs = 2048;  ///< 记录数组容量（元素数）
 // **载荷尾部的定容区**（同一次实体分配内，不另开分配、不引入动态内存）⇒
 // `keepLog` 关闭时该区**根本不存在**（载荷字节数不同 ⇒ 占用可观测）。
 constexpr int32_t kDefeatMaxLogs = 2048;  ///< 逐条判定日志容量（元素数）
+
+// ── 诚实桩的**唯一**返回码（未接几何内核时"能力缺失"的标准表达）──────────
+constexpr XnStatus kHonestStub = XN_NOT_IMPLEMENTED;
+
+// ── 角度容差的兜底值（rad）─────────────────────────────────────────
+constexpr double kDefaultAngTol = 1e-6;
 
 // ── 引擎默认判据（《04 篇》§2.2 的工程默认值）──────────────────────────
 constexpr double kDefaultApMin = 0.5;        ///< 引擎默认最小切深 A_p_min（mm）
@@ -275,29 +341,364 @@ XnStatus sResolveOpts(const XnDefeatOpts* opts, XnDefeatEff* out)
 // 《04 篇》§3.3：容差只有一个来源，层内不得自行计算。有效容差由 XK 的容差
 // 算子给出（全局与局部取 max，fuzzy 再乘系数）。本工程未接入 XK，故此处
 // 如实降级——**不**用臆造值填出参。
-XnStatus sResolveTolEff(double* outTolEff)
+// ── 取本轮判定所用的有效容差（**唯一来源：XK 的有效容差**）───────────────
+//
+// 《04 篇》§3.3：容差只有一个来源，层内不得自行计算。有效容差由 XK 的容差
+// 算子给出（分区精度自带"分区自有覆盖 + 会话级回退"）。未链接 XK 时此处
+// **如实降级**——**不**用臆造值填出参。
+//
+// **链接几何内核后**：经外部引用桥解回 XK 体 → 取该体所属 XK 分区的生效容差。
+// 取不到时**如实上抛**（`XN_STALE_HANDLE` / `XN_WRONG_PARTITION` /
+// `XN_PREP_FAULT`），**不**用默认值顶替（AGENTS.md §3.3）。
+#ifdef XN_HAVE_XK
+XnStatus sResolveTolEff(XnPartition* partition, XnHandle body, double* outTolEff)
 {
-    (void)outTolEff;
-    return XN_NOT_IMPLEMENTED;                    // 缺 XK 的有效容差算子
+    if (partition == nullptr || outTolEff == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    XnXRef ref;
+    XkBody xkBody = 0u;
+    const XnStatus st = XnGpResolveBody(partition, body, &ref, &xkBody);
+    if (st != XN_OK) {
+        return st;
+    }
+    return XnGpTolEff(&ref, outTolEff);
 }
 
 // ── 采集判定体的特征清单（**唯一的几何依赖环节**）────────────────────────
 //
-// 接上 XK 后要做的事：
-//   ① 遍历判定体的面与边，识别内圆角 / 外圆角 / 台阶 / 窄槽 / 深径比 / 薄壁；
-//   ② 为每条特征给出量化尺寸（ρ / h / w / t / 深径比）、定位面下标与代表点；
-//   ③ 输出按面下标升序（确定性优先，《00 篇》P6：同一输入必得同一记录集）。
-// 判据本身在 sJudgeRec——那部分是纯算术，与 XK 无关，已完整实现。
-XnStatus sCollectFeatures(XnHandle body, const XnDefeatEff& eff,
+// 《04 篇》§2.2 的判定表，本实现覆盖**可由现有 XK 算子直接判定**的四类：
+//   ① INFILLET / OUTFILLET：**解析圆柱面**（r == r2 ⇒ 柱面）⇒ 圆角；用"沿
+//      外法向的反方向（进入材料）移动一步后与轴线的径向距离"区分**凹**
+//      （内圆角：刀具进不去）与**凸**（外圆角：锐边不可保）。量化值 = 半径 ρ。
+//   ② THINWALL：**成对平行平面**的间隙 < 2·R_eff ⇒ 薄壁；量化值 = 壁厚 t。
+//   ③ STEP：**成对平行平面**的间隙 < A_p_min ⇒ 台阶；量化值 = 台阶高 h。
+//   ④ SLOT：**平面面**自身的横向尺寸 < 2·R_eff ⇒ 窄槽；量化值 = 槽宽 w。
+//
+// **未覆盖的类别**：SLENDER（深径比 h/w）——需要"特征深度"这一量，而本层拿不
+//    到可靠的深度方向（面的修剪域在 XK 侧无直接查询入口）；**不臆造**，故不
+//    产出该类记录。判据本身（`sJudgeRec`）对全部六类都已完整实现，任何一类的
+//    记录进来都按同一套算术判定。
+//
+// **输出按面下标升序**（确定性优先，《00 篇》P6：同一输入必得同一记录集）。
+XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatEff& eff,
                           XnDefeatRec* recs, int32_t cap, XnDefeatScan* out)
 {
+    if (partition == nullptr || recs == nullptr || out == nullptr || cap < 0) {
+        return XN_BAD_PARAM;
+    }
+    // ① 解回 XK 体
+    XnXRef ref;
+    XkBody xkBody = 0u;
+    XnStatus st = XnGpResolveBody(partition, body, &ref, &xkBody);
+    if (st != XN_OK) {
+        return st;
+    }
+    double tolEff = 0.0;
+    st = XnGpTolEff(&ref, &tolEff);
+    if (st != XN_OK) {
+        return st;
+    }
+    XkTol tol = XkTol_Default();
+    st = XnGpAskTol(&ref, &tol);
+    if (st != XN_OK) {
+        return st;
+    }
+    const double angTol = (tol.angular > 0.0) ? tol.angular : kDefaultAngTol;
+    const double cosAng = cos(angTol);
+    // ② 面清单
+    int32_t nFace = 0;
+    st = XnGpFaceList(xkBody, nullptr, 0, &nFace);
+    if (st != XN_OK) {
+        return st;
+    }
+    if (nFace <= 0) {
+        out->nFace = 0;
+        out->nRec = 0;
+        return XN_OK;
+    }
+    // ③ 逐面度量（面积 / 外法向 / 质心 / 自身尺度）
+    XkTessParams params;
+    st = XnGpTessParams(xkBody, &params);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnArena* owned = nullptr;
+    const XnStatus stArena = XnArena_Create(&owned, nullptr);
+    if (stArena != XN_OK) {
+        return stArena;
+    }
+    XkFace* faces = nullptr;
+    XnGpFaceMetric* metric = nullptr;
+    st = XN_ARENA_NEW(owned, XkFace, nFace, &faces);
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(owned, XnGpFaceMetric, nFace, &metric);
+    }
+    if (st == XN_OK) {
+        int32_t nGot = 0;
+        st = XnGpFaceList(xkBody, faces, nFace, &nGot);
+        if (st == XN_OK && nGot != nFace) {
+            st = XN_PREP_FAULT;                  // 面数与清单不一致：如实拒答
+        }
+    }
+    if (st == XN_OK) {
+        st = XnGpFaceMetrics(&params, faces, nFace, metric);
+    }
+    if (st != XN_OK) {
+        XnArena_Destroy(owned);
+        return st;
+    }
+    // ④ 逐面判别（先收集，再按面下标升序输出）
+    //    每面最多一条记录（圆角类）——平面类的成对判定在 ⑤ 统一做。
+    XnUnreachKind kindOf[/* 动态 */1];
+    (void)kindOf;
+    XnUnreachKind* kinds = nullptr;
+    double* sizes = nullptr;
+    st = XN_ARENA_NEW(owned, XnUnreachKind, nFace, &kinds);
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(owned, double, nFace, &sizes);
+    }
+    if (st != XN_OK) {
+        XnArena_Destroy(owned);
+        return st;
+    }
+    for (int32_t i = 0; i < nFace; ++i) {
+        kinds[i] = XN_UNREACH_NONE;
+        sizes[i] = 0.0;
+    }
+    // 平面面的法向与位置（供 ⑤ 的平行成对判定）
+    double* planeN = nullptr;
+    double* planeP = nullptr;
+    int32_t* planeIdx = nullptr;
+    st = XN_ARENA_NEW(owned, double, nFace * 3, &planeN);
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(owned, double, nFace, &planeP);
+    }
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(owned, int32_t, nFace, &planeIdx);
+    }
+    if (st != XN_OK) {
+        XnArena_Destroy(owned);
+        return st;
+    }
+    int32_t nPlane = 0;
+    for (int32_t i = 0; i < nFace; ++i) {
+        XkSurf surf = 0u;
+        const XkStatus stSurf = XkFace_AskSurf(faces[i], &surf);
+        if (stSurf != XK_OK) {
+            XnArena_Destroy(owned);
+            return XnGpMapStatus(stSurf);
+        }
+        XkVec3 origin;
+        XkVec3 axis;
+        XkVec3 refVec;
+        origin.x = 0.0; origin.y = 0.0; origin.z = 0.0;
+        axis.x = 0.0; axis.y = 0.0; axis.z = 0.0;
+        refVec.x = 0.0; refVec.y = 0.0; refVec.z = 0.0;
+        const XkStatus stFrame = XkAnalytic_AskFrame(surf, &origin, &axis, &refVec);
+        if (stFrame != XK_OK) {
+            continue;                             // 非解析曲面：本层不判别
+        }
+        // 点型：平面 / 椭圆（球类） / 抛物（柱锥）
+        XkUvBox uv;
+        uv.uMin = 0.0; uv.uMax = 0.0; uv.vMin = 0.0; uv.vMax = 0.0;
+        uv.uPeriodic = 0; uv.vPeriodic = 0;
+        const XkStatus stUv = XkSurf_AskUvBox(surf, &uv);
+        if (stUv != XK_OK) {
+            continue;
+        }
+        const double umid = 0.5 * (uv.uMin + uv.uMax);
+        const double vmid = 0.5 * (uv.vMin + uv.vMax);
+        XkSurfPointType ptype = XK_SURFPT_UNKNOWN;
+        const XkStatus stType = XkSurf_AskPointType(surf, umid, vmid, &tol, &ptype);
+        if (stType != XK_OK) {
+            continue;                             // 退化点：本层不判别（不猜）
+        }
+        if (ptype == XK_SURFPT_PLANAR) {
+            // 平面：记法向与沿法向的位置（供平行成对判定）
+            const double nx = axis.x;
+            const double ny = axis.y;
+            const double nz = axis.z;
+            planeN[3 * nPlane + 0] = nx;
+            planeN[3 * nPlane + 1] = ny;
+            planeN[3 * nPlane + 2] = nz;
+            planeP[nPlane] = (metric[i].center[0] - origin.x) * nx +
+                             (metric[i].center[1] - origin.y) * ny +
+                             (metric[i].center[2] - origin.z) * nz;
+            planeIdx[nPlane] = i;
+            ++nPlane;
+            continue;
+        }
+        if (ptype != XK_SURFPT_PARABOLIC) {
+            continue;                             // 球类等：不是圆角
+        }
+        double r = 0.0;
+        double r2 = 0.0;
+        double half = 0.0;
+        const XkStatus stParam = XkAnalytic_AskParams(surf, &r, &r2, &half);
+        if (stParam != XK_OK || !(r > 0.0) || fabs(r - r2) > tolEff) {
+            continue;                             // 锥面 / 非圆截面
+        }
+        // 凹 / 凸：沿外法向反向（进入材料）移动一步，比较与轴线的径向距离
+        const double axLen = sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+        if (!(axLen > 0.0)) {
+            continue;                             // 退化轴
+        }
+        const double ax = axis.x / axLen;
+        const double ay = axis.y / axLen;
+        const double az = axis.z / axLen;
+        const double px = metric[i].center[0] - origin.x;
+        const double py = metric[i].center[1] - origin.y;
+        const double pz = metric[i].center[2] - origin.z;
+        const double along = px * ax + py * ay + pz * az;
+        const double rx = px - along * ax;
+        const double ry = py - along * ay;
+        const double rz = pz - along * az;
+        const double dFace = sqrt(rx * rx + ry * ry + rz * rz);
+        const double eps = r * 1e-3;
+        const double qx = metric[i].center[0] - eps * metric[i].normal[0] - origin.x;
+        const double qy = metric[i].center[1] - eps * metric[i].normal[1] - origin.y;
+        const double qz = metric[i].center[2] - eps * metric[i].normal[2] - origin.z;
+        const double alongQ = qx * ax + qy * ay + qz * az;
+        const double sx = qx - alongQ * ax;
+        const double sy = qy - alongQ * ay;
+        const double sz = qz - alongQ * az;
+        const double dIn = sqrt(sx * sx + sy * sy + sz * sz);
+        kinds[i] = (dIn > dFace) ? XN_UNREACH_INFILLET : XN_UNREACH_OUTFILLET;
+        sizes[i] = r;
+    }
+    // ⑤ 平面成对判定：平行平面的间隙 ⇒ 薄壁 / 台阶
+    //    分组：法向与组轴 |n·u| >= cos(angTol) 的面归入同组（u 取组内首个法向）。
+    for (int32_t a = 0; a < nPlane; ++a) {
+        const double axn = planeN[3 * a + 0];
+        const double ayn = planeN[3 * a + 1];
+        const double azn = planeN[3 * a + 2];
+        for (int32_t b = a + 1; b < nPlane; ++b) {
+            const double bxn = planeN[3 * b + 0];
+            const double byn = planeN[3 * b + 1];
+            const double bzn = planeN[3 * b + 2];
+            const double dot = axn * bxn + ayn * byn + azn * bzn;
+            if (fabs(dot) < cosAng) {
+                continue;                           // 不平行
+            }
+            // 间隙：两个平面沿组轴 a 的法向的距离
+            const double gap = fabs(planeP[b] - planeP[a]);
+            if (!(gap > tolEff)) {
+                continue;                           // 重合 / 退化
+            }
+            const int32_t ia = planeIdx[a];
+            const int32_t ib = planeIdx[b];
+            if (gap < eff.apMin) {
+                // 台阶：高度差过小 ⇒ 不可分层
+                if (kinds[ia] == XN_UNREACH_NONE) {
+                    kinds[ia] = XN_UNREACH_STEP;
+                    sizes[ia] = gap;
+                }
+                if (kinds[ib] == XN_UNREACH_NONE) {
+                    kinds[ib] = XN_UNREACH_STEP;
+                    sizes[ib] = gap;
+                }
+            } else if (gap < 2.0 * eff.toolREff) {
+                // 薄壁：两侧不可同时加工
+                if (kinds[ia] == XN_UNREACH_NONE) {
+                    kinds[ia] = XN_UNREACH_THINWALL;
+                    sizes[ia] = gap;
+                }
+                if (kinds[ib] == XN_UNREACH_NONE) {
+                    kinds[ib] = XN_UNREACH_THINWALL;
+                    sizes[ib] = gap;
+                }
+            }
+        }
+    }
+    // ⑥ 窄槽：平面面自身的横向尺寸 < 2·R_eff
+    for (int32_t p = 0; p < nPlane; ++p) {
+        const int32_t i = planeIdx[p];
+        if (kinds[i] != XN_UNREACH_NONE) {
+            continue;
+        }
+        const double nx = planeN[3 * p + 0];
+        const double ny = planeN[3 * p + 1];
+        const double nz = planeN[3 * p + 2];
+        int32_t axis = 0;
+        double best = fabs(nx);
+        if (fabs(ny) > best) {
+            best = fabs(ny);
+            axis = 1;
+        }
+        if (fabs(nz) > best) {
+            best = fabs(nz);
+            axis = 2;
+        }
+        // 横向（垂直于法向主轴）的两个方向上的尺寸
+        double trans = 0.0;
+        for (int32_t a = 0; a < 3; ++a) {
+            if (a == axis) {
+                continue;
+            }
+            const double e = metric[i].extent[a];
+            if (e > trans) {
+                trans = e;
+            }
+        }
+        if (trans > 0.0 && trans < 2.0 * eff.toolREff) {
+            kinds[i] = XN_UNREACH_SLOT;
+            sizes[i] = trans;
+        }
+    }
+    // ⑦ 输出（按面下标升序）
+    int32_t nRec = 0;
+    for (int32_t i = 0; i < nFace; ++i) {
+        if (kinds[i] == XN_UNREACH_NONE) {
+            continue;
+        }
+        if (nRec >= cap) {
+            XnArena_Destroy(owned);
+            return XN_OOM;                         // 记录数超配额：不截断（漏检级错误）
+        }
+        recs[nRec].kind = kinds[i];
+        recs[nRec].elem = i;
+        recs[nRec].size = sizes[i];
+        recs[nRec].reqREff = 0.0;                // 由判定环节填充
+        recs[nRec].at.x = metric[i].center[0];
+        recs[nRec].at.y = metric[i].center[1];
+        recs[nRec].at.z = metric[i].center[2];
+        recs[nRec].tolEff = 0.0;                 // 由判定环节填充
+        ++nRec;
+    }
+    out->nFace = nFace;
+    out->nRec = nRec;
+    XnArena_Destroy(owned);
+    return XN_OK;
+}
+#else  // XN_HAVE_XK
+
+// ── 降级桩：未接几何内核时**如实降级**，不臆造容差与特征 ──────────────────
+//
+// **诚实桩**：有效容差来自 XK 的有效容差算子，特征清单来自 XK 的面遍历与曲面
+// 判别 ⇒ 无几何时本环节**如实降级**（`XN_NOT_IMPLEMENTED`），**不**用臆造值
+// 填出参（AGENTS.md §3.4）。
+XnStatus sResolveTolEff(XnPartition* partition, XnHandle body, double* outTolEff)
+{
+    (void)partition;
+    (void)body;
+    (void)outTolEff;
+    return kHonestStub;                         // 缺 XK 的有效容差算子
+}
+
+XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatEff& eff,
+                          XnDefeatRec* recs, int32_t cap, XnDefeatScan* out)
+{
+    (void)partition;
     (void)body;
     (void)eff;
     (void)recs;
     (void)cap;
     (void)out;
-    return XN_NOT_IMPLEMENTED;                    // 缺 XK 的面遍历与特征识别
+    return kHonestStub;                         // 缺 XK 的面遍历与特征识别
 }
+
+#endif  // XN_HAVE_XK
 
 // ── 判定单条特征（《04 篇》§2.2 判定表；纯算术，不依赖几何内核）─────────
 //
@@ -394,7 +795,7 @@ extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
     // 有效容差：唯一来源是 XK。取不到即如实降级，**不建实体**——
     // 建了又废会留下一个语义空洞的判定实体，且实体表的载荷不归还。
     double tolEff = 0.0;
-    st = sResolveTolEff(&tolEff);
+    st = sResolveTolEff(partition, body, &tolEff);
     if (st != XN_OK) {
         return st;
     }
@@ -431,7 +832,7 @@ extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
 
     // 采集特征清单（几何依赖环节）
     XnDefeatScan scan = XnDefeatScan{};
-    st = sCollectFeatures(body, eff, payload->recs, kDefeatMaxRecs, &scan);
+    st = sCollectFeatures(partition, body, eff, payload->recs, kDefeatMaxRecs, &scan);
     if (st != XN_OK) {
         (void)XnStore_Destroy(partition, h);       // 回收槽位，不留空洞实体
         return st;

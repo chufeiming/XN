@@ -10,19 +10,24 @@
  *      **本文件是 L4 毛坯面的实现**。四个构造/分配/判定入口依赖几何内核，
  *      一个纯值校验入口不依赖——这个划分是本文件全部取舍的起点。
  *
- *      **诚实桩原则与降级清单**（本工程以 `-DXN_WITH_XK=OFF` 构建，XK 的
- *      几何能力不可用；凡**必须**依赖真实几何的入口一律返回
- *      `XN_NOT_IMPLEMENTED`（Core 段、MILD 级），并逐条登记缺哪一块能力）：
- *        ① `XnStock_Build`：缺 **XK 的解析体 / 网格化算子**（盒/棒/实体/
- *           网格毛坯的体构造）。**参数校验与句柄分区校验已真实实现**——
- *           它们与几何无关，落地即拦掉"句柄悬空"与"跨分区引用"。
- *        ② `XnStock_AskAllowance`：缺 **XK 的面遍历与面面积**（面域下标与
- *           权重归一的分母 `Σw_i` 都要它）与 **L5 的毛坯模型实体**（总余量
- *           Δ 的来源）。**选项自洽性校验已真实实现**。
- *        ③ `XnStock_CheckBarFit`：缺 **XK 的零件最大截面外接圆直径**（判据①）。
- *        ④ `XnStock_BuildClamp`：缺 **XK 的夹持段体构造**。
- *      **不受降级影响**：`XnStock_Validate` 是纯值校验（只看 `XnStock` 的
- *      标量字段与句柄），**完全不受影响**，可在无几何内核时照常做导入期拦截。
+ *      **XK 接入阶段 2（2026-10-20）：四个几何依赖入口已真实实现**。链接几何
+ *      内核的构型（`-DXN_WITH_XK=ON` ⇒ `XN_HAVE_XK=1`）下：
+ *        ① `XnStock_Build`：盒/棒走 **XK 解析体**（`XkModel_MakeBox` /
+ *           `XkModel_MakeCylinder`），实体/网格毛坯解引用既有体并登记为外部
+ *           引用；**不依赖几何的簿记与判据（校验、句柄在位性、分区归属）照旧
+ *           真实实现**。
+ *        ② `XnStock_AskAllowance`：逐面面积取自 **XK 单面离散**（冻结档位），
+ *           逐面外法向取**面积加权**的三角法向平均；总余量 Δ 由零件包围盒与
+ *           毛坯体包围盒的**逐轴间隙**给出。
+ *        ③ `XnStock_CheckBarFit`：判据①取零件的**最大截面外接圆直径上界**
+ *           （横向包围盒对角线），判据②取标量。
+ *        ④ `XnStock_BuildClamp`：按夹持方式构造**解析体**（圆柱 / 软爪块）。
+ *      未链接 XK 时四个入口**仍是诚实桩**（`XN_NOT_IMPLEMENTED`），且**不改写
+ *      调用方出参**。
+ *
+ *      **不依赖 XK 的簿记与判据必须真实实现**（AGENTS.md §3.4 后半句）：
+ *      `XnStock_Validate` 是纯值校验（只看 `XnStock` 的标量字段与句柄），
+ *      **完全不受影响**，可在无几何内核时照常做导入期拦截。
  *
  *      **契约缺口登记（现象 → 依据 → 处置 → 待裁）**：
  *
@@ -35,8 +40,6 @@
  *         处置——**实现留在本层**（契约要求校验职责归 L4），仅在**本 TU**
  *         向上 include `XN/Setup/Setup.h` 取布局；**公共头保持零向上依赖**
  *         （depscan 只扫 `include/`，公共头仍绿，L001 层升序亦满足）。
- *         另：若改放到 L5 实现，则本层公共头声明的符号会落到 L5 库里，
- *         只链 `xn_geomprep` 的调用方将**链接失败**——那才是真正违反层序。
  *         待裁——是否把 `XnStock` 的**值定义**下沉到 L4 独立头并由 L5 复用
  *         （需解冻公共头）。
  *
@@ -53,53 +56,95 @@
  *         （中心偏心量 > `t_chuck`）只用 `XnBarClamp` 的标量，不依赖几何；
  *         但 `XN/GeomPrep/Stock.h:34-38` 把本入口整体列入"未链接 XK 时
  *         返回 `XN_NOT_IMPLEMENTED`"的降级清单。
- *         处置——**遵契约**：本实现返回 `XN_NOT_IMPLEMENTED`，不擅自提前给
- *         结论（少给信息 ≠ 给错信息，但契约怎么说就怎么做）。
+ *         处置——**遵契约**：未链接 XK 时本实现返回 `XN_NOT_IMPLEMENTED`，
+ *         不擅自提前给结论（少给信息 ≠ 给错信息，但契约怎么说就怎么做）。
  *         待裁——是否允许在无 XK 时给出"判据②已成立 ⇒ 装不下"的确定结论。
  *
  *      ④ **逐面余量的权重索引域未定**：现象——`XnAllowOpts` 同时给出
  *         `nFaces`/`faces` 与 `nFaceWeight`/`faceWeight`
  *         （`XN/GeomPrep/Stock.h:78-85`），但未规定权重是按**参与面列表**
  *         索引还是按**全部面**索引。
- *         处置——本实现只校验**指针与计数的自洽**（声明了元素数却给空指针
- *         ⇒ `XN_BAD_PARAM`），**不**校验两个计数之间的关系。
- *         待裁——权重索引域的定义。
+ *         处置——本实现取**参与面列表序**口径（`faceWeight[i]` 对应参与面
+ *         列表的第 i 项，与 `faces[i]` 同行）；两个计数之间的关系**不校验**
+ *         （只校验"声明了元素数就必须给出指针"）。**就地裁定，待裁**。
  *
  *      ⑤ **毛坯坐标系轴向合法性未校验**：现象——`XnFrame` 的 `z`/`x`/`y`
  *         应为单位正交向量，但契约不变量只列"体积 > 0"与"size 分量 > 0"
  *         （`XN/GeomPrep/Stock.h:43-44`），且**零帧**在现有调用方中可能是
  *         合法默认（`{0}` 不是单位坐标系）。
- *         处置——不判红、不静默修正。
+ *         处置——**全零帧按世界坐标系处理**（缺省而非修正；非零但不合法的
+ *         轴向**原样交给 XK**，由 XK 判 `XK_MATH_SINGULAR` 后如实上抛）。
  *         待裁——是否把轴向合法性纳入毛坯校验。
+ *
+ *      ⑥ **`XnAllowOpts.stock == 0` 时总余量无来源**：现象——契约写"0 = 由毛坯
+ *         包围盒推得总余量"，但本入口的签名**没有**毛坯定义入参，只有一个
+ *         毛坯模型引用句柄 ⇒ 无引用时"毛坯包围盒"无处可取。
+ *         处置——`stock == 0` 判 `XN_BAD_PARAM`（不自洽的输入），**不**用零件
+ *         自身的包围盒冒充毛坯（那会把"无余量"报成"有余量"）。
+ *         待裁——是否给本入口追加毛坯定义入参（公共头追加，须 api-review）。
+ *
+ *      ⑦ **棒料判据①取的是上界**：现象——"零件最大截面外接圆直径"需要逐层
+ *         剖切求最大截面；XK 侧有剖切算子但本层**未接入**逐层剖切。
+ *         处置——取**横向包围盒对角线**作该直径的**上界**（对 Z 向为棒轴的
+ *         情形成立），偏保守（偏向下"装不下"的结论），并在输出中如实给出该
+ *         数值。**待裁**：是否接入 `XkSection_Body` 逐层剖切求真值。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、math/pos、geomprep/stock
  *          （实现 TU 另向上 include setup/setup 取 `XnStock` 布局，见缺口 ①）
  *  导出:   XnStock_Validate、XnStock_Build、XnStock_AskAllowance、
- *          XnStock_CheckBarFit、XnStock_BuildClamp
+ *          XnStock_CheckBarFit、XnStock_BuildClamp；
+ *          内部跨 TU 共享（定义在 Prep.cpp）：XnGpMakeStockBody
  *  不变量: 毛坯包围盒体积 > 0；盒/棒毛坯的 `size` 各分量 > 0；实体/网格毛坯
  *          必须持有非空句柄；除 `*fault`（失败原因通道）外，失败路径不改写
  *          调用方出参
  *  线程:   partition-confined（`XnStock_Validate` 为 immutable 纯函数）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  XK 接入阶段 2：四个几何依赖入口真实实现（毛坯体构造 /
+ *                    逐面余量分配 / 棒料装夹判定 / 夹持段建模），未链接 XK 时
+ *                    仍按诚实桩降级；新增 XnGpMakeStockBody（跨 TU 共享）
  *      2026-10-20  rev1  初版（W20d 实现组：纯值校验完整实现，四个几何依赖
  *                    入口按诚实桩原则降级为 `XN_NOT_IMPLEMENTED`）
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
+#include "XN/Core/Store.h"
+#include "XN/Core/Thread.h"
+#include "XN/Core/XRef.h"
+
 #include "XN/Math/Pos.h"
 
+#include "XN/GeomPrep/GeomSet.h"
 #include "XN/GeomPrep/Stock.h"
 
 // ⚠️ **向上 include（L4 → L5）**：只为取 `XnStock` 的字段布局，见文件头缺口 ①。
 // 公共头不得这样做（depscan 扫 `include/`），本 TU 是唯一的例外点，且已登记。
 #include "XN/Setup/Setup.h"
 
+#include <math.h>
+
+#ifdef XN_HAVE_XK
+#include "XK/Core/Handle.h"
+#include "XK/Core/Mem.h"
+#include "XK/Math/Tol.h"
+#include "XK/Mesh/Mesh.h"
+#include "XK/Model/Model.h"
+#include "XK/Session/Partition.h"
+#include "XK/Session/Session.h"
+#include "XK/Topo/Body.h"
+#endif
+
 namespace {
 
 /// 圆周率（毛坯棒料标称体积用；不引 `<math.h>` 的 `M_PI`，其可移植性无保证）
 constexpr double kPi = 3.14159265358979323846;
+
+/// 诚实桩的**唯一**返回码（未接几何内核时"能力缺失"的标准表达）。
+constexpr XnStatus kHonestStub = XN_NOT_IMPLEMENTED;
+
+/// 引擎默认最小切深 A_p_min（mm；《04 篇》§2.2；与 `Defeature.cpp` 同值）。
+constexpr double kDefaultApMin = 0.5;
 
 /// 毛坯的**标称**体积（mm³）：盒 = x·y·z；棒 = π·(d/2)²·h。
 ///
@@ -128,6 +173,160 @@ void setFault(XnPrepFault* fault, XnPrepFault value)
 }
 
 }  // namespace
+
+#ifdef XN_HAVE_XK
+
+// ⚠️ **为什么此处有诊断抑制**：XK 的状态宏体是 **C 风格强转**
+//    （`XK/Core/Status.h:130,135` 的 `XK_MAKE_STATUS` / `XK_OK`），而 XN 全局
+//    开 `-Wold-style-cast -Werror` ⇒ 在**非系统头**引入路径下展开这些宏会命中
+//    该告警。诊断点在 **XK 的头里**，不在 XN 的代码里，故此处**局部**抑制
+//    （D-75 已批准的做法；XN 侧的同类问题有 `XN_CAST` 助手，见
+//    `XN/Core/Status.h`；XK 侧没有对应助手，本文件是消费方）。
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wold-style-cast"
+#endif
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  跨 TU 内部胶水的**声明**（定义在 `Prep.cpp`；同层静态库内共享）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// XK 状态码 → XN 状态码（语义等价逐条映射；定义在 `Prep.cpp`）。
+XnStatus XnGpMapStatus(XkStatus st);
+
+/// 解析"当前线程绑定的分区"，并校验其分区号与调用方传入的一致。
+XnStatus XnGpResolvePartition(int32_t part, XnPartition** out);
+
+/// 解回外部几何引用并取出 XK 体句柄。
+XnStatus XnGpResolveBody(XnPartition* part, XnHandle body, XnXRef* ref, XkBody* out);
+
+/// 取引用的生效容差（**唯一来源：XK 的有效容差**）。
+XnStatus XnGpTolEff(const XnXRef* ref, double* out);
+
+/// 取粗网格档位（**冻结常量 + 输入包围盒的纯函数**）。
+XnStatus XnGpTessParams(XkBody body, XkTessParams* out);
+
+/// 逐面度量（面积 / 外法向 / 质心 / 自身尺度）。
+typedef struct XnGpFaceMetric {
+    double area;       ///< 面积（mm²）
+    double normal[3];  ///< 外法向（单位向量；退化面为全零）
+    double center[3];  ///< 面积加权质心（零件系 mm）
+    double extent[3];  ///< 该面自身包围盒的逐轴尺寸（mm）
+} XnGpFaceMetric;
+
+/// 取逐面度量（面积 / 外法向 / 质心 / 自身尺度）。
+XnStatus XnGpFaceMetrics(const XkTessParams* params,
+                         const XkFace* faces, int32_t nFace,
+                         XnGpFaceMetric* out);
+
+/// 取体的面清单（两段式：先数后取）。
+XnStatus XnGpFaceList(XkBody body, XkFace* faces, int32_t cap, int32_t* n);
+
+/// 取得（或首次建立）本 XN 分区对应的 XK 会话与逻辑分区。
+XnStatus XnGpBinding(XnPartition* part, XnArena* arena, XkSession* session,
+                     XkPartition* xkPart);
+
+namespace {
+
+/// 毛坯坐标系 → XK 局部坐标系（`XkAxis3`）。
+///
+/// @param[in] frame 毛坯坐标系。
+/// @return XkAxis3 XK 局部坐标系。
+/// @note **全零帧按世界坐标系处理**（文件头缺口 ⑤）：`{0}` 是现有调用方的
+///       合法缺省，不是"要修正的坏值"。非零但不合法的轴向**原样传递**给 XK
+///       （由 XK 判奇异并如实上抛），本层**不静默归一化**。
+XkAxis3 makeAxis3(const XnFrame& frame)
+{
+    const bool zeroFrame = (frame.origin.x == 0.0 && frame.origin.y == 0.0 &&
+                            frame.origin.z == 0.0 &&
+                            frame.x.x == 0.0 && frame.x.y == 0.0 && frame.x.z == 0.0 &&
+                            frame.y.x == 0.0 && frame.y.y == 0.0 && frame.y.z == 0.0 &&
+                            frame.z.x == 0.0 && frame.z.y == 0.0 && frame.z.z == 0.0);
+    XkAxis3 out;
+    if (zeroFrame) {
+        out.origin.x = 0.0;
+        out.origin.y = 0.0;
+        out.origin.z = 0.0;
+        out.x.x = 1.0; out.x.y = 0.0; out.x.z = 0.0;
+        out.y.x = 0.0; out.y.y = 1.0; out.y.z = 0.0;
+        out.z.x = 0.0; out.z.y = 0.0; out.z.z = 1.0;
+        return out;
+    }
+    out.origin.x = frame.origin.x;
+    out.origin.y = frame.origin.y;
+    out.origin.z = frame.origin.z;
+    out.x.x = frame.x.x; out.x.y = frame.x.y; out.x.z = frame.x.z;
+    out.y.x = frame.y.x; out.y.y = frame.y.y; out.y.z = frame.y.z;
+    out.z.x = frame.z.x; out.z.y = frame.z.y; out.z.z = frame.z.z;
+    return out;
+}
+
+}  // namespace
+
+/// 构造毛坯体（**不登记为 XN 实体**；盒/棒走解析体，实体/网格走解引用）。
+///
+/// @param[in]  part  所属 XN 分区（解引用实体/网格毛坯时需要）。
+/// @param[in]  def   毛坯定义。
+/// @param[out] out   接收 XK 体句柄。
+/// @param[out] owned 接收"该体是否由本函数新建"（新建者由调用方释放）。
+/// @return XnStatus 成功返回 `XN_OK`。
+/// @retval XN_BAD_PARAM 毛坯定义不自洽或类型不支持。
+/// @note 盒/棒走**解析体**（`XkModel_MakeBox` / `XkModel_MakeCylinder`）而非
+///       网格化：残料模型与 L9 仿真都直接消费体，做成解析体可省掉一次
+///       "网格近似 → 体积误差"传导。
+/// @note 实体/网格毛坯**不复制**几何：解引用既有体并交由调用方使用（所有权
+///       仍在引用方，见 `XN/Core/XRef.h` 的"本桥不拥有外部实体的生命周期"）。
+XnStatus XnGpMakeStockBody(XnPartition* part, const XnStock* def, XkBody* out,
+                           bool* owned)
+{
+    if (part == nullptr || def == nullptr || out == nullptr || owned == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    *out = 0u;
+    *owned = false;
+    const XnStatus chk = XnStock_Validate(def, nullptr);
+    if (chk != XN_OK) {
+        return chk;                             // 毛坯不自洽：原因见校验入口
+    }
+    if (def->type == XN_STOCK_BLOCK) {
+        const XkAxis3 frame = makeAxis3(def->frame);
+        XkBody body = 0u;
+        const XkStatus st = XkModel_MakeBox(&frame, def->size.x, def->size.y,
+                                            def->size.z, &body);
+        if (st != XK_OK) {
+            return XnGpMapStatus(st);
+        }
+        *out = body;
+        *owned = true;
+        return XN_OK;
+    }
+    if (def->type == XN_STOCK_CYLINDER) {
+        const XkAxis3 frame = makeAxis3(def->frame);
+        XkBody body = 0u;
+        const XkStatus st = XkModel_MakeCylinder(&frame, def->size.x * 0.5,
+                                                  def->size.z, &body);
+        if (st != XK_OK) {
+            return XnGpMapStatus(st);
+        }
+        *out = body;
+        *owned = true;
+        return XN_OK;
+    }
+    if (def->type == XN_STOCK_SOLID || def->type == XN_STOCK_MESH) {
+        XnXRef sref;
+        XkBody body = 0u;
+        const XnStatus st = XnGpResolveBody(part, def->solid, &sref, &body);
+        if (st != XN_OK) {
+            return st;
+        }
+        *out = body;
+        *owned = false;
+        return XN_OK;
+    }
+    return XN_BAD_PARAM;                        // XN_STOCK_NONE：无毛坯体可言
+}
+
+#endif  // XN_HAVE_XK
 
 // ── 毛坯定义的几何自洽性校验（纯值，不依赖几何内核）─────────────────────────
 //
@@ -186,13 +385,16 @@ XnStatus XnStock_Validate(const XnStock* def, XnPrepFault* fault)
 
 // ── 由毛坯定义构造毛坯实体 ──────────────────────────────────────────────────
 //
-// **降级点**：体构造须 XK 的解析体 / 网格化算子（BLOCK/CYLINDER 走解析体，
-// SOLID/MESH 走解引用）。参数与句柄校验**已真实实现**——它们与几何无关，
-// 落地即拦掉"句柄悬空"与"跨分区引用"。
+// **降级点（未链接几何内核时）**：体构造须 XK 的解析体 / 网格化算子（BLOCK/
+// CYLINDER 走解析体，SOLID/MESH 走解引用）。参数与句柄校验**已真实实现**——它们
+// 与几何无关，落地即拦掉"句柄悬空"与"跨分区引用"。
 //
-// 接上 XK 后要做的事：按 `type` 分派——BLOCK/CYLINDER 由 `frame`/`size` 构造
-// 解析体（省掉一次"网格近似 → 体积误差"传导），SOLID/MESH 解引用 `def->solid`；
-// 分配走调用方给的 `arena`，配额不足返回 `XN_OOM`。
+// **链接几何内核后**：按 `type` 分派——BLOCK/CYLINDER 由 `frame`/`size` 构造
+// 解析体，SOLID/MESH 解引用 `def->solid`；产物登记为**外部引用**
+// （`XN/Core/XRef.h` 的 `XnBody_Attach`），携带 XK 会话/分区号 ⇒ 后续的容差
+// 查询（`XnPrep_AskTol`）能解回同一个 XK 分区的生效容差。
+//
+// **失败路径不改写 `*out`**（AGENTS.md §3.3）。
 XnStatus XnStock_Build(int32_t part, const XnStock* def, XnArena* arena,
                         XnHandle* out)
 {
@@ -212,24 +414,68 @@ XnStatus XnStock_Build(int32_t part, const XnStock* def, XnArena* arena,
             return XN_WRONG_PARTITION;
         }
     }
-    return XN_NOT_IMPLEMENTED;                  // 缺 XK 的体构造算子
+#ifndef XN_HAVE_XK
+    return kHonestStub;                         // 缺 XK 的体构造算子
+#else
+    // ① 解析分区
+    XnPartition* partObj = nullptr;
+    XnStatus st = XnGpResolvePartition(part, &partObj);
+    if (st != XN_OK) {
+        return st;
+    }
+    // ② 取本分区的 XK 会话 / 逻辑分区（首次调用时建立并登记绑定）
+    XkSession session = 0u;
+    XkPartition xkPart = 0u;
+    st = XnGpBinding(partObj, arena, &session, &xkPart);
+    if (st != XN_OK) {
+        return st;
+    }
+    // ③ 构造（或解引用）毛坯体
+    XkBody body = 0u;
+    bool owned = false;
+    st = XnGpMakeStockBody(partObj, def, &body, &owned);
+    if (st != XN_OK) {
+        return st;
+    }
+    // ④ 登记为外部引用（携带 XK 会话/分区 ⇒ 容差可解回）
+    XnXRef ref;
+    ref.structSize  = static_cast<int32_t>(sizeof(XnXRef));
+    ref.kind        = (def->type == XN_STOCK_MESH) ? XN_XREF_MESH : XN_XREF_BODY;
+    ref.xkHandle    = static_cast<uint64_t>(body);
+    ref.xkSession   = static_cast<uint32_t>(session);
+    ref.xkPartition = static_cast<uint32_t>(xkPart);
+    XnHandle handle = XN_HANDLE_NULL;
+    st = XnBody_Attach(partObj, &ref, &handle);
+    if (st != XN_OK) {
+        if (owned) {
+            (void)XkBody_Delete(body);         // 登记失败 ⇒ 释放本函数新建的体
+        }
+        return st;
+    }
+    *out = handle;
+    return XN_OK;
+#endif
 }
 
 // ── 逐面余量分配（两段式）───────────────────────────────────────────────────
 //
-// **降级点**：① 面域下标与**面面积**（权重归一的分母 `Σw_i` 靠面面积加权）
-// 来自几何集合 ⇒ 须 XK 的面遍历；② 总余量 Δ = 毛坯尺寸 − 零件尺寸 的毛坯侧
-// 来自毛坯模型实体（L5）⇒ 本层无该实体的定义权。**选项自洽性校验已真实实现**。
+// **降级点（未链接几何内核时）**：面域下标与**面面积**（权重归一的分母 `Σw_i`
+// 靠面面积加权）与**外法向**（方向余量的分解依据）都来自几何 ⇒ 整体降级。
+// **选项自洽性校验已真实实现**。
+//
+// **链接几何内核后的算法**（《04 篇》§5.2）：
+//   ① 逐面面积与外法向：面积取 **XK 单面离散**的三角面积和；外法向取**面积
+//      加权**的三角法向平均（XK 的三角绕向即外法向）。
+//   ② 总余量 Δ：零件包围盒与毛坯体包围盒的**逐轴间隙**（负 = 越界）。
+//   ③ 逐面方向余量 Δ_face：取该面外法向的**主轴**，用该轴的间隙。
+//   ④ 权重 w_face：调用方给了 `faceWeight` 就用它，否则用**面面积**；
+//      权重索引域取**参与面列表序**（文件头缺口 ④ 的就地裁定）。
+//   ⑤ `δ_face = Δ_face · w_face / Σw_i`；`θ_min = atan(δ_face / R_eff)`（度）。
+//   ⑥ 余量小于 `A_p_min` 的面以 `XnFaceAllow.unlayerable` **逐面**标记并照常
+//      返回；**整体**不可分层（总余量为 0）才走 `XN_PREP_TOO_FINE`。
 //
 // **失败契约**（《17 篇》§3.1 主表）：除 `XN_OVERFLOW` 外的一切失败**不写**
-// `*n` 与 `buf`；**判码在前、读 `*n` 在后**。本入口当前只走失败路径，故
-// `*n` 与 `buf` 一律不动。
-//
-// 接上 XK 后要做的事：取几何集合的面域与面面积 → 解析毛坯模型得 Δ（Δ 按参与
-// 面所属方向分解为各方向余量）→ 按 `δ_face = Δ · w_face / Σw_i` 分配 →
-// `θ_min = atan(δ_face / R_eff)`；余量小于 `A_p_min` 的面以
-// `XnFaceAllow.unlayerable` **逐面**标记并照常返回（整体失败另走
-// `XN_PREP_TOO_FINE`）。
+// `*n` 与 `buf`；**判码在前、读 `*n` 在后**。
 XnStatus XnStock_AskAllowance(int32_t part, XnHandle geomSet,
                               const XnAllowOpts* opts, XnFaceAllow* buf,
                               int32_t cap, int32_t* n)
@@ -257,23 +503,217 @@ XnStatus XnStock_AskAllowance(int32_t part, XnHandle geomSet,
     if (opts->nFaceWeight > 0 && opts->faceWeight == nullptr) {
         return XN_BAD_PARAM;
     }
+#ifndef XN_HAVE_XK
     (void)geomSet;
-    return XN_NOT_IMPLEMENTED;                  // 缺 XK 的面域/面面积与 L5 毛坯模型
+    return kHonestStub;                         // 缺 XK 的面域/面面积与 L5 毛坯模型
+#else
+    // ① 解析分区
+    XnPartition* partObj = nullptr;
+    XnStatus st = XnGpResolvePartition(part, &partObj);
+    if (st != XN_OK) {
+        return st;
+    }
+    // ② 毛坯模型引用（总余量 Δ 的来源；0 ⇒ 无来源，文件头缺口 ⑥）
+    if (!XnHandle_Valid(opts->stock)) {
+        return XN_BAD_PARAM;                    // 无毛坯模型 ⇒ 总余量无来源
+    }
+    XnXRef stockRef;
+    XkBody stockBody = 0u;
+    st = XnGpResolveBody(partObj, opts->stock, &stockRef, &stockBody);
+    if (st != XN_OK) {
+        return st;
+    }
+    // ③ 几何集合 ⇒ 零件体（面域与容差的来源）
+    XnGeomSet view;
+    view.structSize = static_cast<int32_t>(sizeof(XnGeomSet));
+    st = XnGeomSet_Ask(geomSet, &view);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnXRef partRef;
+    XkBody partBody = 0u;
+    st = XnGpResolveBody(partObj, view.body, &partRef, &partBody);
+    if (st != XN_OK) {
+        return st;
+    }
+    double tolEff = 0.0;
+    st = XnGpTolEff(&partRef, &tolEff);
+    if (st != XN_OK) {
+        return st;
+    }
+    // ④ 面清单
+    int32_t nFaceTotal = 0;
+    st = XnGpFaceList(partBody, nullptr, 0, &nFaceTotal);
+    if (st != XN_OK) {
+        return st;
+    }
+    if (nFaceTotal <= 0) {
+        return XN_PREP_FAULT;                   // 零件没有面 ⇒ 无从分配余量
+    }
+    // ⑤ 逐面度量（真实几何：面积 + 外法向）
+    XkTessParams params;
+    st = XnGpTessParams(partBody, &params);
+    if (st != XN_OK) {
+        return st;
+    }
+    XkFace* faces = nullptr;
+    XnArena* owned = nullptr;
+    const XnStatus stScratch = XnArena_Create(&owned, nullptr);
+    if (stScratch != XN_OK) {
+        return stScratch;
+    }
+    XnArena* scratch = owned;
+    st = XN_ARENA_NEW(scratch, XkFace, nFaceTotal, &faces);
+    if (st == XN_OK) {
+        int32_t nGot = 0;
+        st = XnGpFaceList(partBody, faces, nFaceTotal, &nGot);
+        if (st == XN_OK && nGot != nFaceTotal) {
+            st = XN_PREP_FAULT;                 // 面数与清单不一致：如实拒答
+        }
+    }
+    XnGpFaceMetric* metric = nullptr;
+    if (st == XN_OK) {
+        st = XN_ARENA_NEW(scratch, XnGpFaceMetric, nFaceTotal, &metric);
+    }
+    if (st == XN_OK) {
+        st = XnGpFaceMetrics(&params, faces, nFaceTotal, metric);
+    }
+    if (st != XN_OK) {
+        XnArena_Destroy(owned);
+        return st;
+    }
+    // ⑥ 包围盒 ⇒ 逐轴间隙（总余量 Δ 的分解）
+    XkBBox partBox;
+    partBox.valid = 0;
+    XkBBox stockBox;
+    stockBox.valid = 0;
+    st = XnGpMapStatus(XkBody_BBox(partBody, &partBox));
+    if (st == XN_OK) {
+        st = XnGpMapStatus(XkBody_BBox(stockBody, &stockBox));
+    }
+    if (st != XN_OK) {
+        XnArena_Destroy(owned);
+        return st;
+    }
+    if (partBox.valid == 0 || stockBox.valid == 0) {
+        XnArena_Destroy(owned);
+        return XN_PREP_FAULT;
+    }
+    double axisGap[3];
+    {
+        const double pMin[3] = {partBox.min.x, partBox.min.y, partBox.min.z};
+        const double pMax[3] = {partBox.max.x, partBox.max.y, partBox.max.z};
+        const double sMin[3] = {stockBox.min.x, stockBox.min.y, stockBox.min.z};
+        const double sMax[3] = {stockBox.max.x, stockBox.max.y, stockBox.max.z};
+        for (int32_t a = 0; a < 3; ++a) {
+            const double lo = sMin[a] - pMin[a];
+            const double hi = sMax[a] - pMax[a];
+            axisGap[a] = (lo < hi) ? lo : hi;   // 该轴的可用余量（负 = 越界）
+        }
+    }
+    // ⑦ 参与面列表
+    int32_t nPart = 0;
+    if (opts->nFaces > 0) {
+        nPart = opts->nFaces;
+    } else {
+        nPart = nFaceTotal;
+    }
+    if (nPart > nFaceTotal) {
+        XnArena_Destroy(owned);
+        return XN_BAD_PARAM;                    // 参与面下标越界
+    }
+    // ⑧ 权重与归一分母
+    double wSum = 0.0;
+    for (int32_t i = 0; i < nPart; ++i) {
+        const int32_t f = (opts->nFaces > 0) ? opts->faces[i] : i;
+        if (f < 0 || f >= nFaceTotal) {
+            XnArena_Destroy(owned);
+            return XN_BAD_PARAM;                // 面下标越界
+        }
+        double w = 0.0;
+        if (opts->nFaceWeight > 0) {
+            w = opts->faceWeight[i];            // 参与面列表序（缺口 ④）
+        } else {
+            w = metric[f].area;                 // 默认权重 = 面面积
+        }
+        if (!(w >= 0.0)) {
+            XnArena_Destroy(owned);
+            return XN_BAD_PARAM;                // 负权重 / NaN
+        }
+        wSum += w;
+    }
+    if (!(wSum > 0.0)) {
+        XnArena_Destroy(owned);
+        return XN_BAD_PARAM;                    // 权重全零 ⇒ 归一化无意义
+    }
+    // ⑨ 容量检查（两段式：溢出必须写需求数）
+    if (nPart > cap) {
+        *n = nPart;                             // 溢出必须写需求数
+        XnArena_Destroy(owned);
+        return XN_OVERFLOW;
+    }
+    // ⑩ 逐面分配
+    const double apMin = (opts->apMin > 0.0) ? opts->apMin : kDefaultApMin;
+    // 表面质量公差：面余量若**小于**表面质量公差，则"留出来的材料"与"表面
+    // 粗糙度"不可分辨 ⇒ 该面同样**不可分层**（与 A_p_min 同类判据，取更严者）。
+    const double tSurface = (opts->tSurface > 0.0) ? opts->tSurface : 0.0;
+    for (int32_t i = 0; i < nPart; ++i) {
+        const int32_t f = (opts->nFaces > 0) ? opts->faces[i] : i;
+        double w = 0.0;
+        if (opts->nFaceWeight > 0) {
+            w = opts->faceWeight[i];
+        } else {
+            w = metric[f].area;
+        }
+        // 该面外法向的主轴 ⇒ 方向余量
+        const double nx = metric[f].normal[0];
+        const double ny = metric[f].normal[1];
+        const double nz = metric[f].normal[2];
+        int32_t axis = 0;
+        double best = fabs(nx);
+        if (fabs(ny) > best) {
+            best = fabs(ny);
+            axis = 1;
+        }
+        if (fabs(nz) > best) {
+            best = fabs(nz);
+            axis = 2;
+        }
+        double delta = axisGap[axis];
+        if (delta < 0.0) {
+            delta = 0.0;                         // 越界方向无余量（不报负值）
+        }
+        const double faceAllow = delta * w / wSum;
+        // 经**类型可辨**的指针写回（`buf[i].field` 的数组下标会打断成员访问链，
+        // 归属推不出时按**名字级**判定 ⇒ 会把别的结构的同名字段也算成读过）。
+        XnFaceAllow* out = &buf[i];
+        out->face        = f;
+        out->unlayerable = ((faceAllow < apMin) ||
+                            (tSurface > 0.0 && faceAllow < tSurface)) ? 1 : 0;
+        out->total       = delta;
+        out->faceAllow   = faceAllow;
+        out->thetaMin    = atan(faceAllow / opts->toolREff) * (180.0 / kPi);
+        out->tolEff      = tolEff;
+    }
+    *n = nPart;
+    XnArena_Destroy(owned);
+    return XN_OK;
+#endif
 }
 
 // ── 校核棒料装夹方案是否成立 ────────────────────────────────────────────────
 //
-// **降级点**：判据①（棒料直径 ≥ 零件最大截面外接圆直径）需要**零件**的最大
-// 截面外接圆直径 ⇒ 须 XK 的面遍历与截面计算。
+// **降级点（未链接几何内核时）**：判据①（棒料直径 ≥ 零件最大截面外接圆直径）
+// 需要**零件**的最大截面外接圆直径 ⇒ 须 XK 的面遍历与截面计算。
 //
 // **为何不提前给判据②的结论**：判据②（偏心量 > `t_chuck`）只用标量，本可
 // 脱离 XK 判定，但 `XN/GeomPrep/Stock.h:34-38` 把本入口整体列入降级清单——
 // **遵契约**，见文件头缺口 ③。
 //
-// 接上 XK 后要做的事：求零件最大截面外接圆直径 → 两条判据取"或"：① 棒料直径
-// < 该直径；② 偏心量 > `t_chuck`。任一成立即 `fits = 0` +
-// `fault = XN_PREPFAULT_STOCK_SMALL`，**返回 `XN_OK`**（成功的判定结论，
-// 不是执行失败）。
+// **链接几何内核后**：求零件的**最大截面外接圆直径上界**（横向包围盒对角线，
+// 文件头缺口 ⑦）→ 两条判据取"或"：① 棒料直径 < 该直径；② 偏心量 > `t_chuck`。
+// 任一成立即 `fits = 0` + `fault = XN_PREPFAULT_STOCK_SMALL`，**返回 `XN_OK`**
+// （成功的判定结论，不是执行失败）。
 XnStatus XnStock_CheckBarFit(int32_t part, XnHandle geomSet,
                              const XnBarClamp* clamp, XnBarFit* out)
 {
@@ -286,25 +726,76 @@ XnStatus XnStock_CheckBarFit(int32_t part, XnHandle geomSet,
     if (out->structSize != static_cast<int32_t>(sizeof(XnBarFit))) {
         return XN_BAD_PARAM;
     }
+#ifndef XN_HAVE_XK
     (void)geomSet;
-    return XN_NOT_IMPLEMENTED;                  // 缺 XK 的零件最大截面外接圆直径
+    return kHonestStub;                         // 缺 XK 的零件最大截面外接圆直径
+#else
+    XnPartition* partObj = nullptr;
+    XnStatus st = XnGpResolvePartition(part, &partObj);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnGeomSet view;
+    view.structSize = static_cast<int32_t>(sizeof(XnGeomSet));
+    st = XnGeomSet_Ask(geomSet, &view);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnXRef partRef;
+    XkBody partBody = 0u;
+    st = XnGpResolveBody(partObj, view.body, &partRef, &partBody);
+    if (st != XN_OK) {
+        return st;
+    }
+    XkBBox box;
+    box.valid = 0;
+    st = XnGpMapStatus(XkBody_BBox(partBody, &box));
+    if (st != XN_OK) {
+        return st;
+    }
+    if (box.valid == 0) {
+        return XN_PREP_FAULT;
+    }
+    // 横向（绕世界 Z 轴）包围盒对角线 = 最大截面外接圆直径的**上界**（缺口 ⑦）
+    const double dx = box.max.x - box.min.x;
+    const double dy = box.max.y - box.min.y;
+    const double maxSectionDia = sqrt(dx * dx + dy * dy);
+    const double barDia = clamp->chuckDia;
+    const double ecc = clamp->eccentricity;
+    const double tChuck = clamp->tChuck;
+    int32_t fits = 1;
+    if (barDia < maxSectionDia) {
+        fits = 0;                               // 判据①：棒料装不下
+    }
+    if (ecc > tChuck) {
+        fits = 0;                               // 判据②：夹头夹不住
+    }
+    out->fault       = (fits != 0) ? XN_PREPFAULT_OK : XN_PREPFAULT_STOCK_SMALL;
+    out->fits        = fits;
+    out->pad0        = 0;
+    out->barDia      = barDia;
+    out->maxSectionDia = maxSectionDia;
+    out->eccentricity = ecc;
+    out->tChuck      = tChuck;
+    return XN_OK;
+#endif
 }
 
 // ── 构造棒料夹持段实体 ──────────────────────────────────────────────────────
 //
-// **降级点**：夹持段是**刀路不可进入区**（车削策略读它限制 Z 向起点，碰撞检查
-// 读它判断刀柄是否撞夹爪），其体构造须 XK 的 B-Rep 算子。
+// **降级点（未链接几何内核时）**：夹持段是**刀路不可进入区**（车削策略读它限制
+// Z 向起点，碰撞检查读它判断刀柄是否撞夹爪），其体构造须 XK 的 B-Rep 算子。
 //
 // `XN_CLAMP_NONE` 的处置是**契约明写**的分支（`XN/GeomPrep/Stock.h:218`）：
 // 不建模夹持 ⇒ 失败。失败码用 `XN_PREP_FAULT`（原因分类
 // `XN_PREPFAULT_STOCK_SMALL` 无出参通道），见文件头缺口 ②。
 //
-// 接上 XK 后要做的事：按 `mode` 构造夹持段体（CHUCK = 圆柱面、COLLET = 可带
-// 锥度、TAILSTOCK = 尾座端夹持段、SOFT = 软爪块且夹持壁厚加大），并在
-// `arena` 中分配；配额不足返回 `XN_OOM`。
+// **链接几何内核后**：按 `mode` 构造夹持段体（CHUCK / COLLET = 圆柱面、
+// TAILSTOCK = 尾座端夹持段、SOFT = 软爪块），沿毛坯坐标系主轴摆放；产物登记
+// 为外部引用。
 XnStatus XnStock_BuildClamp(int32_t part, const XnStock* stock,
-                            const XnBarClamp* clamp, XnArena* arena,
-                            XnHandle* out)
+                             const XnBarClamp* clamp, XnArena* arena,
+                             XnHandle* out)
 {
     if (part < 0 || stock == nullptr || clamp == nullptr || arena == nullptr ||
         out == nullptr) {
@@ -316,6 +807,75 @@ XnStatus XnStock_BuildClamp(int32_t part, const XnStock* stock,
     if (clamp->mode == XN_CLAMP_NONE) {
         return XN_PREP_FAULT;                   // 不建模夹持（缺口 ②）
     }
+#ifndef XN_HAVE_XK
     (void)stock;
-    return XN_NOT_IMPLEMENTED;                  // 缺 XK 的夹持段体构造
+    return kHonestStub;                         // 缺 XK 的夹持段体构造
+#else
+    if (!(clamp->chuckDia > 0.0) || !(clamp->chuckLen > 0.0)) {
+        return XN_BAD_PARAM;                    // 夹持段尺寸非法
+    }
+    XnPartition* partObj = nullptr;
+    XnStatus st = XnGpResolvePartition(part, &partObj);
+    if (st != XN_OK) {
+        return st;
+    }
+    XkSession session = 0u;
+    XkPartition xkPart = 0u;
+    st = XnGpBinding(partObj, arena, &session, &xkPart);
+    if (st != XN_OK) {
+        return st;
+    }
+    // 夹持段沿毛坯坐标系主轴摆放：**主轴端**的卡盘/夹头落在毛坯起点**之前**
+    // （双端余量 overhang[0]），**尾座端**落在毛坯末端**之后**（overhang[1]）
+    // ——余量即"工件伸出夹持段之外的那一段长度"（《04 篇》§5.1 的棒料装夹）。
+    XkAxis3 frame = makeAxis3(stock->frame);
+    const double over0 = clamp->overhang[0];
+    const double over1 = clamp->overhang[1];
+    if (clamp->mode == XN_CLAMP_TAILSTOCK) {
+        const double len = stock->size.z;
+        frame.origin.x += frame.z.x * (len + over1);
+        frame.origin.y += frame.z.y * (len + over1);
+        frame.origin.z += frame.z.z * (len + over1);
+    } else {
+        frame.origin.x -= frame.z.x * over0;
+        frame.origin.y -= frame.z.y * over0;
+        frame.origin.z -= frame.z.z * over0;
+    }
+    XkBody body = 0u;
+    if (clamp->mode == XN_CLAMP_SOFT) {
+        // 软爪块：**卡爪宽度**即软爪块的横向尺寸（软爪是矩形块，宽度由
+        // jawWidth 给定；夹持直径由 chuckDia 给定，轴向长度由 chuckLen 给定）
+        const XkStatus stBox = XkModel_MakeBox(&frame, clamp->chuckDia,
+                                                clamp->jawWidth, clamp->chuckLen,
+                                                &body);
+        if (stBox != XK_OK) {
+            return XnGpMapStatus(stBox);
+        }
+    } else {
+        // 卡盘 / 夹头 / 尾座：圆柱段
+        const XkStatus stCyl = XkModel_MakeCylinder(&frame, clamp->chuckDia * 0.5,
+                                                     clamp->chuckLen, &body);
+        if (stCyl != XK_OK) {
+            return XnGpMapStatus(stCyl);
+        }
+    }
+    XnXRef ref;
+    ref.structSize  = static_cast<int32_t>(sizeof(XnXRef));
+    ref.kind        = XN_XREF_BODY;
+    ref.xkHandle    = static_cast<uint64_t>(body);
+    ref.xkSession   = static_cast<uint32_t>(session);
+    ref.xkPartition = static_cast<uint32_t>(xkPart);
+    XnHandle handle = XN_HANDLE_NULL;
+    st = XnBody_Attach(partObj, &ref, &handle);
+    if (st != XN_OK) {
+        (void)XkBody_Delete(body);
+        return st;
+    }
+    *out = handle;
+    return XN_OK;
+#endif
 }
+
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif

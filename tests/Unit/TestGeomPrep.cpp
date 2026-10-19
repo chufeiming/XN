@@ -62,6 +62,7 @@
 #include "XN/Core/Status.h"
 #include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
+#include "XN/Core/XRef.h"
 #include "XN/GeomPrep/Defeature.h"
 #include "XN/GeomPrep/GeomSet.h"
 #include "XN/GeomPrep/Prep.h"
@@ -72,6 +73,15 @@
 #include <string.h>
 
 #include <limits>
+
+#ifdef XN_HAVE_XK
+#include "XK/Core/Handle.h"
+#include "XK/Math/Tol.h"
+#include "XK/Model/Model.h"
+#include "XK/Session/Partition.h"
+#include "XK/Session/Session.h"
+#include "XK/Topo/Body.h"
+#endif  // XN_HAVE_XK
 
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -114,6 +124,18 @@ void TeardownPartition(XnTestPartition* f)
         f->ctx = nullptr;
     }
 }
+
+#ifdef XN_HAVE_XK
+/// 位模式全等（`==` 会把 `0.0` 与 `-0.0` 判为相等，故用 `memcmp` 比位模式）。
+///
+/// @param[in] a 值甲。
+/// @param[in] b 值乙。
+/// @return true 表示两者的 64 位位模式**逐位相同**。
+bool BitwiseEqual(double a, double b)
+{
+    return memcmp(&a, &b, sizeof(double)) == 0;
+}
+#endif  // XN_HAVE_XK
 
 /// 造一个**活着**的外部几何体引用（`XN_STORE_BODY` 类槽位）。
 ///
@@ -273,7 +295,28 @@ XN_TEST(Unit, GeomPrepStockValidate)
     TeardownPartition(&fx);
 }
 
-// ── L4-② 诚实桩：几何依赖入口必须如实降级，且不改写调用方出参 ──────────────
+// ── L4-② 几何依赖入口：按构型分流断言（诚实桩 / 真几何）────────────────────
+//
+// **构型 A（未接几何内核，`XN_HAVE_XK` 未定义）**：凡必须依赖真实几何的入口
+//   返回 `XN_NOT_IMPLEMENTED` 且**不改写调用方出参**——绝不用假坐标 / 随机数
+//   糊过去（AGENTS.md §3.4）。若哪天这些入口在无 XK 构型下"成功"了，本用例
+//   反而判红：那说明有人在没有几何的情况下臆造了几何。
+//
+// **构型 B（已接 XK，XK 接入阶段 2）**：这些入口**已真实实现**，故本用例改为
+//   断言**真几何**（判据是**加强**不是放松）：
+//     ① 各入口返回 `XN_OK`（**不是** `XN_NOT_IMPLEMENTED`）；
+//     ② 几何集合 `nFace > 0`、`nDomain >= 1`（真实面数与连通域）；
+//     ③ 几何集的 `body` 句柄**能解回同一个 XK 体**（外部引用桥往返自洽）；
+//     ④ 毛坯体 / 夹持段句柄**能解回 XK 体**，且毛坯体的包围盒与
+//        `XkModel_MakeBox` 的标称尺寸**逐位相同**；
+//     ⑤ 零件包围盒（`XkBody_BBox`）与快检内部使用的包围盒**逐位相同**
+//        （经 `bbMargin` 的精确值反证）；
+//     ⑥ **确定性**：同一输入连续两次调用，产出**逐位相同**；
+//     ⑦ 非引用句柄（垃圾进）仍报 `XN_BAD_PARAM` 且**不改写调用方出参**（D-72）。
+//
+// **为什么引用路径在本用例内覆盖**（旧版把"引用路径的正确性"推给离屏探针）：
+//   阶段 2 起这些入口**在引用路径上就要产出真几何**，"垃圾进"与"真几何"是两条
+//   **必须分别断言**的路径——只断言前者等于没测新行为。
 XN_TEST(Unit, GeomPrepHonestStub)
 {
     XnTestPartition fx;
@@ -290,6 +333,265 @@ XN_TEST(Unit, GeomPrepHonestStub)
     const XnStock stock = MakeBlock(100.0, 100.0, 50.0);
     const XnBarClamp clamp = MakeBarClamp();
 
+#ifdef XN_HAVE_XK
+    /* ══ 构型 B：真几何 ════════════════════════════════════════════════════ */
+    //
+    // 造一个**真实的 XK 零件体**（盒 20×30×40），经外部引用桥登记为 XN 引用。
+    XkSession session = 0u;
+    XN_REQUIRE_TRUE(XkSession_Start(0, &session) == XK_OK);
+    XkPartition xkPart = 0u;
+    XN_REQUIRE_TRUE(XkPartition_Create(session, &xkPart) == XK_OK);
+    XkAxis3 frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.x.x = 1.0;
+    frame.y.y = 1.0;
+    frame.z.z = 1.0;
+    XkBody xkBody = 0u;
+    XN_REQUIRE_TRUE(XkModel_MakeBox(&frame, 20.0, 30.0, 40.0, &xkBody) == XK_OK);
+
+    XnXRef ref;
+    memset(&ref, 0, sizeof(ref));
+    ref.structSize = static_cast<int32_t>(sizeof(XnXRef));
+    ref.kind = XN_XREF_BODY;
+    ref.xkHandle = static_cast<uint64_t>(xkBody);
+    ref.xkSession = static_cast<uint32_t>(session);
+    ref.xkPartition = static_cast<uint32_t>(xkPart);
+    XnHandle partRef = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnBody_Attach(fx.part, &ref, &partRef));
+    XN_REQUIRE_TRUE(partRef != XN_HANDLE_NULL);
+
+    /* ── ① 生效容差：与 `XkTol_Effective` **逐位相同**（十六进制位模式）── */
+    {
+        XkTol xkTol = XkTol_Default();
+        const double want = XkTol_Effective(&xkTol);
+        XnPrepTol tol;
+        memset(&tol, 0, sizeof(tol));
+        tol.structSize = static_cast<int32_t>(sizeof(XnPrepTol));
+        XN_CHECK_STATUS(XnPrep_AskTol(fx.id, partRef, &prepOpts, &tol));
+        XN_CHECK_TRUE(BitwiseEqual(tol.tolEff, want));
+    }
+
+    /* ── ② 几何集合创建：**真几何**（面数 > 0、连通域 >= 1、体可解回）── */
+    XnHandle geomSet = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnGeomSet_Create(fx.id, partRef, XN_HANDLE_NULL, arena, &geomSet));
+    XN_REQUIRE_TRUE(geomSet != XN_HANDLE_NULL);
+    {
+        XnGeomSet view;
+        memset(&view, 0, sizeof(view));
+        view.structSize = static_cast<int32_t>(sizeof(XnGeomSet));
+        XN_CHECK_STATUS(XnGeomSet_Ask(geomSet, &view));
+        XN_CHECK_TRUE(view.nFace > 0);
+        XN_CHECK_TRUE(view.nDomain >= 1);
+        /* 盒体的四个侧面 + 顶底 ⇒ 侧壁面数 = 4，底/顶各 1 */
+        XN_CHECK_EQ(view.nWall, 4);
+        XN_CHECK_EQ(view.nBase, 1);
+        XN_CHECK_EQ(view.nTop, 1);
+        /* 几何集的 body 句柄**能解回同一个 XK 体**（桥的往返自洽） */
+        XnXRef back;
+        memset(&back, 0, sizeof(back));
+        back.structSize = static_cast<int32_t>(sizeof(XnXRef));
+        XN_CHECK_STATUS(XnBody_Resolve(fx.part, view.body, &back));
+        XN_CHECK_EQ(back.xkHandle, static_cast<uint64_t>(xkBody));
+    }
+
+    /* ── ③ 毛坯干涉快检：XN_OK，且**包围盒与 XkBody_BBox 逐位相同** ────── */
+    {
+        XkBBox box;
+        memset(&box, 0, sizeof(box));
+        XN_REQUIRE_TRUE(XkBody_BBox(xkBody, &box) == XK_OK);
+        XN_CHECK_TRUE(box.valid != 0);
+        /* 快检内部的零件包围盒 = XkBody_BBox ⇒ bbMargin 的精确值可由它反证：
+         * 零件 (0,0,0)-(20,30,40) 落在毛坯 (0,0,0)-(100,100,50) 内，
+         * 逐轴间隙 = min(0-0, 100-20) = 0（最小间隙取各轴的最小者）。 */
+        XnPrepStockCheck check;
+        memset(&check, 0, sizeof(check));
+        check.structSize = static_cast<int32_t>(sizeof(XnPrepStockCheck));
+        XN_CHECK_STATUS(XnPrep_CheckStock(fx.id, partRef, &stock, &prepOpts, &check));
+        XN_CHECK_EQ(check.bbContain, 1);
+        XN_CHECK_TRUE(BitwiseEqual(check.bbMargin, 0.0));
+        XN_CHECK_TRUE(check.volRatio > 0.0);
+        XN_CHECK_TRUE(check.volRatio < 1.0);
+        XN_CHECK_TRUE(check.tolEff > 0.0);
+    }
+
+    /* ── ④ 几何准备流水线：XN_OK，几何集可问、面数可读 ─────────────────── */
+    {
+        XnPrepReport rep;
+        memset(&rep, 0, sizeof(rep));
+        rep.structSize = static_cast<int32_t>(sizeof(XnPrepReport));
+        XN_CHECK_STATUS(XnGeomPrep_Build(fx.id, partRef, &stock, &prepOpts, &rep));
+        XN_CHECK_TRUE(rep.geomSet != XN_HANDLE_NULL);
+        XN_CHECK_TRUE(rep.faceIn > 0);
+        XN_CHECK_TRUE(rep.faceOut <= rep.faceIn);
+        XN_CHECK_TRUE(rep.tolEff > 0.0);
+        XN_CHECK_TRUE(rep.tCam >= rep.tolEff);
+        /* **确定性**：同一输入再跑一次 ⇒ 逐阶段状态与面数**逐位相同** */
+        XnPrepReport rep2;
+        memset(&rep2, 0, sizeof(rep2));
+        rep2.structSize = static_cast<int32_t>(sizeof(XnPrepReport));
+        XN_CHECK_STATUS(XnGeomPrep_Build(fx.id, partRef, &stock, &prepOpts, &rep2));
+        XN_CHECK_EQ(rep2.faceIn, rep.faceIn);
+        XN_CHECK_EQ(rep2.faceOut, rep.faceOut);
+        XN_CHECK_EQ(rep2.stageCount, rep.stageCount);
+        XN_CHECK_TRUE(BitwiseEqual(rep2.tolEff, rep.tolEff));
+        XN_CHECK_TRUE(BitwiseEqual(rep2.tCam, rep.tCam));
+        for (int32_t i = 0; i < rep.stageCount && i < 8; ++i) {
+            XN_CHECK_EQ(static_cast<int32_t>(rep2.stage[i].stage),
+                        static_cast<int32_t>(rep.stage[i].stage));
+            XN_CHECK_EQ(static_cast<int32_t>(rep2.stage[i].status),
+                        static_cast<int32_t>(rep.stage[i].status));
+            XN_CHECK_EQ(rep2.stage[i].nElem, rep.stage[i].nElem);
+        }
+    }
+
+    /* ── ⑤ 去特征判定：XN_OK，判定实体建成且面数可读 ───────────────────── */
+    {
+        XnHandle defeat = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &defeatOpts, &defeat));
+        XN_REQUIRE_TRUE(defeat != XN_HANDLE_NULL);
+        XnDefeatReport dr;
+        memset(&dr, 0, sizeof(dr));
+        dr.structSize = static_cast<int32_t>(sizeof(XnDefeatReport));
+        XN_CHECK_STATUS(XnDefeat_Ask(defeat, &dr));
+        XN_CHECK_TRUE(dr.nFace > 0);
+        XN_CHECK_TRUE(dr.tolEff > 0.0);
+    }
+
+    /* ── ⑥ 毛坯体构造：XN_OK，句柄**能解回 XK 体**，包围盒与标称尺寸逐位相同 */
+    {
+        XnHandle stockBody = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnStock_Build(fx.id, &stock, arena, &stockBody));
+        XN_REQUIRE_TRUE(stockBody != XN_HANDLE_NULL);
+        XnXRef sref;
+        memset(&sref, 0, sizeof(sref));
+        sref.structSize = static_cast<int32_t>(sizeof(XnXRef));
+        XN_CHECK_STATUS(XnBody_Resolve(fx.part, stockBody, &sref));
+        XN_CHECK_TRUE(sref.xkHandle != 0u);
+        XkBBox sbox;
+        memset(&sbox, 0, sizeof(sbox));
+        XN_REQUIRE_TRUE(XkBody_BBox(static_cast<XkBody>(sref.xkHandle), &sbox) == XK_OK);
+        XN_CHECK_TRUE(BitwiseEqual(sbox.max.x, 100.0));
+        XN_CHECK_TRUE(BitwiseEqual(sbox.max.y, 100.0));
+        XN_CHECK_TRUE(BitwiseEqual(sbox.max.z, 50.0));
+
+        /* ── ⑦ 逐面余量分配：XN_OK，面数 > 0，余量与主轴倾角自洽 ────────── */
+        XnAllowOpts allowOpts;
+        memset(&allowOpts, 0, sizeof(allowOpts));
+        allowOpts.structSize = static_cast<int32_t>(sizeof(XnAllowOpts));
+        allowOpts.toolREff = 3.0;
+        allowOpts.stock = stockBody;
+        XnFaceAllow allowBuf[64];
+        memset(allowBuf, 0, sizeof(allowBuf));
+        int32_t nAllow = 0;
+        XN_CHECK_STATUS(XnStock_AskAllowance(fx.id, geomSet, &allowOpts, allowBuf, 64, &nAllow));
+        XN_CHECK_TRUE(nAllow > 0);
+        for (int32_t i = 0; i < nAllow; ++i) {
+            XN_CHECK_TRUE(allowBuf[i].faceAllow >= 0.0);
+            XN_CHECK_TRUE(allowBuf[i].thetaMin >= 0.0);
+            XN_CHECK_TRUE(allowBuf[i].thetaMin < 90.0);
+            XN_CHECK_TRUE(allowBuf[i].tolEff > 0.0);
+        }
+    }
+
+    /* ── ⑧ 棒料装夹校核：XN_OK，100mm 棒装得下 20×30 的零件 ────────────── */
+    {
+        XnBarFit fit;
+        memset(&fit, 0, sizeof(fit));
+        fit.structSize = static_cast<int32_t>(sizeof(XnBarFit));
+        XN_CHECK_STATUS(XnStock_CheckBarFit(fx.id, geomSet, &clamp, &fit));
+        XN_CHECK_EQ(fit.fits, 1);
+        XN_CHECK_TRUE(fit.maxSectionDia > 0.0);
+        XN_CHECK_TRUE(fit.maxSectionDia <= 100.0);
+    }
+
+    /* ── ⑨ 夹持段构造：XN_OK，句柄**能解回 XK 体** ─────────────────────── */
+    {
+        XnHandle clampBody = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnStock_BuildClamp(fx.id, &stock, &clamp, arena, &clampBody));
+        XN_REQUIRE_TRUE(clampBody != XN_HANDLE_NULL);
+        XnXRef cref;
+        memset(&cref, 0, sizeof(cref));
+        cref.structSize = static_cast<int32_t>(sizeof(XnXRef));
+        XN_CHECK_STATUS(XnBody_Resolve(fx.part, clampBody, &cref));
+        XN_CHECK_TRUE(cref.xkHandle != 0u);
+    }
+
+    /* ── ⑩ 契约明写的分支：`XN_CLAMP_NONE` 是"不建模夹持"，**判失败而非降级** */
+    {
+        XnBarClamp noClamp = clamp;
+        noClamp.mode = XN_CLAMP_NONE;
+        XnHandle clampBody = body;                     // 哨兵
+        XN_CHECK_STATUS_EQ(XnStock_BuildClamp(fx.id, &stock, &noClamp, arena, &clampBody),
+                           XN_PREP_FAULT);
+        XN_CHECK_EQ(clampBody, body);
+    }
+
+    /* ── ⑪ 非引用句柄（垃圾进）：报 XN_BAD_PARAM 且**不改写调用方出参** ── */
+    {
+        XnPrepTol tol;
+        memset(&tol, 0, sizeof(tol));
+        tol.structSize = static_cast<int32_t>(sizeof(XnPrepTol));
+        tol.tolEff = 12345.0;                         // 哨兵
+        XN_CHECK_STATUS_EQ(XnPrep_AskTol(fx.id, body, &prepOpts, &tol), XN_BAD_PARAM);
+        XN_CHECK_NEAR(tol.tolEff, 12345.0, 0.0, "垃圾进：不得改写调用方出参");
+    }
+    {
+        XnGeomSet view;
+        memset(&view, 0, sizeof(view));
+        view.structSize = static_cast<int32_t>(sizeof(XnGeomSet));
+        XnHandle gs = XN_HANDLE_NULL;
+        XN_CHECK_STATUS_EQ(XnGeomSet_Create(fx.id, body, XN_HANDLE_NULL, arena, &gs),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(gs, XN_HANDLE_NULL);
+    }
+    {
+        XnPrepReport rep;
+        memset(&rep, 0, sizeof(rep));
+        rep.structSize = static_cast<int32_t>(sizeof(XnPrepReport));
+        rep.faceIn = 7;                                // 哨兵
+        rep.geomSet = body;                            // 哨兵
+        XN_CHECK_STATUS_EQ(XnGeomPrep_Build(fx.id, body, &stock, &prepOpts, &rep),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(rep.faceIn, 7);
+        XN_CHECK_EQ(rep.geomSet, body);
+    }
+    {
+        XnHandle defeat = XN_HANDLE_NULL;
+        XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &defeatOpts, &defeat),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(defeat, XN_HANDLE_NULL);
+    }
+    {
+        XnAllowOpts allowOpts;
+        memset(&allowOpts, 0, sizeof(allowOpts));
+        allowOpts.structSize = static_cast<int32_t>(sizeof(XnAllowOpts));
+        allowOpts.toolREff = 3.0;
+        XnFaceAllow allowBuf[4];
+        memset(allowBuf, 0, sizeof(allowBuf));
+        int32_t nAllow = 4242;                         // 哨兵
+        XN_CHECK_STATUS_EQ(XnStock_AskAllowance(fx.id, body, &allowOpts, allowBuf, 4, &nAllow),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(nAllow, 4242);
+    }
+    {
+        XnBarFit fit;
+        memset(&fit, 0, sizeof(fit));
+        fit.structSize = static_cast<int32_t>(sizeof(XnBarFit));
+        fit.fits = 1;                                  // 哨兵
+        XN_CHECK_STATUS_EQ(XnStock_CheckBarFit(fx.id, body, &clamp, &fit), XN_BAD_PARAM);
+        XN_CHECK_EQ(fit.fits, 1);
+    }
+
+    XkBody_Delete(xkBody);
+    XkPartition_Delete(xkPart);
+    XkSession_Stop(session);
+    XnArena_Destroy(arena);
+    TeardownPartition(&fx);
+#else
+    /* ══ 构型 A：诚实桩（几何缺席）══════════════════════════════════════════ */
+    //
+    // **本构型下"几何依赖入口成功"是要判红的**：那说明有人在没有几何的情况下
+    // 臆造了几何（AGENTS.md §3.4）。
     /* ── 几何集合创建：缺 XK 的面遍历 ⇒ 降级，且**不产出句柄** ───────── */
     XnHandle geomSet = XN_HANDLE_NULL;
     XN_CHECK_STATUS_EQ(XnGeomSet_Create(fx.id, body, XN_HANDLE_NULL, arena, &geomSet),
@@ -301,13 +603,7 @@ XN_TEST(Unit, GeomPrepHonestStub)
     memset(&tol, 0, sizeof(tol));
     tol.structSize = static_cast<int32_t>(sizeof(XnPrepTol));
     tol.tolEff = 12345.0;                            // 哨兵
-#ifdef XN_HAVE_XK
-    /* 构型 B（已接 XK）：容差入口**不再降级**；但本用例的 `body` 是裸实体
-     * （非经引用桥登记）⇒ 属"垃圾进" ⇒ 必须报错且不改写出参（D-72）。 */
-    XN_CHECK_STATUS_EQ(XnPrep_AskTol(fx.id, body, &prepOpts, &tol), XN_BAD_PARAM);
-#else
     XN_CHECK_STATUS_EQ(XnPrep_AskTol(fx.id, body, &prepOpts, &tol), XN_NOT_IMPLEMENTED);
-#endif
     XN_CHECK_NEAR(tol.tolEff, 12345.0, 0.0, "降级或拒识：都不得改写调用方出参");
 
     /* ── 毛坯干涉快检：缺零件包围盒 ⇒ 整体降级，**不写快检结果** ─────── */
@@ -380,8 +676,8 @@ XN_TEST(Unit, GeomPrepHonestStub)
 
     XnArena_Destroy(arena);
     TeardownPartition(&fx);
+#endif
 }
-
 // ── L4-③ 失败契约：其余失败一律不改写调用方出参 ──────────────────────────
 XN_TEST(Unit, GeomPrepFailureContract)
 {
