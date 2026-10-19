@@ -52,6 +52,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -219,24 +220,54 @@ def write_status(outdir: Path, result: dict, fp: str) -> None:
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _ledger_state(text: str) -> tuple[set[str], set[str]]:
+    """解析台账，返回 (已记录的缺陷指纹集合, 已解封的指纹集合)。"""
+    defects: set[str] = set()
+    resolved: set[str] = set()
+    for m in re.finditer(r"===\s*(DEFECT|RESOLVED)\s*\[([0-9A-Za-z_-]+)\]", text):
+        kind, fp = m.group(1), m.group(2)
+        if kind == "DEFECT":
+            defects.add(fp)
+        else:
+            resolved.add(fp)
+    return defects, resolved
+
+
 def append_defect(outdir: Path, fp: str, result: dict) -> None:
-    """缺陷台账：同指纹只记一次；已记过的指纹在恢复后记 RESOLVED。"""
+    """缺陷台账：按**开闭缺陷集**管理生命周期。
+
+    ⚠️ **rev2（2026-10-19 修正）**：初版用"同指纹再次通过 ⇒ RESOLVED"，
+    那个逻辑**永远不会触发**——源码一改指纹就变了，失败时的指纹不可能再以
+    相同指纹重跑通过，于是台账里只会有 DEFECT、永远没有 RESOLVED（实测）。
+    ⇒ 正确语义是：
+      · 失败且该指纹尚未记录 ⇒ 记 DEFECT（开）；已记录 ⇒ 不刷屏。
+      · 成功 ⇒ 把**除当前指纹外所有仍开着的缺陷**记为 RESOLVED（闭）。
+        理由：源码已经变了、且新状态是绿的 ⇒ 先前的失败已不复存在。
+        当前指纹若曾失败过，也一并解封（说明该缺陷已被修掉）。
+    """
     path = outdir / "defects.log"
     existing = path.read_text(encoding="utf-8") if path.exists() else ""
-    marker = f"[{fp}]"
-    if marker in existing and "RESOLVED" not in existing.split(marker)[-1][:400]:
-        return  # 同一失败不重复刷屏
+    defects, resolved = _ledger_state(existing)
+    open_defects = defects - resolved
     ts = result.get("ts", "")
+
     if not result.get("ok", True):
+        if fp in open_defects:
+            return                      # 同一失败不重复刷屏
         with path.open("a", encoding="utf-8") as f:
-            f.write(f"\n=== DEFECT {marker} {ts} config={result.get('config')} ===\n")
+            f.write(f"\n=== DEFECT [{fp}] {ts} config={result.get('config')} ===\n")
             f.write("steps: " + json.dumps(result.get("steps", {}),
                                            ensure_ascii=False) + "\n")
             f.write((result.get("detail") or "") + "\n")
-    else:
-        if marker in existing:
-            with path.open("a", encoding="utf-8") as f:
-                f.write(f"\n=== RESOLVED {marker} {ts} ===\n")
+        return
+
+    # 成功：关闭所有仍开着、且指纹不同于当前状态的缺陷
+    to_close = {d for d in open_defects if d != fp} | ({fp} & open_defects)
+    if not to_close:
+        return
+    with path.open("a", encoding="utf-8") as f:
+        for d in sorted(to_close):
+            f.write(f"\n=== RESOLVED [{d}] {ts} ===\n")
 
 
 def main() -> int:
