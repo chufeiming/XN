@@ -57,9 +57,10 @@
  *      ⑤ **三个选项此前"声明了从不读"（rev2 关闭）**：`voxel` / `checkHolder` /
  *         `parallel` 原先只写在默认值里，仿真路径**从不读它们** ⇒ 体素分辨率、
  *         刀柄检查开关与并行档位全是**假开关**。rev2 把三者接进本门面：
- *         ① `voxel` = **残料/干涉判定的分辨率**（mm）：本门面据此核算网格规模，
- *            **分辨率过高 ⇒ `XN_SIM_MEMORY`**（"体素分辨率过高"正是该分类的语义，
- *            见 `Sim.h`）；0 = 按模型自动派生（按残料包围盒的最长边派生格数）。
+ *         ① `voxel` = **残料/干涉判定的分辨率**（**用户单位 µm**，内部按 mm 核算）：
+ *            本门面据此核算网格规模，**分辨率过高 ⇒ `XN_SIM_MEMORY`**
+ *            （"体素分辨率过高"正是该分类的语义，见 `Sim.h`）；
+ *            0 = 按模型自动派生（按残料包围盒的最长边派生格数）。
  *         ② `checkHolder` = **刀柄/主轴头碰撞检查是否在请求集内**：关闭时该检查
  *            **不是"因能力缺失而未执行"**，故**不计入** `nSkipped`（该计数只计
  *            "因能力缺失而未执行"的检查项）；开启时该检查被请求但本门面无几何
@@ -68,6 +69,18 @@
  *            **显式拒绝**（`XN_NOT_IMPLEMENTED`，MILD），**不**"接住请求照样
  *            串行跑"（那会让调用方以为并行档已生效）。P6：并行档落地后结果必须
  *            与串行**逐位一致**。
+ *      ⑥ **`voxel` 的用户单位由 mm 改为 µm（D-63 裁决，D-91 补落地）**：
+ *         裁决写进了台账却**从未在代码里落地**（头注与 `sResolveVoxel` 都按 mm
+ *         解释）⇒ 用户最细只能给 1 mm ⇒ φ0.5 以下的小刀具在干涉判定网格里
+ *         **根本不可表达**（等于"承诺了分辨率却只给到 1 mm"）。现补落地：
+ *         用户值按 **µm** 解释，**转换点唯一**（`sResolveVoxel` 的用户值分支，
+ *         µm → mm）；**内部量纲仍是 mm** ⇒ **自动派生路径逐位不变**；
+ *         `int32_t` 不变 ⇒ **零 ABI**（类型与字段偏移均未动）。
+ *         **反向风险（登记在案）**：旧调用方传入的 mm 值会被当成 µm（放大 1000 倍
+ *         ⇒ 网格细 1000 倍 ⇒ 必然触发 `XN_SIM_MEMORY`）——但本项目**未发布、
+ *         无外部调用方**（全仓亦无任何调用方设置 `voxel`）⇒ 现在改零成本；
+ *         且失败是**显式报错**（非静默错算）。**发布后此项即 ABI 语义冻结项，
+ *         不可再改。**
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、tool/tool、machine/machine、
  *           motion/toolpath、setup/setup、sim/sim、sim/remove
@@ -84,6 +97,9 @@
  *                      ⇒ `XN_SIM_MEMORY`）、`checkHolder` 决定刀柄/主轴头检查是否
  *                      在请求集内（影响 `nSkipped` 的披露口径）、`parallel` 在无
  *                      并行档时**显式拒绝**（不留假开关）。
+ *      2026-10-20  rev3  **D-63 补落地 / D-91**：`voxel` 的**用户单位由 mm 改为
+ *                      µm**（`int32_t` 不变 ⇒ 零 ABI）；转换点唯一，在
+ *                      `sResolveVoxel` 的用户值分支；自动派生路径逐位不变
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -394,9 +410,12 @@ XnStatus sCheckHitsBuffer(const XnSimOpts* opts)
 
 // ── 体素分辨率（`XnSimOpts.voxel`）的常量与网格规模核算 ───────────────────
 //
-// **体素边长是残料/干涉判定的分辨率**（mm）：网格越细，能分辨的过切越浅，
+// **体素边长是残料/干涉判定的分辨率**：网格越细，能分辨的过切越浅，
 // 但格数按三次方增长 ⇒ 分辨率过高就是内存不足。`XN_SIM_MEMORY` 的分类语义
 // 原文就是"内存不足（体素分辨率过高）"——本门面据此把分辨率与内存直接挂钩。
+//
+// **单位分工**：用户值是 **µm**（D-63 / D-91），本块常量与格数核算是 **mm**
+// （内部量纲）⇒ 换算点唯一，在 `sResolveVoxel` 的用户值分支。
 constexpr int32_t kVoxelCellsPerAxis = 256;   ///< 自动派生时每轴的格数上限
 constexpr int64_t kVoxelCellsMax = 67108864;   ///< 网格总格数上限（64 Mi 格）
 constexpr double kVoxelMinMm = 1.0e-4;         ///< 体素边长下界（mm；更细无意义）
@@ -466,13 +485,20 @@ int64_t sGridCells(const XnVec3& bbMin, const XnVec3& bbMax, double voxel)
 
 // ── 体素分辨率的解析：用户值优先，0 = 按模型自动派生 ───────────────────────
 //
+// **两套单位，转换点唯一**：用户值（`XnSimOpts.voxel`）的单位是 **µm**
+// （D-63 裁决 / D-91 补落地），而本文件的**内部量纲一律是 mm**（包围盒边长、
+// `kVoxelMinMm`、格数核算都是 mm）⇒ 用户值分支在此**做一次 µm → mm 换算**，
+// 其余代码**只见 mm**。
+//
 // 自动派生规则：按**模型**（残料包围盒；不可得时用刀路扫掠包围盒）的最长边，
 // 使每轴格数不超过 `kVoxelCellsPerAxis`；并以下界 `kVoxelMinMm` 兜底。
-// @return 解析出的体素边长（mm，> 0）；0 = **分辨率不可解**（范围不可得）。
+// @return 解析出的体素边长（**mm**，> 0）；0 = **分辨率不可解**（范围不可得）。
 double sResolveVoxel(const XnSimOpts* opts, const XnVec3& bbMin, const XnVec3& bbMax)
 {
     if (opts != nullptr && opts->voxel > 0) {
-        return static_cast<double>(opts->voxel);
+        // **µm → mm**（D-63：用户值单位是 µm）。`int32_t` 不变 ⇒ 零 ABI。
+        // 换算只发生在此**一处** ⇒ 内部量纲（mm）不受影响，自动派生路径逐位不变。
+        return static_cast<double>(opts->voxel) * 1.0e-3;
     }
     const double ex = bbMax.x - bbMin.x;
     const double ey = bbMax.y - bbMin.y;

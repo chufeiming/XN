@@ -148,6 +148,11 @@ int main(int argc, char** argv)
         {"Unit", "ProcessStockModelRuntime"},
         {"Unit", "ProcessStockValidate"},
         {"Unit", "ProcessSkipReason"},
+        /* L9 仿真：体素分辨率单位语义（µm）/ 自动派生逐位不变 / 失败契约
+         * （tests/Unit/sim/TestSim.cpp；D-63 补落地 + D-91 判别性测试） */
+        {"Unit", "SimVoxelUnitSemantics"},
+        {"Unit", "SimVoxelAutoDerive"},
+        {"Unit", "SimFailureContract"},
     };
 
     return xntest::RunAll(kDeclared,

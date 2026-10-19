@@ -35,6 +35,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-12  rev1  初版（阶段一：L9 仿真契约冻结）
+ *      2026-10-20  rev2  `voxel` 的**单位由 mm 改为 µm**（D-63 补落地 / D-91）：
+ *                     `int32_t` 不变 ⇒ **零 ABI**；头注释同步订正取值域
  *============================================================================*/
 #ifndef XN_SIM_SIM_H
 #define XN_SIM_SIM_H
@@ -121,7 +123,8 @@ typedef struct XnSimReport {
 /// 仿真选项（版本化）[EVOLVING]
 typedef struct XnSimOpts {
     int32_t structSize;   ///< 必须为 `sizeof(XnSimOpts)`
-    int32_t  voxel;       ///< 体素边长（mm；0 = 按模型自动选分辨率）
+    int32_t  voxel;       ///< 体素边长（**µm**；取值域 1 ~ 2 147 483 647，即 1 µm ~ 2 147 mm；
+                          ///< 0 = 按模型自动选分辨率；负值非法 ⇒ `XN_BAD_PARAM`）
     int32_t  checkHolder; ///< 非 0 = 检查刀柄/主轴头碰撞（默认建议开）
     int32_t  updateStock; ///< 非 0 = 就地更新残料模型（仿真为权威源，见 Setup.h）
     int32_t  parallel;    ///< 并行度（<= 1 为串行；结果与串行逐位一致，见 P6）
