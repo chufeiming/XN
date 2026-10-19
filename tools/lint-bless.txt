@@ -20,11 +20,18 @@
 #   改写措辞或补符号即删。**不得新增**：任何新的 L013 命中一律按真缺陷处理。
 L013 | include/XN/Core/Diag.h | 变更记录与 @note 记载 rev2 改名：原名 XnDiag_Emit 已改名 XnDiag_Read，叙事必须提到旧名 | 2026-10-13 rev1 | 门禁工具组
 L013 | include/XN/Motion/Toolpath.h | rev2 勘误段记载 XnToolpath_Mark 曾列出但无对应原型已移除，勘误段按 01 篇 §11 要求必须点名被移除的符号 | 2026-10-13 rev1 | 门禁工具组
-L013 | include/XN/GeomPrep/GeomSet.h | XN_HAVE_XK 是构建期降级契约宏，头内刻意不 #ifdef（由 CMake 定义），本就不出现在头里 | 2026-10-13 rev1 | 门禁工具组
-L013 | include/XN/GeomPrep/Defeature.h | XN_HAVE_XK 构建期降级契约宏，同 GeomSet.h | 2026-10-13 rev1 | 门禁工具组
-L013 | include/XN/GeomPrep/Prep.h | XN_HAVE_XK 构建期降级契约宏，同 GeomSet.h | 2026-10-13 rev1 | 门禁工具组
-L013 | include/XN/GeomPrep/Stock.h | XN_HAVE_XK 构建期降级契约宏，同 GeomSet.h | 2026-10-13 rev1 | 门禁工具组
-L004 | src/Core/Mem.cpp | L004 判据不区分"裸分配调用"与"包含头名"：本文件需 #include <new> 取 nothrow 形态的分配函数（核心零异常，不得抛 std::bad_alloc），头名 new 被裸分配正则命中（假阳）。本文件是全仓唯一合法产生原始内存的分配器本体，故登记文件级豁免。清偿计划：lint.py 的 L004 增加"跳过预处理包含行"判据后删除本条目（判据缺口的修复属门禁工具组；本条目因"存量只减不增"会在 Mem.cpp 不再命中时自动被要求核销） | 2026-10-19 rev1 | L0 核心实现组
+#
+# ── 已核销（2026-10-20 rev3，门禁工具组）────────────────────────────────────
+#   ① 4 条 `L013 | include/XN/GeomPrep/{GeomSet,Defeature,Prep,Stock}.h` 豁免**删除**。
+#      原豁免理由是"XN_HAVE_XK 由 CMake 定义、源码里没有 #define ⇒ 工具判成悬挂引用"
+#      —— 那是**工具的符号表缺口**，不是头文件的缺陷。rev3 已让 L013 从 CMake 侧
+#      读取编译定义（`target_compile_definitions`）与构建变量（`option()`/`set()`），
+#      该宏**确实存在** ⇒ 豁免不再被命中 ⇒ 按"存量豁免只减不增"核销。
+#   ② 1 条 `L004 | src/Core/Mem.cpp` 豁免**删除**（本条目自登记的"清偿计划"已兑现）：
+#      L004 原判据不区分"裸分配调用"与"包含头名"，`#include <new>` 的头名 `new`
+#      被裸分配正则命中（假阳）。rev3 已让 L004 **跳过预处理包含行** ⇒ 豁免不再
+#      被命中 ⇒ 核销。
+#   ⚠️ **假红不得用豁免掩盖**：真要消掉的是判据缺口，不是把它登记成债务。
 #
 # ── 阻断项（**未登记为豁免**，按真缺陷处理，须由头文件持有者修复）──────────
 #   以下 2 处是 L013 判定的**真悬挂引用**：注释指向一个从不存在的符号，

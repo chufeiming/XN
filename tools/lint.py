@@ -40,12 +40,19 @@
  *      「理由 + 登记轮次 + 负责人」三项，否则判红；而**用不上的旧条目**
  *      （已修复却没删）同样判红——"存量豁免只减不增"若不机械执行，
  *      台账会变成一份永久增长的债务清单。
+ *
+ *      **L013 的符号表含构建系统来源**（rev3）：`XN_HAVE_XK` 这类降级契约宏
+ *      由 CMake 的 `target_compile_definitions` 定义，源码里没有 `#define`。
+ *      工具看不见它 ⇒ 把**确实存在**的符号判成悬挂引用 ⇒ 假红 ⇒ 诱导把
+ *      真规则塞进豁免台账（等于废掉规则）。故从 CMake 侧补齐符号表；
+ *      **只补"确实存在"的符号，判据本身不放宽**。
  *------------------------------------------------------------------------------
  *  依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/typing）+ 本目录 depscan.py 的层号表
  *  导出:   CLI：lint.py --root <源码根> [--bless <台账>] [--strict] [--selftest]
  *  不变量: L010 对 `include/XN/**` 的公共函数覆盖率恒为 100%；
  *          L005 的覆盖面恒为 `include/` + `src/`（不含 tests/）；
- *          豁免条目必须带理由/轮次/负责人，且不得有未用到的条目
+ *          豁免条目必须带理由/轮次/负责人，且不得有未用到的条目；
+ *          L013 的符号表恒含 CMake 的编译定义与构建变量（rev3）
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
@@ -57,6 +64,26 @@
  *                   五段格式实现"只核销不新增 + 未用条目判红"。
  *                   L006/L008/L009/L012/L014 属未分配或已声明未实现，
  *                   本轮不启用（17 篇 §7 的编号纪律：启用时沿用原号，不新造）。
+ *      2026-10-20  rev3  **三处判据缺口的修复**（同一轮，均为"假红/漏报"方向）：
+ *                   ① L013 符号表补**构建系统来源**：`XN_HAVE_XK` 由 CMake 的
+ *                      `target_compile_definitions` 定义（CMakeLists.txt:337），
+ *                      源码无 `#define` ⇒ 工具把它判成悬挂引用 ⇒ 4 条假红。
+ *                      新增 `build_defined_symbols()`：收编译定义 + `option()`/
+ *                      `set()` 构建变量；**判据本身不放宽**（CMake 与源码都没有的
+ *                      名字仍判红），并补 3 组 selftest 正反例钉住两侧行为。
+ *                   ② L010 的 `@brief` / `@return` 改按**标签位**判（原判据是
+ *                      **子串**测试 ⇒ 块内任意位置出现 `@return` 字样即算有该
+ *                      标签 ⇒ 漏报；这正是本工具自己的 selftest 夹具，它长期
+ *                      红着 ⇒ 门禁的判据本身没被钉住）。修后 selftest 13 组
+ *                      正反例全绿，**全树 0 新违规**。
+ *                   ③ L004 **跳过预处理包含行**：`#include <new>` 的头名 `new`
+ *                      不是裸分配调用（原判据不区分 ⇒ 假阳）。此即
+ *                      `lint-bless.txt` 中 L004 豁免条自登记的"清偿计划"。
+ *                   本轮**核销 5 条豁免**（4 条 GeomPrep L013 + 1 条 Mem.cpp
+ *                   L004）——**假红不得用豁免掩盖**：真要消掉的是判据缺口，
+ *                   不是把它登记成债务。豁免台账从 10 条降到 3 条（余 3 条
+ *                   均为"叙事性引用被改名的旧符号"，属真豁免）。
+ *      2026-10-20  rev2  修 L013 枚举值抽取器的捕获组缺陷（rev1 记为初版）。
 """
 
 from __future__ import annotations
@@ -119,6 +146,13 @@ RE_FUNC_FULL = re.compile(
     r"^(?P<ret>[A-Za-z_][\w\s\*]*?)[ \t]+(?P<name>Xn[A-Za-z0-9_]+)[ \t]*"
     r"\((?P<args>.*?)\)\s*;", re.S | re.M)
 RE_DOXY = re.compile(r"/\*\*(.*?)\*/", re.S)
+# ⚠️ **Doxygen 标签必须按"标签位"判，不能用子串判**（rev3，2026-10-20 负责人修正）。
+# 原判据 `"@return" not in body` 是**子串测试** ⇒ 块内任意位置出现 `@return`
+# 三个字样就当它有 `@return` 标签。典型假阴性：`@brief 缺 @param/@return。`
+# —— 这正是 lint.py 自己的 selftest 夹具（它长期红着 ⇒ 门禁的判据本身没被钉住，
+# 工具宣称的"L010 覆盖率 100%"就少了一块证据）。
+# 正确判据：**行首（允许 `*` 与空白）才是标签位**。
+RE_DOXY_TAG = re.compile(r"(?m)^[ \t]*\*?[ \t]*@(\w+)\b")
 RE_PARAM_TAG = re.compile(r"@param\s*(\[[^\]]*\])?\s*([A-Za-z_]\w*)")
 # L013：反引号内的 XN 标识符；**允许尾随 `*` 通配**（随后被显式跳过）
 RE_BACKTICK = re.compile(r"`((?:Xn[A-Za-z0-9_]+|XN_[A-Z0-9_]+)\*?)`")
@@ -127,6 +161,10 @@ RE_RAW_ALLOC = re.compile(r"(?<![\w:])("
                            r"\bnew\b|\bdelete\b|\bmalloc\b|\bcalloc\b|"
                            r"\brealloc\b|\bfree\b)")
 RE_OPERATOR_NEW = re.compile(r"operator\s+(?:new|delete)")
+# ⚠️ **预处理包含行须跳过**（rev3，2026-10-20 负责人修正；清偿 `lint-bless.txt`
+# 里 L004 豁免条自登记的"清偿计划"）。`#include <new>` 里的 `new` 是**头名**，
+# 不是裸分配调用——原判据不区分二者 ⇒ 假阳 ⇒ 逼着把真规则登记成豁免债务。
+RE_INCLUDE_ANY = re.compile(r"^\s*#\s*include\b")
 RE_EXCEPTION = re.compile(r"(?<![\w:])("
                           r"\bthrow\b|\btry\b|\bcatch\b|"
                           r"\bdynamic_cast\b|\btypeid\b)")
@@ -235,6 +273,8 @@ def check_raw_alloc(rel: str, code: str) -> list[str]:
     for i, ln in enumerate(code.split("\n"), 1):
         if RE_OPERATOR_NEW.search(ln):
             continue                        # 类内 operator new 是刻意豁免
+        if RE_INCLUDE_ANY.match(ln):
+            continue                        # 头名不是裸分配调用（rev3）
         for m in RE_RAW_ALLOC.finditer(ln):
             out.append(f"[L004] {rel}:{i}: 裸 `{m.group(1)}`——"
                        "临时大块内存一律走 XnArena（01 篇 §5.1）")
@@ -369,9 +409,11 @@ def check_doxygen(rel: str, raw: str) -> list[str]:
                        "（公共函数覆盖率须 100%）")
             continue
         body = doc.group(1)
-        if "@brief" not in body:
+        # rev3：按**标签位**判有无该标签（子串判会漏，见 RE_DOXY_TAG 处说明）
+        tags_present = set(RE_DOXY_TAG.findall(body))
+        if "brief" not in tags_present:
             out.append(f"{rel}: {name}: Doxygen 块缺 `@brief`")
-        if ret != "void" and "@return" not in body:
+        if ret != "void" and "return" not in tags_present:
             out.append(f"{rel}: {name}: 返回类型 `{ret}` 非 void，缺 `@return`")
         tags = RE_PARAM_TAG.findall(body)
         got = {nm: (dirs or "") for dirs, nm in tags}
@@ -386,6 +428,57 @@ def check_doxygen(rel: str, raw: str) -> list[str]:
             if nm not in pn_list:
                 out.append(f"{rel}: {name}: `@param {nm}` 对应不存在的形参"
                            "（签名已变而注释未跟上）")
+    return out
+
+
+# ── L013：构建系统定义的符号 ─────────────────────────────────────────────────
+# ⚠️ **定义不只发生在源码的 `#define` 里**（rev3，2026-10-20 负责人修正）。
+# `CMakeLists.txt` 的 `target_compile_definitions(... XN_HAVE_XK=1)` 同样产生一个
+# **真实的预处理器符号**——`src/GeomPrep/*.cpp` 的 `#ifdef XN_HAVE_XK` 正是靠它
+# 切换构型的（CMakeLists.txt:337）。工具看不见它 ⇒ 把一个**确实存在**的
+# 降级契约宏判成"悬挂引用" ⇒ 假红。**假红比漏报更坏**：它会诱导把真规则
+# 挤进豁免台账（那等于废掉规则，见 01 篇 §2.9 的"只核销不新增"）。
+RE_CMAKE_COMPILE_DEF = re.compile(
+    r"^\s*(?:target_compile_definitions|add_compile_definitions)\s*\((.*?)\)",
+    re.M | re.S)
+RE_CMAKE_OPTION = re.compile(r"^\s*option\s*\(\s*([A-Za-z_][\w]*)", re.M)
+RE_CMAKE_SET = re.compile(r"^\s*set\s*\(\s*([A-Za-z_][\w]*)", re.M)
+
+
+def build_defined_symbols(root: str) -> set[str]:
+    """**构建系统**定义的符号集合（补 L013 的符号表盲区）。
+
+    收两类：
+      ① **编译定义**（`target_compile_definitions` / `add_compile_definitions`）
+         ⇒ 预处理器符号，编译期真的存在；
+      ② **构建变量**（`option()` / `set()`）⇒ 如 `XN_WITH_XK`，是构建期
+         真的存在的旋钮，注释引用它同样不误导人。
+
+    **只补"确实存在"的符号，不放宽 L013 的判据本身**：注释里引用一个
+    CMake 与源码中**都没有**的名字，仍然判红。
+    """
+    out: set[str] = set()
+    cands = [os.path.join(root, "CMakeLists.txt")]
+    cmake_dir = os.path.join(root, "cmake")
+    if os.path.isdir(cmake_dir):
+        for n in sorted(os.listdir(cmake_dir)):
+            if n.endswith(".cmake"):
+                cands.append(os.path.join(cmake_dir, n))
+    for path in cands:
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                raw = fh.read()
+        except OSError:
+            continue
+        for body in RE_CMAKE_COMPILE_DEF.findall(raw):
+            for m in re.finditer(r"\b(XN_[A-Z0-9_]+)\b", body):
+                out.add(m.group(1))
+        for m in RE_CMAKE_OPTION.finditer(raw):
+            out.add(m.group(1))
+        for m in RE_CMAKE_SET.finditer(raw):
+            out.add(m.group(1))
     return out
 
 
@@ -503,6 +596,8 @@ def selftest() -> int:
     chk("L004 真裸 new 必判红", check_raw_alloc("a.cpp", "void f(){ T* p = new T; }\n"), 1)
     chk_clean("L004 类内 operator new 豁免",
               check_raw_alloc("a.cpp", "void* operator new(size_t);\n"))
+    chk_clean("L004 预处理包含行里的头名不得判红",
+              check_raw_alloc("a.cpp", "#include <new>\n#include \"alloc.h\"\n"))
     chk_clean("L005 注释里讨论 throw/try 不得判红",
               check_exception("a.cpp", strip_comments_and_strings(
                   "// 核心禁 throw / try / catch\nint x;\n")))
@@ -541,6 +636,21 @@ def selftest() -> int:
     chk("L013 悬挂引用必判红",
         check_dangling_refs("a.h", "// 见 `XnGhost_Never`\n", d), 1)
 
+    # rev3：构建系统定义的符号（`XN_HAVE_XK`）不得判红；CMake 里没有的仍必判红
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        with open(os.path.join(td, "CMakeLists.txt"), "w", encoding="utf-8") as fh:
+            fh.write("option(XN_WITH_XK \"x\" OFF)\n"
+                     "target_compile_definitions(xn_geomprep PUBLIC XN_HAVE_XK=1)\n")
+        bsyms = build_defined_symbols(td)
+        chk("L013 构建系统符号须被识别", [s for s in ("XN_HAVE_XK", "XN_WITH_XK")
+                                          if s in bsyms], 2)
+        chk_clean("L013 构建系统符号不得判红",
+                  check_dangling_refs("a.cpp",
+                                      "// 只在 `XN_HAVE_XK` 块内使用\n", bsyms))
+        chk("L013 CMake 里没有的仍必判红",
+            check_dangling_refs("a.cpp", "// 见 `XN_NOT_A_MACRO`\n", bsyms), 1)
+
     if bad:
         print(f"selftest FAILED: {bad} 条判据未达预期")
         return 1
@@ -570,6 +680,8 @@ def main() -> int:
 
     defined = defined_symbols([(r, s) for r, s in files
                                if r.startswith("include/")])
+    # rev3：补构建系统定义的符号（`XN_HAVE_XK` 这类降级契约宏）。
+    defined |= build_defined_symbols(args.root)
 
     errors: list[str] = []
     warns: list[str] = []
