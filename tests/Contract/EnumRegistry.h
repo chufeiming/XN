@@ -463,7 +463,11 @@
 #define XN_EV_SKIP_REASON(X) \
     X(XN_SKIP_NONE, 0) \
     X(XN_SKIP_DISABLED, 1) \
-    X(XN_SKIP_CONDITION, 2)
+    X(XN_SKIP_CONDITION, 2) \
+    X(XN_SKIP_NO_STOCK, 3) \
+    X(XN_SKIP_NO_TOOL, 4) \
+    X(XN_SKIP_CONSTRAINT, 5) \
+    X(XN_SKIP_UNRESOLVED, 6)
 #define XN_EV_SPIRAL_CENTER(X) \
     X(XN_SPIRAL_CENTER_NONE, 0) \
     X(XN_SPIRAL_CENTER_CENTROID, 1) \
@@ -806,7 +810,8 @@
     X(machinedState, XnMachinedState, XN_EV_MACHINED_STATE) \
     X(prepStage, XnPrepStage, XN_EV_PREP_STAGE) \
     X(stockSource, XnStockSource, XN_EV_STOCK_SOURCE) \
-    X(unreachKind, XnUnreachKind, XN_EV_UNREACH_KIND)
+    X(unreachKind, XnUnreachKind, XN_EV_UNREACH_KIND) \
+    X(skipReason, XnSkipReason, XN_EV_SKIP_REASON)
 #define XN_ENUMS_STRATEGY(X) \
     X(stratFamily, XnStratFamily, XN_EV_STRAT_FAMILY) \
     X(paramType, XnParamType, XN_EV_PARAM_TYPE) \
@@ -835,7 +840,6 @@
     X(restStockTrust, XnRestStockTrust, XN_EV_REST_STOCK_TRUST) \
     X(restUnreach, XnRestUnreach, XN_EV_REST_UNREACH) \
     X(serializeMode, XnSerializeMode, XN_EV_SERIALIZE_MODE) \
-    X(skipReason, XnSkipReason, XN_EV_SKIP_REASON) \
     X(spiralCenter, XnSpiralCenter, XN_EV_SPIRAL_CENTER) \
     X(spiralEntry, XnSpiralEntry, XN_EV_SPIRAL_ENTRY) \
     X(spiralTurn, XnSpiralTurn, XN_EV_SPIRAL_TURN) \

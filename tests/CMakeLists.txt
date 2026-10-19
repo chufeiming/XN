@@ -34,6 +34,12 @@ add_executable(xn_tests
     Contract/TestMacros.cpp
     Contract/TestSegMap.cpp
     Unit/TestSkeleton.cpp
+    Unit/TestCore.cpp
+    Unit/TestMath.cpp
+    Unit/TestStrategy.cpp
+    Unit/TestEntities.cpp
+    Unit/TestIk.cpp
+    Unit/TestTemplate.cpp
 )
 
 # 按 00 篇 §3 的层序链接（xn_io 依赖全栈，其余由 target 依赖图保证次序）。

@@ -1,0 +1,626 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   TestEntities.cpp
+ *  模块:   tests / Unit（L2 单元层）/ entities（L2 刀具 + L3 机床实体）
+ *  职责:   对 src/Tool/Tool.cpp 与 src/Machine/Machine.cpp 的自洽校验做行为断言
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **实体自洽必须在创建期一次性校验**（`Machine.h` 的 @note）：机床定义通常
+ *      来自机床厂商表格，错了要立刻发现，不能带着错配置跑完整条刀路。同理，
+ *      一把圆角半径超界的刀在几何上是可表达的，却会让包络计算**静默出错**——
+ *      故 L2 显式拒绝而不代为修正（`Tool.h` 的 @note）。
+ *
+ *      **"引擎不替调用方修正非法几何"是本文件的核心判据**：每条非法组合都必须
+ *      换来一个错误码，而**不是**一个被悄悄改过的合法值。故本文件对每种非法
+ *      组合都断言"返回 XN_TOOL_FAULT / XN_MACH_TOPO_BAD 且不改写句柄出参"。
+ *
+ *      **段归属不能混**（`Tool.h` 的 @note）：几何不自洽归 TOOL 段；入参本身非法
+ *      （刀号 <= 0、枚举越界、structSize 不符）归 BAD_PARAM；而"刀具够不够得进
+ *      零件最小内圆角"归 **PREP** 段（`XN_PREP_TOO_FINE`）——那是几何准备阶段
+ *      的判据，段归属必须与实际发出阶段一致，否则诊断路由把锅甩给刀具库。
+ *
+ *      **D-35 的工件坐标系归一**（见《23 篇》）：`XnWcs.frame.z` 为零向量视为
+ *      "未设置"⇒ 归一为机床系（故零初始化 `XnMachineOpts` 的调用方不会被拒）；
+ *      `z` 非单位或 `x` 为零向量 ⇒ 创建即报 `XN_MACH_TOPO_BAD`。起因是退化坐标系
+ *      会让 L8 的坐标变换带缩放或出现零列，外部表现是"所有刀位都不可达"的
+ *      **误导性**错误码——真正的原因是机床定义错，不是刀路不可达。
+ *------------------------------------------------------------------------------
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Store.h、
+ *           XN/Core/Thread.h、XN/Tool/Tool.h、XN/Machine/Machine.h
+ *  导出:   用例 Unit.ToolGeometrySelfConsistency / Unit.ToolEntityRoundTrip /
+ *          Unit.MachineChainConsistency / Unit.MachineWcsNormalize /
+ *          Unit.MachineCheckJoint
+ *  不变量: 非法几何/链/坐标系一律创建期拒绝；失败路径不改写句柄出参
+ *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（W27 测试组：L2 刀具 + L3 机床实体的行为断言）
+ *============================================================================*/
+#include "XN/Core/Handle.h"
+#include "XN/Core/Status.h"
+#include "XN/Core/Store.h"
+#include "XN/Core/Thread.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Tool/Tool.h"
+
+#include <limits>
+#include <string.h>
+
+#include "Framework/Assert.h"
+#include "Framework/Runner.h"
+
+namespace {
+
+/// 哨兵句柄：用于证明失败路径**不改写**调用方出参。
+constexpr XnHandle kHandleSentinel = static_cast<XnHandle>(-1);
+
+/// 测试夹具：上下文 + 分区（分区即锁域，实体创建要求调用线程已绑定分区）。
+struct XnTestPartition
+{
+    XnContext*   ctx = nullptr;  ///< 引擎上下文
+    XnPartition* part = nullptr; ///< 分区
+    int32_t      id = 0;         ///< 分区号（实体创建入口按分区号校验绑定关系）
+};
+
+/// 建立夹具：创建上下文与分区，并把分区绑定到当前线程。
+bool SetupPartition(XnTestPartition* f)
+{
+    if (XnContext_Create(nullptr, &f->ctx) != XN_OK) {
+        return false;
+    }
+    if (XnStore_CreatePartition(f->ctx, &f->part) != XN_OK) {
+        return false;
+    }
+    if (XnThread_PartitionId(f->part, &f->id) != XN_OK) {
+        return false;
+    }
+    return XnThread_Bind(f->part) == XN_OK;
+}
+
+/// 拆夹具：解绑线程、销毁分区与上下文。
+void TeardownPartition(XnTestPartition* f)
+{
+    XnThread_Unbind();
+    if (f->part != nullptr) {
+        XnStore_DestroyPartition(f->part);
+        f->part = nullptr;
+    }
+    if (f->ctx != nullptr) {
+        XnContext_Destroy(f->ctx);
+        f->ctx = nullptr;
+    }
+}
+
+/// 构造合法的刀具选项（各用例只改自己关心的字段）。
+XnToolOpts BaseToolOpts()
+{
+    XnToolOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnToolOpts));
+    o.number = 1;
+    o.kind = XN_TOOL_MILL;
+    o.geom = XN_GEOM_FLAT;
+    o.dia = 10.0;
+    o.cornerR = 0.0;
+    o.fluteLen = 30;
+    o.fluteZ = 3;
+    o.shankDia = 0.0;         // 0 = 默认取刃径
+    o.fluteToHolder = 0.0;    // 0 = 默认取刃长
+    o.maxVc = 0.0;            // <= 0 = 不限
+    o.maxFz = 0.0;
+    o.name = nullptr;
+    return o;
+}
+
+/// 构造一个关节。
+XnJoint MakeJoint(XnJointType type, double dx, double dy, double dz, double lo, double hi)
+{
+    XnJoint j;
+    j.type = type;
+    j.dir = XnVec3{ dx, dy, dz };
+    j.origin = XnVec3{ 0.0, 0.0, 0.0 };
+    j.minT = lo;
+    j.maxT = hi;
+    return j;
+}
+
+/// 构造标准刀尖参考系（z = +Z，x = +X）。
+XnFrame BaseFrame()
+{
+    XnFrame f;
+    f.origin = XnVec3{ 0.0, 0.0, 0.0 };
+    f.z = XnVec3{ 0.0, 0.0, 1.0 };
+    f.x = XnVec3{ 1.0, 0.0, 0.0 };
+    f.y = XnVec3{ 0.0, 1.0, 0.0 };
+    return f;
+}
+
+/// 构造合法的机床选项（三轴机为基底；各用例只改自己关心的字段）。
+XnMachineOpts BaseMachineOpts()
+{
+    XnMachineOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnMachineOpts));
+    o.name = "W27_TEST_MACHINE";
+    o.chain.nJoints = 3;
+    o.chain.joints[0] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+    o.chain.joints[1] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+    o.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+    o.chain.kin = XN_KIN_3AXIS;
+    o.chain.toolFrame = BaseFrame();
+    o.chain.partFrame = BaseFrame();
+    /* limit.travel 留 0 = 未设置 ⇒ 只受关节自身限位约束（05 篇 §3.3）。 */
+    o.spindle.rpmMin = 100;
+    o.spindle.rpmMax = 10000;
+    o.spindle.powerKw = 15.0;
+    o.spindle.torqueNm = 50.0;
+    o.spindle.orientable = 1;
+    o.spindle.taper = 40;
+    o.atc.capacity = 20;
+    o.atc.nStations = 10;
+    o.atc.initSta = 1;
+    o.atc.random = 0;
+    /* wcs 留全零 ⇒ D-35 判为"未设置"⇒ 归一为机床系。 */
+    return o;
+}
+
+} // namespace
+
+// ── L2 刀具几何自洽：六种刀刃剖面的圆角半径约束 ────────────────────────────
+XN_TEST(Unit, ToolGeometrySelfConsistency)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnHandle h = kHandleSentinel;
+
+    /* 平底：圆角半径取 0。 */
+    XnToolOpts flat = BaseToolOpts();
+    flat.geom = XN_GEOM_FLAT;
+    flat.cornerR = 0.0;
+    XN_CHECK_STATUS(XnTool_Create(fx.id, &flat, &h));
+    XN_CHECK_TRUE(XnHandle_Valid(h) != 0);
+
+    /* 球头：圆角半径**必须恰为**直径的一半。
+     * 防的回归：球头刀给一个不等于 dia/2 的圆角 ⇒ 球面包络算错，而几何上
+     * 完全可表达 ⇒ 刀路偏移在最后才暴露。 */
+    XnToolOpts ball = BaseToolOpts();
+    ball.geom = XN_GEOM_BALL;
+    ball.cornerR = 5.0;           // = dia / 2
+    XN_CHECK_STATUS(XnTool_Create(fx.id, &ball, &h));
+
+    ball.cornerR = 4.0;           // < dia / 2 ⇒ 拒绝
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &ball, &h), XN_TOOL_FAULT);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    ball.cornerR = 6.0;           // > dia / 2 ⇒ 拒绝（圆角半径不得超过半径）
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &ball, &h), XN_TOOL_FAULT);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* 球形（成形/雕刻）：与球头同一条约束。 */
+    XnToolOpts sphere = BaseToolOpts();
+    sphere.geom = XN_GEOM_SPHERE;
+    sphere.cornerR = 5.0;
+    XN_CHECK_STATUS(XnTool_Create(fx.id, &sphere, &h));
+    sphere.cornerR = 3.0;
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &sphere, &h), XN_TOOL_FAULT);
+
+    /* 牛鼻：圆角半径须落在开区间内（0, dia/2] —— 冻结头不变式为 `<= dia/2`，
+     * 而 `Tool.h` 的枚举注释写作 `< dia/2`；**实现按不变式（`<=`）**。
+     * ⚠️ 该措辞不一致已在 05 篇 §2.1 / `Tool.h` 枚举注释处登记为待裁项；
+     *    本用例按**冻结头不变式**（`<= dia/2`）断言，与实现一致。 */
+    XnToolOpts bull = BaseToolOpts();
+    bull.geom = XN_GEOM_BULL;
+    bull.cornerR = 2.0;           // 区间内部 ⇒ 合法
+    XN_CHECK_STATUS(XnTool_Create(fx.id, &bull, &h));
+
+    bull.cornerR = 0.0;           // 零圆角 ⇒ 牛鼻退化为平底 ⇒ 拒绝
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bull, &h), XN_TOOL_FAULT);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    bull.cornerR = 5.5;           // > dia / 2 ⇒ 拒绝
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bull, &h), XN_TOOL_FAULT);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* 盘铣 / 圆环面：圆角半径取 0 合法。 */
+    XnToolOpts disc = BaseToolOpts();
+    disc.geom = XN_GEOM_DISC;
+    disc.cornerR = 0.0;
+    XN_CHECK_STATUS(XnTool_Create(fx.id, &disc, &h));
+    disc.geom = XN_GEOM_TORUS;
+    XN_CHECK_STATUS(XnTool_Create(fx.id, &disc, &h));
+
+    /* 通用不变量：直径 > 0 / 刃长 > 0 / 刃数 > 0 / 刀柄 >= 刃径。 */
+    XnToolOpts bad = BaseToolOpts();
+    bad.dia = 0.0;
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, &h), XN_TOOL_FAULT);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    bad = BaseToolOpts();
+    bad.fluteLen = 0;
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, &h), XN_TOOL_FAULT);
+
+    bad = BaseToolOpts();
+    bad.fluteZ = 0;
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, &h), XN_TOOL_FAULT);
+
+    bad = BaseToolOpts();
+    bad.shankDia = 5.0;           // 刀柄小于刃径 ⇒ 拒绝
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, &h), XN_TOOL_FAULT);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    bad = BaseToolOpts();
+    bad.shankDia = 12.0;          // 刀柄大于刃径 ⇒ 合法
+    XN_CHECK_STATUS(XnTool_Create(fx.id, &bad, &h));
+
+    /* 入参非法（**不是**几何不自洽）⇒ 段归属不同：BAD_PARAM。 */
+    bad = BaseToolOpts();
+    bad.number = 0;
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, &h), XN_BAD_PARAM);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    bad = BaseToolOpts();
+    bad.geom = static_cast<XnToolGeom>(99);
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, &h), XN_BAD_PARAM);
+
+    bad = BaseToolOpts();
+    bad.kind = static_cast<XnToolKind>(99);
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, &h), XN_BAD_PARAM);
+
+    /* 版本自证：structSize 不符即参数非法（绝不按旧布局解释）。 */
+    bad = BaseToolOpts();
+    bad.structSize = static_cast<int32_t>(sizeof(XnToolOpts)) + 1;
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, &h), XN_BAD_PARAM);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* 空指针：参数非法。 */
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, nullptr, &h), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, nullptr), XN_BAD_PARAM);
+
+    TeardownPartition(&fx);
+}
+
+// ── L2 刀具实体：属性回读、默认值、额定上限与特征可加工性 ─────────────────
+XN_TEST(Unit, ToolEntityRoundTrip)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnToolOpts opts = BaseToolOpts();
+    opts.geom = XN_GEOM_BULL;
+    opts.dia = 10.0;
+    opts.cornerR = 2.0;
+    opts.fluteLen = 40;
+    opts.fluteZ = 4;
+    opts.maxVc = 250.0;
+    opts.maxFz = 0.05;
+    opts.name = "W27_BULL_10";
+
+    XnHandle h = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnTool_Create(fx.id, &opts, &h));
+
+    /* 回读：属性必须逐项一致（实体存的是拷贝，不是借用视图）。 */
+    XnTool tool;
+    memset(&tool, 0, sizeof(tool));
+    XN_CHECK_STATUS(XnTool_Ask(h, &tool));
+    XN_CHECK_EQ(tool.number, 1);
+    XN_CHECK_EQ(static_cast<long long>(tool.kind), static_cast<long long>(XN_TOOL_MILL));
+    XN_CHECK_EQ(static_cast<long long>(tool.geom), static_cast<long long>(XN_GEOM_BULL));
+    XN_CHECK_NEAR(tool.dia, 10.0, 1e-12, "解析：直径原样保存");
+    XN_CHECK_NEAR(tool.cornerR, 2.0, 1e-12, "解析：圆角半径原样保存");
+    XN_CHECK_NEAR(tool.fluteLen, 40.0, 1e-12, "解析：刃长原样保存");
+    XN_CHECK_NEAR(tool.fluteZ, 4.0, 1e-12, "解析：刃数原样保存");
+    XN_CHECK_NEAR(tool.maxVc, 250.0, 1e-12, "解析：额定线速原样保存");
+    XN_CHECK_NEAR(tool.maxFz, 0.05, 1e-12, "解析：额定单齿进给原样保存");
+
+    /* 默认值：刀柄直径取刃径、刃尖到刀柄端面距离取刃长。
+     * 防的回归：默认派生被改成 0 ⇒ 干涉计算拿到零刀柄，结论全错。 */
+    XN_CHECK_NEAR(tool.shankDia, 10.0, 1e-12, "解析：刀柄直径 0 ⇒ 默认取刃径");
+    XN_CHECK_NEAR(tool.fluteToHolder, 40.0, 1e-12, "解析：刀柄距离 0 ⇒ 默认取刃长");
+    XN_CHECK_NEAR(tool.wearR, 0.0, 0.0, "解析：初始磨损为 0（由上层按工时推进）");
+
+    /* 额定上限取"最严者"：min(期望, 额定)。 */
+    XnTool allowed;
+    memset(&allowed, 0, sizeof(allowed));
+    XN_CHECK_STATUS(XnTool_AskLimits(h, 500.0, 0.1, 5.0, 2.0, &allowed));
+    XN_CHECK_NEAR(allowed.maxVc, 250.0, 1e-12, "解析：min(500, 额定 250) = 250");
+    XN_CHECK_NEAR(allowed.maxFz, 0.05, 1e-12, "解析：min(0.1, 额定 0.05) = 0.05");
+    XN_CHECK_NEAR(allowed.maxAe, 5.0, 1e-12, "解析：额定不限 ⇒ 取期望值");
+    XN_CHECK_NEAR(allowed.maxAp, 2.0, 1e-12, "解析：额定不限 ⇒ 取期望值");
+
+    XN_CHECK_STATUS(XnTool_AskLimits(h, 100.0, 0.2, 0.0, 0.0, &allowed));
+    XN_CHECK_NEAR(allowed.maxVc, 100.0, 1e-12, "解析：期望更严 ⇒ 取期望值");
+    XN_CHECK_NEAR(allowed.maxFz, 0.05, 1e-12, "解析：额定更严 ⇒ 取额定值");
+
+    /* 非有限期望值：参数非法（既非"不限"也非具体上限）。 */
+    XN_CHECK_STATUS_EQ(XnTool_AskLimits(h, std::numeric_limits<double>::quiet_NaN(),
+                                        0.1, 5.0, 2.0, &allowed),
+                        XN_BAD_PARAM);
+
+    /* **特征可加工性归 PREP 段**（`Tool.h` 的 @note）：牛鼻有效角半径 = 2 mm。 */
+    XN_CHECK_STATUS(XnTool_CheckFeature(h, 3.0));    // 2 <= 3 ⇒ 进得去
+    XN_CHECK_STATUS_EQ(XnTool_CheckFeature(h, 1.5), XN_PREP_TOO_FINE);
+    XN_CHECK_STATUS(XnTool_CheckFeature(h, 0.0));    // 无凹特征 ⇒ 任何刀都能进
+    XN_CHECK_STATUS_EQ(XnTool_CheckFeature(h, std::numeric_limits<double>::quiet_NaN()),
+                        XN_BAD_PARAM);
+
+    /* 悬空句柄：世代不匹配 ⇒ 不得当成"已存在"返回。 */
+    XnHandle stale = h ^ static_cast<XnHandle>(0x1000000);
+    XN_CHECK_STATUS_EQ(XnTool_Ask(stale, &tool), XN_STALE_HANDLE);
+
+    TeardownPartition(&fx);
+}
+
+// ── L3 机床运动链自洽：构型与链的交叉校验 ─────────────────────────────────
+XN_TEST(Unit, MachineChainConsistency)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnHandle h = kHandleSentinel;
+
+    /* 三轴：0 个旋转关节、关节数恰为 3。 */
+    XnMachineOpts m = BaseMachineOpts();
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &m, &h));
+    XN_CHECK_TRUE(XnHandle_Valid(h) != 0);
+
+    /* 台台（T-T）：两个摆动工作台轴**全在平移块之前**（物理序 [B][C][X][Y][Z]）。 */
+    XnMachineOpts tt = BaseMachineOpts();
+    tt.chain.nJoints = 5;
+    tt.chain.joints[0] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+    tt.chain.joints[1] = MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);
+    tt.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+    tt.chain.joints[3] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+    tt.chain.joints[4] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+    tt.chain.kin = XN_KIN_TABLE_TABLE;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &tt, &h));
+
+    /* 台头（T-H）：平移块**前后各一个**旋转关节。 */
+    XnMachineOpts th = BaseMachineOpts();
+    th.chain.nJoints = 5;
+    th.chain.joints[0] = MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);
+    th.chain.joints[1] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+    th.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+    th.chain.joints[3] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+    th.chain.joints[4] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+    th.chain.kin = XN_KIN_TABLE_HEAD;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &th, &h));
+
+    /* 头头（H-H）：两个主轴头轴**全在平移块之后**。 */
+    XnMachineOpts hh = BaseMachineOpts();
+    hh.chain.nJoints = 5;
+    hh.chain.joints[0] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+    hh.chain.joints[1] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+    hh.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+    hh.chain.joints[3] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+    hh.chain.joints[4] = MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);
+    hh.chain.kin = XN_KIN_HEAD_HEAD;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &hh, &h));
+
+    /* **构型—链不一致 ⇒ 拒绝**（`Machine.h` 的 @retval：旋转轴的数量/位置须与
+     * `kin` 声明相符）。防的回归：T-T 声明却把摆台轴放在平移块之上 ⇒ 链与实物
+     * 不符，IK 结果整体偏移且偏移量随摆角变化（最难查的一类错）。 */
+    XnMachineOpts mismatch = tt;
+    mismatch.chain.joints[0] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+    mismatch.chain.joints[1] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+    mismatch.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+    mismatch.chain.joints[3] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+    mismatch.chain.joints[4] = MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &mismatch, &h), XN_MACH_TOPO_BAD);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* 旋转关节数量与构型不符 ⇒ 拒绝。 */
+    XnMachineOpts oneRotary = tt;
+    oneRotary.chain.joints[1] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &oneRotary, &h), XN_MACH_TOPO_BAD);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* 关节数越界（3..6）⇒ 拒绝。 */
+    XnMachineOpts tooFew = BaseMachineOpts();
+    tooFew.chain.nJoints = 2;
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &tooFew, &h), XN_MACH_TOPO_BAD);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    XnMachineOpts tooMany = BaseMachineOpts();
+    tooMany.chain.nJoints = 7;
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &tooMany, &h), XN_MACH_TOPO_BAD);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* 限位上下界倒置 ⇒ 拒绝。 */
+    XnMachineOpts flipped = BaseMachineOpts();
+    flipped.chain.joints[0].minT = 100.0;
+    flipped.chain.joints[0].maxT = -100.0;
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &flipped, &h), XN_MACH_TOPO_BAD);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* **相邻旋转轴平行 ⇒ 拒绝**（双轴锁死构型子集，05 篇 §3.2 的 C4）。
+     * 防的回归：两轴共线 ⇒ 该位形的 A/B 角不唯一，IK 解出任意大的跳变。 */
+    XnMachineOpts parallelAxes = tt;
+    parallelAxes.chain.joints[1] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &parallelAxes, &h), XN_MACH_TOPO_BAD);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* 旋转轴轴向未单位化 ⇒ 拒绝（非单位化的轴向会让 IK 解出错误的旋转角）。 */
+    XnMachineOpts unnormalized = tt;
+    unnormalized.chain.joints[0] = MakeJoint(XN_JOINT_ROTARY, 0.0, 2.0, 0.0, -120.0, 120.0);
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &unnormalized, &h), XN_MACH_TOPO_BAD);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* 刀库 / 主轴自洽性。 */
+    XnMachineOpts badAtc = BaseMachineOpts();
+    badAtc.atc.capacity = 0;
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &badAtc, &h), XN_MACH_TOPO_BAD);
+
+    badAtc = BaseMachineOpts();
+    badAtc.atc.nStations = 999;    // 装刀数超过容量
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &badAtc, &h), XN_MACH_TOPO_BAD);
+
+    XnMachineOpts badSpindle = BaseMachineOpts();
+    badSpindle.spindle.rpmMin = 0;
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &badSpindle, &h), XN_MACH_TOPO_BAD);
+
+    badSpindle = BaseMachineOpts();
+    badSpindle.spindle.rpmMax = 50;   // 上限低于下限
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &badSpindle, &h), XN_MACH_TOPO_BAD);
+
+    /* 版本自证：structSize 不符即参数非法。 */
+    XnMachineOpts badSize = BaseMachineOpts();
+    badSize.structSize = static_cast<int32_t>(sizeof(XnMachineOpts)) + 1;
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &badSize, &h), XN_BAD_PARAM);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* 空指针：参数非法。 */
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, nullptr, &h), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &m, nullptr), XN_BAD_PARAM);
+
+    TeardownPartition(&fx);
+}
+
+// ── D-35：工件坐标系的创建期归一与畸形拒绝 ────────────────────────────────
+XN_TEST(Unit, MachineWcsNormalize)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnHandle h = kHandleSentinel;
+
+    /* **未设置**（z 为零向量）⇒ 归一为机床系，且**创建成功**。
+     * 防的回归：一刀切拒绝 ⇒ 所有零初始化 `XnMachineOpts` 的调用方全部失败，
+     * 那是破坏性的（与 L8 `EffectiveWcs` 的"零向量 z 视为未给"约定冲突）。 */
+    XnMachineOpts zeroWcs = BaseMachineOpts();
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &zeroWcs, &h));
+    XN_CHECK_TRUE(XnHandle_Valid(h) != 0);
+
+    XnMachine mach;
+    memset(&mach, 0, sizeof(mach));
+    XN_CHECK_STATUS(XnMachine_Ask(h, &mach));
+    XN_CHECK_NEAR(mach.wcs.frame.z.x, 0.0, 1e-12, "D-35：z 归一为 (0,0,1) 的 x 分量");
+    XN_CHECK_NEAR(mach.wcs.frame.z.y, 0.0, 1e-12, "D-35：z 归一为 (0,0,1) 的 y 分量");
+    XN_CHECK_NEAR(mach.wcs.frame.z.z, 1.0, 1e-12, "D-35：z 归一为 (0,0,1) 的 z 分量");
+    XN_CHECK_NEAR(mach.wcs.frame.x.x, 1.0, 1e-12, "D-35：x 归一为 (1,0,0) 的 x 分量");
+    XN_CHECK_NEAR(mach.wcs.frame.x.y, 0.0, 1e-12, "D-35：x 归一为 (1,0,0) 的 y 分量");
+    XN_CHECK_NEAR(mach.wcs.frame.x.z, 0.0, 1e-12, "D-35：x 归一为 (1,0,0) 的 z 分量");
+    XN_CHECK_NEAR(mach.wcs.frame.y.y, 1.0, 1e-12, "D-35：y 归一为 (0,1,0) 的 y 分量");
+
+    /* **z 非单位化 ⇒ 拒绝**（变换会带缩放 ⇒ 所有刀位"不可达"的误导性错误码）。 */
+    XnMachineOpts scaled = BaseMachineOpts();
+    scaled.wcs.frame.z = XnVec3{ 0.0, 0.0, 2.0 };
+    scaled.wcs.frame.x = XnVec3{ 1.0, 0.0, 0.0 };
+    scaled.wcs.frame.y = XnVec3{ 0.0, 1.0, 0.0 };
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &scaled, &h), XN_MACH_TOPO_BAD);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* **x 为零向量 ⇒ 拒绝**（正交化后仍是零 ⇒ 变换矩阵出现零列）。 */
+    XnMachineOpts zeroX = BaseMachineOpts();
+    zeroX.wcs.frame.z = XnVec3{ 0.0, 0.0, 1.0 };
+    zeroX.wcs.frame.x = XnVec3{ 0.0, 0.0, 0.0 };
+    zeroX.wcs.frame.y = XnVec3{ 0.0, 1.0, 0.0 };
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &zeroX, &h), XN_MACH_TOPO_BAD);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* 正常坐标系：创建成功且**原样保留**（归一只在"明确未设置"时发生）。 */
+    XnMachineOpts good = BaseMachineOpts();
+    good.wcs.frame.z = XnVec3{ 0.0, 0.0, 1.0 };
+    good.wcs.frame.x = XnVec3{ 1.0, 0.0, 0.0 };
+    good.wcs.frame.y = XnVec3{ 0.0, 1.0, 0.0 };
+    good.wcs.shift[0] = 12.5;
+    good.wcs.shift[1] = -3.0;
+    good.wcs.shift[2] = 0.0;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &good, &h));
+    memset(&mach, 0, sizeof(mach));
+    XN_CHECK_STATUS(XnMachine_Ask(h, &mach));
+    XN_CHECK_NEAR(mach.wcs.frame.z.z, 1.0, 1e-12, "解析：正常坐标系原样保留");
+    XN_CHECK_NEAR(mach.wcs.shift[0], 12.5, 1e-12, "解析：G54 偏置原样保留");
+    XN_CHECK_NEAR(mach.wcs.shift[1], -3.0, 1e-12, "解析：G54 偏置原样保留");
+
+    TeardownPartition(&fx);
+}
+
+// ── 关节空间校核：有效行程取最严者，越限时回报首个越限关节 ───────────────
+XN_TEST(Unit, MachineCheckJoint)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnMachineOpts m = BaseMachineOpts();
+    XnHandle h = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &m, &h));
+
+    /* 全部在行程内 ⇒ XN_OK，出参为 -1（"无越限关节"）。 */
+    int32_t out = 12345;
+    const double inRange[3] = { 0.0, 0.0, 0.0 };
+    XN_CHECK_STATUS(XnMachine_CheckJoint(h, inRange, 3, &out));
+    XN_CHECK_EQ(out, -1);
+
+    /* 越限 ⇒ XN_MACH_LIMIT，出参为**首个**越限关节下标。
+     * 防的回归：不写 out ⇒ 调用方无法定位是哪根轴超了，只能逐轴试。 */
+    const double overY[3] = { 0.0, 900.0, 0.0 };
+    out = 12345;
+    XN_CHECK_STATUS_EQ(XnMachine_CheckJoint(h, overY, 3, &out), XN_MACH_LIMIT);
+    XN_CHECK_EQ(out, 1);
+
+    const double overBoth[3] = { 900.0, 900.0, 0.0 };
+    out = 12345;
+    XN_CHECK_STATUS_EQ(XnMachine_CheckJoint(h, overBoth, 3, &out), XN_MACH_LIMIT);
+    XN_CHECK_EQ(out, 0);
+
+    /* 负向越限同样判超限（行程是双侧的）。 */
+    const double underX[3] = { -600.0, 0.0, 0.0 };
+    out = 12345;
+    XN_CHECK_STATUS_EQ(XnMachine_CheckJoint(h, underX, 3, &out), XN_MACH_LIMIT);
+    XN_CHECK_EQ(out, 0);
+
+    /* 机床行程比关节限位更严 ⇒ 取最严者（05 篇 §3.3）。 */
+    XnMachineOpts tight = BaseMachineOpts();
+    tight.limit.travel[0] = 100.0;    // X 轴机床行程 ±100（比关节的 ±500 严）
+    XnHandle ht = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &tight, &ht));
+    const double x200[3] = { 200.0, 0.0, 0.0 };
+    out = 12345;
+    XN_CHECK_STATUS_EQ(XnMachine_CheckJoint(ht, x200, 3, &out), XN_MACH_LIMIT);
+    XN_CHECK_EQ(out, 0);
+    const double x50[3] = { 50.0, 0.0, 0.0 };
+    out = 12345;
+    XN_CHECK_STATUS(XnMachine_CheckJoint(ht, x50, 3, &out));
+    XN_CHECK_EQ(out, -1);
+
+    /* 关节数与链不一致 / 空指针：参数非法。 */
+    out = 12345;
+    XN_CHECK_STATUS_EQ(XnMachine_CheckJoint(h, inRange, 5, &out), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnMachine_CheckJoint(h, nullptr, 3, &out), XN_BAD_PARAM);
+
+    /* 悬空句柄：世代不匹配 ⇒ 不得当成有效机床。 */
+    XnHandle stale = h ^ static_cast<XnHandle>(0x1000000);
+    XN_CHECK_STATUS_EQ(XnMachine_CheckJoint(stale, inRange, 3, &out), XN_STALE_HANDLE);
+
+    TeardownPartition(&fx);
+}

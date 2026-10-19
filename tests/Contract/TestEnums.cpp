@@ -246,7 +246,7 @@ bool StrEq(const char* a, const char* b)
 /// 口径：枚举个数 = 公共头中 `typedef enum` 的**类型**数；
 ///       枚举项数 = 这些类型的**枚举项**总数（位标志型的每一位各计 1）。
 constexpr long long kExpectedEnumCount       = 104;
-constexpr long long kExpectedEnumValueCount  = 616;
+constexpr long long kExpectedEnumValueCount  = 620;
 
 } // namespace
 
@@ -299,7 +299,12 @@ XN_TEST(Enums, Setup)
     /* **本用例并入两个域**（用例名受 TestMain 声明清单约束，见文件头）：
      *   ① Setup（L5 工艺建模）：`XnStockType`（五类毛坯，NONE=4 是"无毛坯"
      *      而非缺省）、`XnStockSource`（残料来源三态：预测/仿真权威/实测）、
-     *      `XnMachinedState`（面已加工态）；
+     *      `XnMachinedState`（面已加工态）、`XnSkipReason`（**工序跳过原因七值**：
+     *      NONE=0 / DISABLED / CONDITION / NO_STOCK / NO_TOOL / CONSTRAINT /
+     *      UNRESOLVED —— 2026-10-20 由 L11 `Plan/Workflow.h` **迁至 L5
+     *      `Setup/Setup.h`**，理由是 `skipReason` 字段落在 L5 的 `XnOperation`
+     *      上而 L5 不得依赖 L11，枚举必须与字段同层可及；既有三项 0/1/2 逐值
+     *      不变，只追加 4 项）；
      *   ② GeomPrep（L4 几何准备）：`XnFaceGroup`（面分组）、`XnUnreachKind`
      *      （不可达类型）、`XnPrepStage`（准备阶段）、`XnClampMode`（装夹方式）。 */
     XN_ENUMS_SETUP(XN_ASSERT_ENUM)
@@ -311,7 +316,10 @@ XN_TEST(Enums, Strategy)
     /* **本用例并入两个域**（同上）：Strategy（L6 刀路策略：策略族、参数类型、
      * 侧铣/流线/等高/摆线/区域清除/平行/多轴/清根/摆线铣削等各族的参数枚举）
      * 与 Plan（L11 工艺规划：批次参数角色、限值类型、模板覆盖/条件/序列化/
-     * 差异、工作流跳过原因与约束）。 */
+     * 差异、**工作流约束**）。
+     * @note `XnSkipReason`（工序跳过原因）**不在本域**：它已于 2026-10-20 由
+     *       L11 `Plan/Workflow.h` 迁至 L5 `Setup/Setup.h`（枚举须与
+     *       `XnOperation.skipReason` 字段同层可及），故归属改判到 Setup 域。 */
     XN_ENUMS_STRATEGY(XN_ASSERT_ENUM)
 }
 
@@ -425,7 +433,7 @@ XN_TEST(Enums, Completeness)
     {"XnRestStockTrust", "XN_REST_TRUST_PREDICTED", 2, 3},
     {"XnRestUnreach", "XN_REST_UNREACH_FAIL", 2, 3},
     {"XnSerializeMode", "XN_SERMODE_RESOLVED", 1, 2},
-    {"XnSkipReason", "XN_SKIP_CONDITION", 2, 3},
+    {"XnSkipReason", "XN_SKIP_UNRESOLVED", 6, 7},
     {"XnSpiralCenter", "XN_SPIRAL_CENTER_BBOX", 3, 4},
     {"XnSpiralEntry", "XN_SPIRAL_ENTRY_PLUNGE", 3, 4},
     {"XnSpiralTurn", "XN_SPIRAL_TURN_CW", 2, 3},

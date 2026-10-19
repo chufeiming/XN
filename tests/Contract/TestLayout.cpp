@@ -830,7 +830,7 @@ XN_TEST(Layout, Setup)
     XN_CHECK_NO_RESERVED_HOLE(XnGroup, seq, name);
 
     /* XnOperation（Setup/Setup.h） */
-    XN_CHECK_SIZE(XnOperation, 64);
+    XN_CHECK_SIZE(XnOperation, 72);
     XN_CHECK_OFFSET(XnOperation, number, 0);
     XN_CHECK_OFFSET(XnOperation, strategy, 8);
     XN_CHECK_OFFSET(XnOperation, tool, 16);
@@ -840,9 +840,12 @@ XN_TEST(Layout, Setup)
     XN_CHECK_OFFSET(XnOperation, simulated, 40);
     XN_CHECK_OFFSET(XnOperation, stockAllow, 48);
     XN_CHECK_OFFSET(XnOperation, comment, 56);
+    XN_CHECK_OFFSET(XnOperation, skipReason, 64);
     XN_CHECK_ALIGN(XnOperation, 8);
     XN_CHECK_NO_RESERVED_HOLE(XnOperation, number, strategy);
     XN_CHECK_NO_RESERVED_HOLE(XnOperation, simulated, stockAllow);
+    XN_CHECK_NO_RESERVED_HOLE(XnOperation, comment, skipReason);
+    XN_CHECK_NO_TAIL_HOLE(XnOperation, skipReason);
 
     /* XnPrepOpts（GeomPrep/Prep.h） */
     XN_CHECK_SIZE(XnPrepOpts, 72);
@@ -1333,7 +1336,7 @@ XN_TEST(Layout, Strategy)
     XN_CHECK_NO_RESERVED_HOLE(XnOpSkip, reason, detail);
 
     /* XnOverride（Plan/Template.h） */
-    XN_CHECK_SIZE(XnOverride, 88);
+    XN_CHECK_SIZE(XnOverride, 112);
     XN_CHECK_OFFSET(XnOverride, structSize, 0);
     XN_CHECK_OFFSET(XnOverride, kind, 4);
     XN_CHECK_OFFSET(XnOverride, paramKey, 8);
@@ -1344,8 +1347,15 @@ XN_TEST(Layout, Strategy)
     XN_CHECK_OFFSET(XnOverride, origin, 48);
     XN_CHECK_OFFSET(XnOverride, varName, 56);
     XN_CHECK_OFFSET(XnOverride, cond, 64);
+    XN_CHECK_OFFSET(XnOverride, constrained, 88);
+    XN_CHECK_OFFSET(XnOverride, cLo, 96);
+    XN_CHECK_OFFSET(XnOverride, cHi, 104);
     XN_CHECK_ALIGN(XnOverride, 8);
     XN_CHECK_NO_RESERVED_HOLE(XnOverride, src, origin);
+    XN_CHECK_NO_RESERVED_HOLE(XnOverride, cond, constrained);
+    XN_CHECK_NO_RESERVED_HOLE(XnOverride, constrained, cLo);
+    XN_CHECK_NO_RESERVED_HOLE(XnOverride, cLo, cHi);
+    XN_CHECK_NO_TAIL_HOLE(XnOverride, cHi);
 
     /* XnParallelStratOpts（Strategy/Parallel.h） */
     XN_CHECK_SIZE(XnParallelStratOpts, 96);

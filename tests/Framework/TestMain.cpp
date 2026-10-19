@@ -19,8 +19,8 @@
  *      校验；删任一侧都会在启动期硬失败。这堵的是母版 XK 记录的"漏登记即
  *      永不编译 ⇒ 用例静默消失且测试仍全绿"（XK `CMakeLists.txt` 原话）。
  *
- *      **清单按测试金字塔分层列出**（16 篇 §1）：L3 契约在骨架期即可全绿（只依赖
- *      冻结头的编译期常量）；L2 单元仅有骨架占位用例（待 M1 实现落地后填充）。
+ *      **清单按测试金字塔分层列出**（16 篇 §1）：L3 契约层只依赖冻结头的编译期
+ *      常量；L2 单元层对**已落地的实现**做真实行为断言。
  *      L0 fuzz / L1 不变式 / L4 集成 / L5 验收尚未登记——**不预登记空套件**，
  *      预登记会让清单看起来比实际覆盖更完整。
  *
@@ -34,6 +34,9 @@
  *  线程:   单线程（单元层；并发用例自带同步，另行登记）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W27 测试组：移除两个已过期的实现占位用例
+ *                    （Unit.CoreStatusPending / Unit.MathPending），改写为
+ *                    真实行为断言并迁出本清单（TestCore.cpp / TestMath.cpp）。
  *      2026-10-13  rev1  初版（骨架期：登记 L3 契约 29 条 + L2 骨架占位 4 条，共 33 条）
  *============================================================================*/
 #include "Framework/Runner.h"
@@ -79,11 +82,38 @@ int main(int argc, char** argv)
         {"SegMap", "LayerSegments"},
         {"SegMap", "LayerNames"},
         {"SegMap", "CodeOwnership"},
-        /* ── L2 单元层（tests/Unit/）——骨架占位，待 M1 实现落地后填充 ───────── */
+        /* ── L2 单元层（tests/Unit/）——对**已落地实现**的真实行为断言 ────────── */
+        /* 框架自检：Runner/REQUIRE/中止链路（与实现无关） */
         {"Unit", "FrameworkSelfCheck"},
-        {"Unit", "CoreStatusPending"},
         {"Unit", "RequireAbortPath"},
-        {"Unit", "MathPending"},
+        /* L0 状态码：文本化 / 严重级 / 段归属（tests/Unit/TestCore.cpp） */
+        {"Unit", "CoreStatusText"},
+        {"Unit", "CoreStatusSeverity"},
+        {"Unit", "CoreStatusLayer"},
+        /* L1 数学：与解析解对照（tests/Unit/TestMath.cpp） */
+        {"Unit", "MathAxisNormalize"},
+        {"Unit", "MathUnitConvert"},
+        {"Unit", "MathStepAdaptive"},
+        {"Unit", "MathStepChordHeight"},
+        {"Unit", "MathSpeedResolve"},
+        {"Unit", "MathAxisTransport"},
+        {"Unit", "MathAxisSlerp"},
+        /* L6 策略注册表与统一入口（tests/Unit/TestStrategy.cpp） */
+        {"Unit", "StrategyRegistryAllFamilies"},
+        {"Unit", "StrategyDuplicateRegister"},
+        {"Unit", "StrategyRunLayoutGuard"},
+        /* L2 刀具 + L3 机床实体（tests/Unit/TestEntities.cpp） */
+        {"Unit", "ToolGeometrySelfConsistency"},
+        {"Unit", "ToolEntityRoundTrip"},
+        {"Unit", "MachineChainConsistency"},
+        {"Unit", "MachineWcsNormalize"},
+        {"Unit", "MachineCheckJoint"},
+        /* L8 运动学：FK/IK 往返（tests/Unit/TestIk.cpp） */
+        {"Unit", "IkThreeAxisAnalytic"},
+        {"Unit", "IkFkIkRoundTrip"},
+        {"Unit", "IkFailureContract"},
+        /* L11 工艺模板：继承链与 D-43 累积区间约束（tests/Unit/TestTemplate.cpp） */
+        {"Unit", "TemplateConstraintSemantics"},
     };
 
     return xntest::RunAll(kDeclared,
