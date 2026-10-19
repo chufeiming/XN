@@ -62,6 +62,17 @@
  *         （《09 篇》D-05）；本实现按固定 Tikhonov 正则即时求逆（固定 λ，
  *         固定扫描次序 ⇒ 仍逐位可复现），并按头文件要求标注其**不逐位
  *         等于**逐位解。
+ *      ⑦ 《09 篇》§6.2 规定 `XN_IK_MIN_TURN` 求的是**整段**总转角最小，而
+ *         本层**无分配入口**（`XnArena` 不可达）⇒ DP 的回溯表（O(刀位数)）
+ *         只能按固定块长（`kMinTurnBlock` = 32）分块 ⇒ 实际结果是**分块
+ *         最优**而非全段全局最优。块划分固定 ⇒ 逐位可复现（P6）。**本项
+ *         不动**（W41 只修越界，不动优化语义）。
+ *
+ *      **批量解算的块长不变式（本文件的硬约束）**：`SolvePathCore` 的块
+ *      缓冲（`bcand` / `bcnt` / `bbad` / `pick`）是**固定容量栈数组**，
+ *      容量 == `kMinTurnBlock` ⇒ **块长必须恒 <= `kMinTurnBlock`**。块长
+ *      与容量取**同一常量**，故结构上不可能越界（详见 `SolvePathCore` 内
+ *      `blockSize` 处的注释与 W41 缺陷记录）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、ik/singular、ik/inverse
@@ -80,6 +91,13 @@
  *  变更:
  *      2026-10-19  rev1  初版（L8 运动学实现组：Step 1 旋转闭式 / Step 2
  *                    平移线性 / 分支选择 / FK 往返校核 / 增量预览解）
+ *      2026-10-20  rev2  P0 内存安全：修 `XnIk_SolvePath` 批量解算的**栈
+ *                    缓冲区越界写**（Move 数 > 32 ⇒ `bcand`/`bcnt`/`bbad`/
+ *                    `pick` 以 `i < n` 索引 32 长的固定容量栈数组）。修复：
+ *                    块长恒为 `kMinTurnBlock`（**不截断刀路 / 不只解前 32
+ *                    个 / 不以"超长即报错"掩盖 / 不改堆分配**）；非 MIN_TURN
+ *                    模式下分块与不分块**逐位一致**（`eff.prev` 逐点推进、
+ *                    函数作用域 ⇒ 跨块自然延续）。另补登记契约缺口 ⑦。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -1142,9 +1160,31 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
     double turnTotal = 0.0;
 
     const bool minTurn = (eff.mode == XN_IK_MIN_TURN);
-    const int32_t blockSize = minTurn ? kMinTurnBlock : (n > 0 ? n : 1);
 
-    // MIN_TURN 的块内状态（固定容量 ⇒ 无堆分配）
+    // 块长**恒等于**块缓冲容量 `kMinTurnBlock`（两者同一常量 ⇒ 结构上不可能越界）。
+    //
+    //   · MIN_TURN：块内 DP 的回溯表是 O(刀位数)，而本层**无分配入口**
+    //     （`XnArena` 不可达）⇒ 必须按固定块长分块（契约缺口 ⑦：结果是
+    //     **分块最优**而非全段全局最优；块划分固定 ⇒ 逐位可复现，P6）。
+    //   · 其余模式（NEAREST / FIXED / FIXED_AXIS）：逐点贪心，**本不需要分块**，
+    //     但与 MIN_TURN 共用同一条块循环 ⇒ 块长同样取 `kMinTurnBlock`。
+    //     **分块不改变结果**：`eff.prev` 在回填循环里**逐点推进**（`eff.prev` 是
+    //     **函数作用域**局部量 ⇒ 跨块自然延续），而逐点选优只依赖**本刀位**的
+    //     候选集与 `eff.prev` ⇒ 分块前后**逐位一致**（P6）。
+    //
+    // ⚠️ **历史缺陷（W41 修复，2026-10-20）**：此前非 MIN_TURN 模式取
+    //    `blockSize = (n > 0 ? n : 1)`（`n` = Move 数，可达数万）⇒
+    //    `blockLen = n` ⇒ `bcand[i]` / `bcnt[i]` / `bbad[i]` / `pick[i]` 以
+    //    `i < n` 索引**只有 `kMinTurnBlock`（32）长**的**固定容量栈数组**
+    //    ⇒ **栈缓冲区越界写**（内存破坏 / SIGSEGV；不是"结果不准"）。
+    //    真实 CAM 刀路的 Move 数动辄数百至数万 ⇒ 该入口在真实输入下不可用。
+    //    修复：块长恒为 `kMinTurnBlock`（**不截断刀路、不只解前 32 个、
+    //    不以"超长即报错"掩盖、不改堆分配**——堆分配会引入新的失败路径，
+    //    且本层**零分配入口**）。
+    const int32_t blockSize = kMinTurnBlock;
+
+    // 块内状态（**固定容量栈数组** ⇒ 无堆分配）。其容量 == `kMinTurnBlock`，
+    // 与上面的 `blockSize` 同一常量 ⇒ 下标恒 < 容量。
     Cand bcand[kMinTurnBlock][XN_IK_MAX_BRANCHES];
     int32_t bcnt[kMinTurnBlock];
     bool bbad[kMinTurnBlock];

@@ -143,6 +143,9 @@ XnStatus XnStrategy_Find(const char* key, XnHandle* out);
  * @param[in]     op    工序句柄（提供几何、刀具、留量与 Setup 上下文）。
  * @param[in]     opts  策略**族特有**选项（结构体布局由策略描述符的 `optsSize` 决定；
  *                       首字段须为 `structSize`，等于 `optsSize`）。
+ *                       **缓冲区必须至少为该族 `optsSize` 字节**——`structSize` 只证明
+ *                       "**布局**对得上"，**不证明"块够大"**；谎报块大小 ⇒ 族读字段时
+ *                       **越界读**（**责任在调用方**，D-83）。
  * @param[in]     common 跨族**通用**参数（`XnStratCommon`；可空 = 用引擎默认）。
  *                       **rev2 新增**：通用参数与族选项**并列**传入，不嵌套。
  * @param[in]     arena Arena（刀路在其中分配）。

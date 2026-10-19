@@ -115,6 +115,9 @@ int main(int argc, char** argv)
         {"Unit", "IkThreeAxisAnalytic"},
         {"Unit", "IkFkIkRoundTrip"},
         {"Unit", "IkFailureContract"},
+        /* L8 运动学：批量 IK 的栈安全 / 逐位一致 / 统计自洽（W41，tests/Unit/TestIk.cpp） */
+        {"Unit", "IkBatchPathLongToolpathStackSafety"},
+        {"Unit", "IkBatchPathBadPointContract"},
         /* L11 工艺模板：继承链与 D-43 累积区间约束（tests/Unit/TestTemplate.cpp） */
         {"Unit", "TemplateConstraintSemantics"},
         /* L4 几何准备：诚实桩降级 / 纯值判据 / 失败契约（tests/Unit/TestGeomPrep.cpp） */

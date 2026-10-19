@@ -30,23 +30,34 @@
  *      （`XN_MACH_LIMIT`），而不是"解出一个歪的刀轴来"。这条单独断言。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Store.h、
- *           XN/Core/Thread.h、XN/IK/IK.h、XN/Machine/Machine.h
+ *           XN/Core/Thread.h、XN/Core/Mem.h、XN/IK/IK.h、XN/IK/Inverse.h、
+ *           XN/IK/PostXf.h、XN/Machine/Machine.h、XN/Motion/Toolpath.h
  *  导出:   用例 Unit.IkThreeAxisAnalytic / Unit.IkFkIkRoundTrip /
- *          Unit.IkFailureContract
- *  不变量: FK(IK(FK(q))) 的刀尖与刀轴与 FK(q) 一致（在 1e-9 容差内）
+ *          Unit.IkFailureContract / Unit.IkBatchPathLongToolpathStackSafety /
+ *          Unit.IkBatchPathBadPointContract
+ *  不变量: FK(IK(FK(q))) 的刀尖与刀轴与 FK(q) 一致（在 1e-9 容差内）；
+ *          批量解算的逐刀位结果与逐点解算**逐位相同**（`memcmp` 比位模式），
+ *          且 `XnIkPathStat` 与逐点解算的聚合一致
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W27 测试组：L8 运动学的 FK/IK 往返数值断言）
+ *      2026-10-20  rev2  W41 P0 回归：长刀路（33 / 100 / 10000 Move）的栈安全、
+ *                    批量 vs 逐点**逐位一致**、统计自洽；坏点失败契约
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
 #include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
+#include "XN/Core/Mem.h"
 #include "XN/IK/IK.h"
+#include "XN/IK/Inverse.h"
+#include "XN/IK/PostXf.h"
 #include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -392,5 +403,411 @@ XN_TEST(Unit, IkFailureContract)
     XN_CHECK_STATUS_EQ(XnIk_Forward(mach, q, 3, &outTip, nullptr), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnIk_Forward(stale, q, 3, &outTip, &outAxis), XN_STALE_HANDLE);
 
+    TeardownPartition(&fx);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  批量 IK（W41：P0 栈缓冲区越界写的回归）
+// ═══════════════════════════════════════════════════════════════════════════
+//
+//  **被钉住的缺陷**：`XnIk_SolvePath`（及其底座 `SolvePathCore`）的块缓冲
+//  （`bcand` / `bcnt` / `bbad` / `pick`）是**固定容量栈数组**（容量 32），
+//  而非 MIN_TURN 模式此前取 `blockSize = n`（n = Move 数）⇒ Move 数 > 32
+//  时**栈缓冲区越界写**（内存破坏 / SIGSEGV；不是"结果不准"）。
+//  真实 CAM 刀路的 Move 数动辄数百至数万 ⇒ 该入口在真实输入下不可用。
+//
+//  **本组用例钉住三件事**：
+//  ① 越界消除：Move 数 33 / 100 / 10000 三档**不崩溃**（ASan 下无
+//     stack-buffer-overflow），且**全部**刀位都被解出（不截断、不只解前 32 个）。
+//  ② 逐位一致：批量解算的逐刀位结果（关节角 / 刀尖 / 刀轴 / 分类 / 锁死掩码）
+//     与**逐点**解算**逐位相同**（`memcmp` 比位模式，不比十进制打印值）。
+//  ③ 统计自洽：`XnIkPathStat` 的 `nOk` / `nBad` / `nLocked` / `lockedMask` /
+//     `turnTotal` 与逐点解算的聚合一致。
+//
+//  **"逐位"为什么必须用 `memcmp`**：十进制打印会丢掉低位 ⇒ 只能证明"接近"，
+//  不能证明"相同"。本组用例一律比**位模式**。
+
+/// 批量解算的**块缓冲容量**（与 `Inverse.cpp` 的 `kMinTurnBlock` 同值）。
+/// 用途：标注哪些档位**真的跨过了块边界**（历史越界点就在 32 的那一侧）。
+constexpr int32_t kIkBlockSize = 32;
+
+/// 角度归一到 (-180, 180]（**与 `Inverse.cpp` 的 `Wrap180` 逐字同式**）。
+///
+/// @note 必须逐字同式：`turnTotal` 要与批量侧**逐位**相等，公式不同则浮点
+///       末位可能不同 ⇒ 假红。`std::fmod` 与 `fmod` 是同一个 libm 入口。
+double Wrap180(double d)
+{
+    double w = fmod(d + 180.0, 360.0);
+    if (w < 0.0) {
+        w += 360.0;
+    }
+    return w - 180.0;
+}
+
+/// 取 double 的 IEEE-754 位模式（`uint64`）。
+uint64_t DoubleBits(double v)
+{
+    uint64_t u = 0;
+    memcpy(&u, &v, sizeof(u));
+    return u;
+}
+
+/// FNV-1a 64 位摘要（对**位模式**逐字节累积）。
+///
+/// @note 为什么用摘要而不是逐点打印：10000 档逐点打印会把日志冲垮。摘要对
+///       **任意一个比特**的差异都敏感 ⇒ 它是"逐位一致"的**可核对**代理：
+///       两个版本的摘要相同 ⇒ 全部刀位的位模式相同；不同 ⇒ 必有刀位不同。
+uint64_t Fnv1a(uint64_t h, const void* data, size_t n)
+{
+    const unsigned char* p = static_cast<const unsigned char*>(data);
+    for (size_t k = 0; k < n; ++k) {
+        h ^= static_cast<uint64_t>(p[k]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+/// 构造第 i 个刀位的**可达**目标位姿：由 FK 从**已知的关节角**生成
+/// （与 `IkFkIkRoundTrip` 同一手法——期望值来自正运动学本身，无外部权威解）。
+///
+/// @note 关节角取**确定性**三角函数（无随机数、无时间依赖）⇒ 逐位可复现：
+///       两次构建得到**逐位相同**的刀路 ⇒ 修复前 / 修复后可直接比对位模式。
+/// @note 五个参数**两两不同** ⇒ 不会被 GCC 融合成 `sincos`（AGENTS §3.2 禁 sincos）。
+void MakeReachablePose(XnHandle mach, int32_t i, XnVec3* tip, XnAxis* axis)
+{
+    const double t = static_cast<double>(i);
+    const double q[5] = {
+        18.0 * sin(0.70 * t),   ///< B（旋转，±18°）
+        12.0 * cos(0.50 * t),   ///< C（旋转，±12°）
+        60.0 * sin(0.30 * t),   ///< X（平移，±60 mm）
+        40.0 * cos(0.23 * t),   ///< Y（平移，±40 mm）
+        25.0 * sin(0.17 * t)    ///< Z（平移，±25 mm）
+    };
+    (void)XnIk_Forward(mach, q, 5, tip, axis);
+}
+
+/// 构造一条进给 Move（刀尖 + 刀轴；其余字段按常规值填）。
+XnMove MakeFeedMove(XnVec3 pt, XnAxis axis)
+{
+    XnMove mv;
+    memset(&mv, 0, sizeof(mv));
+    mv.structSize = static_cast<int32_t>(sizeof(XnMove));
+    mv.kind = XN_MOVE_FEED;
+    mv.tool = 1;
+    mv.pt = pt;
+    mv.axis = axis;
+    mv.feed = 1000.0;
+    mv.speedMode = XN_SPEED_RPM;
+    mv.rpm = 3000.0;
+    mv.rpmMax = 0.0;
+    mv.arcPlane = XN_ARC_NONE;
+    mv.arcSense = XN_ARC_CCW;
+    mv.arcFull = 0;
+    mv.center = XnVec3{ 0.0, 0.0, 0.0 };
+    mv.radius = 0.0;
+    mv.comp = XN_COMP_OFF;
+    mv.link = XN_LINK_NONE;
+    mv.jointValid = 0;
+    mv.pad0 = 0;
+    mv.a = 0.0;
+    mv.b = 0.0;
+    mv.c = 0.0;
+    return mv;
+}
+
+// ── 长刀路：栈安全 + 批量/逐点逐位一致 + 统计自洽 ─────────────────────────
+XN_TEST(Unit, IkBatchPathLongToolpathStackSafety)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnMachineOpts m = TableTableOpts();
+    XnHandle mach = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &m, &mach));
+
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+    XN_REQUIRE_TRUE(arena != nullptr);
+
+    /* 链的旋转关节号：从机床模型**取**，不写死（写死会在链定义变动时静默失配）。 */
+    XnMachine machInfo;
+    XN_CHECK_STATUS(XnMachine_Ask(mach, &machInfo));
+    const int32_t nJoints = machInfo.chain.nJoints;
+    int32_t ridx[3] = { -1, -1, -1 };
+    int32_t nRot = 0;
+    for (int32_t j = 0; j < nJoints; ++j) {
+        const XnJointType jt = machInfo.chain.joints[j].type;
+        if (jt == XN_JOINT_ROTARY || jt == XN_JOINT_MILLAR) {
+            if (nRot < 3) {
+                ridx[nRot] = j;
+            }
+            ++nRot;
+        }
+    }
+    XN_CHECK_EQ(nRot, 2);                              // T-T：`[B][C][X][Y][Z]`
+    XN_CHECK_EQ(kIkBlockSize, 32);                     // 块缓冲容量（与实现同值）
+
+    /* 档位覆盖：{1, 31, 32} = 块内（含边界 32）；{33, 100, 10000} = **跨块**
+     * ⇒ 历史越界点（Move 数 > 32 ⇒ 栈数组越界写）就在这几档。 */
+    const int32_t sizes[6] = { 1, 31, 32, 33, 100, 10000 };
+
+    for (int s = 0; s < 6; ++s) {
+        const int32_t n = sizes[s];
+
+        /* ① 造刀路：N 条 Move，刀位由 FK 反推 ⇒ **可达**（非手工编造坐标）。 */
+        XnToolpath* tp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+        XN_REQUIRE_TRUE(tp != nullptr);
+        XN_CHECK_STATUS(XnToolpath_Reserve(tp, n));
+        XnStatus pushSt = XN_OK;
+        for (int32_t i = 0; i < n; ++i) {
+            XnVec3 tip;
+            XnAxis axis;
+            MakeReachablePose(mach, i, &tip, &axis);
+            const XnMove mv = MakeFeedMove(tip, axis);
+            pushSt = XnToolpath_Push(tp, &mv);
+            if (pushSt != XN_OK) {
+                break;
+            }
+        }
+        XN_CHECK_STATUS(pushSt);
+        XN_CHECK_EQ(XnToolpath_Count(tp), n);
+
+        /* ② 批量解算（逐刀位明细 + 统计）。明细数组从 Arena 取 ⇒ 10000 档不吃栈。 */
+        XnIkMoveSolve* det = nullptr;
+        XN_CHECK_STATUS(XN_ARENA_NEW(arena, XnIkMoveSolve, n, &det));
+        XN_REQUIRE_TRUE(det != nullptr);
+        for (int32_t i = 0; i < n; ++i) {
+            det[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+        }
+        XnIkPathStat stat;
+        memset(&stat, 0, sizeof(stat));
+        stat.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+        XnIkPathReq req;
+        memset(&req, 0, sizeof(req));
+        req.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+        req.cap = n;
+        req.out = det;
+        req.stat = &stat;
+
+        const XnIkOpts opts = BaseIkOpts();
+        const XnStatus st = XnIkXf_SolvePath(mach, tp, &opts, &req);
+        XN_CHECK_STATUS(st);                          // 刀位全部可达 ⇒ 无坏点
+        if (st != XN_OK) {
+            continue;                                 // 批量侧提前返回 ⇒ 本档不比对
+        }
+        XN_CHECK_EQ(req.nOut, n);
+        XN_CHECK_EQ(stat.nOk + stat.nBad, n);
+        XN_CHECK_EQ(stat.nOk, n);                     // **不截断**：全部刀位都解出
+        XN_CHECK_EQ(stat.nBad, 0);
+
+        /* ③ 逐点解（**滚动 prev**，与批量语义一致）⇒ 与批量明细**逐位**比对。
+         *
+         * 批量侧 `eff.prev` 在回填循环里**逐点推进**（函数作用域局部量 ⇒
+         * 跨块自然延续）⇒ 逐点侧必须同样滚动，否则比的不是同一个解。 */
+        double prev[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+        XnIkOpts oneOpts = opts;
+        oneOpts.nPrev = nJoints;                      // prev 有效（首刀位取 0）
+        XnIkSolveDetail one;
+        int32_t mismatches = 0;
+        int32_t firstMismatch = -1;
+        int32_t nOkSeen = 0;
+        int32_t nBadSeen = 0;
+        int32_t nLockedSeen = 0;
+        XnIkLockedMask unionSeen = 0;
+        double turnSeen = 0.0;
+        uint64_t digest = 1469598103934665603ULL;     // FNV-1a 偏移基
+
+        for (int32_t i = 0; i < n; ++i) {
+            const XnMove* view = nullptr;
+            if (XnToolpath_At(tp, i, &view) != XN_OK) {
+                ++mismatches;
+                continue;
+            }
+            for (int32_t j = 0; j < 6; ++j) {
+                oneOpts.prev[j] = prev[j];
+            }
+            memset(&one, 0, sizeof(one));
+            one.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+            const XnStatus ost = XnIk_SolveDetail(mach, &view->pt, &view->axis, &oneOpts, &one);
+            if (ost != XN_OK) {
+                ++nBadSeen;
+                ++mismatches;
+                if (firstMismatch < 0) {
+                    firstMismatch = i;
+                }
+                continue;
+            }
+            ++nOkSeen;
+            if (one.lockedMask != 0) {
+                ++nLockedSeen;
+            }
+            unionSeen = unionSeen | one.lockedMask;
+            for (int32_t r = 0; r < nRot; ++r) {
+                turnSeen += fabs(Wrap180(one.joints[ridx[r]] - prev[ridx[r]]));
+            }
+            memcpy(prev, one.joints, sizeof(prev));
+
+            /* 逐位比对：关节角 / 求解分类 / 锁死掩码 / 关节数。 */
+            if (memcmp(one.joints, det[i].joints, sizeof(det[i].joints)) != 0 ||
+                one.status != det[i].status ||
+                one.lockedMask != det[i].lockedMask ||
+                one.nJoints != det[i].nJoints) {
+                ++mismatches;
+                if (firstMismatch < 0) {
+                    firstMismatch = i;
+                }
+            }
+            /* 刀尖 / 刀轴：由解出的关节角走 FK 复核，必须与批量明细**逐位**相同。 */
+            XnVec3 ftip;
+            XnAxis faxis;
+            (void)XnIk_Forward(mach, one.joints, nJoints, &ftip, &faxis);
+            if (memcmp(&ftip, &det[i].tip, sizeof(ftip)) != 0 ||
+                memcmp(&faxis, &det[i].axis, sizeof(faxis)) != 0) {
+                ++mismatches;
+                if (firstMismatch < 0) {
+                    firstMismatch = i;
+                }
+            }
+            /* 就地回填：A/B/C 恒取**物理串联序**的旋转关节角；`jointValid` 置位。 */
+            const XnMove* w = nullptr;
+            if (XnToolpath_At(tp, i, &w) == XN_OK) {
+                if (w->jointValid != 1 ||
+                    w->a != one.joints[ridx[0]] ||
+                    w->b != one.joints[ridx[1]]) {
+                    ++mismatches;
+                    if (firstMismatch < 0) {
+                        firstMismatch = i;
+                    }
+                }
+            }
+            /* 位模式摘要（跨版本比对的代理量）。 */
+            digest = Fnv1a(digest, &det[i].status, sizeof(det[i].status));
+            digest = Fnv1a(digest, &det[i].lockedMask, sizeof(det[i].lockedMask));
+            digest = Fnv1a(digest, det[i].joints, sizeof(det[i].joints));
+            digest = Fnv1a(digest, &det[i].tip, sizeof(det[i].tip));
+            digest = Fnv1a(digest, &det[i].axis, sizeof(det[i].axis));
+        }
+
+        /* ② 逐位一致（断言一次：避免 10000 档刷屏；首个不一致下标单独给出）。 */
+        XN_CHECK_EQ(mismatches, 0);
+        XN_CHECK_EQ(firstMismatch, -1);
+
+        /* ③ 统计自洽：与逐点解算的聚合一致。 */
+        XN_CHECK_EQ(stat.nOk, nOkSeen);
+        XN_CHECK_EQ(stat.nBad, nBadSeen);
+        XN_CHECK_EQ(stat.nLocked, nLockedSeen);
+        XN_CHECK_EQ(static_cast<long long>(stat.lockedMask), static_cast<long long>(unionSeen));
+        XN_CHECK_TRUE(memcmp(&stat.turnTotal, &turnSeen, sizeof(double)) == 0);
+
+        /* ④ 门面一致性：`XnIk_SolvePath`（L8 公开门面）与 `XnIkXf_SolvePath`
+         * （带明细）走**同一条** `SolvePathCore` ⇒ 计数必须一致；且**重解幂等**
+         * （同一刀路解两次 ⇒ A/B/C 逐位相同，P6 确定性）。 */
+        int32_t fOk = -1;
+        int32_t fBad = -1;
+        int32_t fLocked = -1;
+        const XnStatus fst = XnIk_SolvePath(mach, tp, &opts, &fOk, &fBad, &fLocked);
+        XN_CHECK_STATUS(fst);
+        XN_CHECK_EQ(fOk, stat.nOk);
+        XN_CHECK_EQ(fBad, stat.nBad);
+        XN_CHECK_EQ(fLocked, stat.nLocked);
+        const XnMove* last = nullptr;
+        XN_CHECK_STATUS(XnToolpath_At(tp, n - 1, &last));
+        XN_REQUIRE_TRUE(last != nullptr);
+        XN_CHECK_EQ(last->jointValid, 1);
+        XN_CHECK_TRUE(last->a == det[n - 1].joints[ridx[0]]);
+        XN_CHECK_TRUE(last->b == det[n - 1].joints[ridx[1]]);
+
+        /* 位模式证据（十六进制）：首点 / 末点的旋转关节角 + 整档摘要。 */
+        XN_NOTE("N=%-5d 块内=%-3s 摘要=0x%016llx 首点B=0x%016llx 首点C=0x%016llx 末点B=0x%016llx 末点C=0x%016llx turnTotal=%.17g",
+                n, (n > kIkBlockSize) ? "否(跨块)" : "是",
+                static_cast<unsigned long long>(digest),
+                static_cast<unsigned long long>(DoubleBits(det[0].joints[ridx[0]])),
+                static_cast<unsigned long long>(DoubleBits(det[0].joints[ridx[1]])),
+                static_cast<unsigned long long>(DoubleBits(det[n - 1].joints[ridx[0]])),
+                static_cast<unsigned long long>(DoubleBits(det[n - 1].joints[ridx[1]])),
+                stat.turnTotal);
+    }
+
+    XnArena_Destroy(arena);
+    TeardownPartition(&fx);
+}
+
+// ── 坏点契约：`nBad > 0` ⇒ 返回 `XN_MACH_LIMIT`，但**统计照写** ───────────
+XN_TEST(Unit, IkBatchPathBadPointContract)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnMachineOpts m = TableTableOpts();
+    XnHandle mach = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &m, &mach));
+
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+    XN_REQUIRE_TRUE(arena != nullptr);
+
+    /* 造一条 5 点刀路：**中间一点不可达**（刀尖远超行程 ⇒ 无有效候选）。
+     * 坏点必须被如实标出，而不是"悄悄跳过"或"沿用上一组角度"。 */
+    const int32_t n = 5;
+    const int32_t badIdx = 2;
+    XnToolpath* tp = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+    XN_REQUIRE_TRUE(tp != nullptr);
+    XN_CHECK_STATUS(XnToolpath_Reserve(tp, n));
+    for (int32_t i = 0; i < n; ++i) {
+        XnMove mv;
+        if (i == badIdx) {
+            mv = MakeFeedMove(XnVec3{ 100000.0, 0.0, 0.0 }, XnVec3{ 0.0, 0.0, 1.0 });
+        } else {
+            XnVec3 tip;
+            XnAxis axis;
+            MakeReachablePose(mach, i, &tip, &axis);
+            mv = MakeFeedMove(tip, axis);
+        }
+        XN_CHECK_STATUS(XnToolpath_Push(tp, &mv));
+    }
+    XN_CHECK_EQ(XnToolpath_Count(tp), n);
+
+    XnIkMoveSolve* det = nullptr;
+    XN_CHECK_STATUS(XN_ARENA_NEW(arena, XnIkMoveSolve, n, &det));
+    XN_REQUIRE_TRUE(det != nullptr);
+    for (int32_t i = 0; i < n; ++i) {
+        det[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+    }
+    XnIkPathStat stat;
+    memset(&stat, 0, sizeof(stat));
+    stat.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+    XnIkPathReq req;
+    memset(&req, 0, sizeof(req));
+    req.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+    req.cap = n;
+    req.out = det;
+    req.stat = &stat;
+
+    const XnIkOpts opts = BaseIkOpts();
+    const XnStatus st = XnIkXf_SolvePath(mach, tp, &opts, &req);
+    XN_CHECK_STATUS_EQ(st, XN_MACH_LIMIT);            // 有坏点 ⇒ 拒绝出 NC
+
+    /* 统计**照写**（统计正是本次批量解算的交付物）。 */
+    XN_CHECK_EQ(stat.nBad, 1);
+    XN_CHECK_EQ(stat.nOk, n - 1);
+    XN_CHECK_EQ(stat.nOk + stat.nBad, n);
+
+    /* 坏点：明细标为无解，且 Move 的 `jointValid` 必为 0（不得沿用上一组角度）。 */
+    XN_CHECK_EQ(static_cast<long long>(det[badIdx].status),
+                static_cast<long long>(XN_IK_NO_SOLUTION));
+    const XnMove* bad = nullptr;
+    XN_CHECK_STATUS(XnToolpath_At(tp, badIdx, &bad));
+    XN_REQUIRE_TRUE(bad != nullptr);
+    XN_CHECK_EQ(bad->jointValid, 0);
+
+    /* 好点：已回填 A/B/C 且 `jointValid` 置位。 */
+    const XnMove* good = nullptr;
+    XN_CHECK_STATUS(XnToolpath_At(tp, 0, &good));
+    XN_REQUIRE_TRUE(good != nullptr);
+    XN_CHECK_EQ(good->jointValid, 1);
+
+    XnArena_Destroy(arena);
     TeardownPartition(&fx);
 }

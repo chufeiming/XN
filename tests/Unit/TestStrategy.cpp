@@ -23,6 +23,17 @@
  *      出刀路的族，统一入口一律返回 `XN_NOT_IMPLEMENTED`，**绝不**用假坐标
  *      产出"看起来像刀路"的结果。故本文件断言"11 个族无一能产出刀路，
  *      且失败路径不改写 `*out`"——这正是 AGENTS.md §3.4 诚实桩原则的可执行形式。
+ *
+ *      **宿主选项块的容量必须容得下该族声明的 `optsSize`**（W41 修订）：
+ *      `opts` 是**宿主给的裸块**，族的实现按契约读**自己结构体的字段**
+ *      （`structSize == optsSize` 只证明"布局对得上"，不证明"块够大"）。宿主
+ *      给的块若小于 `optsSize`，族读字段时就会**跑出块外**——实测（ASan）：
+ *      `stack-buffer-overflow READ of size 4` @
+ *      `src/Strategy/families/Parallel.cpp:362`（`dirMode`，offset 84，
+ *      而宿主块只有 64 字节 ⇒ 越界 20 字节）。无 ASan 时读到的是**栈上残值**
+ *      ⇒ 同一输入的返回码随栈内容漂移（P6 确定性被破坏）。
+ *      ⇒ 本文件的宿主块按**最大族**定容（`kOptsBufBytes`），并**逐族断言**
+ *        `desc.optsSize <= 容量`：新增族变大时**当场**判红，而不是等 ASan 报警。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Handle.h、
  *           XN/Core/Mem.h、XN/Strategy/ 下的 11 个族契约头 + 注册表 + 通用参数
@@ -33,6 +44,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W27 测试组：L6 策略注册表与统一入口的行为断言）
+ *      2026-10-20  rev2  W41：修**宿主选项块欠容量**导致的栈越界读
+ *                    （`optsBuf` 64 → 128 字节 + 逐族断言 `optsSize <= 容量`）
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
@@ -86,6 +99,19 @@ constexpr long long kBuiltinCount =
 
 /// 哨兵句柄：用于证明失败路径**不改写**调用方出参。
 constexpr XnHandle kHandleSentinel = static_cast<XnHandle>(-1);
+
+/// 宿主选项块（`opts`）的**容量下界**（字节）。
+///
+/// 族的实现按契约读**自己结构体**的字段：`structSize == optsSize` 只证明"**布局**对
+/// 得上"，**不证明"块够大"**——宿主给的块若小于该族的 `optsSize`，族读字段时就会
+/// **跑出块外**。ASan 实测：`stack-buffer-overflow READ of size 4` @
+/// `src/Strategy/families/Parallel.cpp:362`（读 `dirMode`，offset 84，而宿主块只有
+/// 64 字节 ⇒ 越界 20 字节）。**无 ASan 时读到的是栈上残值** ⇒ 同一输入的返回码随栈
+/// 内容漂移（P6 确定性被破坏）。
+///
+/// 取 128 字节：11 个族当前最大 `optsSize` = 96（`XnParallelStratOpts`），留 32 字节
+/// 余量；**新增族变大时由逐族断言当场判红**，而不是等 ASan 偶然抓到。
+constexpr int32_t kOptsBufBytes = 128;
 
 /// 构造一个"结构上有效"的句柄（`XnHandle_Valid` 只做结构检查，不查实体表）。
 /// @note `XnStrategy_Run` 在分派前只校验 `op` 的**结构**有效性，不解引用它
@@ -285,8 +311,11 @@ XN_TEST(Unit, StrategyRunLayoutGuard)
         /* 布局自证：opts 首字段 structSize 必须等于登记时的 optsSize。
          * 防的回归：统一入口不再校验布局 ⇒ 传错布局时读到的是别人的字段，
          * 且**不产生任何错误码**（静默的数据错位）。 */
-        alignas(8) unsigned char optsBuf[64];
+        alignas(8) unsigned char optsBuf[kOptsBufBytes];
         memset(optsBuf, 0, sizeof(optsBuf));
+        /* 块容量必须容得下该族声明的 `optsSize`——否则族读字段会跑出块外（越界读）。
+         * **逐族断言**：新增族变大时**当场**判红，而不是等 ASan 偶然抓到。 */
+        XN_CHECK_TRUE(desc.optsSize <= kOptsBufBytes);
         const int32_t wrongSize = desc.optsSize + 1;
         memcpy(optsBuf, &wrongSize, sizeof(wrongSize));
 
