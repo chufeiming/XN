@@ -37,17 +37,18 @@
  *      明文写定的行为，不是临时桩。
  *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
- *      ① 工件坐标系号（`opts->wcsIndex`）与工位号（`opts->station`）**无处输出**：
- *         方言表没有 G54 族与工位选择的命令字面量字段，而本层不得臆造 G/M 码
- *         字面量（`NcWriter.h` 明令）。故这两个通道**只被记入本层诊断**（见下方
- *         "待裁"），几何一致性由 `wcsShift` 的**数值换算**保证。登记待裁（建议
- *         在方言表增补 `wcsWord` / `stationWord` 字段）。
- *         **rev2 部分兑现**：`wcsIndex` 已被**真消费**——① 校验可表达性（超出 G
- *         代码号范围 ⇒ `XN_BAD_PARAM`，不裁剪、不投影）；② 非 0 时发一条审计
- *         诊断（如实登记"已指定坐标系号、但不输出选择命令、几何一致性由数值换算
- *         保证"）。**"写出选择命令"仍缺方言字段**（公共头 ⇒ 负责人裁决），故本层
- *         **不臆造** G54 字面量、也**不以注释冒充**命令（那是用假实现掩盖不可达）。
- *         `opts->station` 不在本次范围（仍只写不读）。
+ *      ① **工位号（`opts->station`）无处输出**（**WCS 侧已解决**，rev3）：工位
+ *         选择（多工位/多装夹）的**命令字与语义未定义**——各家差异极大（有的用
+ *         M 字、有的用自定义宏、有的根本不支持）⇒ 本层**不猜**、不臆造 G/M 码
+ *         字面量（`NcWriter.h` 明令），该通道**只被记入本层诊断**（见下方
+ *         "待裁"），**仍只写不读**。登记待裁（建议在方言表增补 `stationWords`
+ *         一类字段，或由工位号走机床侧工装配置）。
+ *         **rev2 的 `wcsIndex` 已于 rev3 兑现**：① 校验可表达性（超限 ⇒
+ *         `XN_BAD_PARAM`，不裁剪、不投影）；② **真写进 NC 程序**（安全行之后、
+ *         首个运动块之前独占一行，字面量取自方言表 `wcsWords`——D-89 ④），
+ *         此前"只校验却写不出去"⇒ 程序落在机床默认坐标系里跑 ⇒ **程序与刀路
+ *         不一致 ⇒ 实际过切**的缺口**已闭合**；③ 不可表达（方言不支持该档
+ *         WCS / 号不属于 G54 族）⇒ **报错，不静默省略**。
  *      ② `opts->safetyLine`（int32）与方言表的 `safetyLine`（字符串）**类型不同、
  *         语义无法直接对应**。本层取"是否输出安全行"的开关义：安全行文本恒取
  *         方言表给定的字符串，本层不臆造安全行内容。登记待裁。
@@ -81,6 +82,13 @@
  *                    诊断；脚本写错 ⇒ 报错不降级）；`wcsIndex` 真被消费（可表达
  *                    性校验 + 审计诊断；"写出选择命令"缺方言字段 ⇒ 如实待裁，
  *                    不臆造 G/M 码字面量）。
+ *      2026-10-20  rev3  **`wcsIndex` 真写进 NC**（D-89 ④）：方言表增
+ *                    `wcsWords[6]` 后，"校验了却写不出去"的缺口闭合——本层解析
+ *                    号 ⇒ G54 族槽位、校验可表达性、**收窄**方言表成运行期副本
+ *                    （`wcsWords` 只留选中的一档 + 能力位仅在选中时置位），
+ *                    状态机据此在安全行之后写出选择命令；**不可表达 ⇒ 报错**
+ *                    （不静默省略、不自动修正）。`opts->station` **仍不处理**
+ *                    （命令字与语义未定义 ⇒ 不猜），已在文件头缺口 ① 登记。
  *============================================================================*/
 #include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
@@ -101,6 +109,9 @@ namespace {
 
 constexpr double kDeg2Rad = 3.14159265358979323846 / 180.0;  ///< 度→弧度
 
+/// G54 族的槽位数（G54…G59 共 6 档）。
+constexpr int32_t kWcsSlots = 6;
+
 /// 工件坐标系号的**可表达上界**（G 代码号的数字部分最多三位）。
 ///
 /// 头注只写"G54 族"而未写明编码（族内序号 1..6？还是 G 代码号 54..59？），
@@ -108,6 +119,37 @@ constexpr double kDeg2Rad = 3.14159265358979323846 / 180.0;  ///< 度→弧度
 /// 投影到别的号）⇒ 上界取 G 代码号的数字部分上界 999。族内编码的歧义如实
 /// 登记为待裁（见文件头"待裁"）。
 constexpr int32_t kMaxWcsNumber = 999;
+
+/// 把工件坐标系号解析为 **G54 族槽位**。
+///
+/// @param[in]  index 工件坐标系号（门面 `XnPostOpts.wcsIndex`）。
+/// @param[out] slot  接收槽位（0..5 = G54…G59；**-1 = 未选择**）。
+/// @return XN_OK 成功；**不可表达的号** ⇒ `XN_BAD_PARAM`。
+///
+/// @note **编码口径**（D-85/T2 既有裁决，勿改）：`1..6` = 族内序号
+///       （1→G54 … 6→G59）；`54..59` = 直接写 G 代码号；`<= 0` = 用机床默认
+///       （**不输出**任何 WCS 选择命令）；`> 999` ⇒ `XN_BAD_PARAM`。
+/// @note **其余号（7..53 与 60..999）不映射到 G54 族的任何一档 ⇒ 不可表达 ⇒
+///       报错**：不裁剪、不静默投影到别的号——投影会让程序落在**用户没指定的
+///       坐标系**里跑 ⇒ 程序与刀路不一致 ⇒ 实际过切。
+int32_t ResolveWcsSlot(int32_t index, int32_t* slot) {
+    if (index <= 0) {
+        *slot = -1;                          // 用机床默认 ⇒ 不写选择命令
+        return XN_OK;
+    }
+    if (index > kMaxWcsNumber) {
+        return XN_BAD_PARAM;                 // 超过 G 代码号上界
+    }
+    if ((index >= 1) && (index <= kWcsSlots)) {
+        *slot = index - 1;                   // 族内序号：1→G54 … 6→G59
+        return XN_OK;
+    }
+    if ((index >= 54) && (index < (54 + kWcsSlots))) {
+        *slot = index - 54;                  // G 代码号：54→G54 … 59→G59
+        return XN_OK;
+    }
+    return XN_BAD_PARAM;                     // 不属于 G54 族 ⇒ 不可表达
+}
 
 /// 绕 Z 轴旋转一个方向/位置向量（右手系，逆时针为正）。
 /// @param p 被旋转的向量。
@@ -221,29 +263,44 @@ extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
             return st;                       // 其余失败（参数非法等）：如实返回
         }
     }
-    // ── **工件坐标系号（`opts->wcsIndex`）真的被消费**（rev2）──────────────
+    // ── **工件坐标系号（`opts->wcsIndex`）真被消费并真被写出**（rev3）──────
     //
     // 头注："工件坐标系号（G54 族；<= 0 = 用机床默认）"。此前该字段**只被写、
-    // 从不被读** ⇒ 调用方声明了"本程序用哪个工件坐标系"却无人过问。本层据此：
-    // ① **校验可表达性**：坐标系号必须是一个**可表达的 G 代码号**（1..999）；
-    //    超出 ⇒ `XN_BAD_PARAM`（不裁剪、不静默投影到别的号）；
-    // ② **审计登记**：非 0 时发一条诊断（诊断通道面向开发与审计），如实说明
-    //    "已指定工件坐标系号，但方言表没有 G54 族命令字面量 ⇒ 本层不输出选择
-    //    命令，几何一致性由 `wcsShift` / `preRotDeg` 的**数值换算**保证"。
-    // **待裁（须公共头裁决，本组无权改公共头）**：真正"写出"选择命令需要**方言表**
-    // 增一个 `wcsWord` 字段（G54 族字面量属方言的事，本层不得臆造 G/M 码
-    // 字面量）；另"G54 族号"的**编码**（族内序号 1..6 还是 G 代码号 54..59）在
-    // 冻结头里未写明 ⇒ 一并请裁。**反向风险**：在方言表补字段之前，本层只能
-    // "校验 + 登记"，**不输出**选择命令（写一个注释冒充命令 = 用假实现掩盖
-    // 不可达，方向错）。
-    if (opts->wcsIndex > kMaxWcsNumber) {
+    // 从不被读** ⇒ 调用方声明了"本程序用哪个工件坐标系"却无人过问；rev2 把它
+    // **真消费**为"可表达性校验 + 审计诊断"，但**写不出去**（方言表没有 G54 族
+    // 字面量字段）⇒ 程序落在**机床默认坐标系**里跑 ⇒ **程序与刀路不一致 ⇒
+    // 实际过切**（D-11 给该通道加的原理由）。rev3 补上写出口：
+    //
+    // ① **解析**：号 ⇒ G54 族槽位（编码口径见 `ResolveWcsSlot`；不属于该族的
+    //    号 ⇒ 不可表达 ⇒ `XN_BAD_PARAM`，**不裁剪、不静默投影**）。
+    // ② **可表达性**：方言须声明 `XN_DIALECT_CAP_WCS_SELECT` **且**该槽有
+    //    字面量 ⇒ 否则 `XN_BAD_PARAM`（**不可表达 ⇒ 报错，不静默省略**）。
+    //    **绝不自动修正**：不改写 `wcsIndex`、不换缺省 WCS、不夹值。
+    // ③ **运行期收窄**（Dialect.h 的 @note）：把方言表拷成**运行期副本**，
+    //    `wcsWords` 只留**选中的那一档**（其余置空），能力位
+    //    `XN_DIALECT_CAP_WCS_SELECT` **仅在已选中时**置位 ⇒ 状态机据此写出
+    //    选择命令（`Emitter.cpp` 的 `WcsLiteral`）。**未选择** ⇒ 能力位清零、
+    //    全部置空 ⇒ 状态机**不写**任何 WCS 行（用机床默认）。
+    //
+    // **失败路径不改写调用方出参**（不写 `res->fault`、不写 `res->text`…）。
+    int32_t wcsSlot = -1;
+    if (!XN_SUCCEEDED(ResolveWcsSlot(opts->wcsIndex, &wcsSlot))) {
         return XN_BAD_PARAM;                 // 不可表达的坐标系号：不修正、不投影
     }
-    if (opts->wcsIndex > 0) {
-        XnDiag_Record(XN_DIAG_INFO, XN_OK,
-                      "后处理：已指定工件坐标系号（G54 族）；方言表无 G54 族命令"
-                      "字面量 ⇒ 不输出选择命令，几何一致性由 wcsShift / preRotDeg "
-                      "的数值换算保证");
+    XnDialectTable run = *table;             // 运行期副本（栈上；覆盖本次翻译）
+    for (int32_t i = 0; i < kWcsSlots; ++i) {
+        run.wcsWords[i] = nullptr;
+    }
+    if (wcsSlot >= 0) {
+        const char* word = table->wcsWords[wcsSlot];
+        if (((table->caps & XN_DIALECT_CAP_WCS_SELECT) == 0u) ||
+            (word == nullptr) || (word[0] == '\0')) {
+            return XN_BAD_PARAM;             // 该方言不支持这一档 WCS ⇒ 不可表达
+        }
+        run.wcsWords[wcsSlot] = word;
+        run.caps |= static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
+    } else {
+        run.caps &= ~static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
     }
     XnEmitterOpts eo;
     memset(&eo, 0, sizeof(eo));
@@ -258,7 +315,7 @@ extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
     eo.machine = machine;
     eo.headerTpl = opts->headerTpl;
     eo.footerTpl = opts->footerTpl;
-    st = XnEmitter_Begin(em, table, &eo);
+    st = XnEmitter_Begin(em, &run, &eo);
     if (!XN_SUCCEEDED(st)) {
         XnPostFault f = XN_POST_OTHER;
         (void)XnEmitter_Fault(em, &f);

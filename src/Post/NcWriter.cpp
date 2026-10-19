@@ -595,6 +595,19 @@ void CollectCodes(const XnDialectTable* t, XnNcCodeSet* set) {
     ScanCodesInText(t->safetyLine, set);
     ScanCodesInText(t->refPoint, set);
     ScanCodesInText(t->cycleCancel, set);
+    // ── G54 族（工件坐标系选择）字面量（D-89 ④ / D-95）────────────────────
+    //
+    // **为什么必须扫**：本层（`XnNcCheck_Parse`）用方言表的字面量构造"该控制器
+    // **合法**的 G/M 码集合"，再据此判定 NC 文本里的 G 码是否合法。
+    // 而 `wcsWords` 是**写出层会真实写进程序**的 G54 族字面量（D-89 ④ 已落地
+    // `wcsIndex` 的写出口）⇒ 不扫它 ⇒ **引擎自己写出的 `G54` 会被本层判成
+    // "非法 G 码"** ⇒ **假阳性**（自检把自己的产物判为非法 ⇒ 宿主会拒绝
+    // 一份完全正确的程序）。
+    // ⇒ 漏扫的后果是**误报**，不是漏报；这比"漏掉一个非法码"更坏——
+    // 它让自检在**正确产物上**失信。
+    for (int32_t k = 0; k < 6; ++k) {
+        ScanCodesInText(t->wcsWords[k], set);
+    }
     ScanCodesInTokens(t->toolChangeWords, set);
     ScanCodesInTokens(t->subCallWords, set);
     ScanCodesInTokens(t->cycleDrillWords, set);

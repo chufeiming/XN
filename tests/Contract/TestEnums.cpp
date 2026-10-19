@@ -246,7 +246,7 @@ bool StrEq(const char* a, const char* b)
 /// 口径：枚举个数 = 公共头中 `typedef enum` 的**类型**数；
 ///       枚举项数 = 这些类型的**枚举项**总数（位标志型的每一位各计 1）。
 constexpr long long kExpectedEnumCount       = 104;
-constexpr long long kExpectedEnumValueCount  = 620;
+constexpr long long kExpectedEnumValueCount  = 621;
 
 } // namespace
 
@@ -457,7 +457,7 @@ XN_TEST(Enums, Completeness)
     {"XnArchiveRecord", "XN_ARCHREC_MARK", 3, 4},
     {"XnClField", "XN_CLFIELD_C", 19, 20},
     {"XnClForm", "XN_CL_FORM_BINARY", 2, 3},
-    {"XnDialectCap", "XN_DIALECT_CAP_TROCHOID", 131072, 19},
+    {"XnDialectCap", "XN_DIALECT_CAP_WCS_SELECT", 262144, 20},
     {"XnDialectWord", "XN_DIALECT_WORD_PROG", 18, 19},
     {"XnFormatScalar", "XN_FMT_F64", 6, 7},
     {"XnIoFault", "XN_IOFAULT_OTHER", 10, 11},

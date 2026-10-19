@@ -26,6 +26,15 @@
  *      ④ **不自动修正**：控制器无法表达的段**一律报错**，不裁剪、不静默改参数；
  *         失败路径不改写调用方出参（只写"原因分类"这一个通道）。
  *
+ *      **WCS（G54 族）选择命令的写出口**（rev2，D-89 ④）：工件坐标系号
+ *      （`XnPostOpts.wcsIndex`）此前"只校验、写不出去"⇒ 程序落在机床默认坐标系
+ *      里跑 ⇒ **程序与刀路不一致 ⇒ 实际过切**。本用例钉住写出口的五条判据：
+ *      ① `wcsIndex = 1..6` / `54..59` ⇒ NC 出现 `G54`…`G59`，且位置在**安全
+ *      起始行之后、首个运动块之前**；② `<= 0` ⇒ **不输出** WCS 行、不报错；
+ *      ③ 不可表达的号（`> 999` 与"不属于 G54 族"）⇒ `XN_BAD_PARAM`；④ 方言不
+ *      支持该档 WCS ⇒ `XN_BAD_PARAM`（**不静默省略**）；⑤ 除新增的 WCS 行外，
+ *      **既有输出逐字节不变**。
+ *
  *      **确定性优先于速度**（P6）：同一 IR + 同一方言 + 同一选项 ⇒ 逐字节相同的 NC。
  *
  *      **契约缺口（现象 → 依据 → 处置 → 待裁）**：
@@ -68,6 +77,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W31 测试组：L10 后处理覆盖）
+ *      2026-10-20  rev2  **WCS（G54 族）选择命令的写出口判据**（D-89 ④）：在
+ *                    `Unit.PostNcOutput` 内补 ⑧ 段（族内序号 / G 代码号两种写法、
+ *                    `<= 0` 不输出、不可表达即报错且不改写出参、方言不支持即
+ *                    报错、既有输出逐字节不变）；在 `Unit.PostDialectCapability`
+ *                    内补"置位 ⇒ `wcsWords[0]` 非空"的校验判据。
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -240,6 +254,102 @@ XnPostOpts MakePostOpts()
     opts.modal = 1;
     opts.metric = 1;
     return opts;
+}
+
+/// 判定 NC 的一行是否**逐字节等于**给定文本（不含行尾换行）。
+///
+/// @param line   行首指针（`NcLineAt` 给出）。
+/// @param expect 期望文本。
+/// @return 非 0 = 该行内容与 `expect` 完全相同。
+bool NcLineEquals(const char* line, const char* expect)
+{
+    int32_t i = 0;
+    while ((line[i] != '\0') && (line[i] != '\n')) {
+        if (expect[i] == '\0') {
+            return false;
+        }
+        if (line[i] != expect[i]) {
+            return false;
+        }
+        ++i;
+    }
+    return expect[i] == '\0';
+}
+
+/// 找出与给定文本**逐字节相同**的第一行（1 起）。
+///
+/// @return 行号；未找到返回 -1。
+int32_t FindNcLine(const char* text, const char* expect)
+{
+    int32_t idx = 0;
+    const char* line = nullptr;
+    while (NcLineAt(text, ++idx, &line)) {
+        if (NcLineEquals(line, expect)) {
+            return idx;
+        }
+    }
+    return -1;
+}
+
+/// 找出**包含**给定子串的第一行（1 起）。
+///
+/// @note 子串搜索**只在本行内**进行（不跨行）——`strstr` 会一路搜到文本末尾，
+///       那样第一行就会"命中"后面某行的内容。
+/// @return 行号；未找到返回 -1。
+int32_t FindNcLineContaining(const char* text, const char* needle)
+{
+    const size_t n = strlen(needle);
+    int32_t idx = 0;
+    const char* line = nullptr;
+    while (NcLineAt(text, ++idx, &line)) {
+        int32_t i = 0;
+        while ((line[i] != '\0') && (line[i] != '\n')) {
+            if (strncmp(line + i, needle, n) == 0) {
+                return idx;
+            }
+            ++i;
+        }
+    }
+    return -1;
+}
+
+/// 比对两份 NC 文本：**跳过 A 的第 `aSkip` 行**后其余**逐字节相同**。
+///
+/// @param a     文本 A（含被跳过的行）。
+/// @param aSkip A 中被跳过的行号（1 起；<= 0 = 不跳）。
+/// @param b     文本 B。
+/// @return 非 0 = 跳过该行后两者逐字节相同（**行数也必须一致**）。
+bool SameExceptLine(const char* a, int32_t aSkip, const char* b)
+{
+    int32_t ia = 0;
+    int32_t ib = 0;
+    const char* la = nullptr;
+    const char* lb = nullptr;
+    for (;;) {
+        bool hasA = false;
+        for (;;) {
+            hasA = NcLineAt(a, ++ia, &la);
+            if (!hasA || (ia != aSkip)) {
+                break;                            // 只跳过 A 的那一行
+            }
+        }
+        const bool hasB = NcLineAt(b, ++ib, &lb);
+        if (!hasA || !hasB) {
+            return hasA == hasB;                  // 行数必须一致
+        }
+        int32_t i = 0;
+        for (;;) {
+            const char ca = la[i];
+            const char cb = lb[i];
+            if (ca != cb) {
+                return false;
+            }
+            if ((ca == '\n') || (ca == '\0')) {
+                break;
+            }
+            ++i;
+        }
+    }
 }
 
 /// "不支持整圆"的方言表（**静态存储**：注册表要求表的生命周期覆盖进程运行期）。
@@ -573,6 +683,29 @@ XN_TEST(Unit, PostDialectCapability)
     bad.planeXY = nullptr;                            // 置位的能力位缺少命令字面量
     XN_CHECK_STATUS_EQ(XnDialect_Validate(&bad), XN_BAD_PARAM);
 
+    /* ── WCS（G54 族）字面量：置位 ⇒ `wcsWords[0]` 必须非空（D-89 ④）──── */
+    XN_CHECK_TRUE((fanuc->caps & XN_DIALECT_CAP_WCS_SELECT) != 0u);
+    XN_CHECK_STATUS(XnDialect_Capable(fanuc, XN_DIALECT_CAP_WCS_SELECT, &capable));
+    XN_CHECK_EQ(capable, 1);
+    for (int32_t i = 0; i < 6; ++i) {
+        XN_REQUIRE_TRUE(fanuc->wcsWords[i] != nullptr);
+        XN_CHECK_TRUE(fanuc->wcsWords[i][0] != '\0');
+    }
+    XN_CHECK_TRUE(strcmp(fanuc->wcsWords[0], "G54") == 0);
+    XN_CHECK_TRUE(strcmp(fanuc->wcsWords[5], "G59") == 0);
+
+    bad = *fanuc;
+    bad.wcsWords[0] = nullptr;                        // 声明支持却无 G54 字面量
+    XN_CHECK_STATUS_EQ(XnDialect_Validate(&bad), XN_BAD_PARAM);
+
+    bad = *fanuc;
+    bad.wcsWords[0] = "";                             // 空串同样不算字面量
+    XN_CHECK_STATUS_EQ(XnDialect_Validate(&bad), XN_BAD_PARAM);
+
+    bad = *fanuc;
+    bad.caps = fanuc->caps & ~static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
+    XN_CHECK_STATUS(XnDialect_Validate(&bad));        // 未置位 ⇒ 无字面量要求
+
     XN_CHECK_STATUS(XnDialect_Validate(fanuc));
     XN_CHECK_STATUS_EQ(XnDialect_Validate(nullptr), XN_BAD_PARAM);
 
@@ -882,6 +1015,194 @@ XN_TEST(Unit, PostNcOutput)
         XnPostFault fault = XN_POST_OK;
         XN_CHECK_STATUS(XnEmitter_Fault(em, &fault));
         XN_CHECK_EQ(fault, XN_POST_ARC);
+    }
+
+    /* ── ⑧ **WCS（G54 族）选择命令：真写进 NC**（D-89 ④）───────────────── */
+    /*
+     * 判据：① `wcsIndex = 1` ⇒ NC 出现 "G54"，且在**安全起始行之后、首个运动
+     *    块之前**；② `2..6` / `55..59` ⇒ "G55".."G59"；③ `<= 0` ⇒ **不输出**
+     *    WCS 行且**不报错**（用机床默认）；④ `> 999` ⇒ `XN_BAD_PARAM`；⑤ 方言
+     *    不支持该档 WCS ⇒ `XN_BAD_PARAM`（**不静默省略**）；⑥ 失败路径**不改写
+     *    调用方出参**；⑦ 除新增的 WCS 行外，**既有输出逐字节不变**。
+     */
+    {
+        const char* safety = "G90 G40 G49 G80";      // FANUC 的安全起始行
+
+        /* ⑧.1 族内序号 1..6 ⇒ G54..G59（逐档实测）───────────────────── */
+        for (int32_t slot = 1; slot <= 6; ++slot) {
+            XnPostOpts o = MakePostOpts();
+            o.wcsIndex = slot;
+            XnPostResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r));
+            XN_REQUIRE_TRUE(r.text != nullptr);
+
+            char want[4];
+            want[0] = 'G';
+            want[1] = '5';
+            want[2] = static_cast<char>('3' + slot);   // 1⇒G54 … 6⇒G59
+            want[3] = '\0';
+            const int32_t wcsIdx = FindNcLine(r.text, want);
+            const int32_t safetyIdx = FindNcLine(r.text, safety);
+            const int32_t motionIdx = FindNcLineContaining(r.text, "G00");
+            XN_CHECK_TRUE(wcsIdx > 0);
+            XN_CHECK_TRUE(safetyIdx > 0);
+            XN_CHECK_TRUE(motionIdx > 0);
+            XN_CHECK_EQ(wcsIdx, safetyIdx + 1);         // 紧跟安全起始行
+            XN_CHECK_TRUE(wcsIdx < motionIdx);          // 且在首个运动块之前
+        }
+
+        /* ⑧.2 G 代码号写法 54..59 ⇒ 与族内序号同解 ───────────────────── */
+        for (int32_t slot = 1; slot <= 6; ++slot) {
+            XnPostOpts o = MakePostOpts();
+            o.wcsIndex = 53 + slot;                     // 54..59
+            XnPostResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r));
+            XN_REQUIRE_TRUE(r.text != nullptr);
+            char want[4];
+            want[0] = 'G';
+            want[1] = '5';
+            want[2] = static_cast<char>('3' + slot);
+            want[3] = '\0';
+            XN_CHECK_TRUE(FindNcLine(r.text, want) > 0);
+        }
+
+        /* ⑧.3 `<= 0` ⇒ **不输出** WCS 行、不报错（用机床默认）───────── */
+        {
+            XnPostOpts o = MakePostOpts();
+            o.wcsIndex = 0;
+            XnPostResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r));
+            XN_REQUIRE_TRUE(r.text != nullptr);
+            XN_CHECK_TRUE(FindNcLine(r.text, "G54") < 0);
+            /* 与"未指定坐标系"的产出**逐字节相同**（不得凭空多写一行）── */
+            XN_CHECK_EQ(r.bytes, res.bytes);
+            XN_CHECK_EQ(memcmp(r.text, res.text, static_cast<size_t>(res.bytes)), 0);
+
+            o.wcsIndex = -5;                            // 负数同义
+            XnPostResult r2;
+            memset(&r2, 0, sizeof(r2));
+            r2.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r2));
+            XN_CHECK_EQ(r2.bytes, res.bytes);
+            XN_CHECK_EQ(memcmp(r2.text, res.text, static_cast<size_t>(res.bytes)), 0);
+        }
+
+        /* ⑧.4 **不可表达 ⇒ 报错**，且失败路径**不改写调用方出参** ─────── */
+        {
+            XnPostOpts o = MakePostOpts();
+            o.wcsIndex = 1000;                          // 超过 G 代码号上界
+            XnPostResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            r.fault = static_cast<XnPostFault>(0x5A5A5A5A);   // 哨兵
+            r.nBlocks = 0x5A5A5A5A;
+            r.nLines = 0x5A5A5A5A;
+            r.nModalSaved = 0x5A5A5A5A;
+            r.bytes = 0x5A5A5A5A;
+            r.text = res.text;                          // 哨兵（借用视图）
+            XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(static_cast<int32_t>(r.fault), 0x5A5A5A5A);
+            XN_CHECK_EQ(r.nBlocks, 0x5A5A5A5A);
+            XN_CHECK_EQ(r.nLines, 0x5A5A5A5A);
+            XN_CHECK_EQ(r.nModalSaved, 0x5A5A5A5A);
+            XN_CHECK_EQ(r.bytes, 0x5A5A5A5A);
+            XN_CHECK_TRUE(r.text == res.text);
+
+            /* 不属于 G54 族的号（7..53 / 60..999）同样**不可表达** ⇒ 报错，
+             * **不裁剪、不静默投影**到别的号（投影 ⇒ 程序落在用户没指定的
+             * 坐标系里跑 ⇒ 程序与刀路不一致 ⇒ 实际过切）。 */
+            o.wcsIndex = 10;
+            XnPostResult r3;
+            memset(&r3, 0, sizeof(r3));
+            r3.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r3),
+                               XN_BAD_PARAM);
+        }
+
+        /* ⑧.5 **方言不支持该档 WCS ⇒ 报错，不静默省略** ──────────────── */
+        /*
+         * 注：门面 `XnPost_Run` 只接受**内置**方言（`XnPostOpts.dialect` 是枚举，
+         * 自定义方言虽可经 `XnPost_RegisterDialect` 按名登记，却**无法**被门面
+         * 引用——既有缺口，不在本轮范围），故"某方言不支持某一档 WCS"这条判据
+         * 在**状态机层**实测（判据的同一落点：写出口）。
+         */
+        {
+            XnDialectTable partial = *fanuc;            // 自定义方言：G56 留空
+            partial.id = XN_DIALECT_CUSTOM;
+            partial.wcsWords[2] = nullptr;              // 该方言不支持 G56
+            /* 运行期收窄（门面的约定）：只留被选中的那一档 —— 这里该档无字面量 */
+            XnDialectTable run = partial;
+            for (int32_t i = 0; i < 6; ++i) {
+                run.wcsWords[i] = nullptr;
+            }
+            run.caps |= static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
+
+            XnEmitter* em2 = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &em2));
+            XN_REQUIRE_TRUE(em2 != nullptr);
+            XnEmitterOpts eo;
+            memset(&eo, 0, sizeof(eo));
+            eo.structSize = static_cast<int32_t>(sizeof(XnEmitterOpts));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eo));
+            XN_CHECK_STATUS(XnEmitter_Begin(em2, &run, &eo));
+            XnMove feed = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS_EQ(XnEmitter_Move(em2, &feed, 0), XN_BAD_PARAM);
+            XnPostFault fault2 = XN_POST_OK;
+            XN_CHECK_STATUS(XnEmitter_Fault(em2, &fault2));
+            XN_CHECK_EQ(fault2, XN_POST_DIALECT);
+
+            /* 对照：该档**有**字面量时照常写出（不得误报）──────────── */
+            XnDialectTable ok = *fanuc;
+            XnDialectTable okRun = ok;
+            for (int32_t i = 0; i < 6; ++i) {
+                okRun.wcsWords[i] = nullptr;
+            }
+            okRun.wcsWords[2] = ok.wcsWords[2];        // 选 G56
+            okRun.caps |= static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
+            XnEmitter* em3 = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &em3));
+            XN_REQUIRE_TRUE(em3 != nullptr);
+            XnEmitterOpts eo3;
+            memset(&eo3, 0, sizeof(eo3));
+            eo3.structSize = static_cast<int32_t>(sizeof(XnEmitterOpts));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eo3));
+            XN_CHECK_STATUS(XnEmitter_Begin(em3, &okRun, &eo3));
+            XN_CHECK_STATUS(XnEmitter_Move(em3, &feed, 0));
+        }
+
+        /* ⑧.6 **除新增的 WCS 行外，既有输出逐字节不变** ─────────────── */
+        {
+            XnPostOpts o = MakePostOpts();
+            o.wcsIndex = 1;
+            XnPostResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r));
+            XN_REQUIRE_TRUE(r.text != nullptr);
+            const int32_t wcsIdx = FindNcLine(r.text, "G54");
+            XN_REQUIRE_TRUE(wcsIdx > 0);
+            XN_CHECK_TRUE(SameExceptLine(r.text, wcsIdx, res.text));
+            /* 且只多出**一行**（不多写、不少写）────────────────────── */
+            int32_t idx = 0;
+            int32_t linesA = 0;
+            int32_t linesB = 0;
+            const char* tmp = nullptr;
+            while (NcLineAt(r.text, ++idx, &tmp)) {
+                ++linesA;
+            }
+            idx = 0;
+            while (NcLineAt(res.text, ++idx, &tmp)) {
+                ++linesB;
+            }
+            XN_CHECK_EQ(linesA, linesB + 1);
+        }
     }
 
     XnArena_Destroy(arena);

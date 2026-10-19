@@ -33,6 +33,9 @@
  *      **被省略的模态字个数**（平面/运动/补偿/进给/转速五类中被判"可省"者），
  *      这是门禁可用的压缩力度指标。头文件里"节省的块数"一语按此口径解读。
  *
+ *      **WCS（G54 族）选择命令由本层写出**（rev4，D-89 ④）：安全起始行之后、首个
+ *      运动块之前独占一行；字面量取自方言表 `wcsWords`（不臆造 G/M 码）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① 模态状态无"圆弧旋向"字段：`XnModalState.motion` 只有"直线/圆弧"，而
  *         同一平面内 G02↔G03 的切换**不是模态变化**。故本层对**每个圆弧块恒显式
@@ -88,6 +91,9 @@
  *         逐个记忆哪个要预置、哪个不用）。
  *         （`XnEmitter_Begin` / `XnEmitter_Move` 的 @retval **明列**了"`structSize`
  *         不符"⇒ 该两条**入参型**入口**仍严格校验**。）
+ *      ⑩ **WCS 选择行与自检的 G 码集合不同步**（rev4）：自检的合法 G 码集合由
+ *         `NcWriter.cpp` 的 `CollectCodes` 扫描得出，其清单不含 `wcsWords` ⇒ 登记
+ *         待裁（全文见 `WcsLiteral` 的 @note）。
  *==============================================================================
  *  依赖:   core/handle、core/mem、core/status、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、post/post、post/dialect、post/modal、
@@ -109,6 +115,8 @@
  *                     态**互不泄漏**（进入即复位 + 子程序内首块全量；退出恢复调用方
  *                     模态态并写回）；`opts.modal ⇒ mopts.enableCompress` 的恒等
  *                     映射落在此处（判定层以 `enableCompress` 为权威开关）
+ *      2026-10-20  rev4  **WCS（G54 族）选择命令写出**（D-89 ④）：安全行之后、
+ *                     首个运动块之前独占一行写出方言表 `wcsWords` 的字面量
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
@@ -274,6 +282,50 @@ const char* CompLiteral(const XnDialectTable* d, XnCompMode comp) {
         default:
             return (d->compCancel != nullptr) ? d->compCancel : "";
     }
+}
+
+/// 取本次翻译要写出的 **WCS（G54 族）选择字面量**。
+///
+/// @param[in]  d   方言表（**运行期收窄副本**，见 `Dialect.h` 的 @note）。
+/// @param[out] out 接收字面量（**本次不写选择命令时为空串**）。
+/// @return XN_OK；**声明支持却无字面量**（不可表达）时返回 `XN_BAD_PARAM`。
+///
+/// @note **收窄约定**：运行期副本的 `wcsWords` 至多一个非空槽位 = 本次选中的
+///       那一档（G54…G59）；能力位 `XN_DIALECT_CAP_WCS_SELECT` **仅在已选中时**
+///       置位。**未收窄的完整方言表**（六个槽位都有字面量 ⇒ 未指定选择）⇒
+///       **不写**（**不猜**：凭空写一个 G54 会改变坐标解释 ⇒ 实际过切）。
+/// @note **不可表达 ⇒ 报错，不静默省略**（D-89 ④）：声明支持却一个字面量都没有
+///       ⇒ `XN_BAD_PARAM`（不裁剪、不换缺省坐标系）。
+/// @note **契约缺口 ⑩（rev4）：WCS 选择行与自检的 G 码集合不同步**——本层按收窄
+///       约定写出 `G54`…`G59`（字面量取自方言表 `wcsWords`），但自检的合法 G 码
+///       集合由 `NcWriter.cpp` 的 `CollectCodes` **逐字段扫描方言表**得出，其扫描
+///       清单**不含 `wcsWords`**（该文件不在本组路权内）⇒ `XnNcCheck_Parse` 会把
+///       本层**自己写出的** `G54` 判为"不在方言表声明的命令字面量集合内"
+///       （**假阳性**）。处置：本层**不绕过**（不改自检、不改白名单、不改他组
+///       文件），如实登记待裁——把 `wcsWords` 并入 `CollectCodes` 的扫描清单即可
+///       自洽（**一行改动**）。
+XnStatus WcsLiteral(const XnDialectTable* d, const char** out) {
+    *out = "";
+    if ((d->caps & XN_DIALECT_CAP_WCS_SELECT) == 0u) {
+        return XN_OK;                         // 未选择 ⇒ 用机床默认 ⇒ 不写
+    }
+    const char* lit = nullptr;
+    int32_t n = 0;
+    for (int32_t i = 0; i < 6; ++i) {
+        const char* w = d->wcsWords[i];
+        if ((w != nullptr) && (w[0] != '\0')) {
+            ++n;
+            lit = w;
+        }
+    }
+    if (n == 0) {
+        return XN_BAD_PARAM;                  // 声明支持却无字面量 ⇒ 不可表达
+    }
+    if (n > 1) {
+        return XN_OK;                         // 未收窄的完整表 ⇒ 未指定选择 ⇒ 不猜
+    }
+    *out = lit;
+    return XN_OK;
 }
 
 /// 产出一个块并交给写出器。
@@ -565,7 +617,7 @@ int32_t RotaryCount(const XnEmitter* em) {
     return (n > 3) ? 3 : n;
 }
 
-/// 产出程序头（模板 + 程序号 + 安全行）。
+/// 产出程序头（模板 + 程序号 + 安全行 + WCS 选择）。
 /// @return XN_OK。
 XnStatus EmitProgramHeader(XnEmitter* em) {
     const XnDialectTable* d = em->dialect;
@@ -601,8 +653,32 @@ XnStatus EmitProgramHeader(XnEmitter* em) {
             return st;
         }
     }
-    return EmitText(em, d->safetyLine, XN_EV_PROGRAM_BEGIN,
-                    XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL, -1);
+    st = EmitText(em, d->safetyLine, XN_EV_PROGRAM_BEGIN,
+                  XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL, -1);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    // ── **工件坐标系（WCS）选择命令**（D-89 ④）─────────────────────────
+    //
+    // 位置：**安全起始行之后、第一个运动块之前**，独占一行。
+    // 为何必须有这一行：`XnPostOpts.wcsIndex` 早已被真消费（可表达性校验），
+    // 但此前**写不出去** ⇒ 程序落在机床默认坐标系里跑 ⇒ **程序与刀路不一致
+    // ⇒ 实际过切**（D-11 给该通道加的原理由）。
+    // 字面量**取自方言表**（`wcsWords`）——本层**不臆造** G/M 码。
+    const char* wcs = nullptr;
+    st = WcsLiteral(d, &wcs);
+    if (!XN_SUCCEEDED(st)) {
+        em->fault = XN_POST_DIALECT;
+        return st;
+    }
+    if (wcs[0] != '\0') {
+        st = EmitText(em, wcs, XN_EV_PROGRAM_BEGIN,
+                      XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL, -1);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    }
+    return XN_OK;
 }
 
 /// 产出程序尾（活动模态写回 → 取消补偿 → 取消循环 → 停主轴 → 程序尾）。

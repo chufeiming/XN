@@ -29,6 +29,14 @@
  *      **不自动修正运动**（20 篇 §4.3）：方言能力不足时**报错**，绝不以近似运动
  *      代替（近似圆弧、拆半圆、钳位进给、自行降轴）。近似会让程序与刀路不一致，
  *      而不一致的过切责任在软件侧——裁量权归人，不归后处理器。
+ *
+ *      **G54 族（工件坐标系）选择命令字归方言所有**（D-89 ④）：G/M 码字面量本就
+ *      是方言的事（`modalRapid`/`planeXY`/`safetyLine` 全是字面量），后处理层
+ *      **不得臆造** G/M 码。故 `wcsWords[6]` 承载 G54…G59 的字面量，**可空 = 该
+ *      方言不支持该 WCS** ⇒ 不可表达 ⇒ 报错（不静默省略、不换缺省坐标系）。
+ *      缺的正是"写出口"：`XnPostOpts.wcsIndex` 早已被**真消费**（可表达性校验），
+ *      此前却**写不出去** ⇒ 程序落在机床默认坐标系里跑 ⇒ **程序与刀路不一致
+ *      ⇒ 实际过切**（D-11 给该通道加"原理由"）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、post/post
  *  导出:   XnDialectCap、XnDialectWord、XnDialectToken、XnDialectTable、
@@ -42,6 +50,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（L10 后处理契约冻结：门面 `Post.h` 的内部拆分之一）
+ *      2026-10-20  rev2  **G54 族字面量载体**（D-89 ④，**只追加**）：末尾追加
+ *                    `wcsWords[6]`；能力位追加 `XN_DIALECT_CAP_WCS_SELECT`
+ *                    （既有值一个未改）；`XnDialect_Validate` 增"置位 ⇒
+ *                    `wcsWords[0]` 非空"规则。
  *============================================================================*/
 #ifndef XN_POST_DIALECT_H
 #define XN_POST_DIALECT_H
@@ -75,7 +87,8 @@ typedef enum XnDialectCap {
     XN_DIALECT_CAP_M30              = 1 << 14, ///< 支持 M30 收尾（未置位则用 M02）
     XN_DIALECT_CAP_G28              = 1 << 15, ///< 支持 G28 回参考点
     XN_DIALECT_CAP_HELIX            = 1 << 16, ///< 支持螺旋（圆弧与直线同步插补）
-    XN_DIALECT_CAP_TROCHOID         = 1 << 17  ///< 支持摆线插补
+    XN_DIALECT_CAP_TROCHOID         = 1 << 17, ///< 支持摆线插补
+    XN_DIALECT_CAP_WCS_SELECT       = 1 << 18  ///< 支持工件坐标系选择（G54 族）
 } XnDialectCap;
 
 /// 方言表中的地址字种类 [STABLE]
@@ -116,6 +129,13 @@ typedef struct XnDialectToken {
  *        静态数据，不随 Arena 释放；见 `XnDialect_Register` 的契约）。
  *  @note **本表不含坐标数值**：数值格式（小数位、单位换算）由写出器统一处理
  *        （见 `NcWriter.h`），故方言之间不会因"谁负责四舍五入"而产出不同字节。
+ *  @note **G54 族字面量与"运行期收窄"约定**：`wcsWords[k]` 是第 k 个工件坐标系
+ *        （k=0 ⇒ G54 … k=5 ⇒ G59）的选择命令字面量；**可空 = 该方言不支持该
+ *        WCS**（不支持 ⇒ 不可表达 ⇒ 报错，不静默省略）。门面 `XnPost_Run` 在翻译
+ *        前把方言表**收窄成运行期副本**：`wcsWords` 只保留**本次选中的那一个**
+ *        槽位（其余置空），且 `XN_DIALECT_CAP_WCS_SELECT` 位**仅在已选中时**
+ *        置位；状态机据此写出选择命令（见 `Emitter.h`）。**未经收窄的完整表不写
+ *        选择命令**（未指定选择 ⇒ 不猜），故本约定只经门面路径生效。
  */
 typedef struct XnDialectTable {
     int32_t     structSize;    ///< 必须为 `sizeof(XnDialectTable)`；版本化打头
@@ -169,6 +189,10 @@ typedef struct XnDialectTable {
     int32_t     reserved1;     ///< ABI 保留位（必须置 0；保证 8 字节对齐）
     double      feedMax;       ///< 进给上限（mm/min；<=0 = 不限）
     double      rapidMax;      ///< 快移上限（mm/min；<=0 = 不限）
+
+    /* ── 工件坐标系（G54 族）选择命令字 ─────────────────────────────────── */
+    const char* wcsWords[6];  ///< G54 族命令字面量（`wcsWords[0]`="G54" … `wcsWords[5]`="G59"；
+                            ///< 可空 = 该方言不支持该 WCS；**收窄约定见本结构 @note**）
 } XnDialectTable;
 
 /** 方言表解析选项（版本化）[EVOLVING]
@@ -203,7 +227,8 @@ XnStatus XnDialect_DefaultOpts(XnDialectOpts* opts);
  * @retval XN_BAD_PARAM `table` 为 NULL、`structSize` 不符或字段取值越界。
  * @note 校验项：`decimals`/`decimalsMax` 在 [2, 6] 且 `decimals <= decimalsMax`；
  *       置位的能力位必有对应的命令字面量或字序模板（如置了
- *       `XN_DIALECT_CAP_ARC_XY` 就必须有非空的 `planeXY`）。
+ *       `XN_DIALECT_CAP_ARC_XY` 就必须有非空的 `planeXY`；置了
+ *       `XN_DIALECT_CAP_WCS_SELECT` 就必须有非空的 `wcsWords[0]`）。
  * @note **校验在注册时一次做完**：方言表通常来自机床厂商表格，错了要立刻发现，
  *       不能带着错配置跑完整条刀路（与 `XnMachine_Create` 的同一纪律）。
  */

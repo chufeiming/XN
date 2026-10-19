@@ -20,6 +20,12 @@
  *      **本表不含坐标数值**（`Dialect.h` 的 @note）：小数位与单位换算由写出器
  *      统一处理，故方言之间不会因"谁负责四舍五入"产出不同字节。
  *
+ *      **G54 族字面量归本层所有**（D-89 ④）：G/M 码字面量本就是方言的事
+ *      （`modalRapid`/`planeXY`/`safetyLine` 全是字面量），后处理层**不得臆造**
+ *      G/M 码。故七张内置表一律给出 `wcsWords = {G54…G59}` 并置位
+ *      `XN_DIALECT_CAP_WCS_SELECT`；**某档 WCS 不被该控制器支持时该槽留空**
+ *      （⇒ 不可表达 ⇒ 报错，**不静默省略、不换缺省坐标系**）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **HEIDENHAIN 的原生对话式程序格式无法由本表结构表达**：该格式用
  *         `L`/`CC`/`C` 块与 `BEGIN PGM`/`END PGM` 头尾，而本表的 `modalRapid`/
@@ -28,9 +34,11 @@
  *         的 HEIDENHAIN 内置表表达的是该控制器的 **ISO 编程子集**（iTNC 支持
  *         ISO 模式），**不是**其原生格式；原生格式须待方言表增补模板字段后另建。
  *         登记待裁（建议增补 `progBeginTpl` / `modalTpl` 一类模板字段）。
- *      ② **WCS（G54 族）与工位选择无字面量字段**：方言表没有承载 G54 族与工位
- *         选择的字段，故工件坐标系号在方言层**无处输出**（与 `NcWriter.cpp`
- *         缺口 ②、`Post.cpp` 缺口 ① 同源）。本层**不臆造字面量**，登记待裁。
+ *      ② **工位选择无字面量字段**（**WCS 侧已解决**）：G54 族字面量已由
+ *         `wcsWords[6]` 承载（rev2，D-89 ④）；但**工位选择**（多工位/多装夹）
+ *         的命令字与语义**仍未定义**（各家差异极大：有的用 M 字、有的用自定义
+ *         宏、有的根本不支持）⇒ 本层**不臆造**、登记待裁（建议增补
+ *         `stationWords` 一类字段，或由工位号走机床侧工装配置）。
  *      ③ **"整数/定点"分界无契约字段**：方言表只有 `decimals`（坐标小数位），
  *         无"哪些字按整数输出"的字段。写出层按控制器通用约定裁决（`NcWriter.cpp`
  *         缺口 ①），本层**不重复裁决**。
@@ -61,6 +69,9 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W26 实现组：七张内置方言表 + 注册表 + 自洽性校验）
+ *      2026-10-20  rev2  **G54 族字面量载体**（D-89 ④）：七张内置表补
+ *                    `wcsWords`（G54…G59）并置位 `XN_DIALECT_CAP_WCS_SELECT`；
+ *                    自洽性校验增"置位 ⇒ `wcsWords[0]` 非空"规则。
  *============================================================================*/
 #include "XN/Core/Status.h"
 #include "XN/Post/Post.h"
@@ -85,6 +96,7 @@ constexpr uint32_t kCapIsoCore = static_cast<uint32_t>(XN_DIALECT_CAP_CYCLE) |
 constexpr uint32_t kCapSubProgram = static_cast<uint32_t>(XN_DIALECT_CAP_SUBPROGRAM);
 constexpr uint32_t kCap5Axis = static_cast<uint32_t>(XN_DIALECT_CAP_5AXIS);
 constexpr uint32_t kCapLineNo = static_cast<uint32_t>(XN_DIALECT_CAP_LINE_NUMBER);
+constexpr uint32_t kCapWcsSelect = static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
 
 // ── 单个能力位（供自洽性校验逐条核对用）──────────────────────────────────
 constexpr uint32_t kBitArcXY = static_cast<uint32_t>(XN_DIALECT_CAP_ARC_XY);
@@ -103,6 +115,7 @@ constexpr uint32_t kBitOrient = static_cast<uint32_t>(XN_DIALECT_CAP_ORIENT);
 constexpr uint32_t kBitLineNumber = static_cast<uint32_t>(XN_DIALECT_CAP_LINE_NUMBER);
 constexpr uint32_t kBitM30 = static_cast<uint32_t>(XN_DIALECT_CAP_M30);
 constexpr uint32_t kBitG28 = static_cast<uint32_t>(XN_DIALECT_CAP_G28);
+constexpr uint32_t kBitWcsSelect = static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
 
 // ── 字序模板（静态只读）──────────────────────────────────────────────────
 // **模板的终止标记是"字种类为 NONE 且无字面量文本"**：字面量项的 `word` 也是
@@ -138,7 +151,8 @@ const XnDialectToken kTokCycleDrill[] = {
 const XnDialectTable kTableGeneric = {
     .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
     .id            = XN_DIALECT_GENERIC,
-    .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore | kCapSubProgram,
+    .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore | kCapSubProgram |
+                     kCapWcsSelect,
     .reserved0     = 0,
     .modalRapid    = "G00",
     .modalFeed     = "G01",
@@ -174,14 +188,15 @@ const XnDialectTable kTableGeneric = {
     .blockNoStep   = 1,
     .reserved1     = 0,
     .feedMax       = 0.0,
-    .rapidMax      = 0.0
+    .rapidMax      = 0.0,
+    .wcsWords      = {"G54", "G55", "G56", "G57", "G58", "G59"}
 };
 
 const XnDialectTable kTableFanuc = {
     .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
     .id            = XN_DIALECT_FANUC,
     .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore |
-                     kCapSubProgram | kCap5Axis,
+                     kCapSubProgram | kCap5Axis | kCapWcsSelect,
     .reserved0     = 0,
     .modalRapid    = "G00",
     .modalFeed     = "G01",
@@ -217,7 +232,8 @@ const XnDialectTable kTableFanuc = {
     .blockNoStep   = 1,
     .reserved1     = 0,
     .feedMax       = 0.0,
-    .rapidMax      = 0.0
+    .rapidMax      = 0.0,
+    .wcsWords      = {"G54", "G55", "G56", "G57", "G58", "G59"}
 };
 
 /// HEIDENHAIN（iTNC/TNC）——**ISO 编程子集**（见文件头缺口 ①）。
@@ -226,7 +242,7 @@ const XnDialectTable kTableFanuc = {
 const XnDialectTable kTableHeidenhain = {
     .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
     .id            = XN_DIALECT_HEIDENHAIN,
-    .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore,
+    .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore | kCapWcsSelect,
     .reserved0     = 0,
     .modalRapid    = "G00",
     .modalFeed     = "G01",
@@ -262,7 +278,8 @@ const XnDialectTable kTableHeidenhain = {
     .blockNoStep   = 1,
     .reserved1     = 0,
     .feedMax       = 0.0,
-    .rapidMax      = 0.0
+    .rapidMax      = 0.0,
+    .wcsWords      = {"G54", "G55", "G56", "G57", "G58", "G59"}
 };
 
 /// SINUMERIK（840D / 828D）——G 码不带前导零；**N 块序号为强制**。
@@ -272,7 +289,7 @@ const XnDialectTable kTableSinumerik = {
     .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
     .id            = XN_DIALECT_SINUMERIK,
     .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore |
-                     kCap5Axis | kCapLineNo,
+                     kCap5Axis | kCapLineNo | kCapWcsSelect,
     .reserved0     = 0,
     .modalRapid    = "G0",
     .modalFeed     = "G1",
@@ -308,7 +325,8 @@ const XnDialectTable kTableSinumerik = {
     .blockNoStep   = 1,
     .reserved1     = 0,
     .feedMax       = 0.0,
-    .rapidMax      = 0.0
+    .rapidMax      = 0.0,
+    .wcsWords      = {"G54", "G55", "G56", "G57", "G58", "G59"}
 };
 
 /// MAZAK（MAZATROL 兼容 + G 代码）。
@@ -316,7 +334,7 @@ const XnDialectTable kTableMazak = {
     .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
     .id            = XN_DIALECT_MAZAK,
     .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore |
-                     kCapSubProgram | kCap5Axis,
+                     kCapSubProgram | kCap5Axis | kCapWcsSelect,
     .reserved0     = 0,
     .modalRapid    = "G00",
     .modalFeed     = "G01",
@@ -352,7 +370,8 @@ const XnDialectTable kTableMazak = {
     .blockNoStep   = 1,
     .reserved1     = 0,
     .feedMax       = 0.0,
-    .rapidMax      = 0.0
+    .rapidMax      = 0.0,
+    .wcsWords      = {"G54", "G55", "G56", "G57", "G58", "G59"}
 };
 
 /// HAAS（紧凑型 5 轴；英制机默认 4 位小数）。
@@ -360,7 +379,7 @@ const XnDialectTable kTableHaas = {
     .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
     .id            = XN_DIALECT_HAAS,
     .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore |
-                     kCapSubProgram | kCap5Axis,
+                     kCapSubProgram | kCap5Axis | kCapWcsSelect,
     .reserved0     = 0,
     .modalRapid    = "G00",
     .modalFeed     = "G01",
@@ -396,7 +415,8 @@ const XnDialectTable kTableHaas = {
     .blockNoStep   = 1,
     .reserved1     = 0,
     .feedMax       = 0.0,
-    .rapidMax      = 0.0
+    .rapidMax      = 0.0,
+    .wcsWords      = {"G54", "G55", "G56", "G57", "G58", "G59"}
 };
 
 /// OKUMA（OSP-P）。
@@ -404,7 +424,7 @@ const XnDialectTable kTableOkuma = {
     .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
     .id            = XN_DIALECT_OKUMA,
     .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore |
-                     kCapSubProgram | kCap5Axis,
+                     kCapSubProgram | kCap5Axis | kCapWcsSelect,
     .reserved0     = 0,
     .modalRapid    = "G00",
     .modalFeed     = "G01",
@@ -440,7 +460,8 @@ const XnDialectTable kTableOkuma = {
     .blockNoStep   = 1,
     .reserved1     = 0,
     .feedMax       = 0.0,
-    .rapidMax      = 0.0
+    .rapidMax      = 0.0,
+    .wcsWords      = {"G54", "G55", "G56", "G57", "G58", "G59"}
 };
 
 namespace {
@@ -592,6 +613,13 @@ extern "C" XnStatus XnDialect_Validate(const XnDialectTable* table) {
         return XN_BAD_PARAM;
     }
     if (((caps & kBitG28) != 0u) && !HasText(table->refPoint)) {
+        return XN_BAD_PARAM;
+    }
+    // **G54 族选择命令字**（D-89 ④）：置位 ⇒ 必须给出 `wcsWords[0]`（G54）的
+    // 字面量——"声明支持却不给字面量"的自相矛盾在**注册时**一次抓住，不带着
+    // 错配置跑完整条刀路。**其余槽位可空**（该方言不支持那一档 WCS ⇒ 不可
+    // 表达 ⇒ 报错，不静默省略）。
+    if (((caps & kBitWcsSelect) != 0u) && !HasText(table->wcsWords[0])) {
         return XN_BAD_PARAM;
     }
     // 依赖性能力位：绝对 IJK 蕴含整圆，R 可负蕴含 R 字

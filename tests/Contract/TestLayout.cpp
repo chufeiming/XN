@@ -2371,7 +2371,7 @@ XN_TEST(Layout, Post)
     XN_CHECK_ALIGN(XnDialectOpts, 4);
 
     /* XnDialectTable（Post/Dialect.h） */
-    XN_CHECK_SIZE(XnDialectTable, 264);
+    XN_CHECK_SIZE(XnDialectTable, 312);
     XN_CHECK_OFFSET(XnDialectTable, structSize, 0);
     XN_CHECK_OFFSET(XnDialectTable, id, 4);
     XN_CHECK_OFFSET(XnDialectTable, caps, 8);
@@ -2411,6 +2411,7 @@ XN_TEST(Layout, Post)
     XN_CHECK_OFFSET(XnDialectTable, reserved1, 244);
     XN_CHECK_OFFSET(XnDialectTable, feedMax, 248);
     XN_CHECK_OFFSET(XnDialectTable, rapidMax, 256);
+    XN_CHECK_OFFSET(XnDialectTable, wcsWords, 264);   /* rev2 追加（D-89 ④）*/
     XN_CHECK_ALIGN(XnDialectTable, 8);
 
     /* XnDialectToken（Post/Dialect.h） */
