@@ -227,8 +227,17 @@ XnStatus XnToolpath_Reserve(XnToolpath* tp, int32_t nMoves);
  * @param[in] tp  刀路。
  * @param[in] mv  待追加记录（`mv->structSize` 必须为 `sizeof(XnMove)`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM `tp`/`mv` 为空、`structSize` 不符，或 `axis` 长度非 1。
+ * @retval XN_BAD_PARAM `tp`/`mv` 为空、`structSize` 不符，或 `axis` 长度非 1，
+ *         或 `mv` 的**枚举字段越界**（`kind` / `arcPlane` / `arcSense` /
+ *         `speedMode` / `comp` / `link` 的取值不在其枚举域内）。
  * @retval XN_MATH_DEGENERATE `kind >= ARC` 但 `radius <= 0`。
+ * @note **枚举字段越界 ⇒ 拒绝（`XN_BAD_PARAM`）**：枚举值域口径与
+ *       `src/IO/CL.cpp` 的 `ValidateMove` **同一份**（全仓只有一处定义）。
+ *       理由：`XnMove` 是**公共结构体**，宿主可自行构造 ⇒ 越界枚举值若被
+ *       收进 IR，后续任何按位读取它的模块都**读到的是 UB**（编译器假定
+ *       取值必在域内）⇒ 后果是**静默的错误几何 / 错误工时**
+ *       （实测：越界 `kind` 改前被收进 IR 并**当成切削段计工时**）。
+ *       ⇒ **在写入门拦住**（流长不增长），比在每个读点设防更省、也更早。
  * @note 本入口**校验而不修正**：不替调用方归一化 axis，也不替它补圆心。
  *       静默修正会掩盖策略层的 bug——那类 bug 在五轴阶段才会以"角度突变"的形式
  *       暴露，届时定位成本远高于此刻的显式失败。
