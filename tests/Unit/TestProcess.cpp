@@ -57,6 +57,12 @@
  *                    段：7 处入口的 `XN_BAD_PARAM` + 出参哨兵逐字节未改写 +
  *                    `TrimColumn` 的 **P0 专项**（NaN 不污染残料模型、随后
  *                    合法推进仍得基线值）+ 坏值调用前后合法结果逐位相同。
+ *      2026-10-20  rev4  W73：IR 的 Move `kind` **越界值注入**（**并入既有用例**，
+ *                    不新增用例名）：先按合法 kind 入库、**再**对已入库的那条 Move
+ *                    **按位**改写 `kind`（`memcpy`，**不写 `= 99`**——那是第二处 UB）
+ *                    ⇒ 读枚举判越界的守卫自身不再触发 UB（D-109 ③）⇒ 越界值
+ *                    **不崩**、且与"落到 `default` 分支"逐位同结果（D-102 ①：
+ *                    判据与错误码**一律不动**）。
  *      2026-10-20  rev2  W39：① 残料"还有没有料"的期望按**列顶相对毛坯底面**
  *                    更新（推进后的列 `hasResidual == 1`）并补**逐列判定与
  *                    体量账一致**的核对；② 跨区策略引用改期望 `XN_WRONG_PARTITION`
@@ -75,17 +81,20 @@
 #include "XN/Core/Thread.h"
 #include "XN/GeomPrep/Stock.h"
 #include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
 #include "XN/Plan/Schedule.h"
 #include "XN/Plan/Template.h"
 #include "XN/Plan/Workflow.h"
 #include "XN/Setup/Setup.h"
 #include "XN/Setup/StockQuery.h"
+#include "XN/Sim/Material.h"
 #include "XN/Strategy/Strategy.h"
 #include "XN/Strategy/ZLevel.h"
 #include "XN/Tool/Tool.h"
 
 #include <limits>
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -1599,6 +1608,109 @@ XN_TEST(Unit, ProcessStockModelRuntime)
             "{NaN,±Inf}、`Reach` 3 字段 × {NaN,±Inf}、`Region` 盒域 6 分量 × "
             "{NaN,±Inf}、`Create` 毛坯 `size` 的 ±Inf ⇒ 一律 `XN_BAD_PARAM` 且"
             "出参逐字节未改写；合法入参逐位不变。");
+
+    /* ── W73：IR 的 Move `kind` **越界值注入**（D-109 ③：读枚举判越界即 UB）──────
+     * 防的回归：`XnMove` 是**公共结构体**、宿主**可以**构造 ⇒ `mv->kind` 属
+     *   **引擎外**的值（**不是**引擎自己写的合法枚举）⇒ 引擎读它时编译器假定
+     *   取值**必在枚举域内** ⇒ 越界值**一读即 UB**（UBSan：`load of value 99,
+     *   which is not a valid value for type 'XnMoveKind'`）⇒ "先读再判"的守卫
+     *   **自身**成了缺陷。
+     * **注入手法**：**先按合法 kind 入库**（`XnToolpath_Push` 自身也读 `kind`，
+     *   见 `src/Motion/Toolpath.cpp` ——**不在本组路权内**），**再**对**已入库的**
+     *   那条 Move **按位**改写 `kind`（`memcpy`，**不写 `= 99`**——把越界的整数
+     *   转成枚举**本身就是第二处 UB**）⇒ 越界值**只被材料模块读到**。
+     * **注入位置**：**末条** Move ⇒ 它的 `kind` 只被 `sSegmentLength` 与
+     *   `sIsCutKind` 读到；又因越界值**不参与判读** ⇒ 判读主循环在该条上
+     *   `continue` ⇒ 后续的工时链（`src/Sim/Time.cpp`，**不在本组路权内**）
+     *   **看不到**这个越界值 ⇒ 读点被**隔离**在材料模块内。
+     * **判据**：越界值 ⇒ **不崩** + 与"落到 `default` 分支"**逐位同结果**
+     *   （越界值不参与判读 ⇒ 与合法的非切削 Move 等价 ⇒ 状态码与出参逐字节相同）。 */
+    {
+        XnTool tool;
+        memset(&tool, 0, sizeof(tool));
+        tool.number = 1;
+        tool.kind = XN_TOOL_MILL;
+        tool.geom = XN_GEOM_FLAT;
+        tool.dia = 6.0;
+        tool.fluteLen = 30.0;
+        tool.fluteZ = 3.0;
+        tool.shankDia = 6.0;
+        tool.wearR = 0.0;
+
+        /* 三条 Move：快移 → 切削 → 非切削（**末条** ⇒ 注入点）。 */
+        XnMove m0;
+        memset(&m0, 0, sizeof(m0));
+        m0.structSize = static_cast<int32_t>(sizeof(XnMove));
+        m0.kind = XN_MOVE_RAPID;
+        m0.pt = XnVec3{ 0.0, 0.0, 28.0 };
+        m0.axis = XnVec3{ 0.0, 0.0, 1.0 };      // IR 写入门要求**单位刀轴**
+        XnMove m1;
+        memset(&m1, 0, sizeof(m1));
+        m1.structSize = static_cast<int32_t>(sizeof(XnMove));
+        m1.kind = XN_MOVE_FEED;
+        m1.pt = XnVec3{ 0.0, 0.0, 20.0 };
+        m1.axis = XnVec3{ 0.0, 0.0, 1.0 };
+        m1.feed = 1000.0;
+        m1.rpm = 3000.0;
+        XnMove m2;
+        memset(&m2, 0, sizeof(m2));
+        m2.structSize = static_cast<int32_t>(sizeof(XnMove));
+        m2.kind = XN_MOVE_RAPID;           // 非切削 Move（基线）
+        m2.pt = XnVec3{ 0.0, 0.0, 28.0 };
+        m2.axis = XnVec3{ 0.0, 0.0, 1.0 };
+
+        XnToolpath* tpBase = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tpBase));
+        XN_CHECK_STATUS(XnToolpath_Push(tpBase, &m0));
+        XN_CHECK_STATUS(XnToolpath_Push(tpBase, &m1));
+        XN_CHECK_STATUS(XnToolpath_Push(tpBase, &m2));
+
+        XnToolpath* tpBad = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tpBad));
+        XN_CHECK_STATUS(XnToolpath_Push(tpBad, &m0));
+        XN_CHECK_STATUS(XnToolpath_Push(tpBad, &m1));
+        XN_CHECK_STATUS(XnToolpath_Push(tpBad, &m2));
+
+        /* 对**已入库**的末条 Move 按位改写 `kind`（`XnToolpath` 是不透明类型 ⇒
+         * 只能经 `XnToolpath_At` 的只读视图拿到存放地址；`const_cast` 是**故意的**
+         * ——本用例要的就是"宿主把一条**畸形** IR 塞进引擎"这一场景）。 */
+        const XnMove* stored = nullptr;
+        XN_CHECK_STATUS(XnToolpath_At(tpBad, 2, &stored));
+        XN_REQUIRE_TRUE(stored != nullptr);
+        const int32_t bad = 99;                        // 越界值（不在枚举值域内）
+        memcpy(&const_cast<XnMove*>(stored)->kind, &bad, sizeof(bad));   // **按位**注入
+        /* 确认注入到位：**按位**读回（**不读枚举值**——那本身就是第二处 UB）。 */
+        int32_t kindRaw = 0;
+        memcpy(&kindRaw, &stored->kind, sizeof(kindRaw));
+        XN_CHECK_EQ(kindRaw, 99);
+
+        XnMaterialRequest req;
+        memset(&req, 0, sizeof(req));
+        req.structSize = static_cast<int32_t>(sizeof(XnMaterialRequest));
+        req.opts = nullptr;                 // 全部默认
+        req.tool = &tool;
+        req.stock = model;
+
+        XnMaterialStat stBase;
+        memset(&stBase, 0, sizeof(stBase));
+        stBase.structSize = static_cast<int32_t>(sizeof(XnMaterialStat));
+        req.tp = tpBase;
+        const XnStatus stBaseRc = XnMaterial_Account(fx.id, &req, &stBase);
+
+        XnMaterialStat stBad;
+        memset(&stBad, 0, sizeof(stBad));
+        stBad.structSize = static_cast<int32_t>(sizeof(XnMaterialStat));
+        req.tp = tpBad;
+        const XnStatus stBadRc = XnMaterial_Account(fx.id, &req, &stBad);
+
+        /* 基线必须**真的算出账**（否则"逐位相同"是空断言）⇒ 状态码与出参都被
+         * 实际写满；越界值那一次必须与之**逐位相同**（越界 ⇒ 落到 `default`
+         * 分支 ⇒ 不参与判读 ⇒ 与合法的非切削 Move 等价）。 */
+        XN_CHECK_STATUS_EQ(stBaseRc, XN_OK);
+        XN_CHECK_EQ(static_cast<long long>(stBadRc), static_cast<long long>(stBaseRc));
+        XN_CHECK_EQ(memcmp(&stBad, &stBase, sizeof(stBad)), 0);
+        XN_CHECK_EQ(stBase.nCutMoves, 1);   // 只有那条 FEED 参与判读
+    }
 
     XnArena_Destroy(arena);
     TeardownPartition(&fx);

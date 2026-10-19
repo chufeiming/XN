@@ -72,6 +72,11 @@
  *  线程:   ctx-confined（纯数据 + 纯函数；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W73：清掉"读枚举判越界"这一类 UB（D-109 ③）——`strategy` /
+ *                      `secondary` / `probe` 先**按位**取整数值再判范围（`memcpy` 只拷
+ *                      对象表示、不做枚举转换 ⇒ 越界值不触发 UB）。判据与错误码**一律
+ *                      不动**（D-102 ①）。本族的**刀轴求解**与**限位预判分级**两处
+ *                      入口，其形参本就是 `int32_t`（**不是枚举**）⇒ 无枚举读 ⇒ 不动。
  *      2026-10-20  rev2  W63：族入口的**通用参数非有限拒绝**（D-94 第三类浮点
  *                      入参）——`XnStratCommon` 的 `chordTol` / `stepover` /
  *                      `safeZ` 非有限 ⇒ `XN_BAD_PARAM`（原先只查 `> 0`，NaN 穿过
@@ -124,6 +129,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 // ── 族内常量 ────────────────────────────────────────────────────────────────
 
@@ -526,6 +532,22 @@ extern "C" XnStatus XnMultiAxis_PlanMoves(int32_t nCuts, int32_t nMorph,
     return XN_OK;
 }
 
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷（UBSan：`load of value
+// 99, which is not a valid value for type 'XnMultiAxisStrategy'`）。`memcpy` 只拷
+// **对象表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
 // ── 参数校验（纯算术：不依赖任何几何量） ─────────────────────────────────────
 static XnStatus sValidateOpts(const XnMultiAxisOpts* o, const XnStratCommon* c)
 {
@@ -566,24 +588,30 @@ static XnStatus sValidateOpts(const XnMultiAxisOpts* o, const XnStratCommon* c)
     if (!isfinite(o->blendWeight) || o->blendWeight < 0.0 || o->blendWeight > 1.0) {
         return XN_BAD_PARAM;
     }
-    if (o->strategy != XN_MULTIAXIS_STRATEGY_NORMAL &&
-        o->strategy != XN_MULTIAXIS_STRATEGY_SWARM &&
-        o->strategy != XN_MULTIAXIS_STRATEGY_TOWARD &&
-        o->strategy != XN_MULTIAXIS_STRATEGY_FIXED &&
-        o->strategy != XN_MULTIAXIS_STRATEGY_CONE &&
-        o->strategy != XN_MULTIAXIS_STRATEGY_BLEND) {
+    /* `strategy` / `secondary` / `probe` 是**公共头里的枚举字段**（宿主可写）⇒ 按位
+       取值再判（读越界的枚举对象本身即 UB，D-109 ③）。判据与错误码**一律不动**
+       （D-102 ①）。*/
+    const int32_t stratRaw = sEnumRaw(o->strategy);
+    const int32_t secRaw = sEnumRaw(o->secondary);
+    const int32_t probeRaw = sEnumRaw(o->probe);
+    if (stratRaw != XN_MULTIAXIS_STRATEGY_NORMAL &&
+        stratRaw != XN_MULTIAXIS_STRATEGY_SWARM &&
+        stratRaw != XN_MULTIAXIS_STRATEGY_TOWARD &&
+        stratRaw != XN_MULTIAXIS_STRATEGY_FIXED &&
+        stratRaw != XN_MULTIAXIS_STRATEGY_CONE &&
+        stratRaw != XN_MULTIAXIS_STRATEGY_BLEND) {
         return XN_BAD_PARAM;               // 哨兵值与越界值一律拒绝
     }
-    if (o->secondary != XN_MULTIAXIS_STRATEGY_NORMAL &&
-        o->secondary != XN_MULTIAXIS_STRATEGY_SWARM &&
-        o->secondary != XN_MULTIAXIS_STRATEGY_TOWARD &&
-        o->secondary != XN_MULTIAXIS_STRATEGY_FIXED &&
-        o->secondary != XN_MULTIAXIS_STRATEGY_CONE &&
-        o->secondary != XN_MULTIAXIS_STRATEGY_BLEND) {
+    if (secRaw != XN_MULTIAXIS_STRATEGY_NORMAL &&
+        secRaw != XN_MULTIAXIS_STRATEGY_SWARM &&
+        secRaw != XN_MULTIAXIS_STRATEGY_TOWARD &&
+        secRaw != XN_MULTIAXIS_STRATEGY_FIXED &&
+        secRaw != XN_MULTIAXIS_STRATEGY_CONE &&
+        secRaw != XN_MULTIAXIS_STRATEGY_BLEND) {
         return XN_BAD_PARAM;
     }
-    if (o->probe != XN_MULTIAXIS_PROBE_OFF && o->probe != XN_MULTIAXIS_PROBE_STATIC &&
-        o->probe != XN_MULTIAXIS_PROBE_SAMPLE) {
+    if (probeRaw != XN_MULTIAXIS_PROBE_OFF && probeRaw != XN_MULTIAXIS_PROBE_STATIC &&
+        probeRaw != XN_MULTIAXIS_PROBE_SAMPLE) {
         return XN_BAD_PARAM;
     }
     return XN_OK;
@@ -625,7 +653,7 @@ extern "C" XnStatus XnMultiAxis_Generate(const void* opts, const XnStratCommon* 
         return st;                        // 参数非法：可失败的失败码，不出刀路
     }
     /* 限位预判级别 2 的回调契约未冻结 ⇒ 显式拒绝，不静默降级为级别 1。 */
-    const XnStatus stProbe = XnMultiAxis_ClassifyProbe(o->probe);
+    const XnStatus stProbe = XnMultiAxis_ClassifyProbe(sEnumRaw(o->probe));
     if (stProbe != XN_OK) {
         return stProbe;
     }

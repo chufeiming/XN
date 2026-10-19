@@ -88,6 +88,13 @@
  *  线程:   partition-confined（只读刀路与残料模型；本地场随调用创建与销毁）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W73：清掉"读枚举判越界"这一类 UB（D-109 ③）——`mv->kind`
+ *                    先**按位**取整数值再判（`memcpy` 只拷对象表示、不做枚举转换 ⇒
+ *                    越界值不触发 UB）；`sIsCutKind` 的按值枚举形参改取 **const
+ *                    引用** ⇒ 调用点不再触发 lvalue-to-rvalue 转换。
+ *                    **`XnMove` 是公共结构体、宿主可构造** ⇒ `mv->kind` 属**引擎外**
+ *                    值（并非引擎内部字段）⇒ 按准则**必须改**。判据与错误码**一律
+ *                    不动**（D-102 ①）。零 ABI。
  *      2026-10-20  rev3  删死常量 `kPi`（本文件的 π 需求由 `kTwoPi` 覆盖；
  *                    clang 构型暴露，gcc 不报）——零行为变更。
  *      2026-10-20  rev2  W46：`part` 兑现为**分区校验**（调用方声明的分区必须
@@ -106,6 +113,23 @@
 #include "XN/Sim/Time.h"
 
 #include <math.h>
+#include <string.h>
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷（UBSan：`load of value
+// 99, which is not a valid value for type 'XnMoveKind'`）。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 namespace {
 
@@ -150,9 +174,12 @@ XnStatus sCheckPartition(int32_t part)
 //
 // 口径与 `Time.cpp` 的 `sIsCutKind` 一致：空切是"切削段没切到料"，快移与停留
 // 本来就不切，把它们算成空切会让"空切工时"虚高（快移时间另有其段）。
-bool sIsCutKind(XnMoveKind kind)
+//
+// **形参取 const 引用** ⇒ 调用点 `sIsCutKind(mv->kind)` **不做** lvalue-to-rvalue
+// 转换（读越界的枚举对象本身即 UB，D-109 ③）；函数体内部再按位取值。
+bool sIsCutKind(const XnMoveKind& kind)
 {
-    switch (kind) {
+    switch (sEnumRaw(kind)) {         // **按位取值**（不读枚举值）
     case XN_MOVE_FEED:
     case XN_MOVE_ARC:
     case XN_MOVE_HELIX:
@@ -203,7 +230,7 @@ double sSegmentLength(const XnMove* prev, const XnMove* mv)
     if (prev == nullptr) {
         return 0.0;
     }
-    switch (mv->kind) {
+    switch (sEnumRaw(mv->kind)) {    // **按位取值**（不读枚举值）
     case XN_MOVE_ARC:
     case XN_MOVE_HELIX:
         return sArcLength(mv, prev->pt);

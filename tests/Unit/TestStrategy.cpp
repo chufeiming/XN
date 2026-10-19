@@ -61,6 +61,11 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W73：四个族的**枚举字段**越界值注入（**并入既有用例**，
+ *                    不新增用例名）：用 `memcpy` **按位**注入 99（**不写 `= 99`**
+ *                    ——那是第二处 UB）⇒ 读枚举判越界的守卫自身不再触发 UB
+ *                    （D-109 ③）⇒ 既有错误码 `XN_BAD_PARAM` + 不崩 + 出参哨兵
+ *                    未改写（D-102 ①：判据与错误码**一律不动**）。
  *      2026-10-20  rev5  W63：后四族（Pocket / Rest / Spiral / MultiAxis）的
  *                    **族入口**通用参数校验（**并入既有用例**，不新增用例名）：
  *                    **直调族入口**的通用参数 NaN / ±Inf 矩阵（3 字段 × 3 坏值
@@ -99,6 +104,7 @@
 
 #include <limits>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -437,6 +443,34 @@ void CheckFamilyCommonNonPositive(FamilyGenerate gen, const void* opts)
         XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
         XN_CHECK_TRUE(SentinelIntact(&s));
     }
+}
+
+// ── W73：枚举字段的**越界值注入**（D-109 ③：读枚举判越界即 UB）────────────────
+//
+// 公共头把**宿主可写**的枚举值放在结构体字段里（`XnPocketOpts.fillMode` 等）。
+// 引擎读该字段时编译器假定取值**必在枚举域内** ⇒ 宿主塞进来的越界值**一读即
+// UB**（UBSan：`load of value 99, which is not a valid value for type
+// 'XnPocketFill'`）⇒ "先读再判"的守卫**自身**成了缺陷。
+//
+// **注入手法**：`memcpy` **按位**写字段的字节，**不写 `= 99`**——把越界的整数转成
+// 枚举**本身就是第二处 UB** ⇒ 那样注入会让**测试自己**先崩，证明不了引擎的缺陷。
+//
+// **判据**（D-102 ①：既有守卫的判据与错误码**一律不动**）：越界值 ⇒ 既有错误码
+// `XN_BAD_PARAM` + **不崩** + **出参哨兵未改写**。
+//
+// @note 注入的 99 落在**所有**相关枚举的值域之外（各族的枚举值域都是 0..6 的
+//       小整数）⇒ 必然触发越界。
+XnStatus CallWithBadEnumField(const void* legalOpts, size_t optsBytes, size_t fieldOffset,
+                              FamilyGenerate gen, const XnStratCommon* common,
+                              ToolpathSentinel* s)
+{
+    alignas(8) unsigned char buf[kOptsBufBytes];
+    memset(buf, 0, sizeof(buf));
+    memcpy(buf, legalOpts, optsBytes);
+    const int32_t bad = 99;                                  // 越界值（不在任何枚举值域内）
+    memcpy(buf + fieldOffset, &bad, sizeof(bad));            // **按位**注入
+    SentinelInit(s);
+    return gen(buf, common, XN_HANDLE_NULL, nullptr, &s->out);
 }
 
 } // namespace
@@ -984,6 +1018,161 @@ XN_TEST(Unit, StrategyRunLayoutGuard)
             SentinelInit(&s);
             XN_CHECK_STATUS_EQ(gens[i](optsList[i], &c, XN_HANDLE_NULL, nullptr, &s.out),
                                 XN_NOT_IMPLEMENTED);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+    }
+
+    /* ── W73：四个族的**枚举字段**越界值注入（D-109 ③：读枚举判越界即 UB）────────
+     * 防的回归：族的参数校验写成 `o->fillMode != XN_POCKET_FILL_ZIGZAG && ...`
+     * ⇒ 编译器假定 `fillMode` 的取值**必在枚举域内** ⇒ 宿主塞进来的越界值
+     *   **一读即 UB**（UBSan：`load of value 99, which is not a valid value for
+     *   type 'XnPocketFill'`）⇒ "先读再判"的守卫**自身**成了缺陷。
+     * ⇒ 越界值 ⇒ **既有**错误码 `XN_BAD_PARAM`（D-102 ①：既有守卫的判据与错误码
+     *   **一律不动**）+ **不崩** + **出参哨兵未改写**。
+     * ⚠️ **直调族入口**（不是统一入口）：统一入口不替族审族选项 ⇒ 只有直调才
+     *   验得到"族入口自己的守卫"。*/
+    {
+        XnPocketOpts pocketOpts;
+        XnPocket_DefaultOpts(&pocketOpts);
+        XnRestOpts restOpts;
+        XnRest_DefaultOpts(&restOpts);
+        XnSpiralOpts spiralOpts;
+        XnSpiral_DefaultOpts(&spiralOpts);
+        XnMultiAxisOpts multiAxisOpts;
+        XnMultiAxis_DefaultOpts(&multiAxisOpts);
+
+        /* 注入缓冲的容量下界（`kOptsBufBytes`）必须容得下四个族的选项块。 */
+        static_assert(sizeof(XnPocketOpts) <= static_cast<size_t>(kOptsBufBytes),
+                      "Pocket 选项块超容");
+        static_assert(sizeof(XnRestOpts) <= static_cast<size_t>(kOptsBufBytes),
+                      "Rest 选项块超容");
+        static_assert(sizeof(XnSpiralOpts) <= static_cast<size_t>(kOptsBufBytes),
+                      "Spiral 选项块超容");
+        static_assert(sizeof(XnMultiAxisOpts) <= static_cast<size_t>(kOptsBufBytes),
+                      "MultiAxis 选项块超容");
+
+        XnStratCommon c;
+        XN_CHECK_STATUS(XnStratCommon_Default(&c));
+
+        /* **基线**：四个族的**合法默认选项**都过得了自己的校验 ⇒ 下面的
+         * `XN_BAD_PARAM` 只可能由**注入的越界字段**造成，不是基线本来就坏。 */
+        {
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            XN_CHECK_STATUS_EQ(XnPocket_Generate(&pocketOpts, &c, XN_HANDLE_NULL, nullptr,
+                                                 &s.out),
+                                XN_NOT_IMPLEMENTED);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+        {
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            XN_CHECK_STATUS_EQ(XnRest_Generate(&restOpts, &c, XN_HANDLE_NULL, nullptr, &s.out),
+                                XN_NOT_IMPLEMENTED);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+        {
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            XN_CHECK_STATUS_EQ(XnSpiral_Generate(&spiralOpts, &c, XN_HANDLE_NULL, nullptr,
+                                                  &s.out),
+                                XN_NOT_IMPLEMENTED);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+        {
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            XN_CHECK_STATUS_EQ(XnMultiAxis_Generate(&multiAxisOpts, &c, XN_HANDLE_NULL, nullptr,
+                                                    &s.out),
+                                XN_NOT_IMPLEMENTED);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+
+        /* ── Pocket：`fillMode` / `baseRef` ─────────────────────────────────── */
+        {
+            ToolpathSentinel s;
+            XN_CHECK_STATUS_EQ(CallWithBadEnumField(&pocketOpts, sizeof(XnPocketOpts),
+                                                    offsetof(XnPocketOpts, fillMode),
+                                                    &XnPocket_Generate, &c, &s),
+                                XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+        {
+            ToolpathSentinel s;
+            XN_CHECK_STATUS_EQ(CallWithBadEnumField(&pocketOpts, sizeof(XnPocketOpts),
+                                                    offsetof(XnPocketOpts, baseRef),
+                                                    &XnPocket_Generate, &c, &s),
+                                XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+
+        /* ── Rest：`trust` / `unreach` ─────────────────────────────────────── */
+        {
+            ToolpathSentinel s;
+            XN_CHECK_STATUS_EQ(CallWithBadEnumField(&restOpts, sizeof(XnRestOpts),
+                                                    offsetof(XnRestOpts, trust),
+                                                    &XnRest_Generate, &c, &s),
+                                XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+        {
+            ToolpathSentinel s;
+            XN_CHECK_STATUS_EQ(CallWithBadEnumField(&restOpts, sizeof(XnRestOpts),
+                                                    offsetof(XnRestOpts, unreach),
+                                                    &XnRest_Generate, &c, &s),
+                                XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+
+        /* ── Spiral：`turnSense` / `centerMode` / `entryMode` ───────────────── */
+        {
+            ToolpathSentinel s;
+            XN_CHECK_STATUS_EQ(CallWithBadEnumField(&spiralOpts, sizeof(XnSpiralOpts),
+                                                    offsetof(XnSpiralOpts, turnSense),
+                                                    &XnSpiral_Generate, &c, &s),
+                                XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+        {
+            ToolpathSentinel s;
+            XN_CHECK_STATUS_EQ(CallWithBadEnumField(&spiralOpts, sizeof(XnSpiralOpts),
+                                                    offsetof(XnSpiralOpts, centerMode),
+                                                    &XnSpiral_Generate, &c, &s),
+                                XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+        {
+            ToolpathSentinel s;
+            XN_CHECK_STATUS_EQ(CallWithBadEnumField(&spiralOpts, sizeof(XnSpiralOpts),
+                                                    offsetof(XnSpiralOpts, entryMode),
+                                                    &XnSpiral_Generate, &c, &s),
+                                XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+
+        /* ── MultiAxis：`strategy` / `secondary` / `probe` ──────────────────── */
+        {
+            ToolpathSentinel s;
+            XN_CHECK_STATUS_EQ(CallWithBadEnumField(&multiAxisOpts, sizeof(XnMultiAxisOpts),
+                                                    offsetof(XnMultiAxisOpts, strategy),
+                                                    &XnMultiAxis_Generate, &c, &s),
+                                XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+        {
+            ToolpathSentinel s;
+            XN_CHECK_STATUS_EQ(CallWithBadEnumField(&multiAxisOpts, sizeof(XnMultiAxisOpts),
+                                                    offsetof(XnMultiAxisOpts, secondary),
+                                                    &XnMultiAxis_Generate, &c, &s),
+                                XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+        {
+            ToolpathSentinel s;
+            XN_CHECK_STATUS_EQ(CallWithBadEnumField(&multiAxisOpts, sizeof(XnMultiAxisOpts),
+                                                    offsetof(XnMultiAxisOpts, probe),
+                                                    &XnMultiAxis_Generate, &c, &s),
+                                XN_BAD_PARAM);
             XN_CHECK_TRUE(SentinelIntact(&s));
         }
     }

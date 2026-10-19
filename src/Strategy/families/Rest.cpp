@@ -69,6 +69,12 @@
  *  线程:   ctx-confined（纯数据 + 纯函数；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W73：清掉"读枚举判越界"这一类 UB（D-109 ③）——`trust` /
+ *                      `unreach` 先**按位**取整数值再判范围（`memcpy` 只拷对象表示、
+ *                      不做枚举转换 ⇒ 越界值不触发 UB）。判据与错误码**一律不动**
+ *                      （D-102 ①）。本族的**残料可信度**与**角区可达**两处分类
+ *                      入口，其 `trust` / `unreach` 形参本就是 `int32_t`
+ *                      （**不是枚举**）⇒ 无枚举读 ⇒ 不动。
  *      2026-10-20  rev2  W63：族入口的**通用参数非有限拒绝**（D-94 第三类浮点
  *                      入参）——`XnStratCommon` 的 `chordTol` / `stepover` /
  *                      `safeZ` 非有限 ⇒ `XN_BAD_PARAM`（原先只查 `> 0`，NaN 穿过
@@ -116,6 +122,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 // ── 族内常量 ────────────────────────────────────────────────────────────────
 
@@ -408,6 +415,22 @@ extern "C" XnStatus XnRest_PlanMoves(int32_t nCuts, XnRestMovePlan* out)
     return XN_OK;
 }
 
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷（UBSan：`load of value
+// 99, which is not a valid value for type 'XnRestStockTrust'`）。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
 // ── 参数校验（纯算术：不依赖任何几何量） ─────────────────────────────────────
 static XnStatus sValidateOpts(const XnRestOpts* o, const XnStratCommon* c)
 {
@@ -455,10 +478,14 @@ static XnStatus sValidateOpts(const XnRestOpts* o, const XnStratCommon* c)
     if (!isfinite(o->relayVolEps) || o->relayVolEps <= 0.0 || o->relayVolEps > 0.5) {
         return XN_BAD_PARAM;
     }
-    if (o->trust != XN_REST_TRUST_SIMULATED && o->trust != XN_REST_TRUST_PREDICTED) {
+    /* `trust` / `unreach` 是**公共头里的枚举字段**（宿主可写）⇒ 按位取值再判
+       （读越界的枚举对象本身即 UB，D-109 ③）。判据与错误码**一律不动**（D-102 ①）。*/
+    const int32_t trustRaw = sEnumRaw(o->trust);
+    const int32_t unreachRaw = sEnumRaw(o->unreach);
+    if (trustRaw != XN_REST_TRUST_SIMULATED && trustRaw != XN_REST_TRUST_PREDICTED) {
         return XN_BAD_PARAM;              // 哨兵值与越界值一律拒绝
     }
-    if (o->unreach != XN_REST_UNREACH_SKIP && o->unreach != XN_REST_UNREACH_FAIL) {
+    if (unreachRaw != XN_REST_UNREACH_SKIP && unreachRaw != XN_REST_UNREACH_FAIL) {
         return XN_BAD_PARAM;
     }
     return XN_OK;

@@ -75,18 +75,19 @@
  *         这条硬约束打架。待裁：若要求强校验，须先在 `Template.h` 追加一个
  *         "版本不匹配"的专属失败分类。
  *      ④ **区间约束在解析结果中不可见**（**rev2 已关闭**，负责人裁决 D-43）：
- *         现象——`XnOverride` 的 v / hi 在区间形式下承载的是**上下界**而非有效
- *         值，故解析结果里"被区间约束过的参数"只能保留其继承值与来源标记。
- *         裁决——`XnOverride` **末尾追加** `constrained` / `cLo` / `cHi`（不插入），
- *         承载**继承链累积下来的校验区间**（与 v / hi 语义正交，不可合并）。
- *         本实现据此逐层累积（取交集）、终局校验并回填该三字段。
+ *         现象——`XnOverride` 的 v / hi 在区间形式下承载的是**上下界**而非有效值，
+ *         故解析结果里"被区间约束过的参数"只能保留其继承值与来源标记。裁决——
+ *         `XnOverride` **末尾追加** `constrained` / `cLo` / `cHi`（不插入），承载
+ *         **继承链累积下来的校验区间**（与 v / hi 语义正交，不可合并）⇒ 本实现
+ *         据此逐层累积（取交集）、终局校验并回填该三字段。
  *      ④' **累积约束未进入规范化文本 / diff**（**待裁**，D-43 的连带缺口）：
  *         现象——`XnTemplate_Serialize` 的文本格式 `xn-template/1` 是**冻结的
  *         契约**（"规范化是契约的一部分"，12 篇 §2.3），本实现**不改**它；
- *         `XnTemplate_Diff` 的 `XnDiffItem` 亦无承载约束的字段。
- *         后果——累积区间在**API 面**（`XnTemplate_Resolve` 的 `XnParamSet`）可见，
- *         但在**文本面**与**diff 面**不可见。待裁：若要求文本/diff 也可见，须
- *         由负责人裁定文本格式版本（`xn-template/2`）与 `XnDiffItem` 的追加字段。
+ *         `XnTemplate_Diff` 的 `XnDiffItem` 亦无承载约束的字段；diff 合并表的条数
+ *         上限是 `kTmplMaxSort`（512）。后果——累积区间在**API 面**
+ *         （`XnTemplate_Resolve` 的 `XnParamSet`）可见，但在**文本面**与**diff 面**
+ *         不可见。待裁：若要求文本/diff 也可见，须由负责人裁定文本格式版本
+ *         （`xn-template/2`）与 `XnDiffItem` 的追加字段。
  *      ⑤ **失败分类无承载通道**：`XnPlanFault` 是本段的结构化失败分类，但
  *         冻结头的入口只返回 `XnStatus`，没有出参可承载该分类。本实现按契约
  *         返回 XN_PLAN_FAULT，并在实现内保留分类判定（供宿主按阶段区分）。
@@ -94,8 +95,6 @@
  *      ⑥ **XK 几何未接入**：本层**不依赖**几何——模板的增删查、参数表读取与
  *         diff、变量引用标记全部是纯簿记，故**无诚实桩**：本文件不返回
  *         XN_NOT_IMPLEMENTED。真正需要几何的是"刀轨实体重算"，那属 L6/L7。
- *
- *      **diff 合并表的条数上限是 `kTmplMaxSort`（512）**——原 `kTmplMergeMax` 是同值重复定义的死常量（rev4 已删）。
  *------------------------------------------------------------------------------
  *  依赖:   core/handle、core/mem、core/status、strategy/strategy、plan/template
  *  导出:   XnTemplate_Create、XnTemplate_Ask、XnTemplate_Delete、
@@ -110,11 +109,12 @@
  *  线程:   ctx-confined（注册表在引擎初始化期写、运行期只读；无锁）
  *------------------------------------------------------------------------------
  *  变更:
- *      2026-10-20  rev1  初版（L11 工艺规划实现组：模板注册表 / 继承链 /
- *                         规范化序列化 / 模板 diff）
- *      2026-10-20  rev2  继承链累积区间约束（负责人裁决 D-43）：逐层累积取交集、
- *                         终局校验（不钳位）、回填 constrained / cLo / cHi；
- *                         关闭文件头缺口 ④
+ *      2026-10-20  rev5  W73：清掉"读枚举判越界"这一类 UB（D-109 ③）——`ov->kind` /
+ *                      `ov->cond.dim` / `ov->cond.cmp` 与序列化 `mode` 按位取值再判，
+ *                      按值枚举形参改 const 引用；错误码不动（D-102 ①）。零 ABI。
+ *      2026-10-20  rev1  初版（L11 工艺规划实现组：模板注册表 / 继承链 / 规范化序列化 / 模板 diff）
+ *      2026-10-20  rev2  继承链累积区间约束（负责人裁决 D-43）：逐层累积取交集、终局
+ *                      校验（不钳位）、回填 constrained / cLo / cHi；关闭文件头缺口 ④
  *      2026-10-20  rev3  W57：结构体入参的浮点字段拒非有限值（D-94）⇒ `XN_BAD_PARAM`。
  *      2026-10-20  rev4  删死常量 `kTmplMergeMax`（`kTmplMaxSort` 同值重复定义，clang 构型暴露）——零行为变更。
  *============================================================================*/
@@ -128,6 +128,22 @@
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷（UBSan：`load of value
+// 99, which is not a valid value for type 'XnCondDim'`）。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 namespace {
 
@@ -437,39 +453,48 @@ bool sTextFixed6(XnTextBuf& b, double v)
 }
 
 // ── 条件求值（12 篇 §3.2：条件只取上下文属性，不引入参数间耦合）────────────
-/// 判据维度是否为**数值维度**（数值维度才允许 GE / LE）。
-bool sCondDimIsNumeric(XnCondDim dim)
+// 判据维度是否为**数值维度**（数值维度才允许 GE / LE）。
+//
+// **形参取 const 引用** ⇒ 调用点不做 lvalue-to-rvalue 转换；函数体内部按位取值
+// （读越界的枚举对象本身即 UB，D-109 ③）。
+bool sCondDimIsNumeric(const XnCondDim& dim)
 {
-    return (dim == XN_COND_STOCKTYPE || dim == XN_COND_STOCKDIM);
+    const int32_t dimRaw = sEnumRaw(dim);        // **按位取值**（不读枚举值）
+    return (dimRaw == XN_COND_STOCKTYPE || dimRaw == XN_COND_STOCKDIM);
 }
 
 /// 求值单条判据（上下文缺项 ⇒ 判据**不成立**：查不出不等于成立）。
 bool sCondHolds(const XnCond& c, const XnResolveCtx* ctx)
 {
-    if (ctx == nullptr || c.dim == XN_COND_NONE) {
+    /* `c` 来自**公共头里的 `XnCond` 结构体**（宿主可写：`XnOverride.cond`）⇒ 维度
+       与算子都可能是越界值 ⇒ 一律按位取值再判。判据与返回值**一律不动**
+       （D-102 ①）：越界值仍落到与 `default` 相同的分支。*/
+    const int32_t dimRaw = sEnumRaw(c.dim);
+    const int32_t cmpRaw = sEnumRaw(c.cmp);
+    if (ctx == nullptr || dimRaw == XN_COND_NONE) {
         return false;
     }
-    switch (c.dim) {
+    switch (dimRaw) {
         case XN_COND_MATERIAL: {
             if (ctx->material == nullptr || c.key == nullptr) {
                 return false;
             }
             const int cmp = strcmp(ctx->material, c.key);
-            return (c.cmp == XN_CONDOP_EQ) ? (cmp == 0) : (cmp != 0);
+            return (cmpRaw == XN_CONDOP_EQ) ? (cmp == 0) : (cmp != 0);
         }
         case XN_COND_MACHINE: {
             if (ctx->machine == nullptr || c.key == nullptr) {
                 return false;
             }
             const int cmp = strcmp(ctx->machine, c.key);
-            return (c.cmp == XN_CONDOP_EQ) ? (cmp == 0) : (cmp != 0);
+            return (cmpRaw == XN_CONDOP_EQ) ? (cmp == 0) : (cmp != 0);
         }
         case XN_COND_STOCKTYPE: {
             if (ctx->stockType < 0) {
                 return false;               // 未知毛坯类型 ⇒ 判据不成立
             }
             const double cur = static_cast<double>(ctx->stockType);
-            switch (c.cmp) {
+            switch (cmpRaw) {
                 case XN_CONDOP_EQ:  return (cur == c.num);
                 case XN_CONDOP_NEQ: return (cur != c.num);
                 case XN_CONDOP_GE:  return (cur >= c.num);
@@ -478,7 +503,7 @@ bool sCondHolds(const XnCond& c, const XnResolveCtx* ctx)
             }
         }
         case XN_COND_STOCKDIM: {
-            switch (c.cmp) {
+            switch (cmpRaw) {
                 case XN_CONDOP_EQ:  return (ctx->stockDim == c.num);
                 case XN_CONDOP_NEQ: return (ctx->stockDim != c.num);
                 case XN_CONDOP_GE:  return (ctx->stockDim >= c.num);
@@ -745,7 +770,13 @@ extern "C" XnStatus XnTemplate_SetOverride(XnHandle h, const XnOverride* ov)
     if (varRaw != nullptr && !sAsciiOk(varRaw, kTmplVarNameMax)) {
         return XN_BAD_PARAM;
     }
-    switch (ov->kind) {
+    /* `ov` 是**公共头里的 `XnOverride` 结构体**（宿主可写）⇒ `kind` / `cond.dim` /
+       `cond.cmp` 都可能是越界值 ⇒ 一律按位取值再判（读越界的枚举对象本身即 UB，
+       D-109 ③）。判据与错误码**一律不动**（D-102 ①）。*/
+    const int32_t kindRaw = sEnumRaw(ov->kind);
+    const int32_t condDimRaw = sEnumRaw(ov->cond.dim);
+    const int32_t condCmpRaw = sEnumRaw(ov->cond.cmp);
+    switch (kindRaw) {
         case XN_OVR_VALUE:
             if (!isfinite(ov->v)) {
                 return XN_BAD_PARAM;
@@ -760,14 +791,14 @@ extern "C" XnStatus XnTemplate_SetOverride(XnHandle h, const XnOverride* ov)
             }
             break;
         case XN_OVR_COND:
-            if (ov->cond.dim == XN_COND_NONE) {
+            if (condDimRaw == XN_COND_NONE) {
                 return XN_BAD_PARAM;        // 哨兵维度非法
             }
-            if (ov->cond.cmp != XN_CONDOP_EQ && ov->cond.cmp != XN_CONDOP_NEQ &&
-                ov->cond.cmp != XN_CONDOP_GE && ov->cond.cmp != XN_CONDOP_LE) {
+            if (condCmpRaw != XN_CONDOP_EQ && condCmpRaw != XN_CONDOP_NEQ &&
+                condCmpRaw != XN_CONDOP_GE && condCmpRaw != XN_CONDOP_LE) {
                 return XN_BAD_PARAM;
             }
-            if ((ov->cond.cmp == XN_CONDOP_GE || ov->cond.cmp == XN_CONDOP_LE) &&
+            if ((condCmpRaw == XN_CONDOP_GE || condCmpRaw == XN_CONDOP_LE) &&
                 !sCondDimIsNumeric(ov->cond.dim)) {
                 return XN_BAD_PARAM;        // GE / LE 仅数值维度
             }
@@ -785,7 +816,7 @@ extern "C" XnStatus XnTemplate_SetOverride(XnHandle h, const XnOverride* ov)
         default:
             return XN_BAD_PARAM;            // XN_OVR_NONE 不是"声明"
     }
-    if (varRaw != nullptr && ov->kind != XN_OVR_VALUE) {
+    if (varRaw != nullptr && kindRaw != XN_OVR_VALUE) {
         return XN_BAD_PARAM;                // 变量引用只对值形式有意义
     }
     /* **第三类浮点入参（D-94）**：本判据置于**既有守卫之后**（D-102 ①：既有守卫
@@ -820,7 +851,7 @@ extern "C" XnStatus XnTemplate_SetOverride(XnHandle h, const XnOverride* ov)
     XnOverride& dst = s.ovs[at];
     XnTmplStr& str = s.strs[at];
     dst.structSize = static_cast<int32_t>(sizeof(XnOverride));
-    dst.kind = ov->kind;
+    dst.kind = static_cast<XnOverrideKind>(kindRaw);   // **按位取值**（上面已判合法）
     dst.v = ov->v;
     dst.hi = ov->hi;
     /* 累积约束是**解析期**的产物（继承链上逐层累积而来），声明本身不带约束
@@ -1068,9 +1099,13 @@ const char* sSrcName(XnParamSource s)
 }
 
 /// 判据维度名（序列化用）。
-const char* sCondDimName(XnCondDim d)
+///
+/// **形参取 const 引用** ⇒ 调用点不做 lvalue-to-rvalue 转换；函数体内部按位取值。
+/// ⚠️ `ov.cond.dim` 的**既有守卫只拒绝 `XN_COND_NONE`** ⇒ 其它越界维度值可以
+/// 存进模板槽位 ⇒ 这里的 `switch` **必须**能安全地接住越界值（落到 `default`）。
+const char* sCondDimName(const XnCondDim& d)
 {
-    switch (d) {
+    switch (sEnumRaw(d)) {              // **按位取值**（不读枚举值）
         case XN_COND_NONE:      return "none";
         case XN_COND_MATERIAL:  return "material";
         case XN_COND_MACHINE:   return "machine";
@@ -1081,9 +1116,9 @@ const char* sCondDimName(XnCondDim d)
 }
 
 /// 比较算子名（序列化用）。
-const char* sCondOpName(XnCondOp o)
+const char* sCondOpName(const XnCondOp& o)
 {
-    switch (o) {
+    switch (sEnumRaw(o)) {               // **按位取值**（不读枚举值）
         case XN_CONDOP_EQ:  return "eq";
         case XN_CONDOP_NEQ: return "neq";
         case XN_CONDOP_GE:  return "ge";
@@ -1143,8 +1178,9 @@ bool sEmitParam(XnTextBuf& b, const XnOverride& ov, int32_t resolved)
 }
 
 /// 输出抬头（键 / 版本 / 父键 / 策略行；无时间戳、无绝对路径）。
-bool sEmitHeader(XnTextBuf& b, const XnTmplSlot& s, XnSerializeMode mode)
+bool sEmitHeader(XnTextBuf& b, const XnTmplSlot& s, const XnSerializeMode& mode)
 {
+    const int32_t modeRaw = sEnumRaw(mode);        // **按位取值**（不读枚举值）
     if (!sTextPut(b, "xn-template/1\n") || !sTextPut(b, "key: ") ||
         !sTextPut(b, s.key) || !sTextChar(b, '\n')) {
         return false;
@@ -1165,7 +1201,7 @@ bool sEmitHeader(XnTextBuf& b, const XnTmplSlot& s, XnSerializeMode mode)
         !sTextChar(b, '\n')) {
         return false;
     }
-    return sTextPut(b, (mode == XN_SERMODE_OWN) ? "mode: own\n" : "mode: resolved\n");
+    return sTextPut(b, (modeRaw == XN_SERMODE_OWN) ? "mode: own\n" : "mode: resolved\n");
 }
 
 /// 两条解析记录是否等价（形式 + 值；区间另比上界）。
@@ -1219,18 +1255,22 @@ extern "C" XnStatus XnTemplate_Serialize(XnHandle h, XnSerializeMode mode,
     }
     const XnTmplSlot& s = s_slots[idx];
 
+    /* `mode` 是**按值的枚举形参**（公共头冻结 ⇒ 签名不可改，ABI 零变化）：调用点的
+       lvalue-to-rvalue 转换在**调用方 TU** 内完成，引擎内消不掉；此处把**被调方**
+       的读取改成按位（D-109 ③）。判据与错误码**一律不动**（D-102 ①）。*/
+    const int32_t modeRaw = sEnumRaw(mode);
     XnParamSet* resolved = nullptr;
-    if (mode == XN_SERMODE_RESOLVED) {
+    if (modeRaw == XN_SERMODE_RESOLVED) {
         const XnStatus stRes = XnTemplate_Resolve(h, ctx, arena, &resolved);
         if (stRes != XN_OK) {
             return stRes;                  // 解析失败（父链断裂 / 键非法 / 单位漂移）
         }
-    } else if (mode != XN_SERMODE_OWN) {
+    } else if (modeRaw != XN_SERMODE_OWN) {
         return XN_BAD_PARAM;
     }
 
-    const XnOverride* recs = (mode == XN_SERMODE_OWN) ? s.ovs : resolved->items;
-    const int32_t nRecs = (mode == XN_SERMODE_OWN) ? s.nOverrides : resolved->n;
+    const XnOverride* recs = (modeRaw == XN_SERMODE_OWN) ? s.ovs : resolved->items;
+    const int32_t nRecs = (modeRaw == XN_SERMODE_OWN) ? s.nOverrides : resolved->n;
     if (nRecs > kTmplMaxSort) {
         return XN_OVERFLOW;                // 参数表规模超限（显式溢出，不截断）
     }
@@ -1249,7 +1289,7 @@ extern "C" XnStatus XnTemplate_Serialize(XnHandle h, XnSerializeMode mode,
     }
     for (int32_t i = 0; i < nRecs; ++i) {
         if (!sEmitParam(counter, recs[order[i]],
-                        (mode == XN_SERMODE_RESOLVED) ? 1 : 0)) {
+                        (modeRaw == XN_SERMODE_RESOLVED) ? 1 : 0)) {
             return XN_OVERFLOW;
         }
     }
@@ -1265,7 +1305,7 @@ extern "C" XnStatus XnTemplate_Serialize(XnHandle h, XnSerializeMode mode,
     }
     for (int32_t i = 0; i < nRecs; ++i) {
         if (!sEmitParam(b, recs[order[i]],
-                        (mode == XN_SERMODE_RESOLVED) ? 1 : 0)) {
+                        (modeRaw == XN_SERMODE_RESOLVED) ? 1 : 0)) {
             return XN_OVERFLOW;
         }
     }

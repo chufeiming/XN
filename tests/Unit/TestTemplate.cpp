@@ -34,6 +34,12 @@
  *  线程:   单线程（测试工具；模板注册表为引擎级共享，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W73：覆盖声明的**枚举字段**越界值注入（**并入既有用例**，
+ *                    不新增用例名）：用 `memcpy` **按位**注入 99（**不写 `= 99`**
+ *                    ——那是第二处 UB）⇒ 读枚举判越界的守卫自身不再触发 UB
+ *                    （D-109 ③）⇒ `kind` / `cond.cmp` 越界仍报**既有**
+ *                    `XN_BAD_PARAM`；`cond.dim` 越界仍按**既有**行为被接受但判据
+ *                    永不成立（D-102 ①：判据与错误码**一律不动**）。
  *      2026-10-20  rev1  初版（W27 测试组：L11 模板继承链与 D-43 累积约束断言）
  *      2026-10-20  rev2  W57：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）——
  *                    `XnOverride` 的 5 个 double 与 `XnResolveCtx.stockDim`
@@ -356,6 +362,105 @@ XN_TEST(Unit, TemplateConstraintSemantics)
         XN_CHECK_STATUS_EQ(XnTemplate_Diff(child, child, &badCtx, arena, &diff),
                            XN_BAD_PARAM);
         XN_CHECK_TRUE(diff == kDiffSentinel);
+    }
+
+    /* ── W73：覆盖声明的**枚举字段**越界值注入（D-109 ③：读枚举判越界即 UB）────
+     * 防的回归：公共头把**宿主可写**的枚举值放在结构体字段里（`XnOverride.kind` /
+     *   `XnOverride.cond.dim` / `XnOverride.cond.cmp`）⇒ 引擎读该字段时编译器
+     *   假定取值**必在枚举域内** ⇒ 越界值**一读即 UB**（UBSan：`load of value 99,
+     *   which is not a valid value for type 'XnCondDim'`）⇒ "先读再判"的守卫
+     *   **自身**成了缺陷。
+     * **注入手法**：`memcpy` **按位**写字段的字节，**不写 `= 99`**——把越界的整数
+     *   转成枚举**本身就是第二处 UB** ⇒ 那样注入会让**测试自己**先崩，证明不了
+     *   引擎的缺陷。
+     * **判据**（D-102 ①：既有守卫的判据与错误码**一律不动**）：
+     *   · `kind` 越界 ⇒ 既有 `default` 分支的 `XN_BAD_PARAM`（**不改**）；
+     *   · `cond.cmp` 越界 ⇒ 既有守卫的 `XN_BAD_PARAM`（**不改**）；
+     *   · `cond.dim` 越界 ⇒ 既有守卫**只**拒 `XN_COND_NONE` ⇒ 99 被**接受**（既有
+     *     行为，**不改**）⇒ 但该判据**永不成立**（落到 `default`）⇒ 条件覆盖
+     *     不生效 ⇒ 生效值退回引擎默认值；维度名落 `default` ⇒ "unknown"。 */
+    {
+        /* 该参数键在策略参数表里的**引擎默认值**（条件不成立时的退回值）。 */
+        double defVal = 0.0;
+        for (int32_t i = 0; i < nParams; ++i) {
+            if (params[i].name != nullptr && strcmp(params[i].name, key) == 0) {
+                defVal = params[i].defVal;
+                break;
+            }
+        }
+
+        /* ① `kind` 越界 ⇒ 既有 `default` 分支的 `XN_BAD_PARAM`，且**不落声明**。 */
+        {
+            XnTemplateOpts tOpts = BaseTemplateOpts("w73_tmpl_kind", nullptr);
+            XnHandle h = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnTemplate_Create(fx.id, &tOpts, &h));
+            XnOverride ov = BaseOverride(XN_OVR_VALUE, key, 1.5, 0.0);
+            const int32_t bad = 99;
+            memcpy(&ov.kind, &bad, sizeof(bad));      // **按位**注入
+            XN_CHECK_STATUS_EQ(XnTemplate_SetOverride(h, &ov), XN_BAD_PARAM);
+            XnTemplate view;
+            memset(&view, 0, sizeof(view));
+            view.structSize = static_cast<int32_t>(sizeof(XnTemplate));
+            XN_CHECK_STATUS(XnTemplate_Ask(h, &view));
+            XN_CHECK_EQ(view.nOverrides, 0);           // 失败 ⇒ 模板里没有这条声明
+        }
+
+        /* ② `cond.cmp` 越界 ⇒ 既有守卫的 `XN_BAD_PARAM`，且**不落声明**。 */
+        {
+            XnTemplateOpts tOpts = BaseTemplateOpts("w73_tmpl_cmp", nullptr);
+            XnHandle h = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnTemplate_Create(fx.id, &tOpts, &h));
+            XnOverride ov = BaseOverride(XN_OVR_COND, key, 1.5, 0.0);
+            ov.cond.dim = XN_COND_MATERIAL;
+            ov.cond.key = "w73_mat";
+            const int32_t bad = 99;
+            memcpy(&ov.cond.cmp, &bad, sizeof(bad));   // **按位**注入
+            XN_CHECK_STATUS_EQ(XnTemplate_SetOverride(h, &ov), XN_BAD_PARAM);
+            XnTemplate view;
+            memset(&view, 0, sizeof(view));
+            view.structSize = static_cast<int32_t>(sizeof(XnTemplate));
+            XN_CHECK_STATUS(XnTemplate_Ask(h, &view));
+            XN_CHECK_EQ(view.nOverrides, 0);
+        }
+
+        /* ③ `cond.dim` 越界 ⇒ 既有守卫**只**拒 `XN_COND_NONE` ⇒ 99 被接受
+         *    （**既有行为，不改**）⇒ 该判据**永不成立** ⇒ 条件覆盖不生效。 */
+        {
+            XnTemplateOpts tOpts = BaseTemplateOpts("w73_tmpl_dim", nullptr);
+            XnHandle h = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnTemplate_Create(fx.id, &tOpts, &h));
+            XnOverride ov = BaseOverride(XN_OVR_COND, key, 1.5, 0.0);
+            ov.cond.cmp = XN_CONDOP_EQ;
+            ov.cond.key = "w73_mat";
+            const int32_t bad = 99;
+            memcpy(&ov.cond.dim, &bad, sizeof(bad));   // **按位**注入
+            XN_CHECK_STATUS(XnTemplate_SetOverride(h, &ov));
+
+            XnResolveCtx hitCtx;
+            memset(&hitCtx, 0, sizeof(hitCtx));
+            hitCtx.structSize = static_cast<int32_t>(sizeof(XnResolveCtx));
+            hitCtx.material = "w73_mat";         // 即便上下文**命中**该材料
+            hitCtx.stockType = -1;
+            hitCtx.stockDim = 0.0;
+
+            XnParamSet* s = nullptr;
+            XN_CHECK_STATUS(XnTemplate_Resolve(h, &hitCtx, arena, &s));
+            XN_REQUIRE_TRUE(s != nullptr);
+            const XnOverride* r = FindItem(s, key);
+            XN_REQUIRE_TRUE(r != nullptr);
+            XN_CHECK_EQ(static_cast<long long>(r->kind),
+                         static_cast<long long>(XN_OVR_NONE));
+            XN_CHECK_NEAR(r->v, defVal, 0.0,
+                          "越界维度 ⇒ 判据永不成立 ⇒ 生效值退回引擎默认值");
+
+            /* 序列化：维度名落 `default` ⇒ "unknown"（**不崩**）。 */
+            char* text = nullptr;
+            int32_t len = 0;
+            XN_CHECK_STATUS(XnTemplate_Serialize(h, XN_SERMODE_OWN, &hitCtx, arena,
+                                                 &text, &len));
+            XN_REQUIRE_TRUE(text != nullptr);
+            XN_CHECK_TRUE(strstr(text, "unknown") != nullptr);
+        }
     }
 
     XnArena_Destroy(arena);

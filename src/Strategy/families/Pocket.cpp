@@ -50,6 +50,10 @@
  *  线程:   ctx-confined（纯数据 + 纯函数；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W73：清掉"读枚举判越界"这一类 UB（D-109 ③）——`fillMode` /
+ *                      `baseRef` 先**按位**取整数值再判范围（`memcpy` 只拷对象表示、
+ *                      不做枚举转换 ⇒ 越界值不触发 UB）；**底面基准映射**入口的
+ *                      `switch` 同样改按位。判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev2  W63：族入口的**通用参数非有限拒绝**（D-94 第三类浮点
  *                      入参）——`XnStratCommon` 的 `chordTol` / `stepover` /
  *                      `safeZ` 非有限 ⇒ `XN_BAD_PARAM`（原先只查 `> 0`，NaN 穿过
@@ -70,6 +74,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 // ── 参数表（借用视图；与 XnPocketOpts 的字段一一对应） ────────────────────────
 // **键名带族前缀 pk_**：参数键会出现在模板、存档与批处理变量的同一作用域里，
@@ -200,10 +205,26 @@ extern "C" XnStatus XnPocket_ClassifyCorner(double inRadius, double rTool, int32
     return XN_OK;
 }
 
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷（UBSan：`load of value
+// 99, which is not a valid value for type 'XnPocketFill'`）。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
 // ── 底面基准 → 语义面组（零件底面对应底面组；其余无对应面组） ────────────────
 extern "C" XnFaceGroup XnPocket_BaseFaceGroup(XnPocketBase base)
 {
-    switch (base) {
+    switch (sEnumRaw(base)) {        // **按位取值**（不读枚举值）
     case XN_POCKET_BASE_FACE:
         return XN_FACEGRP_BASE;          // 零件底面（切到即止，不切穿）
     case XN_POCKET_BASE_REGION:
@@ -383,13 +404,17 @@ static XnStatus sValidateOpts(const XnPocketOpts* o, const XnStratCommon* c)
     if (!isfinite(o->minCellW) || o->minCellW < 0.0) {
         return XN_BAD_PARAM;              // 0 = 按刀具有效半径派生
     }
-    if (o->fillMode != XN_POCKET_FILL_ZIGZAG && o->fillMode != XN_POCKET_FILL_VORONOI &&
-        o->fillMode != XN_POCKET_FILL_PENTA && o->fillMode != XN_POCKET_FILL_TETRA &&
-        o->fillMode != XN_POCKET_FILL_STEEPLE && o->fillMode != XN_POCKET_FILL_DESPILL) {
+    /* `fillMode` / `baseRef` 是**公共头里的枚举字段**（宿主可写）⇒ 按位取值再判
+       （读越界的枚举对象本身即 UB，D-109 ③）。判据与错误码**一律不动**（D-102 ①）。*/
+    const int32_t fillRaw = sEnumRaw(o->fillMode);
+    const int32_t baseRaw = sEnumRaw(o->baseRef);
+    if (fillRaw != XN_POCKET_FILL_ZIGZAG && fillRaw != XN_POCKET_FILL_VORONOI &&
+        fillRaw != XN_POCKET_FILL_PENTA && fillRaw != XN_POCKET_FILL_TETRA &&
+        fillRaw != XN_POCKET_FILL_STEEPLE && fillRaw != XN_POCKET_FILL_DESPILL) {
         return XN_BAD_PARAM;              // 哨兵值与越界值一律拒绝
     }
-    if (o->baseRef != XN_POCKET_BASE_FACE && o->baseRef != XN_POCKET_BASE_REGION &&
-        o->baseRef != XN_POCKET_BASE_STOCK) {
+    if (baseRaw != XN_POCKET_BASE_FACE && baseRaw != XN_POCKET_BASE_REGION &&
+        baseRaw != XN_POCKET_BASE_STOCK) {
         return XN_BAD_PARAM;
     }
     if (o->steepDespill != 0 && o->steepDespill != 1) {
