@@ -31,6 +31,22 @@
  *      **检出问题 ≠ 执行失败**：本层不产出任何问题分类，只产出工时数字；"空切"
  *      在本层是**工时链的一个分段**，不是错误码（10 篇 §6 的空切/切削分列口径）。
  *
+ *      **进给倍率必须有限**（D-89 ③）：`feedOverride` 非有限（NaN / ±Inf）时，
+ *      旧入口 `XnSimTime_EffectiveFeed`（返回 `double`，**无错误码通道**）
+ *      **返回 NaN 并发一条诊断**。理由：`+Inf` 过去返回 `inf` ⇒
+ *      `段长/inf = 0` ⇒ **工时被静默算成 0**——0 是一个"看起来合理"的错数，
+ *      它会进报价与排程，代价到车间才结算；NaN 则沿时间累加一路传到总工时
+ *      ⇒ **总量显式失真**（一看就知道坏），符合 D-44/D-48/D-59"宁可说不知道，
+ *      不可说没有"。**不得**把非有限倍率夹成 1.0（掩盖问题）或 0.0（零进给 =
+ *      机床不动，风险不低于 NaN）——两种做法均已被 D-89 ③ 明文否决。
+ *
+ *      **本层有诊断落点**（`XnDiag_Record`，L0 Core 的既有设施，非本层自造）：
+ *      旧入口**没有**状态码通道，诊断是它唯一的报告出口；新入口
+ *      `XnSimTime_EffectiveFeedEx`（只追加，返回 `XnStatus`）以状态码报告，
+ *      **不再**重复发诊断（状态码即报告，避免同一件事两条通道各报一次）。
+ *      `XnSimTime_Compute` 在**倍率归一之后**只发**一条**诊断（倍率是全局
+ *      入参，逐 Move 发会把诊断环形缓冲冲掉，见 `XN_DIAG_MAX_RECORDS`）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **`capped` 的口径歧义**：`Time.h` 的 @note 写"capped 置位 ⟺ f < f_nom"，
  *         而同头的结构体字段写"**因封顶而降速**的 Move 数"。二者只在"进给倍率
@@ -60,19 +76,36 @@
  *         冻结，私有头不在本组归属内）⇒ 本文件复制了同一套段长/弧长算法。
  *         两处必须逐位一致；改动其一必须同步另一（登记待裁：把段长算法提到
  *         L9 的公共头或一个内部头）。
+ *      ⑦ **旧入口对非有限的 `mv->feed` 仍原样返回**（`inf` / `NaN`）：D-89 ③
+ *         裁定的审计条目 7 **只列了 `feedOverride`**（它是入参，本层可校验），
+ *         而 `mv->feed` 是**刀路 IR 的载荷**（本层只读，不拥有）⇒ 本轮**不**
+ *         改它，登记待裁（其后果见缺口 ⑧：`Compute` 侧已显式传播）。
+ *         旧入口的倍率判据**不**因 Move 载荷而变——那是另一条契约。
+ *      ⑧ **`Compute` 对非有限有效进给把该段工时传播为 NaN**：无论来源是倍率
+ *         （缺口外的本轮修复）还是 `mv->feed`（缺口 ⑦），**有效进给非有限 ⇒
+ *         该段工时未知 ⇒ 传播 NaN**，**不得**夹 0（`len/inf = 0` 即"静默低估"，
+ *         正是 D-89 ③ 要消灭的那个错数）。总工时因此为 NaN ⇒ **这份工时不可
+ *         用于报价**——这是**修正**（显式失真）而不是回归。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、math/pos、tool/tool、machine/machine、
- *           motion/toolpath、sim/sim、sim/time
- *  导出:   XnSimTime_EffectiveFeed、XnSimTime_Compute
+ *  依赖:   core/status、core/handle、core/diag、math/pos、tool/tool、
+ *           machine/machine、motion/toolpath、sim/sim、sim/time
+ *  导出:   XnSimTime_EffectiveFeed、XnSimTime_EffectiveFeedEx、XnSimTime_Compute
  *  不变量: `totalTimeSec` == 切削（含空切）+ 换刀 + 定向 + 快移 + 定位稳定；
  *          `materialCutTimeSec` + `airCutTimeSec` == `cutTimeSec`；
  *          切削与空切的 Move 数之和 == 参与判读的 Move 数；
- *          实际进给恒 > 0 当且仅当该 Move 参与切削；遍历按 Move 序号升序
+ *          实际进给恒 > 0 当且仅当该 Move 参与切削（**有限**进给口径；非有限
+ *          进给 ⇒ 该 Move 的工时未知 ⇒ NaN，见缺口 ⑧）；
+ *          遍历按 Move 序号升序
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W55：进给倍率有限性判据（D-89 ③）——旧入口非有限
+ *                     ⇒ 返回 NaN 并发诊断；只追加 `XnSimTime_EffectiveFeedEx`
+ *                     （非有限 ⇒ `XN_BAD_PARAM`，失败不改写出参）；`Compute`
+ *                     把非有限有效进给的段工时显式传播为 NaN（不夹 0）
  *      2026-10-20  rev1  初版（L9 仿真实现组：工时链核算 / 恒线速进给反算）
  *============================================================================*/
+#include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
@@ -82,6 +115,8 @@
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Time.h"
 
+#include <cmath>
+#include <limits>
 #include <math.h>
 
 namespace {
@@ -94,6 +129,16 @@ constexpr double kDegToRad = 0.01745329251994329577;  ///< 度 → 弧度
 constexpr double kLenEps = 1.0e-9;                    ///< 段长判零容差（mm）
 constexpr double kTimeEps = 1.0e-12;                  ///< 时间判零容差（s）
 constexpr double kMinToSec = 60.0;                    ///< 分钟 → 秒
+
+// ── 静默 NaN（**唯一的"不知道"载体**）────────────────────────────────────────
+//
+// 口径：D-89 ③ 裁定的"非有限倍率 ⇒ 返回 NaN"。用 `quiet_NaN()` 而非 `0.0/0.0`：
+// 后者是常量折叠下的除零（编译器可能告警，且在常量上下文中直接是错误），
+// 前者是**标准库定义的合规写法**（无告警、无未定义行为）。
+double sNaN()
+{
+    return std::numeric_limits<double>::quiet_NaN();
+}
 
 // ── 该 Move 是否为**切削类**（参与切削工时与空切判读）────────────────────────
 //
@@ -216,41 +261,14 @@ void sInsertTopAir(XnSimTimeIssue* top, int32_t* nTop, const XnSimTimeIssue& rec
     *nTop = n + 1;
 }
 
-}  // namespace
-
-/**
- * @brief 反算一条 Move 的**实际进给**（恒线速封顶后的真实值）。[STABLE]
- * @param[in]  mv           Move（只读）。
- * @param[in]  tool         刀具（可空 = 无刀具信息，按名义进给处理）。
- * @param[in]  spindle      主轴参数（可空 = 无封顶约束）。
- * @param[in]  feedOverride 进给倍率（0 = 不额外缩放）。
- * @param[out] capped       接收"是否因封顶而降速"标志（可空）。
- * @return 实际进给（mm/min）；该 Move 不参与切削时返回 0。
- * @note **恒线速段必须按实际转速反算**（10 篇 §6）：
- *
- *        ```
- *        f_nom = mv->feed
- *        若 speedMode == XN_SPEED_SURFACE:
- *            cap  = min(mv->rpmMax, spindle->rpmMax)   （仅取 > 0 者）
- *            n    = min(mv->rpm, cap)
- *            f_rpm = π * D * n / 1000      （D = 刀具直径 mm，n = rpm）
- *            f     = min(f_nom, f_rpm)
- *        否则:
- *            f = f_nom
- *        f *= feedOverride
- *        ```
- *
- *        `capped` 置位 ⟺ **恒线速封顶把进给压低**（即 `f_rpm < f_nom`）。
- *        **进给倍率不参与该判定**——倍率缩小与"封顶"是两件事，混在一起会让
- *        `nSpeedCapped` 谎报"因主轴封顶降速"（口径说明见本文件头缺口 ①）。
- * @note `mv->rpm <= 0` 时无转速信息可反算，退化为名义进给且 `capped` 不置位；
- *       无刀具（`tool == nullptr`）时无刀径可反算，同样退化为名义进给。
- * @note 参与切削的 Move 口径：FEED / ARC / HELIX / TROCHOID / LEAD_IN /
- *       LEAD_OUT / DRILL；RAPID / DWELL / ARC_MORPH 返回 0。
- */
-double XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool,
-                               const XnSpindle* spindle, double feedOverride,
-                               int32_t* capped)
+// ── 实际进给反算（**共用内核**）：旧入口与 Ex 入口走**同一条**代码路径 ───────
+//
+// 为什么共用：两个入口对**合法**入参必须给出**逐位相同**的结果（D-89 ③）。
+// 靠"两份实现互相对照"保证逐位一致，是把一致性寄托在人的自觉上；靠**同一条
+// 路径**保证，则一致性是**结构性的**——不存在两份代码漂移的可能。
+// 口径：`capped` ⟺ **恒线速封顶**把进给压低（倍率不参与该判定，见缺口 ①）。
+double sEffectiveFeed(const XnMove* mv, const XnTool* tool, const XnSpindle* spindle,
+                      double feedOverride, int32_t* capped)
 {
     if (capped != nullptr) {
         *capped = 0;
@@ -292,6 +310,106 @@ double XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool,
     return feed;
 }
 
+}  // namespace
+
+/**
+ * @brief 反算一条 Move 的**实际进给**（恒线速封顶后的真实值）。[STABLE]
+ * @param[in]  mv           Move（只读）。
+ * @param[in]  tool         刀具（可空 = 无刀具信息，按名义进给处理）。
+ * @param[in]  spindle      主轴参数（可空 = 无封顶约束）。
+ * @param[in]  feedOverride 进给倍率（0 = 不额外缩放）。
+ * @param[out] capped       接收"是否因封顶而降速"标志（可空）。
+ * @return 实际进给（mm/min）；该 Move 不参与切削时返回 0。
+ * @note **恒线速段必须按实际转速反算**（10 篇 §6）：
+ *
+ *        ```
+ *        f_nom = mv->feed
+ *        若 speedMode == XN_SPEED_SURFACE:
+ *            cap  = min(mv->rpmMax, spindle->rpmMax)   （仅取 > 0 者）
+ *            n    = min(mv->rpm, cap)
+ *            f_rpm = π * D * n / 1000      （D = 刀具直径 mm，n = rpm）
+ *            f     = min(f_nom, f_rpm)
+ *        否则:
+ *            f = f_nom
+ *        f *= feedOverride
+ *        ```
+ *
+ *        `capped` 置位 ⟺ **恒线速封顶把进给压低**（即 `f_rpm < f_nom`）。
+ *        **进给倍率不参与该判定**——倍率缩小与"封顶"是两件事，混在一起会让
+ *        `nSpeedCapped` 谎报"因主轴封顶降速"（口径说明见本文件头缺口 ①）。
+ * @note `mv->rpm <= 0` 时无转速信息可反算，退化为名义进给且 `capped` 不置位；
+ *       无刀具（`tool == nullptr`）时无刀径可反算，同样退化为名义进给。
+ * @note 参与切削的 Move 口径：FEED / ARC / HELIX / TROCHOID / LEAD_IN /
+ *       LEAD_OUT / DRILL；RAPID / DWELL / ARC_MORPH 返回 0。
+ * @note **进给倍率必须有限**（D-89 ③）：`feedOverride` 为 NaN / ±Inf 时本入口
+ *       **返回 NaN**（并发一条诊断），**不**夹成 1.0、**不**夹成 0.0——夹 1.0
+ *       是**掩盖**问题，夹 0.0 是"零进给 = 机床不动"，风险不低于 NaN，两者均
+ *       已被 D-89 ③ 明文否决。判据在**任何计算之前**、且在"是否参与切削"
+ *       判据**之前**（倍率是入参，它坏不坏与本 Move 是否切削无关）。
+ * @note 本入口**没有错误码通道**（返回类型是 `double`）⇒ 需要状态码的调用方
+ *       请用 `XnSimTime_EffectiveFeedEx`（只追加，不破 ABI）。
+ */
+double XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool,
+                               const XnSpindle* spindle, double feedOverride,
+                               int32_t* capped)
+{
+    // ── 有限性判据置于**任何计算之前**（D-89 ③）────────────────────────────
+    //
+    // 判据在**进给计算之前**：非有限倍率若进入计算，`feed *= feedOverride`
+    // 会把 inf / NaN 灌进中间量 ⇒ 再乘一次、再除一次，错的还是错，但**错得
+    // 看不出来源**。放在最前面，NaN 就是"倍率非有限"这一个事实的直接表达。
+    //
+    // 判据在"参与切削"判据**之前**：倍率是**入参**，它非有限与否与本 Move
+    // 是否参与切削无关 ⇒ 非有限时**一律**返回 NaN，不返回"本 Move 不切削 ⇒ 0"。
+    // 理由：0 与 NaN 在下游的**可区分性**不同——"不切削所以是 0"是一个可解释
+    // 的数，"倍率坏了所以是 0"不是。
+    if (!std::isfinite(feedOverride)) {
+        if (capped != nullptr) {
+            *capped = 0;  // 出参仍被清零（不留调用方的旧值）
+        }
+        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                      "XnSimTime_EffectiveFeed: feedOverride 非有限（NaN/±Inf）"
+                      " ⇒ 返回 NaN（工时显式失真）；请改用 "
+                      "XnSimTime_EffectiveFeedEx 以取得状态码");
+        return sNaN();
+    }
+    return sEffectiveFeed(mv, tool, spindle, feedOverride, capped);
+}
+
+/**
+ * @brief 反算一条 Move 的**实际进给**——**可报错**版本（`XnStatus` 通道）。[STABLE]
+ * @param[in]  mv           Move（只读）。
+ * @param[in]  tool         刀具（可空 = 无刀具信息，按名义进给处理）。
+ * @param[in]  spindle      主轴参数（可空 = 无封顶约束）。
+ * @param[in]  feedOverride 进给倍率（0 = 不额外缩放；**必须有限**）。
+ * @param[out] capped       接收"是否因封顶而降速"标志（可空）。
+ * @param[out] out          接收实际进给（mm/min；该 Move 不参与切削时为 0）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `out` 为空，或 `feedOverride` 非有限。
+ * @note **与 `XnSimTime_EffectiveFeed` 同源**：两者走**同一条**计算路径 ⇒ 对
+ *        **合法**入参，`*out` 与旧入口的返回值**逐位相同**（不是"约定相同"，
+ *        是**同一条代码**的两次执行）。
+ * @note **失败不改写调用方出参**：`out` 为空或倍率非有限时，`*out` 与
+ *        `*capped` **一个字节都不动** ⇒ 调用方可区分"算出来的 0"与"没算出来"。
+ * @note **本入口不重复发诊断**：状态码**就是**报告（旧入口无状态码通道，
+ *        才必须靠诊断发声）⇒ 同一件事只在一条通道上出现一次。
+ * @note 旧入口的语义**不变**：本入口是**只追加**的补充（不破 ABI，见 D-38），
+ *        旧入口的返回值口径、倍率语义（`<= 0` = 不覆盖）一字未改。
+ */
+XnStatus XnSimTime_EffectiveFeedEx(const XnMove* mv, const XnTool* tool,
+                                   const XnSpindle* spindle, double feedOverride,
+                                   int32_t* capped, double* out)
+{
+    if (out == nullptr) {
+        return XN_BAD_PARAM;  // 无处交付 ⇒ 失败；不改写任何出参
+    }
+    if (!std::isfinite(feedOverride)) {
+        return XN_BAD_PARAM;  // 失败路径不改写调用方出参（out 与 capped 均不动）
+    }
+    *out = sEffectiveFeed(mv, tool, spindle, feedOverride, capped);
+    return XN_OK;
+}
+
 /**
  * @brief 汇总一条刀路的工时链。[STABLE]
  * @param[in]  part 所属分区号（用于校验 `opts` 内句柄的分区归属）。
@@ -321,6 +439,16 @@ double XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool,
  *       **不区分**空切（全部计入切削段），**不报错**。
  * @note **检出问题 ≠ 执行失败**：本入口不产生任何问题分类，空切只是工时链的
  *       一个分段，**不**返回 `XN_SIM_FAULT`。
+ * @note **进给倍率非有限 ⇒ 工时显式失真**（D-89 ③）：归一后的倍率（含被采纳
+ *       的机床 `feedOverride`）非有限时，切削段的实际进给**未知** ⇒ 该段工时
+ *       按 **NaN** 计入 ⇒ `cutTimeSec` / `totalTimeSec` / `minActualFeed` /
+ *       `avgActualFeed` 皆为 NaN ⇒ **这份工时不可用于报价**。**不得**把 NaN
+ *       夹回 0（那是"静默低估"，D-89 ③ 要消灭的错数）或 1.0（那是"掩盖问题"），
+ *       两种做法均已被否决。快移 / 换刀 / 定向 / 稳定四段与倍率无关，仍**如实
+ *       给出**；`cutLength` 等**长度**量也仍如实给出（长度是已知量）。
+ * @note 本入口**不因倍率非有限而报错**（而把 NaN 传播出去）：报错会把快移 /
+ *       换刀 / 稳定这些**仍可算**的段一并丢掉；NaN 总工时已经足够醒目
+ *       （"这份工时不可用"），且另有**一条诊断**指明原因。
  */
 XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
                            const XnToolpath* tp, XnSimTimeBreakdown* out)
@@ -391,6 +519,17 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
     if (feedOverride <= 0.0) {
         feedOverride = 1.0;
     }
+    // ── 倍率有限性判据（D-89 ③）：非有限 ⇒ 切削工时**未知** ⇒ 显式传播 NaN ──
+    //
+    // 判据放在**归一之后**：归一会采纳机床的 `feedOverride`（缺口 ②），那也是
+    // 一个倍率 ⇒ 同样要判。只发**一条**诊断：倍率是**全局**入参，逐 Move 发
+    // 会把诊断环形缓冲（`XN_DIAG_MAX_RECORDS`）冲掉，真正的告警反被挤掉。
+    const bool feedUnknown = !std::isfinite(feedOverride);
+    if (feedUnknown) {
+        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                      "XnSimTime_Compute: feedOverride 非有限（NaN/±Inf）⇒ 切削段"
+                      "工时未知（总工时显式失真为 NaN，不可用于报价）");
+    }
     double rapidOverride = o.rapidOverride;
     if (rapidOverride <= 0.0 && machPtr != nullptr && machPtr->rapidOverride > 0.0) {
         rapidOverride = machPtr->rapidOverride;
@@ -429,6 +568,7 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
     double rapidTimeSec = 0.0;
     double minActualFeed = 0.0;
     bool hasFeedSample = false;
+    bool feedSampleUnknown = false;  // 出现过非有限有效进给 ⇒ 进给统计量未知
     double feedWeighted = 0.0;  // Σ(长度 × 实际进给)
     double feedLength = 0.0;    // Σ(长度)
     const XnMove* prev = nullptr;
@@ -463,12 +603,32 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
         // ── 切削工时（含空切分列）──────────────────────────────────────────
         if (cutMove) {
             int32_t capped = 0;
-            const double feed = XnSimTime_EffectiveFeed(mv, toolPtr, spindlePtr,
-                                                       feedOverride, &capped);
+            const double feed = feedUnknown
+                ? sNaN()
+                : XnSimTime_EffectiveFeed(mv, toolPtr, spindlePtr, feedOverride, &capped);
             if (capped != 0) {
                 nSpeedCapped += 1;
             }
-            if (feed > kTimeEps) {
+            if (!std::isfinite(feed)) {
+                // ── 有效进给**非有限** ⇒ 该段工时**未知** ⇒ 显式传播 NaN ─────
+                // 不得夹 0：`len/inf = 0` 正是 D-89 ③ 要消灭的那个错数（工时
+                // 被静默算成 0 ⇒ 进报价与排程 ⇒ 到车间才结算）。也不得夹 1.0
+                // 或换缺省：那会**掩盖**"倍率坏了"这个事实（D-89 ③ 明文否决）。
+                // 段长为 0 的 Move 不贡献工时 ⇒ 不传播（无时间可算）。
+                feedSampleUnknown = true;
+                if (len > kLenEps) {
+                    const double segTime = sNaN();
+                    cutTimeSec += segTime;
+                    const bool air = (o.airCut != nullptr) &&
+                                     (o.airCut(o.airCutCtx, i) != 0);
+                    if (air) {
+                        airCutTimeSec += segTime;
+                        nAirCutMoves += 1;
+                    } else {
+                        materialCutTimeSec += segTime;
+                    }
+                }
+            } else if (feed > kTimeEps) {
                 if (!hasFeedSample || feed < minActualFeed) {
                     minActualFeed = feed;
                 }
@@ -561,8 +721,9 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
     out->orientTimeSec = orientTimeSec;
     out->settleTimeSec = settleTimeSec;
     out->totalTimeSec = totalTimeSec;
-    out->minActualFeed = hasFeedSample ? minActualFeed : 0.0;
-    out->avgActualFeed = avgActualFeed;
+    out->minActualFeed = feedSampleUnknown ? sNaN()
+                                            : (hasFeedSample ? minActualFeed : 0.0);
+    out->avgActualFeed = feedSampleUnknown ? sNaN() : avgActualFeed;
     for (int32_t i = 0; i < nTopAir; ++i) {
         out->topAirCut[i] = topAir[i];
     }

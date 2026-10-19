@@ -1,0 +1,333 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   TestSimTime.cpp
+ *  模块:   tests / Unit（L2 单元层）/ sim（L9 仿真与验证）/ time（工时与节拍）
+ *  职责:   对进给倍率的有限性判据与新旧入口的失败契约做行为断言（D-89 ③）
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **本组用例钉的是"不知道"的可传播性**（D-44/D-48/D-59）。进给倍率非有限
+ *      时，旧入口过去的行为是两种"看起来正常"的错数：
+ *        · `+Inf` ⇒ 返回 `inf` ⇒ `段长/inf = 0` ⇒ **工时被静默算成 0**；
+ *        · `NaN`  ⇒ `if (feedOverride > 0.0)` 为假 ⇒ 被**静默当作 1.0**。
+ *      两者都不报错、不留痕，报价与排程直接吃到错数，代价到车间才结算。
+ *      D-89 ③ 的处置：旧入口（无错误码通道）**返回 NaN 并发诊断**；新入口
+ *      `XnSimTime_EffectiveFeedEx`（只追加）返回 `XN_BAD_PARAM` 且**失败不改写
+ *      出参**。**不得**把非有限倍率夹成 1.0（掩盖）或 0.0（零进给 = 机床不动）。
+ *
+ *      **判别性设计的落点**：本组断言在 **pristine 树**（修复前）上**必红**——
+ *      `+Inf` 的返回值是 `inf`（非 NaN）、`NaN` 的返回值是 `100.0`（被当作
+ *      1.0 倍率）、新入口**不存在**（链接期即缺符号）。在修复后的树上**必绿**。
+ *      ⇒ 这不是"回归保护"，是"缺陷本身"的判别器。
+ *
+ *      **逐位不变（非有限之外的输入一个字节都不许动）**：合法倍率
+ *      （0 / 负数 / 0.5 / 2.0 / 1e-300 / 1e300）的返回值必须与 pristine 树
+ *      **逐位相同**——本文件把这些值**钉成常量位模式**（不写容差），
+ *      任何"顺手把倍率语义改了"的改动都会立刻判红。
+ *
+ *      **总工时是 before/after 的判据**：倍率 `+Inf` 时，pristine 树的总工时
+ *      是 **0**（静默低估），修复后是 **NaN**（显式失真）⇒ 0 ⇒ NaN 是
+ *      **修正**（一眼就知道坏）而不是回归。
+ *------------------------------------------------------------------------------
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Diag,Mem,Status}.h、
+ *           XN/Math/Pos.h、XN/Motion/Toolpath.h、XN/Sim/Time.h
+ *  导出:   用例 Unit.SimTimeFeedOverride
+ *  不变量: 非有限倍率 ⇒ 旧入口返回 NaN、新入口返回 XN_BAD_PARAM 且不改写出参；
+ *          合法倍率 ⇒ 两入口逐位相同；总工时对非有限倍率显式失真（NaN）
+ *  线程:   单线程（测试工具；诊断环形缓冲是进程级全局，本用例独占其读写窗口）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（W55 测试组：进给倍率有限性判据 + 新旧入口
+ *                     失败契约 + 总工时 before/after；D-89 ③）
+ *============================================================================*/
+#include "XN/Core/Diag.h"
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/Sim/Time.h"
+
+#include <cmath>
+#include <limits>
+#include <stdint.h>
+#include <string.h>
+
+#include "Framework/Assert.h"
+#include "Framework/Runner.h"
+
+namespace {
+
+/// 造一条零填充的 Move（**逐字节确定**，便于逐位比对）。
+///
+/// @param feed 名义进给（mm/min）
+/// @return 参与切削的 `XN_MOVE_FEED` Move
+XnMove MakeFeedMove(double x, double y, double z, double feed)
+{
+    XnMove mv;
+    memset(&mv, 0, sizeof(mv));
+    mv.structSize = static_cast<int32_t>(sizeof(XnMove));
+    mv.kind = XN_MOVE_FEED;
+    mv.pt = XnVec3{x, y, z};
+    mv.axis = XnAxis{0.0, 0.0, 1.0};
+    mv.feed = feed;
+    mv.speedMode = XN_SPEED_RPM;
+    mv.rpm = 3000.0;
+    mv.comp = XN_COMP_OFF;
+    mv.link = XN_LINK_NONE;
+    return mv;
+}
+
+/// 取 double 的**位模式**（逐位断言的唯一可靠载体）。
+///
+/// @param v 待取位模式的 double
+/// @return 64 位位模式
+uint64_t BitsOf(const double* v)
+{
+    uint64_t u = 0;
+    memcpy(&u, v, sizeof(u));
+    return u;
+}
+
+/// 造一条**两段轴对齐**刀路（0,0,0) → (100,0,0)，名义进给 100 mm/min。
+///
+/// @note 段长 **100 mm 逐位精确**（轴对齐 ⇒ 无开方误差）⇒ 合法倍率下
+///       切削工时可被**逐位**断言（100 mm ÷ 100 mm/min = 60 s）。
+/// @param arena 内存池（刀路归属之）
+/// @param out   接收刀路指针
+/// @return `XN_OK`；分配或写入失败时返回相应状态码
+XnStatus MakeLineToolpath(XnArena* arena, XnToolpath** out)
+{
+    XnToolpath* tp = nullptr;
+    XnStatus st = XnToolpath_Create(arena, &tp);
+    if (st != XN_OK) {
+        return st;
+    }
+    const XnMove m0 = MakeFeedMove(0.0, 0.0, 0.0, 100.0);
+    const XnMove m1 = MakeFeedMove(100.0, 0.0, 0.0, 100.0);
+    st = XnToolpath_Push(tp, &m0);
+    if (st == XN_OK) {
+        st = XnToolpath_Push(tp, &m1);
+    }
+    if (st != XN_OK) {
+        return st;
+    }
+    *out = tp;
+    return XN_OK;
+}
+
+/// 查诊断环形缓冲里**有没有**提到指定关键字的记录。
+///
+/// @param key 关键字（如 "feedOverride"）
+/// @return 命中条数
+int32_t CountDiagMentioning(const char* key)
+{
+    XnDiagRecord buf[64];
+    int32_t n = 0;
+    int32_t dropped = 0;
+    if (XnDiag_Read(buf, 64, &n, &dropped) != XN_OK) {
+        return 0;
+    }
+    int32_t hits = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        if (buf[i].msg != nullptr && strstr(buf[i].msg, key) != nullptr) {
+            hits += 1;
+        }
+    }
+    return hits;
+}
+
+}  // namespace
+
+// ── L9-④ 进给倍率的有限性判据（D-89 ③）─────────────────────────────────────
+XN_TEST(Unit, SimTimeFeedOverride)
+{
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+    XN_REQUIRE_TRUE(arena != nullptr);
+
+    const XnMove mv = MakeFeedMove(0.0, 0.0, 0.0, 100.0);
+    const double kNan = std::numeric_limits<double>::quiet_NaN();
+    const double kInf = std::numeric_limits<double>::infinity();
+    const double kHundred = 100.0;
+    const double kSixty = 60.0;
+    const double kZero = 0.0;
+    const double kSentinel = -12345.0;
+
+    /* ── ① 旧入口：`feedOverride = +Inf` ⇒ 返回 **NaN**（不是 inf、不是 0）───
+     *    pristine 树此处返回 `inf` ⇒ 段长/inf = 0 ⇒ **工时静默低估为 0**。 */
+    {
+        int32_t capped = 7;  // 哨兵：出参应被清零，不留调用方的旧值
+        const double r = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr, kInf, &capped);
+        XN_CHECK_TRUE(std::isnan(r));
+        XN_CHECK_TRUE(BitsOf(&r) != BitsOf(&kInf));
+        XN_CHECK_TRUE(BitsOf(&r) != BitsOf(&kHundred));
+        XN_CHECK_EQ(capped, 0);
+        XN_NOTE("old(+Inf) => %.17g (isnan=1)", r);
+    }
+
+    /* ── ② 旧入口：`feedOverride = NaN` ⇒ 返回 **NaN**（不再被静默当作 1.0）──
+     *    pristine 树此处返回 `100.0`（`NaN > 0.0` 为假 ⇒ 倍率被当作 1.0）。 */
+    {
+        int32_t capped = 7;
+        const double r = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr, kNan, &capped);
+        XN_CHECK_TRUE(std::isnan(r));
+        XN_CHECK_TRUE(BitsOf(&r) != BitsOf(&kHundred));
+        XN_CHECK_EQ(capped, 0);
+        XN_NOTE("old(NaN) => %.17g (isnan=1; pristine 树此处为 100)", r);
+    }
+
+    /* ── ③ 旧入口：**合法**倍率逐位不变（pristine 树的钉死值）──────────────
+     *    0 / 负数 = "不覆盖"（不缩放）；0.5 / 2.0 = 正常倍率；两端极值 = 量级锚点。 */
+    {
+        struct Case {
+            double  ov;
+            double  want;
+            const char* what;
+        };
+        const Case cases[] = {
+            {0.0,    100.0, "0（不覆盖）"},
+            {1.0,    100.0, "1（不缩放）"},
+            {0.5,     50.0, "0.5"},
+            {2.0,    200.0, "2"},
+            {-1.0,   100.0, "-1（不覆盖）"},
+        };
+        const int32_t n = static_cast<int32_t>(sizeof(cases) / sizeof(cases[0]));
+        for (int32_t i = 0; i < n; ++i) {  // 遍历按索引升序（确定性）
+            int32_t capped = 0;
+            const double r = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr,
+                                                     cases[i].ov, &capped);
+            XN_CHECK_TRUE(BitsOf(&r) == BitsOf(&cases[i].want));
+            XN_NOTE("old(ov=%.17g) => %.17g [%s]", cases[i].ov, r, cases[i].what);
+        }
+        /* 量级锚点：两端极值**只比相对量级**（1e-300 / 1e300 的乘积不逐位钉死，
+         * 但两入口必须逐位相同 ⇒ 见 ④ 的逐位对照）。 */
+        {
+            int32_t capped = 0;
+            const double lo = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr, 1e-300, &capped);
+            const double hi = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr, 1e300, &capped);
+            XN_CHECK_TRUE(lo > 0.0);
+            XN_CHECK_TRUE(hi > 1e300);
+            XN_NOTE("old(ov=1e-300) => %.17g ; old(ov=1e300) => %.17g", lo, hi);
+        }
+    }
+
+    /* ── ④ 新入口：非有限 ⇒ `XN_BAD_PARAM`，且出参**逐字节未改写**（哨兵）── */
+    {
+        double out = -12345.0;
+        int32_t capped = 7;
+        uint64_t bitsBefore = BitsOf(&out);
+        XnDiag_Clear();
+        const XnStatus st = XnSimTime_EffectiveFeedEx(&mv, nullptr, nullptr, kInf,
+                                                      &capped, &out);
+        XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+        /* 失败路径**不改写调用方出参**：`out` 逐字节未动、`capped` 逐字节未动 */
+        XN_CHECK_TRUE(BitsOf(&out) == bitsBefore);
+        XN_CHECK_EQ(capped, 7);
+        XN_CHECK_TRUE(BitsOf(&out) == BitsOf(&kSentinel));
+        /* NaN 倍率同判据 */
+        double out2 = -12345.0;
+        int32_t capped2 = 7;
+        const XnStatus st2 = XnSimTime_EffectiveFeedEx(&mv, nullptr, nullptr, kNan,
+                                                       &capped2, &out2);
+        XN_CHECK_STATUS_EQ(st2, XN_BAD_PARAM);
+        XN_CHECK_TRUE(BitsOf(&out2) == BitsOf(&kSentinel));
+        XN_CHECK_EQ(capped2, 7);
+    }
+
+    /* ── ⑤ 新入口：合法 ⇒ `XN_OK`，且 `*out` 与旧入口**逐位相同** ────────── */
+    {
+        const double ovs[] = {0.0, 1.0, 0.5, 2.0, -1.0, 1e-300, 1e300};
+        const int32_t n = static_cast<int32_t>(sizeof(ovs) / sizeof(ovs[0]));
+        for (int32_t i = 0; i < n; ++i) {
+            int32_t cappedOld = 0;
+            const double old = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr,
+                                                      ovs[i], &cappedOld);
+            double out = -1.0;
+            int32_t cappedNew = 7;
+            const XnStatus st = XnSimTime_EffectiveFeedEx(&mv, nullptr, nullptr,
+                                                          ovs[i], &cappedNew, &out);
+            XN_CHECK_STATUS(st);
+            XN_CHECK_TRUE(BitsOf(&out) == BitsOf(&old));
+            XN_CHECK_EQ(cappedNew, cappedOld);
+        }
+    }
+
+    /* ── ⑥ 新入口的其它失败情形：照旧入口的既有语义 ───────────────────────
+     *    · `out == nullptr` ⇒ 无处交付 ⇒ `XN_BAD_PARAM`（不写任何出参）；
+     *    · `mv == nullptr` ⇒ 旧入口返回 0（"无 Move ⇒ 无进给"）⇒ 新入口
+     *      同样**成功**并交付 0（语义**平移**，不是改判）。 */
+    {
+        const XnStatus st = XnSimTime_EffectiveFeedEx(&mv, nullptr, nullptr, 1.0,
+                                                      nullptr, nullptr);
+        XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+        double out = -1.0;
+        XN_CHECK_STATUS(XnSimTime_EffectiveFeedEx(nullptr, nullptr, nullptr, 1.0,
+                                                  nullptr, &out));
+        XN_CHECK_TRUE(BitsOf(&out) == BitsOf(&kZero));
+    }
+
+    /* ── ⑦ 诊断落点：旧入口**发诊断**（它没有状态码通道，诊断是唯一出口）── */
+    {
+        XnDiag_Clear();
+        int32_t capped = 0;
+        const double r = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr, kInf, &capped);
+        XN_CHECK_TRUE(std::isnan(r));
+        XN_CHECK_TRUE(CountDiagMentioning("feedOverride") >= 1);
+        XN_NOTE("diag records mentioning feedOverride: %d",
+                static_cast<int>(CountDiagMentioning("feedOverride")));
+    }
+
+    /* ── ⑧ 总工时 before/after：倍率 `+Inf` ⇒ 0（静默低估）⇒ **NaN** ─────
+     *    pristine 树：段长/inf = 0 ⇒ 总工时 **0.0**（一个"看起来合理"的错数，
+     *    它会进报价与排程，代价到车间才结算）。
+     *    修复后：有效进给非有限 ⇒ 该段工时**未知** ⇒ 显式传播 NaN。 */
+    {
+        XnToolpath* tp = nullptr;
+        XN_CHECK_STATUS(MakeLineToolpath(arena, &tp));
+        XN_REQUIRE_TRUE(tp != nullptr);
+
+        /* 合法倍率 ⇒ 总工时逐位精确（100 mm ÷ 100 mm/min = 60 s） */
+        {
+            XnSimTimeOpts opts;
+            memset(&opts, 0, sizeof(opts));
+            opts.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
+            opts.feedOverride = 1.0;
+            XnSimTimeBreakdown bd;
+            memset(&bd, 0, sizeof(bd));
+            bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XN_CHECK_STATUS(XnSimTime_Compute(0, &opts, tp, &bd));
+            XN_CHECK_TRUE(BitsOf(&bd.totalTimeSec) == BitsOf(&kSixty));
+            XN_CHECK_TRUE(BitsOf(&bd.cutTimeSec) == BitsOf(&kSixty));
+            XN_CHECK_TRUE(BitsOf(&bd.materialCutTimeSec) == BitsOf(&kSixty));
+            XN_CHECK_EQ(bd.nCutMoves, 2);
+            XN_CHECK_TRUE(BitsOf(&bd.cutLength) == BitsOf(&kHundred));
+        }
+
+        /* 非有限倍率 ⇒ 切削工时与总工时**显式失真**为 NaN */
+        {
+            XnSimTimeOpts opts;
+            memset(&opts, 0, sizeof(opts));
+            opts.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
+            opts.feedOverride = kInf;
+            XnSimTimeBreakdown bd;
+            memset(&bd, 0, sizeof(bd));
+            bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XnDiag_Clear();
+            XN_CHECK_STATUS(XnSimTime_Compute(0, &opts, tp, &bd));
+            XN_CHECK_TRUE(std::isnan(bd.totalTimeSec));
+            XN_CHECK_TRUE(std::isnan(bd.cutTimeSec));
+            XN_CHECK_TRUE(std::isnan(bd.materialCutTimeSec));
+            XN_CHECK_TRUE(std::isnan(bd.minActualFeed));
+            /* **长度**仍如实给出（长度是已知量，不因工时未知而丢失） */
+            XN_CHECK_TRUE(BitsOf(&bd.cutLength) == BitsOf(&kHundred));
+            XN_CHECK_EQ(bd.nCutMoves, 2);
+            XN_CHECK_TRUE(CountDiagMentioning("feedOverride") >= 1);
+            XN_NOTE("Compute(ov=+Inf) => totalTimeSec=%.17g cutTimeSec=%.17g "
+                    "minActualFeed=%.17g", bd.totalTimeSec, bd.cutTimeSec,
+                    bd.minActualFeed);
+        }
+    }
+
+    XnArena_Destroy(arena);
+}

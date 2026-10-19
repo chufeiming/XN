@@ -41,6 +41,15 @@
  *
  *      **失败契约**：失败路径**不改写调用方出参**（`rep->fault` 作为**失败原因
  *      出参**除外）⇒ 本文件用哨兵值实测。
+ *
+ *      **L9-④ 进给倍率的有限性判据（D-89 ③）**：本文件并入了**工时层**的
+ *      判别性核心（旧入口非有限 ⇒ NaN；新入口非有限 ⇒ `XN_BAD_PARAM` 且出参
+ *      逐字节未改写；总工时 0 ⇒ NaN），**完整版**在
+ *      `tests/Unit/sim/TestSimTime.cpp`（用例 `Unit.SimTimeFeedOverride`，
+ *      **待负责人登记**：需 `tests/CMakeLists.txt` 与
+ *      `tests/Framework/TestMain.cpp` 各加一行）。并入本文件的原因：新增
+ *      用例名须经 `TestMain.cpp` 的声明清单（不在本组路权）⇒ 并入**已登记**
+ *      用例可让判据**本轮即执行**。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Motion/Toolpath.h、XN/Setup/Setup.h、XN/Sim/Sim.h
@@ -50,6 +59,8 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W55：并入 L9-④ 进给倍率有限性判据的判别性核心
+ *                     （D-89 ③；完整版见 `Unit/sim/TestSimTime.cpp`，待登记）
  *      2026-10-20  rev1  初版（W52 测试组：L9 仿真首个单元测试文件；D-63 /
  *                     D-91 判别性测试 + 自动派生逐位不变 + 失败契约哨兵）
  *============================================================================*/
@@ -59,7 +70,10 @@
 #include "XN/Motion/Toolpath.h"
 #include "XN/Setup/Setup.h"
 #include "XN/Sim/Sim.h"
+#include "XN/Sim/Time.h"
 
+#include <cmath>
+#include <limits>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -393,6 +407,90 @@ XN_TEST(Unit, SimFailureContract)
         const XnStatus st = XnSim_CheckGouge(0, tp, &opts, nullptr, &rep);
         XN_CHECK_STATUS_EQ(st, XN_NOT_IMPLEMENTED);
         XN_CHECK_EQ(rep.fault, XN_SIM_BVH_FAIL);  // 诚实桩不改写调用方出参
+    }
+
+    /* ── L9-④ 进给倍率的**有限性判据**（D-89 ③）──────────────────────────
+     *    **完整版**见 `tests/Unit/sim/TestSimTime.cpp`（用例
+     *    `Unit.SimTimeFeedOverride`，待负责人登记）；此处把**判别性核心**
+     *    并入**已登记**的失败契约用例 ⇒ 本轮即可执行、无需任何登记改动。
+     *
+     *    判别点：pristine 树（修复前）上本组断言**必红**——
+     *      · 旧入口 `+Inf` ⇒ 返回 `inf`（非 NaN）⇒ 段长/inf = 0 ⇒ 工时 0；
+     *      · 旧入口 `NaN` ⇒ 被**静默当作 1.0** ⇒ 返回 100.0；
+     *      · 新入口 `XnSimTime_EffectiveFeedEx` **不存在**（链接期缺符号）。 */
+    {
+        XnMove mv;
+        memset(&mv, 0, sizeof(mv));
+        mv.structSize = static_cast<int32_t>(sizeof(XnMove));
+        mv.kind = XN_MOVE_FEED;
+        mv.pt = XnVec3{0.0, 0.0, 0.0};
+        mv.axis = XnAxis{0.0, 0.0, 1.0};
+        mv.feed = 100.0;
+        mv.speedMode = XN_SPEED_RPM;
+        mv.rpm = 3000.0;
+        const double kInf = std::numeric_limits<double>::infinity();
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+
+        /* 旧入口：非有限倍率 ⇒ **NaN**（不再返回 inf，也不再静默当 1.0） */
+        int32_t capped = 7;  // 哨兵：出参应被清零，不留调用方的旧值
+        const double rInf = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr, kInf, &capped);
+        XN_CHECK_TRUE(std::isnan(rInf));
+        XN_CHECK_EQ(capped, 0);
+        int32_t cappedNan = 7;
+        const double rNan = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr, kNan, &cappedNan);
+        XN_CHECK_TRUE(std::isnan(rNan));
+        XN_CHECK_EQ(cappedNan, 0);
+
+        /* 旧入口：**合法**倍率逐位不变（pristine 树的钉死值） */
+        {
+            int32_t c0 = 0;
+            const double rZero = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr, 0.0, &c0);
+            XN_CHECK_NEAR(rZero, 100.0, 0.0, "倍率 0 = 不覆盖（容差 0）");
+            int32_t c1 = 0;
+            const double rHalf = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr, 0.5, &c1);
+            XN_CHECK_NEAR(rHalf, 50.0, 0.0, "合法倍率逐位不变（容差 0）");
+            int32_t c2 = 0;
+            const double rNeg = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr, -1.0, &c2);
+            XN_CHECK_NEAR(rNeg, 100.0, 0.0, "负倍率 = 不覆盖（容差 0）");
+        }
+
+        /* 新入口：非有限 ⇒ `XN_BAD_PARAM`，出参**逐字节未改写**（哨兵实测） */
+        {
+            double out = -12345.0;
+            int32_t cappedEx = 7;
+            const XnStatus stEx = XnSimTime_EffectiveFeedEx(&mv, nullptr, nullptr,
+                                                            kInf, &cappedEx, &out);
+            XN_CHECK_STATUS_EQ(stEx, XN_BAD_PARAM);
+            XN_CHECK_NEAR(out, -12345.0, 0.0, "失败路径不改写调用方出参（容差 0）");
+            XN_CHECK_EQ(cappedEx, 7);
+        }
+
+        /* 新入口：合法 ⇒ `XN_OK`，且 `*out` 与旧入口**逐位相同** */
+        {
+            double out = -1.0;
+            int32_t cappedEx = 0;
+            const XnStatus stEx = XnSimTime_EffectiveFeedEx(&mv, nullptr, nullptr,
+                                                            0.5, &cappedEx, &out);
+            XN_CHECK_STATUS(stEx);
+            XN_CHECK_NEAR(out, 50.0, 0.0, "新旧入口逐位相同（容差 0）");
+        }
+
+        /* 总工时 before/after：倍率 `+Inf` ⇒ 0（静默低估）⇒ **NaN**（显式失真） */
+        {
+            XnSimTimeOpts topts;
+            memset(&topts, 0, sizeof(topts));
+            topts.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
+            topts.feedOverride = kInf;
+            XnSimTimeBreakdown bd;
+            memset(&bd, 0, sizeof(bd));
+            bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XN_CHECK_STATUS(XnSimTime_Compute(0, &topts, tp, &bd));
+            XN_CHECK_TRUE(std::isnan(bd.totalTimeSec));
+            XN_CHECK_TRUE(std::isnan(bd.cutTimeSec));
+            XN_CHECK_TRUE(std::isnan(bd.materialCutTimeSec));
+            XN_NOTE("Compute(ov=+Inf) => totalTimeSec=%.17g cutTimeSec=%.17g "
+                    "(pristine 树此处为 0：静默低估)", bd.totalTimeSec, bd.cutTimeSec);
+        }
     }
 
     XnArena_Destroy(arena);

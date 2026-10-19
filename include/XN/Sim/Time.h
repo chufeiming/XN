@@ -20,6 +20,18 @@
  *      （`XnSimTime_EffectiveFeed`），并在分解里给出被封顶的 Move 计数
  *      （`nSpeedCapped`）——低估值必须可被看见，否则它只是悄悄发生。
  *
+ *      **进给倍率必须有限**（D-89 ③）：`feedOverride` 非有限（NaN / ±Inf）时，
+ *      `XnSimTime_EffectiveFeed` **返回 NaN 并发一条诊断**——该入口返回
+ *      `double`，**没有错误码通道**，NaN 是唯一能让"不知道"显式传出去的载体。
+ *      理由：`+Inf` 过去返回 `inf` ⇒ `段长/inf = 0` ⇒ **工时被静默算成 0**，
+ *      而 0 是一个"看起来合理"的错数（它进报价与排程，代价到车间才结算）；
+ *      NaN 会沿时间累加一路传到总工时 ⇒ **总量显式失真**（一看就知道坏），
+ *      符合 D-44/D-48/D-59"宁可说不知道，不可说没有"。**调用方义务**：传入
+ *      的倍率**必须有限**；**不得**把非有限倍率夹成 1.0（掩盖问题）或 0.0
+ *      （零进给 = 机床不动，风险不低于 NaN）——两种做法均已被 D-89 ③ 否决。
+ *      需要**可报错**的调用方请用 `XnSimTime_EffectiveFeedEx`（返回 `XnStatus`，
+ *      非有限 ⇒ `XN_BAD_PARAM`，失败不改写出参）。
+ *
  *      **换刀时间必须含 ATC 换刀与主轴定向**（10 篇 §6）。漏掉定向时间会让
  *      五轴机（每次换刀都要 M19 定向）的工时明显偏低；而"定向"是否需要取决于
  *      `XnSpindle.orientable`，不是所有机床都有。
@@ -44,14 +56,18 @@
  *  依赖:   core/status、core/handle、math/pos、tool/tool、machine/machine、
  *           motion/toolpath、sim/sim
  *  导出:   XnSimTimeSeg、XnSimTimeIssue、XnSimTimeBreakdown、XnSimTimeOpts、
- *           XnSimAirCutProbe、XnSimTime_EffectiveFeed、XnSimTime_Compute，以及
- *           内置空切记录条数上限宏 `XN_SIM_TIME_TOP_AIR_MAX`
+ *           XnSimAirCutProbe、XnSimTime_EffectiveFeed、
+ *           XnSimTime_EffectiveFeedEx、XnSimTime_Compute，以及内置空切记录
+ *           条数上限宏 `XN_SIM_TIME_TOP_AIR_MAX`
  *  不变量: `totalTimeSec` == 切削（含空切）+ 换刀 + 定向 + 快移 + 定位稳定；
  *          `materialCutTimeSec` + `airCutTimeSec` == `cutTimeSec`；
- *          实际进给恒 > 0 当且仅当该 Move 参与切削
+ *          实际进给恒 > 0 当且仅当该 Move 参与切削（**有限**进给口径；非有限
+ *          进给 ⇒ 该 Move 的工时未知 ⇒ NaN，见 D-89 ③）
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  进给倍率有限性判据（D-89 ③）：旧入口非有限 ⇒ 返回
+ *                     NaN 并发诊断；只追加 `XnSimTime_EffectiveFeedEx`
  *      2026-10-19  rev1  初版（L9 仿真契约冻结：门面 `Sim.h` 的内部拆分之三）
  *============================================================================*/
 #ifndef XN_SIM_TIME_H
@@ -194,10 +210,42 @@ typedef struct XnSimTimeOpts {
  *        `capped` 置位 ⟺ `f < f_nom`，即**名义进给不可用**。此时若仍用名义值
  *        算时间，该段工时被系统性低估——低估幅度与封顶比例成正比。
  * @note `mv->rpm <= 0` 时无转速信息可反算，退化为名义进给且 `capped` 不置位。
+ * @note **进给倍率必须有限**（D-89 ③）：`feedOverride` 为 NaN / ±Inf 时本入口
+ *        **返回 NaN**（并发一条诊断），**不**夹成 1.0、**不**夹成 0.0——
+ *        夹 1.0 是**掩盖**问题，夹 0.0 是"零进给 = 机床不动"，风险不低于
+ *        NaN，两者均已被 D-89 ③ 明文否决。**调用方义务**：倍率必须有限；
+ *        判据在**任何计算之前**、且在"该 Move 是否参与切削"判据**之前**
+ *        （倍率是入参，它坏不坏与本 Move 是否切削无关）。
+ * @note 本入口**没有错误码通道**（返回类型是 `double`）⇒ 需要状态码的调用方
+ *        请用 `XnSimTime_EffectiveFeedEx`（只追加，不破 ABI）。
  */
 double XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool,
                                const XnSpindle* spindle, double feedOverride,
                                int32_t* capped);
+
+/**
+ * @brief 反算一条 Move 的**实际进给**（恒线速封顶后的真实值）——**可报错**版本。[STABLE]
+ * @param[in]  mv           Move（只读）。
+ * @param[in]  tool         刀具（可空 = 无刀具信息，按名义进给处理）。
+ * @param[in]  spindle      主轴参数（可空 = 无封顶约束）。
+ * @param[in]  feedOverride 进给倍率（0 = 不额外缩放；**必须有限**）。
+ * @param[out] capped       接收"是否因封顶而降速"标志（可空）。
+ * @param[out] out          接收实际进给（mm/min；该 Move 不参与切削时为 0）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `out` 为空，或 `feedOverride` 非有限（NaN / ±Inf）。
+ * @note **与 `XnSimTime_EffectiveFeed` 同源**：两者走**同一条**计算路径 ⇒ 对
+ *        **合法**入参，`*out` 与旧入口的返回值**逐位相同**（不是"约定相同"，
+ *        是**同一条代码**的两次执行）。
+ * @note **失败不改写调用方出参**：`out` 为空或倍率非有限时，`*out` 与
+ *        `*capped` **一个字节都不动** ⇒ 调用方可区分"算出来的 0"与"没算出来"。
+ * @note **本入口不重复发诊断**：状态码**就是**报告（旧入口无状态码通道，
+ *        才必须靠诊断发声）⇒ 同一件事只在一条通道上出现一次。
+ * @note 旧入口语义**不变**：本入口是**只追加**的补充（不破 ABI，见 D-38），
+ *        旧入口的返回值口径、倍率语义（`<= 0` = 不覆盖）一字未改。
+ */
+XnStatus XnSimTime_EffectiveFeedEx(const XnMove* mv, const XnTool* tool,
+                                   const XnSpindle* spindle, double feedOverride,
+                                   int32_t* capped, double* out);
 
 /**
  * @brief 汇总一条刀路的工时链。[STABLE]
@@ -215,6 +263,12 @@ double XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool,
  *       定位事件的来源由 `settleOnRapid` / `settleOnLead` / `settleOnToolChange`
  *       三个开关分别控制（快移后 / LEAD 段后 / 换刀后），计数落在
  *       `nSettleEvents`。
+ * @note **进给倍率非有限 ⇒ 工时显式失真**（D-89 ③）：`opts->feedOverride`
+ *       （或被采纳的机床 `feedOverride`）非有限时，切削段的实际进给**未知**
+ *       ⇒ 该段工时按 **NaN** 计入 ⇒ `cutTimeSec` 与 `totalTimeSec` 为 NaN
+ *       ⇒ **这份工时不可用于报价**。**不得**把 NaN 夹回 0（那是"静默低估"，
+ *       D-89 ③ 要消灭的错数）或 1.0（那是"掩盖问题"），两种做法均已被否决。
+ *       快移 / 换刀 / 定向 / 稳定四段与进给倍率无关，仍**如实给出**。
  * @note **换刀与定向时间是选项而非机床字段**：`XnMachine` / `XnAtc` 当前**没有**
  *       换刀时间与定向时间字段（待契约，见 01 篇 §11 缺口清单），故由
  *       `opts->toolChangeSec` / `opts->orientSec` 提供，缺省为 0（**不计**）。
