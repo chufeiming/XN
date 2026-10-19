@@ -1,0 +1,102 @@
+{
+  "aggregate": "min",
+  "build_tag": "Release/GNU-15.2.0",
+  "build_type": "Release",
+  "cases": {
+    "K-01": {
+      "metric": "ms",
+      "min_ms": 96.471,
+      "name": "批量IK(T-T五轴,整条刀路)",
+      "target": "< 160 ms"
+    },
+    "K-02": {
+      "metric": "ms",
+      "min_ms": 130.724,
+      "name": "IK近邻增量求解",
+      "target": "< 220 ms"
+    },
+    "K-06": {
+      "metric": "bits",
+      "min_ms": 2.274,
+      "name": "仿真正交性(8线程 vs 1线程)",
+      "target": "0"
+    },
+    "N-01": {
+      "metric": "ms",
+      "min_ms": 14.043,
+      "name": "Move->FANUC NC(后处理全链)",
+      "target": "< 22 ms"
+    },
+    "N-02": {
+      "metric": "check",
+      "min_ms": 55.552,
+      "name": "模态压缩前后语义等价性",
+      "target": "PASS"
+    },
+    "N-03": {
+      "metric": "ms",
+      "min_ms": 87.389,
+      "name": "同刀路->6种方言",
+      "target": "< 150 ms"
+    },
+    "N-04": {
+      "metric": "ms",
+      "min_ms": 103.789,
+      "name": "刀路存档往返(CL导出->导入->再导出)",
+      "target": "< 170 ms"
+    },
+    "N-05": {
+      "metric": "ms",
+      "min_ms": 36.136,
+      "name": "工程文件读写(1000工序+1000刀路)",
+      "target": "< 60 ms"
+    },
+    "P-01": {
+      "metric": "ms",
+      "min_ms": 12.633,
+      "name": "去特征决策[代测:刀具-特征可达性判定]",
+      "target": "< 20 ms"
+    },
+    "P-05": {
+      "metric": "ms",
+      "min_ms": 24.816,
+      "name": "残料模型初始化(0.25mm列网格)+列标记/探针",
+      "target": "< 40 ms"
+    },
+    "T-01": {
+      "metric": "ms",
+      "min_ms": 6.472,
+      "name": "等高铣粗加工[代测:自适应离散步长内核]",
+      "target": "< 12 ms"
+    },
+    "T-05": {
+      "metric": "ms",
+      "min_ms": 12.23,
+      "name": "摆线加工[代测:摆线轨迹点内核]",
+      "target": "< 20 ms"
+    },
+    "T-07": {
+      "metric": "ms",
+      "min_ms": 6.555,
+      "name": "侧铣(叶片型腔 3D HSM)[代测:HSM切入角内核]",
+      "target": "< 12 ms"
+    },
+    "T-08": {
+      "metric": "ms",
+      "min_ms": 33.376,
+      "name": "五轴综合[代测:刀轴插值+五轴IK内核]",
+      "target": "< 55 ms"
+    },
+    "T-09": {
+      "metric": "ms",
+      "min_ms": 13.461,
+      "name": "钻孔阵列(G83)[代测:螺旋进刀点内核]",
+      "target": "< 22 ms"
+    }
+  },
+  "compiler": "GNU-15.2.0",
+  "cpu_cores": "36",
+  "cpu_model": "Intel(R) Xeon(R) CPU E5-2696 v3 @ 2.30GHz",
+  "created": "2026-10-20",
+  "schema": "xn-bench-baseline/1"
+}

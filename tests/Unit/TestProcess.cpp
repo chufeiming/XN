@@ -34,10 +34,16 @@
  *          Unit.ProcessFailureContract / Unit.ProcessStockModelRuntime /
  *          Unit.ProcessStockValidate / Unit.ProcessSkipReason
  *  不变量: 工序树建-读往返逐字段一致；失败路径不改写调用方出参；残料模型的
- *          "无残料"是正常结果；残料推进单调（回填被拒）
+ *          "无残料"是正常结果；残料推进单调（回填被拒）；**残料"还有没有料"
+ *          与体量账同口径**（列顶相对毛坯底面）；策略引用的两种病因可区分
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W39：① 残料"还有没有料"的期望按**列顶相对毛坯底面**
+ *                    更新（推进后的列 `hasResidual == 1`）并补**逐列判定与
+ *                    体量账一致**的核对；② 跨区策略引用改期望 `XN_WRONG_PARTITION`
+ *                    （并补"本分区未登记 ⇒ XN_STRAT_FAULT"的对照）；③ 新增
+ *                    已加工标记的**来源四态**实测（NONE/PREDICTED ⇒ NA）。
  *      2026-10-20  rev1  初版（W33：L5 运行期覆盖 + D-49 策略引用链路回归）
  *============================================================================*/
 #include "XN/Core/Handle.h"
@@ -341,11 +347,14 @@ XN_TEST(Unit, ProcessStrategyReference)
     XnHandle oph2 = kHandleSentinel;
     XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id2, chain2.group, &op2, &oph2), XN_OK);
 
-    /* 分区 0 的策略句柄在分区 1 **不可解析**（跨区引用不得被当成"已登记"）。 */
+    /* 分区 0 的策略句柄在分区 1 **不可解析**（跨区引用不得被当成"已登记"）。
+     * **病因可区分**（W39 落实负责人裁决）：策略属**其它分区** ⇒ 报
+     * `XN_WRONG_PARTITION`（**不是** `XN_STRAT_FAULT`"未登记"）——后者会把
+     * 排查方向引到注册表上，而实际是**调用方分区用错了**。 */
     XnOperation opCross = BaseOperation(strat, chain2.tool);
     XnHandle ophCross = kHandleSentinel;
     XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id2, chain2.group, &opCross, &ophCross),
-                        XN_STRAT_FAULT);
+                        XN_WRONG_PARTITION);
     XN_CHECK_EQ(ophCross, kHandleSentinel);
 
     XnThread_Bind(fx.part);
@@ -533,12 +542,27 @@ XN_TEST(Unit, ProcessFailureContract)
     XN_CHECK_STATUS_EQ(XnSetup_Create(fx.id, nullptr, &h), XN_BAD_PARAM);
     XN_CHECK_EQ(h, kHandleSentinel);
 
-    /* ── 策略无效 ⇒ XN_STRAT_FAULT；刀具无效 ⇒ XN_TOOL_FAULT ──────────── */
+    /* ── 策略引用的**两种病因必须可区分**（W39 落实负责人裁决） ─────────────
+     * ① 句柄**属其它分区** ⇒ `XN_WRONG_PARTITION`（真实病因：分区用错）。
+     *    哨兵句柄 `kHandleSentinel`（全 1）的分区位 = 0xFFFF ⇒ 不属本分区
+     *    ⇒ 实体表**先判分区归属、再判世代**（`src/Core/Store.cpp` 的
+     *    `sResolve`）⇒ 报"跨分区引用"，**不报**"未在策略注册表登记"。 */
     XnOperation badStrat = BaseOperation(kHandleSentinel, chain.tool);
     h = kHandleSentinel;
-    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id, chain.group, &badStrat, &h), XN_STRAT_FAULT);
+    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id, chain.group, &badStrat, &h),
+                        XN_WRONG_PARTITION);
     XN_CHECK_EQ(h, kHandleSentinel);
 
+    /* ② 句柄**在本分区、但不是活着的策略实体** ⇒ `XN_STRAT_FAULT`
+     *    （真实病因：未登记）。用同分区里活着的**刀具**实体冒充策略
+     *    ⇒ 实体类别不符 ⇒ 不能按策略解读 ⇒ "未登记"。 */
+    XnOperation notRegistered = BaseOperation(chain.tool, chain.tool);
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id, chain.group, &notRegistered, &h),
+                        XN_STRAT_FAULT);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* 刀具无效 ⇒ XN_TOOL_FAULT（刀具入口的失败口径本组未改，见交付报告待裁）。 */
     XnOperation badTool = BaseOperation(strat, kHandleSentinel);
     h = kHandleSentinel;
     XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id, chain.group, &badTool, &h), XN_TOOL_FAULT);
@@ -596,6 +620,15 @@ XN_TEST(Unit, ProcessStockModelRuntime)
     XnStockSource src = XN_STOCKSRC_MEASURED;
     XN_CHECK_STATUS(XnStockQuery_Source(model, &src));
     XN_CHECK_EQ(static_cast<long long>(src), static_cast<long long>(XN_STOCKSRC_NONE));
+
+    /* **来源未指定 ⇒ 已加工标记不可采信** ⇒ 报 `NA`（W39 落实负责人裁决）：
+     * 旧实现按列位读出 `XN_MACHINED_NO` ⇒ 那是**假断言**"没被切削过"
+     * （"来源未指定"意味着**根本不知道**）。只有**权威来源**（仿真权威 /
+     * 实测）才携带该信息。 */
+    XnMachinedState machinedNone = XN_MACHINED_YES;
+    XN_CHECK_STATUS(XnStockQuery_Machined(model, 0.0, 0.0, &machinedNone));
+    XN_CHECK_EQ(static_cast<long long>(machinedNone),
+                 static_cast<long long>(XN_MACHINED_NA));
 
     /* ── ② 能力与来源视图：`out->structSize` **须由调用方预置** ────────── */
     XnStockModelInfo info;
@@ -669,16 +702,49 @@ XN_TEST(Unit, ProcessStockModelRuntime)
     XN_CHECK_STATUS(XnStockQuery_Probe(model, 0.0, 0.0, &probe));
     XN_CHECK_NEAR(probe.topZ, 20.0, 1e-12, "推进后柱顶 = 20mm");
     /* 冻结契约明写"把该列的**已加工基准面抬到 zFloor**"⇒ `floorZ = 20`、
-     * 帽厚度 = `topZ − floorZ` = 0 ⇒ 该列报"无残料"。
-     * ⚠️ **该口径与体量账互相矛盾**（`residualVol` 仍计入 zFloor 以下的
-     *    20mm 材料），也与 06 篇 §4.3"列顶高度 ⇒ 判断该位置是否还有料"矛盾
-     *    ——登记为契约缺口（见交付报告），**不在测试里偷偷改判据**。 */
+     * 帽厚度 = `topZ − floorZ` = 0 ⇒ **帽厚度**为 0。 */
     XN_CHECK_NEAR(probe.floorZ, 20.0, 1e-12, "已加工基准面被抬到 zFloor（冻结契约措辞）");
     XN_CHECK_NEAR(probe.capThk, 0.0, 0.0, "帽厚度 = 顶 − 基准面 = 0");
+    /* **"还有没有料"按列顶相对毛坯底面判**（06 篇 §4.5："列顶高度 ⇒ 判断
+     * 该位置是否还有料"）：残料推进只移除 `zFloor` **以上**的材料，`zFloor`
+     * 以下的 20mm **仍在工件里、仍记在体量账上** ⇒ 该列**仍有残料**。
+     * ⚠️ 这是**防漏料（⇒过切）的关键断言**：若按帽厚度判"无残料"，清根与
+     *    区域清除就会跳过这一列 ⇒ 漏料 ⇒ 过切。 */
+    XN_CHECK_EQ(probe.hasResidual, 1);
+
+    /* **逐列判定与体量账同口径**（缺陷 ① 的核心）：被推进的列
+     * `hasResidual == 1` ⇒ 它在体量账里的贡献 ＝ (20 − 0) × 0.0625 = 1.25 mm³；
+     * 全账 ＝ 3199 列 × 30 × 0.0625 + 1.25 ＝ 5999.375 mm³。 */
+    XnStockModel statsTrim;
+    memset(&statsTrim, 0, sizeof(statsTrim));
+    statsTrim.structSize = static_cast<int32_t>(sizeof(XnStockModel));
+    XN_CHECK_STATUS(XnStockModel_Stats(model, &statsTrim));
+    XN_CHECK_NEAR(statsTrim.residualVol, 5999.375, 1e-9,
+                  "体量账 = 逐列贡献之和（推进后：3199 列满高 + 推进列的 20mm）");
+    XN_CHECK_NEAR(statsTrim.residualVol + statsTrim.removedVol, 6000.0, 1e-9,
+                  "残料 + 已去除 = 初始材料体积（体量账守恒）");
+
+    /* **"没有料"的列**：把另一列推进到毛坯底面 ⇒ 该列材料清空 ⇒
+     * `hasResidual == 0` ⇒ 它在体量账里的贡献必须**也是 0**
+     * （逐列判定与体量账对同一份材料给**同一个答案**）。 */
+    XN_CHECK_STATUS(XnStockModel_TrimColumn(model, 0.25, 0.0, 0.0));
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(model, 0.25, 0.0, &probe));
     XN_CHECK_EQ(probe.hasResidual, 0);
-    XN_NOTE("残料推进后逐列状态（floorZ 抬到 zFloor ⇒ capThk=0 ⇒ hasResidual=0）"
-            "与体量账（residualVol 仍计入 zFloor 以下的材料）互相矛盾；"
-            "待裁：floorZ 的语义（材料底面 vs 已加工基准面）与 TrimColumn 契约措辞对齐。");
+    XN_CHECK_NEAR(probe.topZ, 0.0, 1e-12, "推进到毛坯底面 ⇒ 材料顶 = 毛坯底面");
+    XN_CHECK_NEAR(probe.capThk, 0.0, 0.0, "帽厚度 = 0");
+    /* 全账 ＝ 3198 列 × 30 × 0.0625 + 1.25（推进到 20 的那列）+ 0 ＝ 5997.5 */
+    XnStockModel statsEmpty;
+    memset(&statsEmpty, 0, sizeof(statsEmpty));
+    statsEmpty.structSize = static_cast<int32_t>(sizeof(XnStockModel));
+    XN_CHECK_STATUS(XnStockModel_Stats(model, &statsEmpty));
+    XN_CHECK_NEAR(statsEmpty.residualVol, 5997.5, 1e-9,
+                  "清空的列在体量账里贡献 0（逐列判定与体量账一致）");
+    XN_NOTE("残料的「还有没有料」口径已统一为**列顶相对毛坯底面**（06 篇 §4.5）："
+            "逐列 hasResidual 与体量账 residualVol 同口径 ⇒ 漏料方向被堵死；"
+            "待裁：capThk 仍按冻结头取 `topZ − floorZ`，而 TrimColumn 把 floorZ "
+            "抬到 topZ ⇒ 被切过的列帽厚度恒为 0（清根若要用帽厚度判窗口，"
+            "须改公共头的定义 —— 待负责人批准）。");
 
     /* **回填被拒**（残料不能凭空长回去）；低于底面同样被拒。 */
     XN_CHECK_STATUS_EQ(XnStockModel_TrimColumn(model, 0.0, 0.0, 25.0), XN_BAD_PARAM);
@@ -707,6 +773,17 @@ XN_TEST(Unit, ProcessStockModelRuntime)
     XN_CHECK_TRUE(stat.nSampled > 0);
     XN_CHECK_EQ(stat.nMachined, 1);          // 区域里只有那一列被标记过
     XN_CHECK_TRUE(stat.residualVol > 0.0);
+    /* **区域体量账与模型体量账同口径**（缺陷 ①）：采样 64 列（8 × 8，中心落在
+     * [−1,1]² 内）＝ 62 列满高 + 1 列推进到 20mm + 1 列已清空 ⇒
+     * 残料体积 ＝ (62×30 + 20 + 0) × 0.0625 ＝ 117.5 mm³。 */
+    XN_CHECK_EQ(stat.nSampled, 64);
+    XN_CHECK_NEAR(stat.residualVol, 117.5, 1e-9,
+                  "区域残料体积 = 采样列的材料高度之和 × 单元面积（与模型体量账同口径）");
+    /* 厚度统计仍是**帽厚度**（冻结头口径）：被切过的两列帽厚度为 0，不参与
+     * 上下界 ⇒ 下界 ＝ 上界 ＝ 30，均值 = 62×30 / 64。 */
+    XN_CHECK_NEAR(stat.thkMin, 30.0, 1e-12, "厚度下界按「有帽厚度的列」取");
+    XN_CHECK_NEAR(stat.thkMax, 30.0, 1e-12, "厚度上界 = 30mm");
+    XN_CHECK_NEAR(stat.thkAvg, 29.0625, 1e-12, "厚度均值 = 采样列帽厚度之和 / 采样列数");
 
     /* 区域完全在模型之外 ⇒ `XN_OK` + `hasResidual == 0`（与"查询失败"可区分）。 */
     region.bbMin = XnVec3{ 100.0, 100.0, 0.0 };
@@ -756,6 +833,49 @@ XN_TEST(Unit, ProcessStockModelRuntime)
     XN_CHECK_TRUE(stats.removedVol > 0.0);   // 推进移除过材料
     XN_CHECK_TRUE(stats.residualVol > 0.0);
     XN_CHECK_TRUE(stats.residualVol < 10.0 * 20.0 * 30.0);
+
+    /* ── ⑨ 已加工标记的**来源四态**（缺陷 ⑥ 的四组实测） ───────────────────
+     * `XnMachinedState` 是**三态**：NO（未被切削）/ YES（已被切削）/ NA
+     * （不可得：残料来源不携带该信息）。**只有权威来源（仿真权威 / 实测）
+     * 携带该信息**：预测来源本就不带；**来源未指定**（NONE）则**根本不知道**
+     * ⇒ 报 NO 那是**假断言**"没被切削过" ⇒ 正解是 `NA`。 */
+    XnStockModel* modelPred = nullptr;
+    XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &modelPred));
+    XN_REQUIRE_TRUE(modelPred != nullptr);
+    XN_CHECK_STATUS(XnStockModel_SetSource(modelPred, XN_STOCKSRC_PREDICTED));
+    XnMachinedState stPred = XN_MACHINED_YES;
+    XN_CHECK_STATUS(XnStockQuery_Machined(modelPred, 0.0, 0.0, &stPred));
+    XN_CHECK_EQ(static_cast<long long>(stPred), static_cast<long long>(XN_MACHINED_NA));
+    /* 预测来源连**写入口**都被拒（不得给它补标记＝伪造权威）。 */
+    XN_CHECK_STATUS_EQ(XnStockModel_MarkMachinedColumn(modelPred, 0.0, 0.0),
+                        XN_BAD_PARAM);
+    /* 探针里的 `machined` 字段与列级入口**同一个答案**。 */
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(modelPred, 0.0, 0.0, &probe));
+    XN_CHECK_EQ(static_cast<long long>(probe.machined),
+                 static_cast<long long>(XN_MACHINED_NA));
+
+    XnStockModel* modelSim = nullptr;
+    XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &modelSim));
+    XN_REQUIRE_TRUE(modelSim != nullptr);
+    XN_CHECK_STATUS(XnStockModel_SetSource(modelSim, XN_STOCKSRC_SIMULATED));
+    XN_CHECK_STATUS(XnStockModel_MarkMachinedColumn(modelSim, 0.0, 0.0));
+    XnMachinedState stSim = XN_MACHINED_NO;
+    XN_CHECK_STATUS(XnStockQuery_Machined(modelSim, 0.0, 0.0, &stSim));
+    XN_CHECK_EQ(static_cast<long long>(stSim), static_cast<long long>(XN_MACHINED_YES));
+    XN_CHECK_STATUS(XnStockQuery_Machined(modelSim, 0.25, 0.0, &stSim));
+    XN_CHECK_EQ(static_cast<long long>(stSim), static_cast<long long>(XN_MACHINED_NO));
+
+    XnStockModel* modelMeas = nullptr;
+    XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &modelMeas));
+    XN_REQUIRE_TRUE(modelMeas != nullptr);
+    XN_CHECK_STATUS(XnStockModel_SetSource(modelMeas, XN_STOCKSRC_MEASURED));
+    XN_CHECK_STATUS(XnStockModel_MarkMachinedColumn(modelMeas, 0.0, 0.0));
+    XnMachinedState stMeas = XN_MACHINED_NO;
+    XN_CHECK_STATUS(XnStockQuery_Machined(modelMeas, 0.0, 0.0, &stMeas));
+    XN_CHECK_EQ(static_cast<long long>(stMeas), static_cast<long long>(XN_MACHINED_YES));
+    XN_CHECK_STATUS(XnStockQuery_Machined(modelMeas, 0.25, 0.0, &stMeas));
+    XN_CHECK_EQ(static_cast<long long>(stMeas), static_cast<long long>(XN_MACHINED_NO));
 
     XnArena_Destroy(arena);
     TeardownPartition(&fx);

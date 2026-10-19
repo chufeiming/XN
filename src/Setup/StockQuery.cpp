@@ -11,36 +11,28 @@
  *      切成 `nx × ny` 列，每列记着"当前材料顶面 `topZ`"与"已加工基准面
  *      `floorZ`"，外加一个"该列被切过没有"的标记。契约里的
  *      `XnStockProbe.topZ` / `floorZ` / `capThk` **本来就是列语义**
- *      （`XN/Setup/StockQuery.h:106-108`），本实现与之逐项对齐。
+ *      （`XN/Setup/StockQuery.h:112-121`），本实现与之逐项对齐。
  *      《06 篇》§4.3 提的**分层体素 + RLE** 是存储层的优化（"内部结构尚未
  *      冻结，待 20 篇立项"），本实现不冒充那份未冻结的契约。
  *
- *      **内部表示怎么挂上去**：公共头只冻结了摘要字段
- *      （`XnStockModel` 的 8 个字段），没有放内部数据的指针。故本实现用
- *      **"首成员 + 魔数"** 的经典手法：内部结构以 `XnStockModel` 为**首成员**，
- *      对外交出 `&internal.head`，查询侧再取回首成员还原。魔数用于识别
- *      "这是本实现创建的模型"，避免把调用方自造的摘要当成模型解读。
+ *      **内部表示怎么挂上去**：公共头只冻结了摘要字段（`XnStockModel` 的 8 个
+ *      字段），没有放内部数据的指针 ⇒ 本实现用**"首成员 + 魔数"**：内部结构以
+ *      `XnStockModel` 为首成员，对外交出 `&internal.head`；魔数用于识别"这是本
+ *      实现创建的模型"，避免把调用方自造的摘要当成模型解读。
  *
- *      **只依赖毛坯的解析包围盒**：盒（`XN_STOCK_BLOCK`）与棒
- *      （`XN_STOCK_CYLINDER`）的包围盒可解析求出 ⇒ **不依赖几何内核**，
- *      残料模型可建、列高度场可算。实体/网格毛坯的包围盒须 XK 的包围盒查询
+ *      **只依赖毛坯的解析包围盒**：盒与棒的包围盒可解析求出 ⇒ **不依赖几何
+ *      内核**，残料模型可建、列高度场可算；实体/网格毛坯须 XK 的包围盒查询
  *      ⇒ 降级 `XN_NOT_IMPLEMENTED`（诚实桩，不臆造包围盒）。
  *
  *      **诚实桩清单**（本工程以 `-DXN_WITH_XK=OFF` 构建）：
  *        ① `XnStockModel_Create`（实体/网格/无毛坯三种毛坯）：缺 **XK 的
- *           包围盒查询**（盒与棒已真实实现）。
- *        ② `XnStockQuery_Corner`：角区判据里的"最小口袋半径"与"前一刀未到"
- *           属**边界曲线**那半边表示（06 篇 §4.2），逐列高度场给不出。
- *        ③ `XnStockQuery_Reach`：要把不可达报告的每条记录落到具体列上，须
- *           "面 → 列"的几何映射（XK 侧）。
- *        ④ `XnStockQuery_WallDist`：壁面距离走边界曲线那半边表示。
- *        ⑤ `XnStockQuery_Boundary`：壁面曲线集合本身。
- *        ⑥ `XnStockQuery_LayerContour`：分层体素 + RLE（内部结构未冻结）。
- *      **不受降级影响**：`XnStockQuery_Source` / `_IsAuthoritative` / `_Info`、
- *      `XnStockQuery_Probe` / `_TopZ` / `_Thickness` / `_Machined` /
- *      `_FaceMachined` / `_Region`、`XnStockModel_Create`（盒/棒）、
- *      `XnStockModel_Stats`、`XnStockModel_SetSource` /
- *      `_MarkMachinedFace` / `_MarkMachinedColumn` / `_TrimColumn`。
+ *           包围盒查询**（盒与棒已真实实现）；② `XnStockQuery_Corner`：
+ *           "最小口袋半径"与"前一刀未到"属**边界曲线**那半边表示（06 篇 §4.2）；
+ *           ③ `XnStockQuery_Reach`：须"面 → 列"的几何映射（XK 侧）；④
+ *           `XnStockQuery_WallDist`：壁面距离走边界曲线那半边表示；⑤
+ *           `XnStockQuery_Boundary`：壁面曲线集合本身；⑥
+ *           `XnStockQuery_LayerContour`：分层体素 + RLE（内部结构未冻结）。
+ *      **不受降级影响**：其余全部入口（清单见下方"导出"）均**真实实现**。
  *
  *      **契约缺口登记（现象 → 依据 → 处置 → 待裁）**：
  *
@@ -87,25 +79,40 @@
  *         处置——面限定类入口（`Region` 的 `face >= 0`、`FaceMachined`）不谎称
  *         校验过句柄；`Region` 的面限定分支直接降级（见下）。
  *         待裁——残料模型是否应挂到分区实体表上以获得句柄校验能力。
+ *
+ *      ⑥ **"还有没有料"的判定口径（逐列 vs 体量账）**：现象——`TrimColumn` 把
+ *         `floorZ` 抬到 `topZ` ⇒ 旧实现按 `capThk` 判"无残料"，体量账却仍计入
+ *         `zFloor` 以下的材料 ⇒ 两条口径矛盾（漏料 ⇒ 过切）。依据——06 篇 §4.5。
+ *         处置——改按**列顶相对毛坯底面**判（`floorZ` 只答"切到哪了"），区域
+ *         `residualVol` 与模型体量账同口径。**待裁**——`capThk` 对被切过的列恒为
+ *         0，若清根要用它判窗口须改公共头定义（待批准）；详见 `Probe` 处注释。
+ *
+ *      ⑦ **"已加工面标记"在"来源未指定"时不可采信**：现象——`NONE` 来源的模型按
+ *         列位读出 `XN_MACHINED_NO` ⇒ **假断言**"没被切削过"。依据——本头"已加工
+ *         面标记是本头最要紧的一条"。处置——只有**权威来源**读出 `YES`/`NO`，
+ *         预测与未指定一律 `NA`（**收紧**，不产生过切风险）；写面仍宽松（声明
+ *         来源后可读）。**待裁**——写读宽严不对称是否收紧写面（不收紧）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、math/pos、geomprep/stock
  *          （毛坯自洽性校验）、setup/setup（`XnStockModel` 摘要类型）、
  *          setup/stockquery（本层公共头）
- *  导出:   XnStockModel_Create、XnStockModel_Stats、XnStockQuery_Source、
- *          XnStockQuery_IsAuthoritative、XnStockQuery_Info、
- *          XnStockQuery_Probe、XnStockQuery_TopZ、XnStockQuery_Thickness、
- *          XnStockQuery_Machined、XnStockQuery_FaceMachined、
- *          XnStockQuery_Region、XnStockQuery_Corner、XnStockQuery_Reach、
- *          XnStockQuery_WallDist、XnStockQuery_Boundary、
- *          XnStockQuery_LayerContour、XnStockModel_SetSource、
+ *  导出:   XnStockModel_Create、XnStockModel_Stats、XnStockModel_SetSource、
  *          XnStockModel_MarkMachinedFace、XnStockModel_MarkMachinedColumn、
- *          XnStockModel_TrimColumn
+ *          XnStockModel_TrimColumn；XnStockQuery_Source / _IsAuthoritative /
+ *          _Info / _Probe / _TopZ / _Thickness / _Machined / _FaceMachined /
+ *          _Region / _Corner / _Reach / _WallDist / _Boundary / _LayerContour
  *  不变量: 同一残料状态必给出同一答案（列遍历按索引升序、体积按列序累加）；
  *          `source == XN_STOCKSRC_PREDICTED` 当且仅当 `predicted != 0`；
- *          除 `XN_OVERFLOW` 外，一切失败**不写**出参；残料推进单调（回填拒绝）
+ *          除 `XN_OVERFLOW` 外，一切失败**不写**出参；残料推进单调（回填拒绝）；
+ *          **逐列"还有没有料"与体量账同口径**（列顶相对毛坯底面，见说明 ⑥）
  *  线程:   partition-confined（残料模型是 Arena 借用视图，随调用方 Arena 存活）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W39：① 残料"还有没有料"改按**列顶相对毛坯底面**判
+ *                    （与体量账同口径 ⇒ 堵死漏料/过切）；② "已加工面标记"在
+ *                    **来源未指定**时读出 `XN_MACHINED_NA`；③ 区域 `residualVol`
+ *                    与模型体量账同口径；④ 区域厚度下界改按"首个有帽厚度的列"
+ *                    初始化。均见说明 ⑥ / ⑦。
  *      2026-10-20  rev1  初版（W20d 实现组：逐列高度场完整实现，六个依赖
  *                    边界曲线 / 分层体素 / XK 包围盒的入口按诚实桩原则降级）
  *============================================================================*/
@@ -386,6 +393,20 @@ XnStockSource sourceOf(const XnStockModel* model)
     return static_cast<XnStockSource>(model->source);
 }
 
+/// 判定来源是否**携带"已加工面标记"这一信息**
+///
+/// @note 与 `sourceIsAuthoritative` 当前取值域相同，但**概念不同**：前者问"这份
+///       残料可不可信（能不能当清根依据）"，本函数问"这份残料**带不带**已加工
+///       面标记"。预测来源本就不带（06 篇 §4.5：预测路径无此信息）；**来源未
+///       指定**（`XN_STOCKSRC_NONE`）则**无从知道**带不带 ⇒ 同样不可采信 ⇒
+///       读出侧报 `XN_MACHINED_NA`，**不是**假断言"未加工"（见文件头说明 ⑦）。
+/// @note 写入口**不受**本判据约束（`MarkMachined*` 只拒预测来源）：数据先存下，
+///       调用方声明来源后即可读出——读面收紧、写面不收紧。
+bool sourceCarriesMachined(XnStockSource src)
+{
+    return src == XN_STOCKSRC_SIMULATED || src == XN_STOCKSRC_MEASURED;
+}
+
 }  // namespace
 
 // ── 创建残料模型（由毛坯初始化）────────────────────────────────────────────
@@ -564,8 +585,19 @@ XnStatus XnStockQuery_Info(const XnStockModel* model, XnStockModelInfo* out)
 //
 // **"此处无残料"是正常结果**：返回 `XN_OK` 且 `hasResidual == 0`、**
 // `capThk == 0`；它与"查询失败"（返回错误码）是两回事。
-// **`machined` 的三态**：预测来源的模型**不携带**该信息 ⇒ `XN_MACHINED_NA`，
-// 调用方不得据此推断"已加工"或"未加工"。
+//
+// **"还有没有料"的判定口径**（06 篇 §4.5：列顶高度 ⇒ 判断该位置是否还有料）：
+// `hasResidual` 判的是**列顶相对毛坯底面**（`topZ > 毛坯底面`）——**不是**
+// `topZ − floorZ`。`floorZ` 是"已加工基准面"（切到哪了），**不参与**"还有
+// 多少料"的判定：残料推进只移除 `zFloor` **以上**的材料，`zFloor` 以下的材料
+// **仍在工件里、仍记在体量账上** ⇒ 若按 `capThk` 判"无残料"，就会把"下面还
+// 有料"的列报成没料 ⇒ 清根与区域清除**漏料 ⇒ 过切**。本判据与体量账同口径
+// （列的材料高度 × 单元面积 ⇒ 账上非零 ⟺ 本列 `hasResidual == 1`）⇒ 同一份
+// 材料必给同一个答案（文件头说明 ⑥）。
+//
+// **`machined` 的三态**：只有**权威来源**（仿真权威 / 实测）携带该信息；预测
+// 来源与**来源未指定**（`XN_STOCKSRC_NONE`）都不携带 ⇒ `XN_MACHINED_NA`，
+// 调用方不得据此推断"已加工"或"未加工"（文件头说明 ⑦）。
 XnStatus XnStockQuery_Probe(const XnStockModel* model, double x, double y,
                              XnStockProbe* out)
 {
@@ -591,19 +623,20 @@ XnStatus XnStockQuery_Probe(const XnStockModel* model, double x, double y,
         out->topZ = model->bbMin.z;
         out->floorZ = model->bbMin.z;
         out->capThk = 0.0;
-        if (sourceOf(model) != XN_STOCKSRC_PREDICTED) {
+        if (sourceCarriesMachined(sourceOf(model))) {
             out->machined = XN_MACHINED_NO;
         }
         return XN_OK;
     }
     const XnStockColumn* col = columnAt(internal, i, j);
     const double capThk = col->topZ - col->floorZ;
-    out->hasResidual = (capThk > 0.0) ? 1 : 0;
+    // "还有没有料"＝**列顶高于毛坯底面**（`floorZ` 不参与该判定，见上）
+    out->hasResidual = (col->topZ > model->bbMin.z) ? 1 : 0;
     out->topZ = col->topZ;
     out->floorZ = col->floorZ;
     out->capThk = capThk;
     out->minPocketR = freeRadiusLowerBound(internal, i, j);
-    if (sourceOf(model) != XN_STOCKSRC_PREDICTED) {
+    if (sourceCarriesMachined(sourceOf(model))) {
         out->machined = (col->machined != 0) ? XN_MACHINED_YES : XN_MACHINED_NO;
     }
     return XN_OK;
@@ -662,7 +695,13 @@ XnStatus XnStockQuery_Thickness(const XnStockModel* model, double x, double y,
 
 // ── 查某列的已加工面标记（列级三态）────────────────────────────────────────
 //
-// 预测来源的模型**不携带**该信息 ⇒ `XN_MACHINED_NA`。
+// **只有权威来源（仿真权威 / 实测）携带该信息**：预测来源本就无此信息（06 篇
+// §4.5），**来源未指定**（`XN_STOCKSRC_NONE`）则**根本不知道**⇒ 两者一律
+// `XN_MACHINED_NA`。报 `XN_MACHINED_NO` 那是**假断言**"没被切削过"（文件头
+// 说明 ⑦）。
+//
+// **模型之外**：权威来源下报 `XN_MACHINED_NO`（该处从未被切削）；非权威来源在
+// 上一步已返回 `NA` ⇒ 不会在这里假断言。
 XnStatus XnStockQuery_Machined(const XnStockModel* model, double x, double y,
                                XnMachinedState* out)
 {
@@ -674,8 +713,8 @@ XnStatus XnStockQuery_Machined(const XnStockModel* model, double x, double y,
     if (stModel != XN_OK) {
         return stModel;
     }
-    if (sourceOf(model) == XN_STOCKSRC_PREDICTED) {
-        *out = XN_MACHINED_NA;
+    if (!sourceCarriesMachined(sourceOf(model))) {
+        *out = XN_MACHINED_NA;                    // 来源不携带该信息
         return XN_OK;
     }
     int32_t i = 0;
@@ -695,7 +734,11 @@ XnStatus XnStockQuery_Machined(const XnStockModel* model, double x, double y,
 // 需要"面覆盖哪些列"的几何映射（XK 侧），本实现给不出，故只记面级事实。
 //
 // **这是过切防线的面级入口**：清根只应在 `XN_MACHINED_YES` 的面上动刀；
-// 返回 `XN_MACHINED_NA`（预测来源）时，正确处置是**拒绝**在该面生成刀路。
+// 返回 `XN_MACHINED_NA`（预测来源 / 来源未指定）时，正确处置是**拒绝**在该面
+// 生成刀路，或改用仿真权威残料重来。
+//
+// **来源判据先于标记表**：非权威来源（预测 / 来源未指定）的残料数据出处不明
+// ⇒ 其标记**不可采信** ⇒ 报 `NA`（与列级入口**同一个答案**，见文件头说明 ⑦）。
 XnStatus XnStockQuery_FaceMachined(const XnStockModel* model, XnHandle geomSet,
                                     int32_t face, XnMachinedState* out)
 {
@@ -710,6 +753,10 @@ XnStatus XnStockQuery_FaceMachined(const XnStockModel* model, XnHandle geomSet,
     if (stModel != XN_OK) {
         return stModel;
     }
+    if (!sourceCarriesMachined(sourceOf(model))) {
+        *out = XN_MACHINED_NA;                    // 来源不携带该信息
+        return XN_OK;
+    }
     for (int32_t k = 0; k < internal->nFaceMark; ++k) {
         if (internal->faceMark[k].used != 0 &&
             internal->faceMark[k].geomSet == geomSet &&
@@ -718,10 +765,6 @@ XnStatus XnStockQuery_FaceMachined(const XnStockModel* model, XnHandle geomSet,
             return XN_OK;
         }
     }
-    if (sourceOf(model) == XN_STOCKSRC_PREDICTED) {
-        *out = XN_MACHINED_NA;
-        return XN_OK;
-    }
     *out = XN_MACHINED_NO;
     return XN_OK;
 }
@@ -729,8 +772,16 @@ XnStatus XnStockQuery_FaceMachined(const XnStockModel* model, XnHandle geomSet,
 // ── 区域残料查询（盒域 → 是否有残、厚度区间、残料体积）─────────────────────
 //
 // **采样口径**：取**列中心**落在盒域内的列（确定性、与遍历顺序无关）。
-// 厚度统计取**残料帽厚度**（基准是该列的已加工面），与清根的厚度窗口语义
-// 一致，可直接与 `tMin` / `tMax` 比较。
+//
+// **两个口径，各司其职**（文件头说明 ⑥）：
+//   · "**还有没有料**"（`hasResidual`）与"**残料体积**"（`residualVol`）按
+//     **列的材料高度**（列顶相对毛坯底面）判 ⇒ 与**模型体量账同口径**
+//     ⇒ 逐列判定与体量账对同一份材料给**同一个答案**（漏料方向被堵死）。
+//   · "**厚度统计**"（`thkMin` / `thkMax` / `thkAvg`）仍取**残料帽厚度**
+//     （基准是该列的已加工面）——这是**冻结头明写**的口径（`StockQuery.h`
+//     "厚度统计取残料帽厚度…与清根的厚度窗口语义一致"），故**不动**。
+//     ⚠️ 帽厚度与材料高度**不是**同一个量（`TrimColumn` 把 `floorZ` 抬到
+//     `topZ` ⇒ 被切过的列帽厚度恒为 0）⇒ 二者不同口径属**待裁**（见说明 ⑥）。
 //
 // **面限定分支降级**：`region->face >= 0` 时要按面限定，而"面 → 列"的几何
 // 映射本实现给不出 ⇒ 降级 `XN_NOT_IMPLEMENTED`（**不谎称**已按面过滤）。
@@ -763,6 +814,7 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
     double thkMin = 0.0;
     double thkMax = 0.0;
     int32_t nSampled = 0;
+    int32_t nThk = 0;                             // 帽厚度 > 0 的采样列数
     int32_t nMachined = 0;
     int32_t hasResidual = 0;
     double residualVol = 0.0;
@@ -780,30 +832,39 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
                 continue;
             }
             const XnStockColumn* col = columnAt(internal, i, j);
-            const double thk = col->topZ - col->floorZ;
+            const double capThk = col->topZ - col->floorZ;   // 帽厚度（已加工面之上）
+            const double matH = col->topZ - model->bbMin.z;  // 材料高度（毛坯底面之上）
             ++nSampled;
             if (col->machined != 0) {
                 ++nMachined;
             }
-            if (thk > 0.0) {
+            if (matH > 0.0) {
+                // "还有没有料"（与模型体量账同口径）：该列在体量账里的贡献
+                // ＝ matH × 单元面积 > 0 ⇔ hasResidual == 1
                 hasResidual = 1;
-                residualVol += thk * cellArea;
-                if (nSampled == 1 || thk < thkMin) {
-                    thkMin = thk;
+                residualVol += matH * cellArea;
+            }
+            if (capThk > 0.0) {
+                // 厚度统计口径（冻结头：残料帽厚度）；下界由"首个有帽厚度的
+                // 采样列"初始化（原用"首个采样列"，首列帽厚度为 0 时会把下界
+                // 错留为 0）
+                ++nThk;
+                if (nThk == 1 || capThk < thkMin) {
+                    thkMin = capThk;
                 }
-                if (thk > thkMax) {
-                    thkMax = thk;
+                if (capThk > thkMax) {
+                    thkMax = capThk;
                 }
-                sum += thk;
+                sum += capThk;
             }
         }
     }
     stat->hasResidual = hasResidual;
     stat->nMachined = nMachined;
     stat->nSampled = nSampled;
-    stat->thkMin = (hasResidual != 0) ? thkMin : 0.0;
-    stat->thkMax = (hasResidual != 0) ? thkMax : 0.0;
-    stat->thkAvg = (hasResidual != 0 && nSampled > 0) ? (sum / nSampled) : 0.0;
+    stat->thkMin = (nThk > 0) ? thkMin : 0.0;
+    stat->thkMax = (nThk > 0) ? thkMax : 0.0;
+    stat->thkAvg = (nThk > 0 && nSampled > 0) ? (sum / nSampled) : 0.0;
     stat->residualVol = residualVol;
     return XN_OK;
 }
@@ -1011,8 +1072,15 @@ XnStatus XnStockModel_MarkMachinedColumn(XnStockModel* model, double x, double y
 // **单调**：推进到更高的高度属于**回填**（残料凭空长回去）⇒ 拒绝；
 // 推进到低于该列底面的高度同样拒绝。重复推进到同一高度**幂等**。
 //
+// **推进的语义**（冻结契约）：移除该列 `zFloor` **以上**的材料，并把该列的
+// **已加工基准面**抬到 `zFloor`（故 `floorZ = topZ = zFloor`）。`zFloor`
+// **以下**的材料**不被移除**、**仍在体量账上** —— 这正是"还有没有料"要按
+// **列顶相对毛坯底面**判定的原因（文件头说明 ⑥）。
+//
 // 体积同步维护：`residualVol` 减去本次移除的量，`removedVol` 加上同一量
-// （按列序累加，保证同一状态同一结果）。
+// （按列序累加，保证同一状态同一结果）。⇒ 体量账的口径恒为
+// "**各列材料高度**（列顶 − 毛坯底面）× 单元面积"之和，且
+// `residualVol + removedVol` 恒等于初始材料体积（守恒）。
 XnStatus XnStockModel_TrimColumn(XnStockModel* model, double x, double y,
                                   double zFloor)
 {

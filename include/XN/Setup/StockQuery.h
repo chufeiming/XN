@@ -116,7 +116,7 @@ typedef struct XnStockProbe {
     int32_t         pad0;        ///< 显式填充（保持 8 字节对齐；ABI 保留位）
     double          topZ;        ///< 残料柱顶高度（工件系 Z，mm）
     double          floorZ;      ///< 该列已加工基准面高度（工件系 Z，mm）
-    double          capThk;      ///< 残料帽厚度 = `topZ` − `floorZ`（mm）
+    double          capThk;      ///< 残料帽厚度 = `topZ` − `floorZ`（mm；**被切过的列恒为 0**，见 @note rev4）
     double          minPocketR;  ///< 该处刀具可达的最小口袋半径（mm）
 } XnStockProbe;
 
@@ -280,8 +280,13 @@ XnStatus XnStockQuery_Info(const XnStockModel* model, XnStockModelInfo* out);
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
  * @note **"此处无残料"是正常结果**：返回 `XN_OK` 且 `out->hasResidual == 0`、
  *       `out->capThk == 0`；它与"查询失败"（返回错误码）是两回事。
- * @note 本入口是清根的核心判据入口：残料厚度落在窗口内**且**
- *       `machined == XN_MACHINED_YES` 的点才是"可清"的目标。
+ * @note 本入口是清根的核心判据入口：**余料高度**（`out->topZ` 相对**毛坯底面**）
+ *       落在窗口内**且** `machined == XN_MACHINED_YES` 的点才是"可清"的目标。
+ * @note **rev4 订正（D-67）**：`out->capThk` 是"**已加工面之上**的帽厚度"
+ *       （`topZ − floorZ`），而残料推进会把 `floorZ` 抬到 `topZ`
+ *       ⇒ **被切过的列 `capThk` 恒为 0** ⇒ **判"可清"不可用 `capThk`**，
+ *       请改用 `topZ` 相对**毛坯底面**的高度。**当前列模型无法表达"已加工面之上的
+ *       余料"（角区残料）** ⇒ 已登记为模型层缺口（待双顶列模型）。
  * @see XnStockQuery_Thickness
  */
 XnStatus XnStockQuery_Probe(const XnStockModel* model, double x, double y,
@@ -313,9 +318,9 @@ XnStatus XnStockQuery_TopZ(const XnStockModel* model, double x, double y,
  * @retval XN_BAD_PARAM 空指针。
  * @note 量测方向恒为 **+Z（向上）**：自 `z` 起材料连续存在的那一段高度。
  *       调用方若要量测"型腔底面以下的残留"，应把 `z` 取在残留下界。
- * @note 本入口的量测基准是**调用方给的 `z`**，与残料帽厚度
- *       （`XnStockProbe.capThk`，基准是已加工面）不同：清根用后者，
- *       靠壁余量核算用本入口。
+ * @note 本入口的量测基准是**调用方给的 `z`**，与 `XnStockProbe.capThk`
+ *       （基准是**已加工面**）不同：**清根用 `topZ` 相对毛坯底面的余料高度**
+ *       （见 @note rev4 订正），**靠壁余量核算用本入口**。
  * @see XnStockQuery_Probe
  */
 XnStatus XnStockQuery_Thickness(const XnStockModel* model, double x, double y,

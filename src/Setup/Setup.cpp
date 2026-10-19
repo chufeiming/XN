@@ -73,6 +73,20 @@
  *         `XnHandle`（措辞与类型不符，公共头改动待负责人批准）；
  *         ② 跨区引用（策略属其它分区）当前被归为 `XN_STRAT_FAULT`（"未登记"），
  *         是否应改报 `XN_WRONG_PARTITION`（更贴近真实病因）待裁。
+ *
+ *      ⑤ **策略引用的失败病因必须可区分**（rev3，2026-10-20，W39 落实负责人
+ *         裁决）：现象——`XnOperation_Create` 把 `lookupPayload` 的**任何**失败
+ *         （含 `XN_WRONG_PARTITION`）一律折成 `XN_STRAT_FAULT`（"未在策略注册
+ *         表登记"）⇒ **真实病因（策略属其它分区）被误报为配置缺失**。
+ *         依据——`XN/Core/Status.h:128` 的 `XN_WRONG_PARTITION` 定义即"跨分区
+ *         引用"，`src/Core/Store.cpp` 的 `sResolve` **先校分区归属再校世代**
+ *         ⇒ 两类病因在实现层**本就可分**；且 `Setup/Setup.h` 其它入口
+ *         （`XnGroup_Create` 等）本就用 `XN_WRONG_PARTITION` 表达同类事实。
+ *         处置——跨区引用改报 `XN_WRONG_PARTITION`；本分区内的悬空 / 类别不符
+ *         仍报 `XN_STRAT_FAULT` ⇒ **两种病因可区分**。
+ *         待裁——`XN/Setup/Setup.h:343` 的 `@retval` 只列了 `XN_STRAT_FAULT`，
+ *         尚未列 `XN_WRONG_PARTITION`（**纯注释、零 ABI**，但属公共头改动，
+ *         待负责人批准后补）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/store、core/thread、math/pos、
  *          geomprep/stock（毛坯自洽性校验）、setup/setup
@@ -87,6 +101,9 @@
  *  线程:   partition-confined（实体表不做内部加锁；调用线程须已绑定分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W39：跨区策略引用改报 `XN_WRONG_PARTITION`（真实病因
+ *                    是"属其它分区"），本分区内未登记仍报 `XN_STRAT_FAULT`
+ *                    ⇒ 两种病因可区分（见说明 ⑤）
  *      2026-10-20  rev2  D-49：登记"策略引用经分区实体表解析"这一跨层依赖
  *                    （L6 负责按分区物化策略实体；本层逻辑不变）
  *      2026-10-20  rev1  初版（W20d 实现组：工艺树簿记完整实现，刀路生成入口
@@ -734,6 +751,15 @@ XnStatus XnGroup_EnumerateOperations(int32_t part, XnHandle h, XnHandle* buf,
 // D-49 的根因正是：引擎级静态注册表里的句柄**不在分区实体表里** ⇒ 本入口
 // 恒返 `XN_STRAT_FAULT` ⇒ 工序树在运行期建不出任何工序。
 // **本层的校验逻辑不变**（"不接受先建着后补"的取舍正确，保留）。
+//
+// **rev3（2026-10-20，W39）：策略引用的失败病因必须可区分**——
+//   · 句柄**属其它分区** ⇒ `XN_WRONG_PARTITION`（真实病因是**调用方分区用
+//     错了**；`XnStore_Lookup` 先校分区归属，故该病因可先于"悬空"被识别）。
+//   · 句柄在本分区但**不是活着的策略实体**（悬空 / 类别不符）⇒ `XN_STRAT_FAULT`
+//     （真实病因是**未登记**）。
+// 二者混用会让上层给出误导性诊断："策略没登记"会把排查方向引到注册表上，
+// 而实际问题在分区归属。⚠️ `XN/Setup/Setup.h:343` 的 `@retval` 尚未列出
+// `XN_WRONG_PARTITION`（**公共头改动待负责人批准**）。
 XnStatus XnOperation_Create(int32_t part, XnHandle group, const XnOperation* op,
                             XnHandle* out)
 {
@@ -753,8 +779,14 @@ XnStatus XnOperation_Create(int32_t part, XnHandle group, const XnOperation* op,
     void* strategyPayload = nullptr;
     const XnStatus stStrategy = lookupPayload(p, op->strategy, XN_STORE_STRATEGY,
                                                &strategyPayload);
+    if (stStrategy == XN_WRONG_PARTITION) {
+        // **真实病因是"属其它分区"**（`XnStore_Lookup` 先校分区归属，见
+        // `src/Core/Store.cpp` 的 `sResolve`）⇒ 报"跨分区引用"，**不报**
+        // "未登记"——后者会把排查方向引到注册表上，而实际是调用方分区用错了。
+        return XN_WRONG_PARTITION;
+    }
     if (stStrategy != XN_OK) {
-        return XN_STRAT_FAULT;                    // 未在策略注册表登记
+        return XN_STRAT_FAULT;                    // 确实未在策略注册表登记
     }
     void* toolPayload = nullptr;
     const XnStatus stTool = lookupPayload(p, op->tool, XN_STORE_TOOL, &toolPayload);

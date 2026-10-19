@@ -21,6 +21,11 @@
  *         静默修正会把策略层的 bug 藏到五轴阶段才以"角度突变"暴露。
  *      ③ **失败不污染**：一条 Move 校验不过时，它**不得**进入流里（流长不变），
  *         否则调用方会拿到一条"半截"的 IR。
+ *      ④ **写入端拒绝畸形圆弧**（D-56）：平面圆弧（`XN_MOVE_ARC`）的**起点**
+ *         （前一个 Move 的 `pt`）与**终点**到 `center` 的距离必须等于 `radius`；
+ *         首条即圆弧（无前点）⇒ 弧没有起点 ⇒ 一并拒绝。判据**通用**（不特判
+ *         "起点落在圆心"一种形态）⇒ 垃圾进就报错，而不是产出一条"看起来正常"
+ *         的刀路。
  *
  *      **确定性优先于速度**（P6）：同一输入两次生成的 IR 必须**逐字节相同**。
  *      本用例对进退刀构造与统计汇总各做一次"两次生成、逐字节比对"。
@@ -43,21 +48,25 @@
  *         处置——遵契约（不假造快移速度），本用例不断言 `rapidTime` 的数值。
  *         待裁——`XnToolpathStats` 末尾追加机床引用，或另开带机床参数的统计入口。
  *      ③ 现象——弧的**起点或终点落在圆心**（半径向量退化）时，真实扫角**不可定**
- *         （该 Move 本身畸形）。
- *         依据——`src/Motion/Toolpath.cpp` 的 `sArcSweepAngle` 退化分支（文件头缺口 ⑥）：
- *         退回旧的"端点极角小角差"口径，**不**静默报 0 长度（0 长度在低估方向不安全）。
- *         处置——本用例**显式断言**该降级路径产出**非零长度**（并钉住其具体取值与
- *         "退化路径不区分旋向"这一事实），以 `XN_NOTE` 标注"这是畸形输入的既定降级
- *         路径，不是正常口径"。
- *         待裁——是否在**写入端**（`XnToolpath_Push`）直接拒绝该畸形输入（起 / 终点
- *         落在圆心）？**已由负责人登记为待裁，本用例不自行决定。**
+ *         （该 Move 本身畸形）；旧的"降级产出非零长度"行为把畸形输入伪装成了
+ *         一条正常刀路。
+ *         依据——负责人裁决 **D-56**（登记于 `23 篇`）：**写入端通用拒绝**畸形弧
+ *         （起点与终点到 `center` 的距离必须等于 `radius`；首条即圆弧亦拒），
+ *         失败返回 `XN_MATH_DEGENERATE`、**流长不变**、**不改写调用方出参**；
+ *         实现见 `src/Motion/Toolpath.cpp` 的 `sOnArcCircle`。
+ *         处置——本用例把原"降级路径"断言改为**写入端被拒**（`MotionIrStats` 内
+ *         的两处 + 同用例末尾的"写入端圆弧几何门"七组断言）；弧长统计里的退化
+ *         分支降为**纵深防御**（正常路径不应再触发）。
+ *         待裁——无（D-56 已裁决）；连带发现：进刀段 `Entry.cpp` 的圆弧/螺旋进刀
+ *         与该判据冲突（终点在刀轴上、不在圆上），已在实现侧文件头缺口 ⑦ 登记。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/{Entry,Toolpath}.h
  *  导出:   用例 Unit.MotionIrKindInvariant、Unit.MotionIrStats、
  *          Unit.MotionEntryLeadLength、Unit.MotionEntryBuildDeterminism
  *  不变量: 无圆弧的 kind 不要求有效半径；校验失败不写入流；
- *          同一输入两次产出逐字节相同；弧长按**真实扫角**计（旋向参与补全）
+ *          同一输入两次产出逐字节相同；弧长按**真实扫角**计（旋向参与补全）；
+ *          平面圆弧的起点与终点必须落在以 `center` 为心、`radius` 为半径的圆上
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
@@ -381,20 +390,21 @@ XN_TEST(Unit, MotionIrStats)
     /* 刀轴全同 ⇒ 转角恒 0 */
     XN_CHECK_NEAR(stats.maxAxisTurn, 0.0, 0.0, "相邻刀轴夹角的最大值");
 
-    /* ── 整圆：弧长按 2πR 计（终点字可省略的场景）─────────────────────────
-     * 注：`arcFull` 命中时扫角恒为 2π，**与起点的位置无关** ⇒ 下面这条流的
-     * 起点虽落在圆心（半径向量退化），整圆弧长仍为 62.831853072。 */
+    /* ── 整圆：弧长按 2πR 计（起点与终点重合的场景）──────────────────────
+     * 注：D-56 之后，圆的**起点与终点都必须落在圆上** ⇒ 整圆的起点取圆上一点
+     * （(10,0,0)；圆心 (0,0,0)、R=10），整圆弧长仍为 62.831853072。 */
     XnToolpath* full = nullptr;
     XN_CHECK_STATUS(XnToolpath_Create(arena, &full));
     XN_REQUIRE_TRUE(full != nullptr);
-    XnMove f0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 100.0);
-    XnMove f1 = MakeMove(XN_MOVE_ARC, 0.0, 0.0, 0.0, 100.0);
+    XnMove f0 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 100.0);   // 起点在圆上
+    XnMove f1 = MakeMove(XN_MOVE_ARC, 10.0, 0.0, 0.0, 100.0);    // 整圆 ⇒ 终点 = 起点
     f1.center = XnVec3{0.0, 0.0, 0.0};
     f1.radius = 10.0;
     f1.arcPlane = XN_ARC_XY;
     f1.arcFull = 1;                                  // 整圆
     XN_CHECK_STATUS(XnToolpath_Push(full, &f0));
     XN_CHECK_STATUS(XnToolpath_Push(full, &f1));
+    XN_CHECK_EQ(XnToolpath_Count(full), 2);
     XnToolpathStats fullStats;
     memset(&fullStats, 0, sizeof(fullStats));
     fullStats.structSize = static_cast<int32_t>(sizeof(XnToolpathStats));
@@ -457,31 +467,26 @@ XN_TEST(Unit, MotionIrStats)
     XN_CHECK_NEAR(lenCwPos / lenCcwPos, 3.0, 1e-9,
                   "同端点换旋向：270°/90° 弧长比 = 3:1（旋向参与扫角补全）");
 
-    /* ── **畸形弧的降级路径**（显式断言）：起点落在圆心 ⇒ 半径向量退化 ⇒ 真实
-     * 扫角**不可定** ⇒ 实现退回旧的"端点极角小角差"口径。
-     * ⚠ 这是**畸形输入的既定降级路径，不是正常口径**；其产出必须**非零**
-     *   （0 长度在低估方向不安全）。待裁：是否在写入端直接拒绝该畸形输入
-     *   （已由负责人登记，本用例不自行决定）。 */
-    double lenDegCcw = 0.0;
-    double lenDegCw = 0.0;
-    XN_CHECK_STATUS(ArcOnlyCutLength(arena, cCenter, pEndPos, cCenter, rArc, XN_ARC_CCW,
-                                     false, &lenDegCcw));
-    XN_CHECK_STATUS(ArcOnlyCutLength(arena, cCenter, pEndPos, cCenter, rArc, XN_ARC_CW,
-                                     false, &lenDegCw));
-    XN_CHECK_TRUE(lenDegCcw > 0.0);
-    XN_CHECK_TRUE(lenDegCw > 0.0);
-    XN_CHECK_NEAR(lenDegCcw, len90, 1e-9,
-                  "畸形弧（起点落在圆心）退回端点极角小角差口径 ⇒ 90° = 15.707963268");
-    XN_CHECK_NEAR(lenDegCw, lenDegCcw, 1e-9,
-                  "畸形弧的降级路径不区分旋向（旧口径只看端点极角差）");
-    XN_NOTE("畸形弧（起点/终点落在圆心 ⇒ 半径向量退化 ⇒ 真实扫角不可定）的既定降级"
-            "路径：退回端点极角小角差口径，产出**非零**长度但**不等于**真实扫角；"
-            "这是畸形输入的降级行为，**不是正常口径**。待裁（负责人已登记）："
-            "是否在写入端（XnToolpath_Push）直接拒绝该畸形输入？");
+    /* ── **畸形弧：写入端被拒**（D-56）——不再是"降级产出非零长度" ──────────
+     * 畸形弧（起点落在圆心 ⇒ 半径向量退化 ⇒ 真实扫角不可定）由**写入端**
+     * （`XnToolpath_Push`）**直接拒绝**：返回 `XN_MATH_DEGENERATE`，**刀路不被
+     * 写入**（流长不变），且**失败不改写调用方出参**（长度出参保持哨兵值）。
+     * 写入端拦下 ⇒ 弧长统计里的退化分支**正常路径不再触发**（仅作纵深防御）。 */
+    double lenDeg = -1.0;                            // 哨兵：失败路径不得改写
+    XN_CHECK_STATUS_EQ(ArcOnlyCutLength(arena, cCenter, pEndPos, cCenter, rArc, XN_ARC_CCW,
+                                        false, &lenDeg), XN_MATH_DEGENERATE);
+    XN_CHECK_NEAR(lenDeg, -1.0, 0.0, "写入端拒绝畸形弧时**不改写调用方出参**");
+    double lenDegCw = -1.0;                          // 哨兵
+    XN_CHECK_STATUS_EQ(ArcOnlyCutLength(arena, cCenter, pEndPos, cCenter, rArc, XN_ARC_CW,
+                                        false, &lenDegCw), XN_MATH_DEGENERATE);
+    XN_CHECK_NEAR(lenDegCw, -1.0, 0.0, "写入端拒绝畸形弧时**不改写调用方出参**");
+    XN_NOTE("畸形弧（起点落在圆心 ⇒ 半径向量退化 ⇒ 真实扫角不可定）现由**写入端**"
+            "（XnToolpath_Push）直接拒绝（D-56）：返回 XN_MATH_DEGENERATE，刀路不被"
+            "写入（流长不变），失败不改写调用方出参 ⇒ 弧长统计里的退化分支仅作"
+            "纵深防御，正常路径不应再触发。");
     XN_NOTE("实测弧长（R=10、平面 XY、起点 (10,0,0)）：CCW 270° = %.9f；同端点 "
-            "CW 90° = %.9f；CCW 90° = %.9f；同端点 CW 270° = %.9f；整圆 2πR = %.9f；"
-            "畸形弧降级值 = %.9f。",
-            lenCcwNeg, lenCwNeg, lenCcwPos, lenCwPos, fullStats.cutLength, lenDegCcw);
+            "CW 90° = %.9f；CCW 90° = %.9f；同端点 CW 270° = %.9f；整圆 2πR = %.9f。",
+            lenCcwNeg, lenCwNeg, lenCcwPos, lenCwPos, fullStats.cutLength);
 
     /* ── 确定性：同一流两次汇总，逐字段相同 ───────────────────────────── */
     XnToolpathStats again;
@@ -497,6 +502,94 @@ XN_TEST(Unit, MotionIrStats)
     XN_CHECK_NEAR(again.maxFeed, stats.maxFeed, 0.0, "两次汇总的最大进给逐位相同");
     XN_CHECK_NEAR(again.bbMax.x, stats.bbMax.x, 0.0, "两次汇总的包围盒逐位相同");
     XN_CHECK_NEAR(again.maxAxisTurn, stats.maxAxisTurn, 0.0, "两次汇总的刀轴转角逐位相同");
+
+    /* ── **写入端圆弧几何门（D-56）**：畸形弧被拒，合法弧照常写入 ──────────
+     * 判据：平面圆弧的**起点**（前一个 Move 的 `pt`）与**终点**到 `center` 的
+     * 距离必须等于 `radius`；本 Move 若是**首条**（无前点）⇒ 弧没有起点 ⇒
+     * 一并拒绝。失败返回 `XN_MATH_DEGENERATE`、**流长不变**、**不改写调用方
+     * 出参**。判据通用（不特判"起点落在圆心"一种形态）。 */
+    XnToolpath* gate = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &gate));
+    XN_REQUIRE_TRUE(gate != nullptr);
+
+    const XnVec3 ctr = {0.0, 0.0, 0.0};               // 圆心
+    const double rad = 10.0;                           // 半径
+
+    /* 造一条"平面圆弧"（XY 平面、逆时针）：终点与半径由入参给定。 */
+    auto fillArc = [](XnMove* a, const XnVec3& end, const XnVec3& center, double radius) {
+        *a = MakeMove(XN_MOVE_ARC, end.x, end.y, end.z, 100.0);
+        a->center = center;
+        a->radius = radius;
+        a->arcPlane = XN_ARC_XY;
+        a->arcSense = XN_ARC_CCW;
+        a->arcFull = 0;
+    };
+
+    /* ── ① 合法弧：起点（前一条的 `pt`）与终点都在圆上 ⇒ 写入成功 ───────── */
+    XnMove gLead = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 100.0);   // 起点在圆上
+    XN_CHECK_STATUS(XnToolpath_Push(gate, &gLead));
+    XnMove good;
+    fillArc(&good, XnVec3{0.0, 10.0, 0.0}, ctr, rad);
+    XN_CHECK_STATUS(XnToolpath_Push(gate, &good));
+    XN_CHECK_EQ(XnToolpath_Count(gate), 2);
+    const int32_t nGateBefore = XnToolpath_Count(gate);
+
+    /* ── ② 终点不在圆上 ⇒ 拒绝（`XN_MATH_DEGENERATE`），且**流长不变** ──── */
+    XnMove badEnd;
+    fillArc(&badEnd, XnVec3{12.0, 0.0, 0.0}, ctr, rad);
+    XN_CHECK_STATUS_EQ(XnToolpath_Push(gate, &badEnd), XN_MATH_DEGENERATE);
+    XN_CHECK_EQ(XnToolpath_Count(gate), nGateBefore);
+
+    /* ── ③ 半径与实际距离不符（终点在半径 10 的圆上，半径却写 12）─────── */
+    XnMove badRadius;
+    fillArc(&badRadius, XnVec3{0.0, 10.0, 0.0}, ctr, 12.0);
+    XN_CHECK_STATUS_EQ(XnToolpath_Push(gate, &badRadius), XN_MATH_DEGENERATE);
+    XN_CHECK_EQ(XnToolpath_Count(gate), nGateBefore);
+
+    /* ── ④ 起点落在圆心（半径向量退化）⇒ 拒绝 ──────────────────────────── */
+    XnMove toCenter = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 100.0);
+    XN_CHECK_STATUS(XnToolpath_Push(gate, &toCenter));
+    const int32_t nGateBefore2 = XnToolpath_Count(gate);
+    XnMove badStart;
+    fillArc(&badStart, XnVec3{0.0, 10.0, 0.0}, ctr, rad);
+    XN_CHECK_STATUS_EQ(XnToolpath_Push(gate, &badStart), XN_MATH_DEGENERATE);
+    XN_CHECK_EQ(XnToolpath_Count(gate), nGateBefore2);
+
+    /* ── ⑤ 首条即圆弧（无前点 ⇒ 弧没有起点）⇒ 拒绝 ────────────────────── */
+    XnToolpath* gFirst = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &gFirst));
+    XN_REQUIRE_TRUE(gFirst != nullptr);
+    XnMove onlyArc;
+    fillArc(&onlyArc, XnVec3{0.0, 10.0, 0.0}, ctr, rad);
+    XN_CHECK_STATUS_EQ(XnToolpath_Push(gFirst, &onlyArc), XN_MATH_DEGENERATE);
+    XN_CHECK_EQ(XnToolpath_Count(gFirst), 0);
+
+    /* ── ⑥ 整圆的合法形态（起点 = 终点，且都在圆上）⇒ 写入成功 ─────────── */
+    XnToolpath* gFull = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &gFull));
+    XN_REQUIRE_TRUE(gFull != nullptr);
+    XnMove g0 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 100.0);
+    XnMove g1;
+    fillArc(&g1, XnVec3{10.0, 0.0, 0.0}, ctr, rad);
+    g1.arcFull = 1;                                   // 整圆
+    XN_CHECK_STATUS(XnToolpath_Push(gFull, &g0));
+    XN_CHECK_STATUS(XnToolpath_Push(gFull, &g1));
+    XN_CHECK_EQ(XnToolpath_Count(gFull), 2);
+
+    /* ── ⑦ 被拒的弧**不得**进流：流里仍是原来那几条 ───────────────────── */
+    const XnMove* gLast = nullptr;
+    XN_CHECK_STATUS(XnToolpath_At(gate, nGateBefore2 - 1, &gLast));
+    XN_REQUIRE_TRUE(gLast != nullptr);
+    XN_CHECK_NEAR(gLast->pt.x, 0.0, 0.0, "被拒的弧未进流（末条仍是圆心那点）");
+    XN_CHECK_NEAR(gLast->pt.y, 0.0, 0.0, "被拒的弧未进流（末条仍是圆心那点）");
+    XN_CHECK_NEAR(gLast->pt.z, 0.0, 0.0, "被拒的弧未进流（末条仍是圆心那点）");
+
+    XN_NOTE("D-56 写入端圆弧几何门：平面圆弧的起点（前一条 Move 的 pt）与终点到 "
+            "center 的距离必须等于 radius（相对容差 1e-4）；首条即圆弧（无前点）亦拒；"
+            "一律返回 XN_MATH_DEGENERATE，流长不变，不改写调用方出参。");
+    XN_NOTE("作用域为 XN_MOVE_ARC（按几何语义划定）：XN_MOVE_HELIX（螺旋 = 圆弧 + Z "
+            "同步，终点天然不在圆上）与 XN_MOVE_TROCHOID（IR 不携带摆线幅度）"
+            "不适用该判据——已在 src/Motion/Toolpath.cpp 文件头缺口 ⑧ 登记。");
 
     XnArena_Destroy(arena);
 }

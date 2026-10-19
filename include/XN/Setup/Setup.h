@@ -341,6 +341,8 @@ XnStatus XnGroup_EnumerateOperations(int32_t part, XnHandle h, XnHandle* buf,
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法。
  * @retval XN_STRAT_FAULT `op->strategy` 未在策略注册表登记。
+ * @retval XN_WRONG_PARTITION `op->strategy` / `op->tool` 属**其它分区**（D-58 / D-69：
+ *                     "属别的分区"与"未登记"是两种病因，错误码必须能区分）。
  * @retval XN_TOOL_FAULT  `op->tool` 句柄悬空或几何不自洽。
  */
 XnStatus XnOperation_Create(int32_t part, XnHandle group, const XnOperation* op,

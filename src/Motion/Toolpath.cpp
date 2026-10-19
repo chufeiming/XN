@@ -36,6 +36,16 @@
  *      `Corner.cpp` 的 `sArcSense` 同源（IR 的 `arcSense` 表达的是 G02/G03，
  *      即相对基准面正方向的旋向，而非相对转向法向）。
  *
+ *      **写入端按 D-56 拒绝畸形圆弧**：`XnToolpath_Push` 收**平面圆弧**
+ *      （`XN_MOVE_ARC`）时，校验其**起点**（前一个 Move 的 `pt`）与**终点**
+ *      （本 Move 的 `pt`）到 `center` 的距离**必须等于 `radius`**（相对容差
+ *      1e-4，取自 `src/Post/Emitter.cpp` 的 `kArcTol` 同源同值）；本 Move 若是
+ *      **首条**（无前点）⇒ 弧没有起点 ⇒ 一并拒绝。判据**通用**（不特判"起点
+ *      落在圆心"一种形态）⇒ 垃圾进就该报错，而不是产出一条"看起来正常"的
+ *      刀路（畸形弧半径向量退化 ⇒ 真实扫角不可定 ⇒ 弧长/工时/碰撞路径全失真）。
+ *      作用域按**几何语义**划定：`XN_MOVE_HELIX`（螺旋 = 圆弧 + Z 同步）与
+ *      `XN_MOVE_TROCHOID`（IR 不携带摆线幅度）**不适用**，见缺口 ⑦。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **圆弧字段的适用范围**：`Toolpath.h` 的不变式写作「`kind >= XN_MOVE_ARC`
  *         时 center/radius/arcPlane/arcSense 均有效」，而 `XN_MOVE_LEAD_IN`(5) 至
@@ -76,6 +86,21 @@
  *         附带缺口——起/终点落在圆心时（半径向量退化）扫角**不可定**（该 Move
  *         本身畸形）：本实现退回旧的"端点极角小角差"口径，**不**静默报 0 长度
  *         （低估方向不安全）。待裁：是否在写入端拒绝该畸形输入，或改由 IR 补字段。
+ *         ⇒ **已由负责人裁决 D-56 关闭**：写入端**通用**拒绝畸形弧（见上段与
+ *         缺口 ⑦）⇒ 本退化分支**仅作纵深防御，正常路径不应再触发**。
+ *      ⑦ **写入端圆弧校验（D-56）与进刀段 `Entry.cpp` 冲突；`XN_MOVE_HELIX` /
+ *         `XN_MOVE_TROCHOID` 不适用该判据**（连带后果与作用域依据）：
+ *         现象①——`src/Motion/Entry.cpp` 的**圆弧/螺旋进刀**把进刀 Move 的 `pt`
+ *         写成**切削主体的首点**（在刀轴上）、`center` 在刀轴上偏移 `depth` 处 ⇒
+ *         终点到 `center` 的 3D 距离 = `depth` ≠ `radius` ⇒ 该 Move 被拒 ⇒ **圆弧/
+ *         螺旋进刀路径不可用**（`XnEntry_Build` 失败）；依据——`Entry.cpp` 缺口 ①。
+ *         现象②——《08 篇》§3.1 写「螺旋 = 圆弧 + Z 同步」⇒ 螺旋终点到 `center`
+ *         的 3D 距离**恒大于**半径 ⇒ 该判据对螺旋**恒不成立**（合法螺旋亦被拒）；
+ *         摆线同理（IR 不携带摆线幅度，仿真层按弦长计，见缺口 ③）。
+ *         处置——按 D-56 执行（**不特判、不放宽**），作用域限定 `XN_MOVE_ARC`（按
+ *         **几何语义**划定，非按产出方开豁免）；另二者仍受"半径 > 0"校验（缺口 ①）。
+ *         待裁——修 `Entry.cpp` 不在本组路权内：给 IR 追加螺距与起始方位角字段
+ *         （**公共头变更需负责人审批**），或改约定（`pt` 写弧的真实终点）。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、math/pos、motion/toolpath
  *  导出:   XnToolpath_Create / _Reserve / _Push / _Count / _At / _Stats
@@ -88,6 +113,9 @@
  *      2026-10-19  rev1  初版（L7 运动合成实现组：IR 容器、写入契约与统计）
  *      2026-10-20  rev2  弧长改按**真实扫角**计（D-55）：> 180° 的圆弧不再被
  *                     归一到小角差；旋向按机床基准面正方向补全；整圆恒 2π
+ *      2026-10-20  rev3  写入端按 **D-56** 拒绝畸形圆弧：平面圆弧的起点（前一条
+ *                     Move 的 `pt`）与终点到 `center` 的距离必须等于 `radius`；首条
+ *                     即圆弧亦拒；失败不改写出参、流长不变（作用域见缺口 ⑦）
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -113,11 +141,41 @@ constexpr double kPi         = 3.14159265358979323846;   ///< 圆周率
 constexpr double kTwoPi      = 6.28318530717958647692;   ///< 2π
 constexpr int32_t kMinCap     = 16;      ///< 首次分配的最小容量（Move 条）
 constexpr double kArcDegenerateTol = 1e-9; ///< 圆弧半径向量退化判据（相对半径）
+constexpr double kArcRadiusTol = 1e-4;   ///< 圆弧自洽（起终点在圆上）的相对容差（D-56）
 
 // ── 圆弧字段只在"圆弧类 kind"上有效（见文件头缺口 ①）────────────────────
 bool sHasArcFields(XnMoveKind kind)
 {
     return kind == XN_MOVE_ARC || kind == XN_MOVE_HELIX || kind == XN_MOVE_TROCHOID;
+}
+
+// ── **平面圆弧**的 kind（D-56 校验的作用域）────────────────────────────────
+//
+// D-56 的判据「起点与终点到 `center` 的距离必须等于 `radius`」**只对平面圆弧
+// 成立**：《08 篇》§3.1 写「螺旋 = 圆弧 + Z 同步」⇒ 螺旋段的**终点天然不在
+// 圆上**（轴向下沉量使 3D 距离 > 半径），而 IR 无「螺距/起始方位角」字段可
+// 表达真实螺旋终点（`Entry.cpp` 文件头缺口 ①）。故 `XN_MOVE_HELIX` **不适用**
+// 本判据。`XN_MOVE_TROCHOID` 同样不适用：IR 不携带摆线幅度，仿真层对摆线段
+// 按**弦长**计（见本文件缺口 ③）⇒ 摆线段本就不是 IR 里的圆弧。
+// ⇒ 这是按**几何语义**划定作用域，**不是**按产出方开豁免。
+bool sIsPlanarArc(XnMoveKind kind)
+{
+    return kind == XN_MOVE_ARC;
+}
+
+// ── 点 `p` 是否落在以 `center` 为心、`radius` 为半径的圆上（D-56）──────────
+//
+// 容差口径：**相对容差 1e-4**——与 `src/Post/Emitter.cpp` 的 `kArcTol`
+// （"圆弧半径自洽的相对容差"）**同源同值**，且同样以 `max(参考量, 1.0)` 兜底
+// （半径 < 1 mm 时按 1 mm 计，避免小半径上的浮点噪声放大成假阳性）。
+bool sOnArcCircle(const XnVec3& p, const XnVec3& center, double radius)
+{
+    const double dx = p.x - center.x;
+    const double dy = p.y - center.y;
+    const double dz = p.z - center.z;
+    const double d = sqrt(dx * dx + dy * dy + dz * dz);
+    const double tol = kArcRadiusTol * ((radius > 1.0) ? radius : 1.0);
+    return fabs(d - radius) <= tol;
 }
 
 // ── 该 Move 是否参与切削（`nCut` 口径：排除 RAPID 与 DWELL）─────────────
@@ -245,6 +303,8 @@ double sLegacySignedArcTheta(const XnVec3& start, const XnVec3& end, const XnVec
 //    ⇒ 端点相隔 90° 的 270° 弧，逆/顺时针**都**补成 1.5π。
 // ③ 起/终点落在圆心（半径向量退化）⇒ 扫角**不可定**（该 Move 本身畸形）：
 //    退回旧口径并在文件头缺口 ⑥ 登记——**不**静默报 0 长度（低估方向不安全）。
+//    ⚠ **写入端已拦**（D-56）：本分支**仅作纵深防御，正常路径不应再触发**
+//    （它只对"绕过 `XnToolpath_Push` 直接构造 IR"的调用方可见）。
 double sArcSweepAngle(const XnVec3& start, const XnVec3& end, const XnVec3& center,
                        double radius, XnArcPlane plane, XnArcSense sense, bool full)
 {
@@ -356,6 +416,23 @@ extern "C" XnStatus XnToolpath_Push(XnToolpath* tp, const XnMove* mv)
     // 圆弧类 kind 才要求有效半径（kind 集合口径，见文件头缺口 ①）
     if (sHasArcFields(mv->kind) && !(mv->radius > 0.0)) {
         return XN_MATH_DEGENERATE;
+    }
+    // D-56：平面圆弧的**起点与终点都必须落在以 `center` 为心、`radius` 为半径的
+    // 圆上**。起点 = 前一个 Move 的 `pt`（IR 不携带圆弧起点）；本 Move 若是
+    // **首条**（无前点）⇒ 弧没有起点 ⇒ 一并拒绝。判据是**通用**的（不特判
+    // "起点落在圆心"一种形态）：起点不在圆上、终点不在圆上、半径与实际距离
+    // 不符，一律拒绝——垃圾进就该报错，而不是产出一条"看起来正常"的刀路
+    // （畸形弧的半径向量退化 ⇒ 真实扫角不可定 ⇒ 弧长/工时/碰撞路径长度全失真）。
+    // 失败路径**不改写调用方出参**：本入口无出参，且**流长不变**（不写入）。
+    if (sIsPlanarArc(mv->kind)) {
+        if (tp->count == 0) {
+            return XN_MATH_DEGENERATE;                // 首条即圆弧 ⇒ 无起点
+        }
+        const XnMove& prev = tp->moves[tp->count - 1];
+        if (!sOnArcCircle(prev.pt, mv->center, mv->radius) ||
+            !sOnArcCircle(mv->pt, mv->center, mv->radius)) {
+            return XN_MATH_DEGENERATE;                // 起点/终点不在圆上 ⇒ 畸形弧
+        }
     }
     const XnStatus st = sGrow(tp, tp->count + 1);
     if (st != XN_OK) {

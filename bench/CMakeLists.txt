@@ -30,10 +30,12 @@ target_link_libraries(xn_bench PRIVATE
     xn_motion xn_setup xn_strategy xn_ik xn_sim xn_post xn_plan xn_io)
 
 # 构型与工具链身份：写进报告的 `#` 元数据块，供 benchgate 判定"同机可比"（13 篇 §6）。
+# **编译器带版本号**（如 "GNU-15.2.0"）：13 篇 §6 说"编译器不同只告警"，而
+# "不同版本"与"不同编译器"的风险量级不同——带版本才分得清这两者。
 target_compile_definitions(xn_bench PRIVATE
     XN_BENCH_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
-    XN_BENCH_COMPILER="${CMAKE_CXX_COMPILER_ID}"
-    XN_BENCH_BUILD_TAG="${CMAKE_BUILD_TYPE}/${CMAKE_CXX_COMPILER_ID}")
+    XN_BENCH_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
+    XN_BENCH_BUILD_TAG="${CMAKE_BUILD_TYPE}/${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}")
 
 if(MSVC)
     target_compile_options(xn_bench PRIVATE /W4 /WX /permissive- /Zc:__cplusplus)

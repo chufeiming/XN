@@ -18,14 +18,23 @@
  *
  *      **浮点打印用 `%.3f`**：G6 的判红阈值是 15%，三位小数远细于阈值，且
  *      保证同一台机器上重复运行的文本可逐字节 diff。
+ *
+ *      **rev2（2026-10-20，W35 组）——失败必须可见**：
+ *      套件入口改为返回 `BenchStatus`。非 `XNB_OK` 的套件**照常出现在报告里**，
+ *      `status` 列写明原因（`XK_PENDING` / `NOT_IMPL` / `PARTIAL` / `FAIL`），
+ *      计时列写 `-`（PARTIAL 例外：它测到了一部分，数字照报，但**不进基线**）。
+ *      **绝不**把没测到的套件写成 `MISSING` 或 `OK`——那会让 G6 对一条根本没有
+ *      数据的路径判绿。进程返回码在有套件未测成功时为非 0（`--no-strict` 可关），
+ *      因为"跑过了"与"测到了"是两件事，门禁只认后者。
  *------------------------------------------------------------------------------
  *  依赖:   Bench/Bench.h、<algorithm>、<chrono>、<cstdio>、<cstdlib>、<cstring>、
  *          <fstream>（Linux 读 /proc/cpuinfo）、<string>、<vector>
- *  导出:   xnb::Cpu、xnb::RunBench
+ *  导出:   xnb::Cpu、xnb::RunBench、xnb::BenchCtx::Note
  *  不变量: 见 Bench.h 的"不变量"字段
  *  线程:   单线程（基准按 P6 纪律固定线程数与分块执行）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W35：套件状态上报、规模档位、失败可见化
  *      2026-10-13  rev1  初版（骨架期）
  *============================================================================*/
 #include "Bench.h"
@@ -54,6 +63,48 @@
 #endif
 
 namespace xnb {
+
+void BenchCtx::Note(const std::string& text)
+{
+    if (text.empty()) {
+        return;
+    }
+    const std::size_t cap = sizeof(note) - 1;
+    std::size_t len = static_cast<std::size_t>(noteLen);
+    if (len > cap) {
+        len = cap;
+    }
+    for (std::size_t i = 0; i < text.size() && len < cap; ++i) {
+        note[len++] = text[i];
+    }
+    /* **不得把 UTF-8 多字节字符拦腰截断**：半个汉字会让整份报告变成非法
+     * UTF-8，`benchgate.py` 读它时直接解码失败（门禁因此跑不起来）。
+     * 截断后回退到**最后一个完整字符**的边界。 */
+    std::size_t end = len;
+    std::size_t start = end;
+    while (start > 0 && (static_cast<unsigned char>(note[start - 1]) & 0xC0u) == 0x80u) {
+        --start;                                   // 跳过续接字节 ⇒ start = 末字符起点
+    }
+    if (start == end) {
+        end = (end > 0) ? (end - 1) : 0;           // 末字节是起始字节 ⇒ 它被截断 ⇒ 砍掉
+    } else {
+        const unsigned char lead = static_cast<unsigned char>(note[start]);
+        std::size_t need = 1;
+        if ((lead & 0xE0u) == 0xC0u) {
+            need = 2;
+        } else if ((lead & 0xF0u) == 0xE0u) {
+            need = 3;
+        } else if ((lead & 0xF8u) == 0xF0u) {
+            need = 4;
+        }
+        if (need > (end - start)) {
+            end = start;                           // 末字符不完整 ⇒ 整个砍掉
+        }
+    }
+    note[end] = '\0';
+    noteLen = static_cast<int>(end);
+}
+
 namespace {
 
 /// 读环境变量（不存在或为空则返回 nullptr）。
@@ -121,12 +172,21 @@ const char* DetectModel()
     return "unknown";
 }
 
-/// 单次套件计时（毫秒）。
-double TimeOnce(BenchFn fn, void* ctx)
+/// 清空套件自述（**每次调用前**都要清：套件每次调用都追加自述，
+/// 不清就会把 6 次调用的自述叠在一起，报告既难读又可能被截成非法 UTF-8）。
+void ResetNote(BenchCtx& ctx)
+{
+    ctx.noteLen = 0;
+    ctx.note[0] = '\0';
+}
+
+/// 单次套件计时（毫秒）；`*rcOut` 回报套件自报状态。
+double TimeOnce(BenchFn fn, BenchCtx* ctx, int* rcOut)
 {
     const auto t0 = std::chrono::steady_clock::now();
-    fn(ctx);
+    const int rc = fn(ctx);
     const auto t1 = std::chrono::steady_clock::now();
+    *rcOut = rc;
     return std::chrono::duration<double, std::milli>(t1 - t0).count();
 }
 
@@ -150,6 +210,18 @@ std::size_t CountImpl(const Suite* suites, std::size_t n)
     return c;
 }
 
+/// 状态码 → 报告里的 status 文本。
+const char* StatusText(int rc)
+{
+    switch (rc) {
+    case XNB_OK:      return "OK";
+    case XNB_XK:      return "XK_PENDING";
+    case XNB_NOTIMPL: return "NOT_IMPL";
+    case XNB_PARTIAL: return "PARTIAL";
+    default:          return "FAIL";
+    }
+}
+
 /// 打印元数据块（benchgate 的机器可比性判据来源）。
 void PrintMeta(const Options& opt)
 {
@@ -158,6 +230,8 @@ void PrintMeta(const Options& opt)
                           std::strcmp(XN_BENCH_BUILD_TYPE, "release") == 0 ||
                           std::strcmp(XN_BENCH_BUILD_TYPE, "RelWithDebInfo") == 0 ||
                           std::strcmp(XN_BENCH_BUILD_TYPE, "MinSizeRel") == 0);
+    const char* tier = (opt.sizeTier == 0) ? "small"
+                     : (opt.sizeTier == 2) ? "large" : "medium";
 
     std::printf("# XN bench report v1\n");
     std::printf("# build_type : %s\n", XN_BENCH_BUILD_TYPE);
@@ -167,6 +241,7 @@ void PrintMeta(const Options& opt)
     std::printf("# cpu_cores  : %d\n", cpu.cores);
     std::printf("# samples    : %d\n", opt.samples);
     std::printf("# warmup     : %d\n", opt.warmup);
+    std::printf("# size       : %s\n", tier);
     std::printf("# aggregate  : min\n");
     std::printf("# fp_contract: off (由 cmake/XNPlatform.cmake §5 统一施加；否则 FMA 让基线漂移)\n");
     std::printf("# columns    : id|name|metric|target|min_ms|median_ms|max_ms|samples|status\n");
@@ -200,6 +275,8 @@ int RunBench(const Suite* suites, std::size_t n, const Options& optIn)
         opt.samples = 1;
     if (opt.warmup < 0)
         opt.warmup = 0;
+    if (opt.sizeTier < 0 || opt.sizeTier > 2)
+        opt.sizeTier = 1;
 
     if (opt.listOnly) {
         std::printf("# XN bench suites (listed)\n");
@@ -214,7 +291,12 @@ int RunBench(const Suite* suites, std::size_t n, const Options& optIn)
 
     std::size_t ran = 0;
     std::size_t missing = 0;
+    std::size_t notMeasured = 0;
+    std::size_t failed = 0;
     std::vector<double> samples;
+    BenchCtx         ctx;
+    ctx.user = opt.user;
+
     for (std::size_t i = 0; i < n; ++i) {
         const Suite& s = suites[i];
         if (opt.filter != nullptr && std::strstr(s.id, opt.filter) == nullptr &&
@@ -230,13 +312,61 @@ int RunBench(const Suite* suites, std::size_t n, const Options& optIn)
             continue;
         }
 
-        for (int w = 0; w < opt.warmup; ++w)
-            (void)TimeOnce(s.fn, nullptr);
+        ctx.sizeTier = opt.sizeTier;
+        ctx.noteLen  = 0;
+        ctx.note[0]  = '\0';
+
+        int rc = XNB_OK;
+        for (int w = 0; w < opt.warmup; ++w) {
+            ResetNote(ctx);
+            const int rcWarm = s.fn(&ctx);
+            if (rcWarm != XNB_OK && rcWarm != XNB_PARTIAL) {
+                rc = rcWarm;
+                break;
+            }
+        }
 
         samples.clear();
         samples.reserve(static_cast<std::size_t>(opt.samples));
-        for (int k = 0; k < opt.samples; ++k)
-            samples.push_back(TimeOnce(s.fn, nullptr));
+        for (int k = 0; k < opt.samples; ++k) {
+            int rcSample = XNB_OK;
+            ResetNote(ctx);
+            const double ms = TimeOnce(s.fn, &ctx, &rcSample);
+            if (rcSample == XNB_PARTIAL) {
+                /* 部分执行：**计时照收**（它描述已执行的那一段），但状态保持
+                 * PARTIAL ⇒ 该用例不进基线（门禁不会拿它判绿）。 */
+                samples.push_back(ms);
+                rc = XNB_PARTIAL;
+                continue;
+            }
+            if (rcSample != XNB_OK) {
+                rc = rcSample;
+                break;
+            }
+            samples.push_back(ms);
+        }
+
+        if (rc != XNB_OK) {
+            /* **失败可见**：状态列写明原因，计时列写 `-`（PARTIAL 例外）。 */
+            const bool partial = (rc == XNB_PARTIAL) && !samples.empty();
+            if (partial) {
+                std::vector<double> sorted = samples;
+                std::sort(sorted.begin(), sorted.end());
+                std::printf("%s|%s|%s|%s|%.3f|%.3f|%.3f|%d|%s\n", s.id, s.name, s.metric,
+                            s.target, sorted.front(), Median(sorted), sorted.back(),
+                            opt.samples, StatusText(rc));
+            } else {
+                std::printf("%s|%s|%s|%s|-|-|-|%d|%s\n", s.id, s.name, s.metric, s.target,
+                            opt.samples, StatusText(rc));
+            }
+            std::printf("# suite_note : %s %s\n", s.id, ctx.note);
+            if (rc == XNB_FAIL) {
+                ++failed;
+            } else {
+                ++notMeasured;
+            }
+            continue;
+        }
 
         std::vector<double> sorted = samples;
         std::sort(sorted.begin(), sorted.end());
@@ -246,13 +376,25 @@ int RunBench(const Suite* suites, std::size_t n, const Options& optIn)
 
         std::printf("%s|%s|%s|%s|%.3f|%.3f|%.3f|%d|OK\n", s.id, s.name, s.metric, s.target, tMin,
                     tMed, tMax, opt.samples);
+        if (ctx.noteLen > 0) {
+            std::printf("# suite_note : %s %s\n", s.id, ctx.note);
+        }
         ++ran;
     }
 
-    std::printf("# suites=%zu implemented=%zu missing=%zu\n", ran + missing, ran, missing);
+    std::printf("# suites=%zu measured=%zu not_measured=%zu failed=%zu missing=%zu\n",
+                ran + notMeasured + failed + missing, ran, notMeasured, failed, missing);
+    if (notMeasured > 0 || failed > 0) {
+        std::printf("# WARNING    : %zu 个套件未测成功（status 非 OK）——"
+                    "这些用例**不进基线**，门禁不会把它们当成有基线可比。\n",
+                    notMeasured + failed);
+    }
     if (ran == 0) {
-        std::printf("# WARNING    : 本次运行**没有任何基准被测量**（骨架期正常）。"
+        std::printf("# WARNING    : 本次运行**没有任何基准被测量**。"
                     "G6 比对无基线可用，须如实报告为 SKIPPED 而非通过。\n");
+    }
+    if ((failed > 0 || notMeasured > 0) && opt.strict) {
+        return 1;
     }
     return 0;
 }
