@@ -220,54 +220,82 @@ def write_status(outdir: Path, result: dict, fp: str) -> None:
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _ledger_state(text: str) -> tuple[set[str], set[str]]:
-    """解析台账，返回 (已记录的缺陷指纹集合, 已解封的指纹集合)。"""
-    defects: set[str] = set()
+def _ledger_state(text: str) -> tuple[dict[str, str], set[str]]:
+    """解析台账，返回 (开缺陷集合 {身份: 首次出现行}, 已解封身份集合)。"""
+    open_defects: dict[str, str] = {}
     resolved: set[str] = set()
-    for m in re.finditer(r"===\s*(DEFECT|RESOLVED)\s*\[([0-9A-Za-z_-]+)\]", text):
-        kind, fp = m.group(1), m.group(2)
+    for m in re.finditer(r"===\s*(DEFECT|RESOLVED)\s*\[([^\]]+)\]", text):
+        kind, ident = m.group(1), m.group(2)
         if kind == "DEFECT":
-            defects.add(fp)
+            open_defects.setdefault(ident, "")
         else:
-            resolved.add(fp)
-    return defects, resolved
+            resolved.add(ident)
+    return open_defects, resolved
+
+
+def _defect_identity(result: dict) -> str:
+    """缺陷身份 = **失败步骤 + 错误特征**，**不是树指纹**。
+
+    ⚠️ **rev3（2026-10-13 负责人修正）**：初版用"树指纹"当缺陷身份，结果是
+    **每次改代码就多一条 DEFECT**（实测 53 条），且**永远没有 RESOLVED**——
+    因为源码一改指纹就变了，"同指纹再通过"根本不会发生。
+    ⇒ 缺陷身份改为 **(失败步骤, 错误首行特征)**：
+      · 同一个错误反复出现 ⇒ **同一条**缺陷（只更新"最近一次"），不刷屏；
+      · 换了错误 ⇒ **新的一条**；
+      · 任一轮转绿 ⇒ **关闭所有**仍开着的缺陷。
+    树指纹降级为"最近一次观测到的树状态"，仅作追溯用。
+    """
+    steps = result.get("steps", {}) or {}
+    failed = [k for k, v in steps.items() if v not in (0, "skipped", None)]
+    step = failed[0] if failed else "unknown"
+    detail = (result.get("detail") or "").strip().splitlines()
+    sig = ""
+    for ln in detail:
+        s = ln.strip()
+        if s and ("error" in s.lower() or "Error" in s or "失败" in s):
+            sig = s[:160]
+            break
+    if not sig and detail:
+        sig = detail[-1].strip()[:160]
+    return f"{step}|{sig}"
 
 
 def append_defect(outdir: Path, fp: str, result: dict) -> None:
-    """缺陷台账：按**开闭缺陷集**管理生命周期。
+    """缺陷台账：按 **（失败步骤, 错误特征）** 管理生命周期。
 
-    ⚠️ **rev2（2026-10-19 修正）**：初版用"同指纹再次通过 ⇒ RESOLVED"，
-    那个逻辑**永远不会触发**——源码一改指纹就变了，失败时的指纹不可能再以
-    相同指纹重跑通过，于是台账里只会有 DEFECT、永远没有 RESOLVED（实测）。
-    ⇒ 正确语义是：
-      · 失败且该指纹尚未记录 ⇒ 记 DEFECT（开）；已记录 ⇒ 不刷屏。
-      · 成功 ⇒ 把**除当前指纹外所有仍开着的缺陷**记为 RESOLVED（闭）。
-        理由：源码已经变了、且新状态是绿的 ⇒ 先前的失败已不复存在。
-        当前指纹若曾失败过，也一并解封（说明该缺陷已被修掉）。
+    语义（rev3）：
+      · 失败 ⇒ 身份 = (失败步骤, 错误首行)。已存在 ⇒ **只更新"最近观测"**，
+        不新增条目；不存在 ⇒ 新增 DEFECT。
+      · 成功 ⇒ 关闭**所有**仍开着的缺陷（树已变且当前是绿的 ⇒ 先前的失败不复存在）。
+      · 树指纹只作为"最近观测到的树状态"记录，供追溯。
     """
     path = outdir / "defects.log"
     existing = path.read_text(encoding="utf-8") if path.exists() else ""
-    defects, resolved = _ledger_state(existing)
-    open_defects = defects - resolved
+    open_defects, resolved = _ledger_state(existing)
     ts = result.get("ts", "")
 
     if not result.get("ok", True):
-        if fp in open_defects:
-            return                      # 同一失败不重复刷屏
+        ident = _defect_identity(result)
+        if ident in open_defects or ident in resolved:
+            # 同一错误再次出现：只更新最近观测，不新增条目
+            with path.open("a", encoding="utf-8") as f:
+                f.write(f"\n--- SEEN [{ident}] {ts} tree={fp}\n")
+            return
         with path.open("a", encoding="utf-8") as f:
-            f.write(f"\n=== DEFECT [{fp}] {ts} config={result.get('config')} ===\n")
+            f.write(f"\n=== DEFECT [{ident}] {ts} tree={fp} "
+                    f"config={result.get('config')} ===\n")
             f.write("steps: " + json.dumps(result.get("steps", {}),
                                            ensure_ascii=False) + "\n")
             f.write((result.get("detail") or "") + "\n")
         return
 
-    # 成功：关闭所有仍开着、且指纹不同于当前状态的缺陷
-    to_close = {d for d in open_defects if d != fp} | ({fp} & open_defects)
-    if not to_close:
+    # 成功：关闭所有仍开着的缺陷
+    still_open = {k: v for k, v in open_defects.items() if k not in resolved}
+    if not still_open:
         return
     with path.open("a", encoding="utf-8") as f:
-        for d in sorted(to_close):
-            f.write(f"\n=== RESOLVED [{d}] {ts} ===\n")
+        for ident in sorted(still_open):
+            f.write(f"\n=== RESOLVED [{ident}] {ts} tree={fp} ===\n")
 
 
 def main() -> int:
