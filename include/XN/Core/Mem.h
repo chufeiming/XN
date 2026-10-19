@@ -30,6 +30,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-12  rev1  初版（阶段一：Core 底座契约冻结）
+ *      2026-10-20  rev2  `XN_ARENA_NEW` 的 C 风格转换改 `static_cast` /
+ *                      `reinterpret_cast`（C 分支保留原写法）。C 级 ABI
+ *                      **零影响**——宏展开后的函数调用与类型完全不变，
+ *                      仅消除 `-Wold-style-cast -Werror` 的编译期阻断。
+ *                      见《23_项目决策记录.md》D-32。
  *============================================================================*/
 #ifndef XN_CORE_MEM_H
 #define XN_CORE_MEM_H
@@ -122,8 +127,19 @@ int64_t XnArena_Bytes(const XnArena* arena);
 int64_t XnArena_Count(const XnArena* arena);
 
 /// 类型化数组分配宏（消除 `void**` 的转换噪声）
+/// @note C++ 分支用 `static_cast` / `reinterpret_cast`——本工程的
+///       `-Wold-style-cast -Werror` 会把 C 风格转换判红，而本宏是
+///       **所有层**的通用分配入口，一处不修则全仓使用者皆无法编译（D-32）。
+///       C 分支保留原写法（该警告是 C++ 专有）。
+#ifdef __cplusplus
+#define XN_ARENA_NEW(arena, T, count, outPtr) \
+    XnArena_AllocArray((arena), static_cast<int64_t>(count), \
+                       static_cast<int64_t>(sizeof(T)), \
+                       reinterpret_cast<void**>(outPtr))
+#else
 #define XN_ARENA_NEW(arena, T, count, outPtr) \
     XnArena_AllocArray((arena), (int64_t)(count), (int64_t)sizeof(T), (void**)(outPtr))
+#endif
 
 #ifdef __cplusplus
 } /* extern "C" */

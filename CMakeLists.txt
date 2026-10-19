@@ -210,7 +210,7 @@ function(xn_add_layer name)
 
     add_library(${name} STATIC ${A_SOURCES})
     add_library(XN::${name} ALIAS ${name})
-    # 严格标志走 **PRIVATE**：层库自身必须零异常零 RTTI，但其消费者（尤其测试层， 1 篇 §1.3
+    # 严格标志走 **PRIVATE**：层库自身必须零异常零 RTTI，但其消费者（尤其测试层，01 篇 §1.3
     # 的唯一例外层）必须能覆盖语言模式。接口库选项排在目标自身之后，PUBLIC 会让
     # -fno-exceptions 压过测试层追加的 -fexceptions。
     target_link_libraries(${name} PUBLIC ${A_DEPENDS})

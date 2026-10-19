@@ -2,7 +2,11 @@
 
 XN 是以 Mastercam / Siemens NX CAM / hyperMILL / PowerMill / RhinoCAM 为对标对象的
 **工业级 CAM 加工引擎内核**（C++20），为生产级 CAM 上层系统提供加工智能底座。
-当前处于**契约期**：核心公共头已冻结并通过交叉校验，实现面按里程碑批次推进。
+**契约期已结束**（63 个公共头 / 1296 条 ABI 契约冻结并通过交叉校验），现处**实现期**：
+L0–L3 已落地，L4–L8 实现推进中，L9–L12 待开工。
+
+> **开工前必读**：[`AGENTS.md`](AGENTS.md) —— 本仓库的常驻工作规约
+> （常驻开发协议、工程铁律、代码规范、目录归属、构建门禁命令、提交纪律、禁止事项）。
 
 ## 与 XK 的关系（一句话）
 
@@ -78,20 +82,29 @@ ctest --preset dev            # 测试 + 门禁全跑
 > `cmake/XNPlatform.cmake` 会对消毒器做**链接探测**，探测失败即配置期硬失败——
 > 这是为了杜绝"预设配上了但消毒器没生效"的假绿。
 
-## 门禁（G1–G8 + 两项）
+## 门禁
 
-| 门禁 | 内容 |
-|---|---|
-| G1 构建 | CMake `-Werror` 零告警（gcc/clang 双矩阵，MSVC `/W4 /WX`） |
-| G2 测试 | ctest + 自研 Runner；断言总数只增不减，是进度事实源 |
-| G3 lint | `tools/lint.py`：命名/行宽/裸 new-delete/异常关键字/盒式头/Doxygen 覆盖率 100% |
-| G4 结构 | `tools/depscan.py`（依赖只向下）+ `tools/plancheck.py`（盒式头字段与形状、扇出、include 守卫） |
-| G5 ABI | `tools/abi.py --check`：公共头签名/枚举快照冻结，漂移即红。基线路径由 `CMakeLists.txt` 的 `XN_ABI_BASELINE` 推导，**不手写** |
-| G6 性能 | `tools/benchgate.py`：`release` 预设下 `xn_bench` 比对基线，回退 >15% 判红，多次采样取 min |
-| G7 内存 | `cmake/XNPlatform.cmake` 消毒器链接探测 + CI `sanitize` job，**检出报告即失败** |
-| **G8 NC 语义** | `tools/ncsyntax.py`：对 NC **产物**二次解析——块结构/模态闭合/坐标字格式/圆弧 IJK/子程序配对；并比对**模态压缩前后程序语义等价** |
-| 幽灵 API | `tools/ghostapi.py`：公共头有声明、`src/` 无实现者；核心层**新增**即红 |
-| 死选项 | `tools/deadopts.py`：形参/选项"写了从不读"；新增即红 |
+**已实现（当前实跑，四项必须 0 违规）**：
+
+| 门禁 | 内容 | 脚本 |
+|---|---|---|
+| G1 构建 | CMake `-Werror` 零告警（gcc/clang 双矩阵） | — |
+| G2 测试 | ctest + 自研 Runner；断言总数只增不减，是进度事实源 | `tests/Framework` |
+| G3 lint | 命名/行宽/裸 new-delete/异常关键字/盒式头/Doxygen 覆盖率 100% | `tools/lint.py` |
+| G4 结构 | 依赖只向下 + 盒式头字段与形状 + 扇出 + include 守卫 | `tools/depscan.py`、`tools/plancheck.py` |
+| G5 ABI | 公共头签名/枚举快照冻结，漂移即红 | `tools/abi.py` |
+| 契约测试 | 枚举完整性 / 结构布局 / 宏语义 / 段映射；用**不带 default 的穷尽 switch** 做编译期自动发现 | `tests/Contract` |
+| 常驻守望 | 常驻进程轮跑构建+门禁，缺陷按 (失败步骤, 错误特征) 去重记账 | `tools/xn_watch.py` |
+
+**规划中（设计已定，脚本未实现——不得当作已有门禁）**：
+
+| 门禁 | 内容 | 状态 |
+|---|---|---|
+| G6 性能 | `release` 预设下 `xn_bench` 比对基线，回退 >15% 判红，多次采样取 min | `tools/benchgate.py` **未实现** |
+| G7 内存 | 消毒器链接探测 + CI `sanitize` job，**检出报告即失败** | 探测已实现，CI job 待建 |
+| G8 NC 语义 | 对 NC **产物**二次解析——块结构/模态闭合/坐标字格式/圆弧 IJK/子程序配对；并比对**模态压缩前后语义等价** | `tools/ncsyntax.py` **未实现** |
+| 幽灵 API | 公共头有声明、`src/` 无实现者；核心层**新增**即红 | `tools/ghostapi.py` **未实现** |
+| 死选项 | 形参/选项"写了从不读"；新增即红 | `tools/deadopts.py` **未实现** |
 
 > **G8 是本引擎特有的一条**：模态压缩、块合并、圆弧拟合都是"改写程序"的变换，
 > 每一处都可能产生**语法合法但语义错误**的 NC。传统 C++ 门禁看的是源码，
