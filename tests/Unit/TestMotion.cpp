@@ -84,6 +84,7 @@
  *         == `Build` **实际产出**的进刀段深度（**测量不依赖实现内部**），并断言其
  *         合法值与**失败不改写调用方出参**（哨兵）。
  *         待裁——无（D-92 已裁决；D-84 ②"取消 `depth` 入参"为下一版候选）。
+ *      ⑥ **第三类浮点入参（结构体指针承载）**（D-94）——四段全文见用例内的断言段注释。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/{Entry,Toolpath}.h
@@ -95,6 +96,8 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W56：并入第三类浮点入参（D-94）的非有限值矩阵
+ *                     （`XnEntryOpts` / `XnSmoothOpts` 逐字段 + 标量 `depth`）
  *      2026-10-20  rev5  **D-92 缺口⑥**：`XnEntry_DeriveDepth` 断言并入已登记用例
  *                     （新用例须登记 `tests/Framework/TestMain.cpp`，该文件不在本组
  *                     路权 ⇒ 按纪律并入）：`Unit.MotionEntryLeadLength` 断言**合法值**
@@ -107,10 +110,9 @@
  *                     （预估 ≤ 实际路径总长）、插入/斜坡/螺旋三种的 `LeadLength`
  *                     **逐位不变**
  *      2026-10-20  rev3  圆弧进刀**两段式**回归用例并入 `Unit.MotionEntryBuildDeterminism`
- *                     （新增用例须登记在 `tests/Framework/TestMain.cpp`，该文件不在本组
- *                     路权 ⇒ 按纪律并入已登记用例）：断言弧段起点/终点**同在圆上**
- *                     （D-56 判据）、终点 = 主体首点、切向 = 主体行进方向、扫角 = ψ
- *                     （弧长 = ρ·ψ）
+ *                     （新用例须登记 `TestMain.cpp`，该文件不在本组路权 ⇒ 并入已登记
+ *                     用例）：断言弧段起点/终点**同在圆上**（D-56）、终点 = 主体首点、
+ *                     切向 = 主体行进方向、扫角 = ψ（弧长 = ρ·ψ）
  *      2026-10-20  rev2  弧长用例改造（D-55）：以"同一对端点、只换旋向"的 90°/270°
  *                     对照组替代原"现行小角差口径"的固化断言；畸形弧（起点落在圆心）
  *                     的降级路径单列一条显式断言
@@ -121,6 +123,7 @@
 #include "XN/Math/Pos.h"
 #include "XN/Tool/Tool.h"
 #include "XN/Motion/Entry.h"
+#include "XN/Motion/Smooth.h"
 #include "XN/Motion/Toolpath.h"
 
 #include <math.h>
@@ -138,6 +141,19 @@ constexpr double kPi = 3.14159265358979323846;
 
 /// 一度的弧度值
 constexpr double kDegPerRad = 57.29577951308232087680;
+
+/// 非有限浮点样本（第三类浮点入参的"坏值"全集：D-94）。
+struct BadFloat {
+    const char* name;  ///< 样本名（NaN / +Inf / −Inf）
+    double      value; ///< 样本值
+};
+
+/// 坏值全集：**逐个**喂（不抽样）——`NaN` 与 `±Inf` 的失效机理不同。
+const BadFloat kBadFloats[3] = {
+    { "NaN",  std::numeric_limits<double>::quiet_NaN() },
+    { "+Inf", HUGE_VAL },
+    { "-Inf", -HUGE_VAL },
+};
 
 /// 造一条零填充的 Move（**逐字节确定**，便于后续 memcmp 比对）。
 ///
@@ -934,6 +950,147 @@ XN_TEST(Unit, MotionEntryLeadLength)
                            XN_MOTION_LEAD_INFEASIBLE);
         XN_CHECK_NEAR(depth, kSentinel, 0.0, "派生不出深度：不改写调用方出参");
     }
+
+    /* ── D-94 第三类浮点入参（结构体指针承载）· 进退刀族 ───────────────────
+     * **现象**——`XnEntryOpts` 的 10 个 `double` 字段与嵌套的 `entryDir` 向量
+     * **全部**无有限性校验：修复前实测 `LeadLength` / `DeriveDepth` / `Build`
+     * 对非有限入参一律返回**成功码 `XN_OK`**，且**出参被改写**成坏值
+     * （如 `length` = NaN 时被当成"未指定"而**静默换用** `lengthFactor·R`；
+     * `maxGrowFactor` = NaN 时预算判据恒判超限、= +Inf 时恒判不超限 ⇒
+     * **预算判据静默失效**；`maxAxisTiltDeg` 非有限时刀轴夹角判据恒为 false ⇒
+     * 五轴撞刀约束消失）。
+     * **依据**——《23 篇》D-94（按入口签名枚举 ⇒ 必然漏掉结构体承载的浮点）、
+     * D-88（"探针优先于读码"）。
+     * **处置**——逐字段 `isfinite` 校验，置于**任何落笔之前**（失败时出参逐字节
+     * 未改写）；**不自动修正**：不夹值、不换缺省、不静默忽略。
+     * **期望码取自实测**（探针 396 条目逐条跑），不是读码推断。 */
+    {
+        double XnEntryOpts::* kFields[] = {
+            &XnEntryOpts::length, &XnEntryOpts::lengthFactor,
+            &XnEntryOpts::rampAngleDeg, &XnEntryOpts::helixFactor,
+            &XnEntryOpts::helixPitch, &XnEntryOpts::stepDown,
+            &XnEntryOpts::arcAngleDeg, &XnEntryOpts::arcRadius,
+            &XnEntryOpts::maxAxisTiltDeg, &XnEntryOpts::maxGrowFactor,
+        };
+        const int kCount = static_cast<int>(sizeof(kFields) / sizeof(kFields[0]));
+        for (int f = 0; f < kCount; ++f) {
+            for (int b = 0; b < 3; ++b) {
+                XnEntryOpts bad = plunge;
+                bad.*(kFields[f]) = kBadFloats[b].value;
+                length = -1.0;
+                XN_CHECK_STATUS_EQ(XnEntry_LeadLength(&bad, &tool, 2.5, &length, nullptr),
+                                   XN_BAD_PARAM);
+                XN_CHECK_NEAR(length, -1.0, 0.0, "第三类浮点入参：失败不改写调用方出参");
+                double depth = -1.0;
+                XN_CHECK_STATUS_EQ(XnEntry_DeriveDepth(&bad, &tool, &depth), XN_BAD_PARAM);
+                XN_CHECK_NEAR(depth, -1.0, 0.0, "第三类浮点入参：失败不改写调用方出参");
+            }
+        }
+        /* 嵌套向量 `entryDir` 的三分量同样须有限。 */
+        for (int c = 0; c < 3; ++c) {
+            for (int b = 0; b < 3; ++b) {
+                XnEntryOpts bad = plunge;
+                double* p = (c == 0) ? &bad.entryDir.x
+                           : (c == 1) ? &bad.entryDir.y : &bad.entryDir.z;
+                *p = kBadFloats[b].value;
+                length = -1.0;
+                XN_CHECK_STATUS_EQ(XnEntry_LeadLength(&bad, &tool, 2.5, &length, nullptr),
+                                   XN_BAD_PARAM);
+                XN_CHECK_NEAR(length, -1.0, 0.0, "第三类浮点入参：失败不改写调用方出参");
+                double depth = -1.0;
+                XN_CHECK_STATUS_EQ(XnEntry_DeriveDepth(&bad, &tool, &depth), XN_BAD_PARAM);
+                XN_CHECK_NEAR(depth, -1.0, 0.0, "第三类浮点入参：失败不改写调用方出参");
+            }
+        }
+        /* 标量入参 `depth`（**D-88 登记项，本批补落地**）：`!(depth > 0.0)` 拦得住
+         * `NaN` 却拦不住 `+Inf` ⇒ 修复前 `*length` 会被写成 `Inf`（该数进入工时
+         * 估算与碰撞路径长度）。 */
+        for (int b = 0; b < 3; ++b) {
+            length = -1.0;
+            XN_CHECK_STATUS_EQ(XnEntry_LeadLength(&plunge, &tool, kBadFloats[b].value,
+                                                 &length, nullptr), XN_BAD_PARAM);
+            XN_CHECK_NEAR(length, -1.0, 0.0, "depth 非有限：失败不改写调用方出参");
+        }
+    }
+
+    /* ── D-94 第三类浮点入参 · 光顺族（位置域 / 刀轴域**分开**）─────────────
+     * 两套参数契约明写"**互不引用**"⇒ 校验**按入口实际读取的子集**做（跨域
+     * 校验就是**过度校验**）：位置入口只校验 `pos` 域 + 膨胀预算；刀轴入口只
+     * 校验 `axis` 域 + 膨胀预算；短段合并只校验 `pos.tolChord` + 膨胀预算。
+     * 修复前实测：`pos.maxTurnDeg` 非有限 ⇒ 拐角**永不被识别** ⇒ 拐角被当作
+     * 软弯**改写**（材料集合被改变）；`pos.relaxFactor` 非有限 ⇒ **静默降级**
+     * 为"不松弛"；`maxGrowFactor` 非有限 ⇒ 预算判据恒判超限。 */
+    {
+        XnSmoothOpts so;
+        memset(&so, 0, sizeof(so));
+        XN_CHECK_STATUS(XnSmooth_Default(&so));
+
+        XnArena* arena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+        XN_REQUIRE_TRUE(arena != nullptr);
+        XnToolpath* empty = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &empty));
+        XN_REQUIRE_TRUE(empty != nullptr);
+
+        double XnSmoothPosOpts::* kPosFields[] = {
+            &XnSmoothPosOpts::tolChord, &XnSmoothPosOpts::maxTurnDeg,
+            &XnSmoothPosOpts::relaxFactor,
+        };
+        double XnSmoothAxisOpts::* kAxisFields[] = {
+            &XnSmoothAxisOpts::maxStepDeg, &XnSmoothAxisOpts::morphStepDeg,
+        };
+        for (int b = 0; b < 3; ++b) {
+            /* 位置域字段 ⇒ 位置入口拒；**刀轴入口不读位置域** ⇒ 不拒。 */
+            for (int f = 0; f < 3; ++f) {
+                XnSmoothOpts bad = so;
+                bad.pos.*(kPosFields[f]) = kBadFloats[b].value;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &out));
+                XN_CHECK_STATUS_EQ(XnSmooth_Positions(&bad, empty, out, nullptr),
+                                   XN_BAD_PARAM);
+                XN_CHECK_EQ(XnToolpath_Count(out), 0);
+                XnToolpath* out2 = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &out2));
+                XN_CHECK_STATUS_EQ(XnSmooth_Axes(&bad, empty, out2, nullptr), XN_OK);
+            }
+            /* 刀轴域字段 ⇒ 刀轴入口拒；**位置入口不读刀轴域** ⇒ 不拒。 */
+            for (int f = 0; f < 2; ++f) {
+                XnSmoothOpts bad = so;
+                bad.axis.*(kAxisFields[f]) = kBadFloats[b].value;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &out));
+                XN_CHECK_STATUS_EQ(XnSmooth_Axes(&bad, empty, out, nullptr), XN_BAD_PARAM);
+                XN_CHECK_EQ(XnToolpath_Count(out), 0);
+                XnToolpath* out2 = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &out2));
+                XN_CHECK_STATUS_EQ(XnSmooth_Positions(&bad, empty, out2, nullptr), XN_OK);
+            }
+            /* 膨胀预算 ⇒ 三个入口都拒（它对三入口都生效）。 */
+            {
+                XnSmoothOpts bad = so;
+                bad.maxGrowFactor = kBadFloats[b].value;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &out));
+                XN_CHECK_STATUS_EQ(XnSmooth_Positions(&bad, empty, out, nullptr),
+                                   XN_BAD_PARAM);
+                XnToolpath* out2 = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &out2));
+                XN_CHECK_STATUS_EQ(XnSmooth_Axes(&bad, empty, out2, nullptr), XN_BAD_PARAM);
+                XnToolpath* out3 = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &out3));
+                XN_CHECK_STATUS_EQ(XnSmooth_MergeShort(&bad, empty, out3, nullptr),
+                                   XN_BAD_PARAM);
+            }
+            /* 短段合并只读 `pos.tolChord` ⇒ 位置域的其余字段不拒。 */
+            {
+                XnSmoothOpts bad = so;
+                bad.pos.maxTurnDeg = kBadFloats[b].value;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &out));
+                XN_CHECK_STATUS_EQ(XnSmooth_MergeShort(&bad, empty, out, nullptr), XN_OK);
+            }
+        }
+    }
 }
 
 // ── L7-④ 进退刀构造：输入只读、失败不污染、两次产出逐字节相同 ─────────────
@@ -1305,6 +1462,49 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
     XN_REQUIRE_TRUE(tight != nullptr);
     fault = XN_ENTRY_FAULT_BUDGET;
     XN_CHECK_STATUS_EQ(XnEntry_Build(&budget, &tool, in, tight, &fault), XN_OVERFLOW);
+
+    /* ── D-94 第三类浮点入参（结构体指针承载）· `Build` ───────────────────
+     * 修复前实测：`opts` 的任一浮点字段非有限 ⇒ `Build` 返回**成功码 `XN_OK`**
+     * 且产出流**被写入**（非有限值进入 IR）⇒ 成功码 + 坏刀路。
+     * 修复后：一律 `XN_BAD_PARAM`，且输出流**仍为空流**（任何落笔之前拒绝）。 */
+    {
+        double XnEntryOpts::* kFields[] = {
+            &XnEntryOpts::length, &XnEntryOpts::lengthFactor,
+            &XnEntryOpts::rampAngleDeg, &XnEntryOpts::helixFactor,
+            &XnEntryOpts::helixPitch, &XnEntryOpts::stepDown,
+            &XnEntryOpts::arcAngleDeg, &XnEntryOpts::arcRadius,
+            &XnEntryOpts::maxAxisTiltDeg, &XnEntryOpts::maxGrowFactor,
+        };
+        const int kCount = static_cast<int>(sizeof(kFields) / sizeof(kFields[0]));
+        for (int f = 0; f < kCount; ++f) {
+            for (int b = 0; b < 3; ++b) {
+                XnEntryOpts bad = ramp;
+                bad.*(kFields[f]) = kBadFloats[b].value;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &out));
+                fault = XN_ENTRY_FAULT_BUDGET;
+                XN_CHECK_STATUS_EQ(XnEntry_Build(&bad, &tool, in, out, &fault),
+                                   XN_BAD_PARAM);
+                XN_CHECK_EQ(XnToolpath_Count(out), 0);
+                XN_CHECK_EQ(XnToolpath_Count(in), 3);
+            }
+        }
+        /* 嵌套向量 `entryDir` 的三分量同样须有限。 */
+        for (int c = 0; c < 3; ++c) {
+            for (int b = 0; b < 3; ++b) {
+                XnEntryOpts bad = ramp;
+                double* p = (c == 0) ? &bad.entryDir.x
+                           : (c == 1) ? &bad.entryDir.y : &bad.entryDir.z;
+                *p = kBadFloats[b].value;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &out));
+                fault = XN_ENTRY_FAULT_BUDGET;
+                XN_CHECK_STATUS_EQ(XnEntry_Build(&bad, &tool, in, out, &fault),
+                                   XN_BAD_PARAM);
+                XN_CHECK_EQ(XnToolpath_Count(out), 0);
+            }
+        }
+    }
 
     XnArena_Destroy(arena);
 }

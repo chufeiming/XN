@@ -25,21 +25,31 @@
  *      刀具有效半径时，正确的错误码是 `XN_STRAT_UNREACHABLE`（工艺问题：换把
  *      更小的刀），而 `XN_MATH_DEGENERATE` 表示输入非法。两者混用会让诊断层
  *      把锅甩给错误的一方，故本文件对这条分界单独断言。
+ *
+ *      **第三类浮点入参（D-94）**：入参是**结构体指针** ⇒ 浮点字段藏在签名之外
+ *      ⇒ 只按入口签名枚举必然漏掉这一类。本文件对 `XnSpeedIn` 与
+ *      `XnHelixOpts` / `XnTrochoidOpts` 的**每个浮点字段**喂 `NaN` / `±Inf`，
+ *      断言**新增守卫的字段**返回 `XN_BAD_PARAM`、**既有守卫的字段**仍返回
+ *      `XN_MATH_DEGENERATE`（既有守卫的判据与错误码原样保留），且两种失败都
+ *      **不改写调用方出参**（哨兵实测）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Math/Pos.h、
- *           XN/Math/Step.h、XN/Math/Speed.h、XN/Math/AxisField.h
+ *           XN/Math/Step.h、XN/Math/Speed.h、XN/Math/AxisField.h、XN/Math/Entry.h
  *  导出:   用例 Unit.MathAxisNormalize / Unit.MathUnitConvert /
  *          Unit.MathStepAdaptive / Unit.MathStepChordHeight /
- *          Unit.MathSpeedResolve / Unit.MathAxisTransport / Unit.MathAxisSlerp
+ *          Unit.MathSpeedResolve / Unit.MathAxisTransport / Unit.MathSlerp
  *  不变量: 成功路径上步长恒为正且有限、转速落在区间内、roll 恒为单位长度；
  *          失败路径不改写任何出参
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W56：并入第三类浮点入参（D-94）的非有限值矩阵
+ *                    （`XnSpeedIn` / `XnHelixOpts` / `XnTrochoidOpts` 逐字段）
  *      2026-10-20  rev1  初版（W27 测试组：把 `Unit.MathPending` 占位用例
  *                    改写为对 src/Math/ 的解析对照断言）
  *============================================================================*/
 #include "XN/Math/AxisField.h"
+#include "XN/Math/Entry.h"
 #include "XN/Math/Pos.h"
 #include "XN/Math/Speed.h"
 #include "XN/Math/Step.h"
@@ -63,6 +73,20 @@ bool IsNan(double v)
 {
     return v != v;
 }
+
+/// 非有限浮点样本（第三类浮点入参的"坏值"全集：D-94）。
+struct BadFloat {
+    const char* name;  ///< 样本名（NaN / +Inf / −Inf）
+    double      value; ///< 样本值
+};
+
+/// 坏值全集：**逐个**喂（不抽样）——`NaN` 与 `±Inf` 的失效机理不同
+/// （`NaN` 让比较判据恒为 false，`±Inf` 让判据退化为无意义的界）。
+const BadFloat kBadFloats[3] = {
+    { "NaN",  std::numeric_limits<double>::quiet_NaN() },
+    { "+Inf", HUGE_VAL },
+    { "-Inf", -HUGE_VAL },
+};
 
 /// 构造三分量向量。
 XnVec3 Vec(double x, double y, double z)
@@ -477,6 +501,205 @@ XN_TEST(Unit, MathSpeedResolve)
     /* 空指针：参数非法。 */
     XN_CHECK_STATUS_EQ(XnSpeed_Resolve(nullptr, &out), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnSpeed_Resolve(&in, nullptr), XN_BAD_PARAM);
+
+    /* ── D-94 第三类浮点入参（结构体指针承载）· 速度链 ──────────────────────
+     * `XnSpeedIn` 的 9 个字段以"`<= 0` 表示不约束"表达"无约束" ⇒ 非有限值若被
+     * 放过去，`> 0.0` 判据恒为 false ⇒ **该约束项被静默忽略**（约束退化为
+     * "不约束"）⇒ 产出**偏乐观**的进给（工时与刀具寿命随之偏乐观）。
+     * 修复后：一律 `XN_BAD_PARAM`，且出参逐字节未改写（哨兵实测）。
+     * **期望码取自实测**（探针 396 条目逐条跑），不是读码推断。 */
+    {
+        /* 既有守卫覆盖的字段（实现里已有 `isfinite` 判据）⇒ 仍报
+           `XN_MATH_DEGENERATE`（既有守卫的判据与错误码**原样保留**）。 */
+        double XnSpeedIn::* kOldFields[] = {
+            &XnSpeedIn::vcTarget, &XnSpeedIn::dia, &XnSpeedIn::fzTarget,
+            &XnSpeedIn::rpmMax,
+        };
+        const int kOldCount =
+            static_cast<int>(sizeof(kOldFields) / sizeof(kOldFields[0]));
+        for (int f = 0; f < kOldCount; ++f) {
+            for (int b = 0; b < 3; ++b) {
+                XnSpeedIn bad = in;
+                bad.*(kOldFields[f]) = kBadFloats[b].value;
+                out.rpm = kSentinel;
+                out.vcActual = kSentinel;
+                out.feed = kSentinel;
+                out.aeMaxTorque = kSentinel;
+                out.capped = 0x5A5A5A5A;
+                out.feedLimited = 0x5A5A5A5A;
+                XN_CHECK_STATUS_EQ(XnSpeed_Resolve(&bad, &out), XN_MATH_DEGENERATE);
+                XN_CHECK_NEAR(out.feed, kSentinel, 0.0,
+                              "既有守卫：错误码与不改写出参的语义原样保留");
+                XN_CHECK_EQ(out.capped, 0x5A5A5A5A);
+            }
+        }
+
+        /* 本批新增守卫的字段 ⇒ 一律 `XN_BAD_PARAM`。 */
+        double XnSpeedIn::* kGuardFields[] = {
+            &XnSpeedIn::maxFz,   &XnSpeedIn::rpmMin,  &XnSpeedIn::feedMax,
+            &XnSpeedIn::powerKw, &XnSpeedIn::kc,      &XnSpeedIn::ae,
+            &XnSpeedIn::ap,      &XnSpeedIn::torqueNm, &XnSpeedIn::rEff,
+        };
+        const int kFieldCount =
+            static_cast<int>(sizeof(kGuardFields) / sizeof(kGuardFields[0]));
+        for (int f = 0; f < kFieldCount; ++f) {
+            for (int b = 0; b < 3; ++b) {
+                XnSpeedIn bad = in;
+                bad.*(kGuardFields[f]) = kBadFloats[b].value;
+                out.rpm = kSentinel;
+                out.vcActual = kSentinel;
+                out.feed = kSentinel;
+                out.aeMaxTorque = kSentinel;
+                out.capped = 0x5A5A5A5A;
+                out.feedLimited = 0x5A5A5A5A;
+                XN_CHECK_STATUS_EQ(XnSpeed_Resolve(&bad, &out), XN_BAD_PARAM);
+                XN_CHECK_NEAR(out.rpm, kSentinel, 0.0,
+                              "第三类浮点入参：失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(out.vcActual, kSentinel, 0.0,
+                              "第三类浮点入参：失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(out.feed, kSentinel, 0.0,
+                              "第三类浮点入参：失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(out.aeMaxTorque, kSentinel, 0.0,
+                              "第三类浮点入参：失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_EQ(out.capped, 0x5A5A5A5A);
+                XN_CHECK_EQ(out.feedLimited, 0x5A5A5A5A);
+            }
+        }
+    }
+
+    /* **坏值调用不得污染后续合法调用**（判据静默失效的另一面）：喂过坏值之后，
+     * 同一份合法输入的产出必须与"喂坏值之前"的基准**逐位相同**。 */
+    {
+        XnSpeedOut base = {};
+        base.structSize = static_cast<int32_t>(sizeof(XnSpeedOut));
+        XN_CHECK_STATUS(XnSpeed_Resolve(&in, &base));
+        XnSpeedOut fresh = {};
+        fresh.structSize = static_cast<int32_t>(sizeof(XnSpeedOut));
+        XN_CHECK_STATUS(XnSpeed_Resolve(&in, &fresh));
+        XN_CHECK_NEAR(fresh.rpm, base.rpm, 0.0, "坏值调用后：合法产出逐位不变（rpm）");
+        XN_CHECK_NEAR(fresh.vcActual, base.vcActual, 0.0, "坏值调用后：合法产出逐位不变（线速）");
+        XN_CHECK_NEAR(fresh.feed, base.feed, 0.0, "坏值调用后：合法产出逐位不变（进给）");
+        XN_CHECK_NEAR(fresh.aeMaxTorque, base.aeMaxTorque, 0.0,
+                      "坏值调用后：合法产出逐位不变（扭矩切宽上限）");
+    }
+
+    /* ── D-94 第三类浮点入参 · L1 进刀判据族（螺旋 / 摆线 / HSM）──────────
+     * **既有守卫的字段**（半径、螺距、圈数、有效半径、单齿进给、摆动圆半径、
+     * 刀球半径、径向步距、频率、前进速度）**错误码原样保留**
+     * （`XN_MATH_DEGENERATE`）；**新增守卫的字段**（几何位置、腔壁、边距、
+     * 刃长、径向螺距）返回 `XN_BAD_PARAM`。两种失败都**不改写调用方出参**。 */
+    {
+        /* 螺旋选项的合法基线（H1–H4 全通过）。 */
+        XnHelixOpts h = {};
+        h.structSize = static_cast<int32_t>(sizeof(XnHelixOpts));
+        h.cx = 0.0;
+        h.cy = 0.0;
+        h.z0 = 0.0;
+        h.radius = 5.0;
+        h.pitch = 2.0;
+        h.turns = 3.0;
+        h.sense = 1;
+        h.rEff = 3.0;
+        h.wallRadius = 20.0;
+        h.clearance = 1.0;
+        h.teeth = 3;
+        h.fz = 0.05;
+        h.fluteLen = 20.0;
+        h.radialPitch = 1.0;
+
+        /* 字段序：cx cy z0 radius pitch turns rEff wallRadius clearance fz
+           fluteLen radialPitch。**1 = 该入口的既有守卫已覆盖**（实现里已有
+           `isfinite` 判据 ⇒ 非有限时仍报 `XN_MATH_DEGENERATE`，既有守卫的判据
+           与错误码**原样保留**）；**0 = 本批新增守卫**（⇒ `XN_BAD_PARAM`）。
+           期望码取自**实测**（探针 396 条目逐条跑），不是读码推断。 */
+        double XnHelixOpts::* kHelixFields[] = {
+            &XnHelixOpts::cx, &XnHelixOpts::cy, &XnHelixOpts::z0,
+            &XnHelixOpts::radius, &XnHelixOpts::pitch, &XnHelixOpts::turns,
+            &XnHelixOpts::rEff, &XnHelixOpts::wallRadius,
+            &XnHelixOpts::clearance, &XnHelixOpts::fz,
+            &XnHelixOpts::fluteLen, &XnHelixOpts::radialPitch,
+        };
+        const int kOldHelixCheck[12] = { 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 0 };
+        const int kOldHelixAngle[12] = { 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0 };
+        const int kOldHelixPoint[12] = { 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0 };
+        for (int f = 0; f < 12; ++f) {
+            for (int b = 0; b < 3; ++b) {
+                XnHelixOpts bad = h;
+                bad.*(kHelixFields[f]) = kBadFloats[b].value;
+
+                int32_t mask = 0x5A5A5A5A;
+                XN_CHECK_STATUS_EQ(XnEntry_HelixCheck(&bad, &mask),
+                                   kOldHelixCheck[f] ? XN_MATH_DEGENERATE : XN_BAD_PARAM);
+                XN_CHECK_EQ(mask, 0x5A5A5A5A);
+
+                double deg = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_HelixAngle(&bad, &deg),
+                                   kOldHelixAngle[f] ? XN_MATH_DEGENERATE : XN_BAD_PARAM);
+                XN_CHECK_NEAR(deg, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+
+                XnVec3 pt = Vec(kSentinel, kSentinel, kSentinel);
+                XN_CHECK_STATUS_EQ(XnEntry_HelixPoint(&bad, 0.0, &pt),
+                                   kOldHelixPoint[f] ? XN_MATH_DEGENERATE : XN_BAD_PARAM);
+                XN_CHECK_NEAR(pt.x, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(pt.y, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(pt.z, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+            }
+        }
+
+        /* 摆线 / HSM 选项：字段序 rcOsc rBall ae v omega；同上两分类。 */
+        XnTrochoidOpts t = {};
+        t.structSize = static_cast<int32_t>(sizeof(XnTrochoidOpts));
+        t.rcOsc = 2.0;
+        t.rBall = 1.5;
+        t.ae = 0.5;
+        t.v = 1000.0;
+        t.omega = 300.0;
+
+        double XnTrochoidOpts::* kTrochFields[] = {
+            &XnTrochoidOpts::rcOsc, &XnTrochoidOpts::rBall, &XnTrochoidOpts::ae,
+            &XnTrochoidOpts::v, &XnTrochoidOpts::omega,
+        };
+        const int kOldEngage[5] = { 1, 0, 1, 0, 0 };
+        const int kOldHsm[5]    = { 0, 1, 1, 0, 0 };
+        const int kOldArc[5]    = { 1, 0, 0, 1, 1 };
+        const int kOldStep[5]   = { 1, 0, 0, 0, 0 };
+        const int kOldPoint[5]  = { 1, 0, 0, 1, 1 };
+        for (int f = 0; f < 5; ++f) {
+            for (int b = 0; b < 3; ++b) {
+                XnTrochoidOpts bad = t;
+                bad.*(kTrochFields[f]) = kBadFloats[b].value;
+
+                double theta = kSentinel;
+                double apRad = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidEngage(&bad, &theta, &apRad),
+                                   kOldEngage[f] ? XN_MATH_DEGENERATE : XN_BAD_PARAM);
+                XN_CHECK_NEAR(theta, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(apRad, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+
+                double hsm = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_HsmEngageAngle(&bad, &hsm),
+                                   kOldHsm[f] ? XN_MATH_DEGENERATE : XN_BAD_PARAM);
+                XN_CHECK_NEAR(hsm, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+
+                double cut = kSentinel;
+                double ret = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidArcAngles(&bad, &cut, &ret),
+                                   kOldArc[f] ? XN_MATH_DEGENERATE : XN_BAD_PARAM);
+                XN_CHECK_NEAR(cut, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(ret, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+
+                double ae = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidStepFromApRad(&bad, 0.1, &ae),
+                                   kOldStep[f] ? XN_MATH_DEGENERATE : XN_BAD_PARAM);
+                XN_CHECK_NEAR(ae, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+
+                XnVec3 pt = Vec(kSentinel, kSentinel, kSentinel);
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidPoint(&bad, 0.0, &pt),
+                                   kOldPoint[f] ? XN_MATH_DEGENERATE : XN_BAD_PARAM);
+                XN_CHECK_NEAR(pt.x, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+            }
+        }
+    }
 }
 
 // ── 平行输运：roll 的传播、翻转约定与失败路径 ─────────────────────────────

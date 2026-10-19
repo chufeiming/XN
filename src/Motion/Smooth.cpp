@@ -59,6 +59,8 @@
  *         （`fault` 是分类枚举）。本实现只能以状态码 + `XN_SMOOTH_FAULT_BUDGET`
  *         表达预算超限；待裁：在 `XnSmoothOpts` 末尾追加出参，或明确该纪律
  *         只适用于计数型入口。
+ *      ⑥ **第三类浮点入参（结构体指针承载）**（D-94）：现象与依据 → 处置 → 待裁
+ *         的**四段全文**落在 `sSmoothFieldsFinite` 的函数头注释里。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、motion/toolpath、motion/smooth
  *  导出:   XnSmooth_Default / _Positions / _Axes / _MergeShort
@@ -68,6 +70,7 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W56：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）
  *      2026-10-19  rev1  初版（L7 运动合成实现组：位置/刀轴分离光顺与短段合并）
  *============================================================================*/
 #include "XN/Core/Status.h"
@@ -255,6 +258,54 @@ bool sPinnedAxis(const XnSmoothOpts* opts, int32_t index)
     return false;
 }
 
+/// 判定光顺选项**被本入口读取**的浮点字段是否有限（**第三类浮点入参**，D-94）
+///
+/// @param[in] o     光顺选项
+/// @param[in] pos   非 0 = 校验位置域字段（`pos` 子结构体）；0 = 校验刀轴域字段
+/// @param[in] all   非 0 = 两域都校验（供"读全域"的入口用）
+///
+/// @note 入参本身是**结构体指针** ⇒ 浮点字段藏在**签名之外** ⇒ 只按入口签名
+///       枚举**必然漏掉**这一类（D-94 的审计方法论补一条）。本层**按入口实际
+///       读取的子集**校验（位置入口不读刀轴域、刀轴入口不读位置域）——两套参数
+///       契约明写"互不引用"，跨域校验就是**过度校验**。
+///
+/// @note **契约缺口 ⑥（第三类浮点入参，D-94）——四段全文**：
+///       **现象**——`XnSmoothOpts` 的 `maxGrowFactor` 与两个子结构体的
+///       `tolChord` / `maxTurnDeg` / `relaxFactor` / `maxStepDeg` /
+///       `morphStepDeg` **全部**无有限性校验：`maxTurnDeg` 非有限时
+///       `turnDeg > maxTurnDeg` **恒为 false** ⇒ 拐角**永不被识别** ⇒ 拐角被
+///       当作软弯**改写**（材料集合被改变）；`relaxFactor` 非有限时被
+///       `!(relaxFactor > 0.0)` 判成"不松弛" ⇒ **静默降级**；`maxStepDeg` /
+///       `morphStepDeg` 的 `±Inf` 让 morph 链的条数与步长退化为无意义的界；
+///       `maxGrowFactor` 非有限时预算上限退化为 `NaN`（恒判超限）或 `+Inf`
+///       （恒判不超限）⇒ **预算判据静默失效**。
+///       **依据**——《23 篇》**D-94**（按入口签名枚举 ⇒ 必然漏掉这一类）、
+///       **D-88**（"探针优先于读码"；`NaN` 让比较判据恒为 false）。
+///       **处置**——逐字段 `isfinite` 校验，置于**任何落笔之前**（失败时输出流
+///       仍为空流、调用方原值未改写；`fault` 按契约"总是写入"）；**不自动修正**：
+///       不夹值、不换缺省、不静默忽略。既有守卫（`tolChord > 0`、
+///       `maxStepDeg > 0` / `morphStepDeg > 0`）的判据与错误码**原样保留**。
+///       **待裁**——全树同类入口由门禁 `tools/structfloat.py` 驱动清零（台账
+///       `tools/structfloat-audit.txt`）。
+bool sSmoothFieldsFinite(const XnSmoothOpts* o, bool pos, bool all)
+{
+    if (!isfinite(o->maxGrowFactor)) {
+        return false;
+    }
+    if (pos || all) {
+        if (!isfinite(o->pos.tolChord) || !isfinite(o->pos.maxTurnDeg) ||
+            !isfinite(o->pos.relaxFactor)) {
+            return false;
+        }
+    }
+    if (!pos || all) {
+        if (!isfinite(o->axis.maxStepDeg) || !isfinite(o->axis.morphStepDeg)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// 公共入参校验（三个产出型入口共用）
 ///
 /// @param[out] fault 失败分类（可空）
@@ -413,6 +464,11 @@ extern "C" XnStatus XnSmooth_Positions(const XnSmoothOpts* opts, const XnToolpat
     if (!(o->pos.tolChord > 0.0)) {
         return XN_BAD_PARAM;                        // 弦高公差必须 > 0
     }
+    /* **第三类浮点入参（D-94）**：位置域字段与膨胀预算非有限 ⇒ 显式报错。
+       校验置于**任何落笔之前** ⇒ 失败时输出流仍为空流。 */
+    if (!sSmoothFieldsFinite(o, true, false)) {
+        return XN_BAD_PARAM;
+    }
     const int32_t n = XnToolpath_Count(in);
     bool seenMarker = false;
     for (int32_t i = 0; i < n; ++i) {
@@ -506,6 +562,11 @@ extern "C" XnStatus XnSmooth_Axes(const XnSmoothOpts* opts, const XnToolpath* in
     const XnSmoothOpts* o = opts;
     if (!(o->axis.maxStepDeg > 0.0) || !(o->axis.morphStepDeg > 0.0)) {
         return XN_BAD_PARAM;                        // 步长必须 > 0
+    }
+    /* **第三类浮点入参（D-94）**：刀轴域字段与膨胀预算非有限 ⇒ 显式报错。
+       校验置于**任何落笔之前** ⇒ 失败时输出流仍为空流。 */
+    if (!sSmoothFieldsFinite(o, false, false)) {
+        return XN_BAD_PARAM;
     }
     const int32_t n = XnToolpath_Count(in);
     int32_t outCount = 0;
@@ -667,6 +728,12 @@ extern "C" XnStatus XnSmooth_MergeShort(const XnSmoothOpts* opts, const XnToolpa
     const XnSmoothOpts* o = opts;
     if (!(o->pos.tolChord > 0.0)) {
         return XN_BAD_PARAM;                        // 弦高公差必须 > 0
+    }
+    /* **第三类浮点入参（D-94）**：本入口只读 `opts->pos.tolChord`（契约明载），
+       故只校验它与膨胀预算；`±Inf` 的弦高公差会让"偏差 ≤ 公差"恒真 ⇒ 删除判据
+       恒成立 ⇒ 整条流被删平。校验置于**任何落笔之前**。 */
+    if (!isfinite(o->pos.tolChord) || !isfinite(o->maxGrowFactor)) {
+        return XN_BAD_PARAM;
     }
     const int32_t n = XnToolpath_Count(in);
     XnMove kept = {};                              // 上一个已保留的点

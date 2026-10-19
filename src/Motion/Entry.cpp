@@ -7,18 +7,18 @@
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **进退刀是崩刀率的第一因子**（《08 篇》§1）：同一个型腔，进刀构造得好
- *      刀具受力均匀，构造得差刀具在切入瞬间就折。策略层（L6）只决定"从哪里进、
- *      往哪里出"，**怎么进**属刀轨工程，归本层。
+ *      **进退刀是崩刀率的第一因子**（《08 篇》§1）：构造得好刀具受力均匀，构造得差
+ *      切入瞬间就折；"怎么进"属刀轨工程，归本层（策略层只决定"从哪里进、往哪里出"）。
  *
  *      **四种构造**（§3.1）：① 插入（沿负刀轴直插）；② 斜坡（直线下降，倾角 α）；
- *      ③ 螺旋（圆弧 + 轴向同步推进，ρ ≥ 1.2R）；④ 圆弧（平面圆弧 + 轴向下降，ψ）；退刀沿用同一构造，按**镜像位移**执行（缺口 ④）。
+ *      ③ 螺旋（圆弧 + 轴向同步推进，ρ ≥ 1.2R）；④ 圆弧（平面圆弧 + 轴向下降，ψ）；
+ *      退刀按**镜像位移**执行（缺口 ④）。
  *
- *      **"装不下"必须显式失败**：螺旋半径小于 1.2R 时外圈先切到硬料；斜坡角超过
- *      刀具的犁削能力上限时刀刃被"犁"而不是"切"。这些**不能悄悄降级**——悄悄降级
- *      会让崩刀率在事后统计里表现为"策略问题"，而根因在合成层。故本层给出
- *      `XN_MOTION_LEAD_INFEASIBLE`（状态）+ `XnEntryFault`（分类）两级定位；调用
- *      方显式打开 `allowFallback` 时才降级为直线插入，且**降级事实写入 `fault`**。
+ *      **"装不下"必须显式失败**：螺旋半径 < 1.2R 时外圈先切硬料；斜坡角超过
+ *      刀具犁削能力上限时刀刃被"犁"而不是"切"。**不能悄悄降级**（悄悄降级会让崩刀
+ *      率在事后统计里表现为"策略问题"，根因却在合成层）⇒ 本层给出
+ *      `XN_MOTION_LEAD_INFEASIBLE`（状态）+ `XnEntryFault`（分类）两级定位；调用方
+ *      显式打开 `allowFallback` 时才降级为直线插入，且**降级事实写入 `fault`**。
  *
  *      **只读输入、只写输出**：本层从不改写输入流，故失败不会留下半改的 IR；
  *      但输出流可能已含部分 Move，调用方须按 Arena 整体回滚纪律丢弃它。
@@ -91,8 +91,8 @@
  *         **长度口径为何螺旋与圆弧不同**（D-79 的定调）——螺旋是**单条连续路径**
  *         （圆弧 + Z 同步）⇒ 有**真实螺旋弧长** `N·sqrt((2πρ)²+p²)`；圆弧进刀因 IR
  *         无"平面弧 + 轴向下沉"的复合表达而**落成两段** ⇒ 长度是**两段之和** `depth + ρ·ψ`。
- *      ⑧ **深度口径双轨**（台账 D-84 §3 / D-92 的"缺口⑥"）——**四段全文**（现象 →
- *         依据 → 处置 → 待裁）落在 `sDeriveDepth` 的函数头注释里（该处是**唯一真源**）。
+ *      ⑧ **深度口径双轨**（D-84 §3 / D-92 缺口⑥）——四段全文落在 `sDeriveDepth` 函数头注释。
+ *      ⑨ **第三类浮点入参（结构体指针承载）**（D-94）——四段全文落在 `sEntryOptsFinite` 函数头注释。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、tool/tool、motion/toolpath、motion/entry
  *  导出:   XnEntry_Default / _Build / _LeadLength / _DeriveDepth
@@ -101,6 +101,7 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W56：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）
  *      2026-10-20  rev4  **D-92 缺口⑥**：新增 `XnEntry_DeriveDepth`（**只追加**，零 ABI
  *                     破坏）⇒ 进刀深度的派生收敛到**内部唯一真源** `sDeriveDepth`，
  *                     `Build` 的产出深度与该入口**同源**（逐位相等）；**缺口⑤**：退刀
@@ -328,6 +329,40 @@ double sHelixLength(int32_t turns, double rho, double pitch)
     return static_cast<double>(turns) * sqrt(circ * circ + pitch * pitch);
 }
 
+/// 判定进退刀选项的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）
+///
+/// @note 入参本身是**结构体指针** ⇒ 浮点字段藏在**签名之外** ⇒ 只按入口签名
+///       枚举**必然漏掉**这一类（D-94 的审计方法论补一条）。
+///
+/// @note **契约缺口 ⑨（第三类浮点入参，D-94）——四段全文**：
+///       **现象**——`XnEntryOpts` 的 10 个 `double` 字段与嵌套的 `entryDir`
+///       向量**全部**无有限性校验：`length` 非有限时被 `(o->length > 0.0)`
+///       判成"未指定"⇒**静默换用** `lengthFactor·R`；`helixPitch` / `arcRadius`
+///       非有限时同样被判成"未指定"⇒ 静默换用 `stepDown` / 刀具半径；
+///       `maxGrowFactor` 非有限时预算上限退化为 `NaN`（恒判超限）或 `+Inf`
+///       （恒判不超限）⇒ **预算判据静默失效**；`maxAxisTiltDeg` 非有限时刀轴
+///       夹角判据**恒为 false** ⇒ 五轴撞刀约束消失；`entryDir` 非有限 ⇒ 接近点
+///       A 带 `NaN` 进 IR。
+///       **依据**——《23 篇》**D-94**（按入口签名枚举 ⇒ 必然漏掉这一类）、
+///       **D-88**（"探针优先于读码"的方法论；`NaN` 让比较判据恒为 false ⇒
+///       判据静默失效）。
+///       **处置**——逐字段 `isfinite` 校验，置于**任何落笔之前**（失败时出参
+///       逐字节未改写；`fault` 按本层契约"总是写入"，故为 `XN_ENTRY_FAULT_NONE`）；
+///       **不自动修正**：不夹值、不换缺省、不静默忽略。
+///       **待裁**——全树同类入口由门禁 `tools/structfloat.py` 驱动清零（台账
+///       `tools/structfloat-audit.txt`）；另：`XnEntry_LeadLength` 的**标量**
+///       入参 `depth` 的非有限拒绝（D-88 登记项）在本批一并补上（见该入口）。
+bool sEntryOptsFinite(const XnEntryOpts* o)
+{
+    return isfinite(o->length) && isfinite(o->lengthFactor) &&
+           isfinite(o->rampAngleDeg) && isfinite(o->helixFactor) &&
+           isfinite(o->helixPitch) && isfinite(o->stepDown) &&
+           isfinite(o->arcAngleDeg) && isfinite(o->arcRadius) &&
+           isfinite(o->maxAxisTiltDeg) && isfinite(o->maxGrowFactor) &&
+           isfinite(o->entryDir.x) && isfinite(o->entryDir.y) &&
+           isfinite(o->entryDir.z);
+}
+
 /// 公共入参校验
 XnStatus sValidateCommon(const XnEntryOpts* opts, const XnTool* tool,
                          const XnToolpath* in, XnToolpath* out)
@@ -475,6 +510,18 @@ extern "C" XnStatus XnEntry_LeadLength(const XnEntryOpts* opts, const XnTool* to
     if (!(depth > 0.0)) {
         return XN_BAD_PARAM;                        // 深度必须 > 0
     }
+    /* **D-88 登记项（本批补落地）**：`depth` 是**标量**浮点入参，`!(depth > 0.0)`
+       拦得住 `NaN` 却拦不住 `+Inf` ⇒ `*length` 会被写成 `Inf`（该数进入工时估算
+       与碰撞路径长度）⇒ 非有限一律拒绝。 */
+    if (!isfinite(depth)) {
+        return XN_BAD_PARAM;
+    }
+    /* **第三类浮点入参（D-94）**：`opts` 的浮点字段非有限 ⇒ 显式报错（不夹值、
+       不换缺省、不静默忽略）。校验置于**任何落笔之前** ⇒ 失败时 `*length`
+       逐字节未改写。 */
+    if (!sEntryOptsFinite(opts)) {
+        return XN_BAD_PARAM;
+    }
     const double radius = sToolRadius(*tool);
     double result = 0.0;
     XnEntryFault local = XN_ENTRY_FAULT_NONE;
@@ -578,6 +625,11 @@ extern "C" XnStatus XnEntry_DeriveDepth(const XnEntryOpts* opts, const XnTool* t
     }
     if (opts->structSize != static_cast<int32_t>(sizeof(XnEntryOpts))) {
         return XN_BAD_PARAM;                        // 绝不静默按旧布局解释
+    }
+    /* **第三类浮点入参（D-94）**：校验置于**任何落笔之前** ⇒ 失败时
+       `*outDepth` 逐字节未改写。 */
+    if (!sEntryOptsFinite(opts)) {
+        return XN_BAD_PARAM;
     }
     const double radius = sToolRadius(*tool);
     XnEntryDerived dv;
@@ -827,6 +879,11 @@ extern "C" XnStatus XnEntry_Build(const XnEntryOpts* opts, const XnTool* tool,
     XnStatus st = sValidateCommon(opts, tool, in, out);
     if (st != XN_OK) {
         return st;
+    }
+    /* **第三类浮点入参（D-94）**：校验置于**任何落笔之前**（本入口会往输出流里
+       推 Move）⇒ 失败时输出流仍为空流、调用方原值未改写。 */
+    if (!sEntryOptsFinite(opts)) {
+        return XN_BAD_PARAM;
     }
     const XnEntryOpts* o = opts;
     const int32_t n = XnToolpath_Count(in);

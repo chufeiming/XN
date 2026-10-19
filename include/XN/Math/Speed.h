@@ -29,6 +29,9 @@
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W56：补 `XnSpeed_Resolve` 的"**结构体入参的浮点字段
+ *                    非有限 ⇒ `XN_BAD_PARAM`**" `@retval`（**纯注释，零 ABI**，
+ *                    D-94 第三类浮点入参）
  *      2026-10-19  rev1  初版（L1 数学契约补齐组：由 CAM 原型冻结而来）
  *============================================================================*/
 #ifndef XN_MATH_SPEED_H
@@ -84,6 +87,14 @@ typedef struct XnSpeedOut {
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针或 `structSize` 不符），或转速区间自相
  *         矛盾（`rpmMin` 大于 `rpmMax`）。
+ * @retval XN_BAD_PARAM `in` 的**下列浮点字段任一非有限**（NaN/±Inf）：
+ *              `maxFz` / `rpmMin` / `feedMax` / `powerKw` / `kc` / `ae` / `ap` /
+ *              `torqueNm` / `rEff`。
+ * @note **"约束项"字段（`maxFz` / `feedMax` / `powerKw` / `kc` / `ae` / `ap` /
+ *       `torqueNm` / `rEff`）非有限 ⇒ 显式报错**：这些字段以"`<= 0` 表示不约束"
+ *       的方式表达"无约束"，若非有限值被当成"无约束"**静默忽略**，产出的进给
+ *       会**偏乐观**（工时与刀具寿命估算随之偏乐观）⇒ 故一律拒绝，不夹值、
+ *       不换缺省（`23 篇` D-94 的第三类浮点入参）。
  * @retval XN_MATH_DEGENERATE 退化几何（直径、目标线速、目标单齿进给或转速上限
  *         非正，刃数非正）。
  * @note **求解链**：`n = 1000·v_c/(π·D)`；`n = clamp(n, rpmMin, rpmMax)`；

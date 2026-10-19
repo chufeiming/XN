@@ -19,6 +19,17 @@
  *
  *      **两个半径不混用**：`rcOsc` 是摆线振荡圆半径，`rBall` 是刀球半径；
  *      摆线族用前者、HSM 族用后者，各绑定各的公式。
+ *
+ *      **契约缺口 ⑨（第三类浮点入参，D-94）**：入参是**结构体指针** ⇒ 浮点字段
+ *      藏在**签名之外** ⇒ 只按入口签名枚举**必然漏掉**这一类。现象——`wallRadius`
+ *      / `clearance` / `fluteLen` 非有限时，`radius + rEff <= wallRadius − clearance`
+ *      与 `turns·pitch <= fluteLen` 两个判据**恒为 false** ⇒ 判据静默失效（报的是
+ *      工艺判据不通过，不是"参数非法"）；`radialPitch` 非有限时
+ *      `radialPitch > 0.0` 恒为 false ⇒ **该项检查被静默跳过**（判据直接消失）；
+ *      `cx` / `cy` / `z0` 非有限 ⇒ 螺旋点带 NaN 进 IR。依据——D-94（枚举口径不
+ *      完整）、D-88（探针优先于读码）。处置——逐字段 `isfinite` 校验，置于**任何
+ *      落笔之前**（失败时出参逐字节未改写）；**既有守卫的判据与错误码原样保留**。
+ *      待裁——全树同类入口由门禁 `tools/structfloat.py` 驱动清零。
  *------------------------------------------------------------------------------
  *  依赖:   math/entry、math/pos、core/status
  *  导出:   XnEntry_HelixCheck、XnEntry_HelixAngle、XnEntry_HelixPoint、
@@ -29,6 +40,7 @@
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W56：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）
  *      2026-10-19  rev1  初版（L1 数学契约补齐组：由 CAM 原型迁入）
  *============================================================================*/
 
@@ -52,6 +64,32 @@ XnVec3 MakeVec(double x, double y, double z)
 XnVec3 AddVec(XnVec3 a, XnVec3 b)
 {
     return MakeVec(a.x + b.x, a.y + b.y, a.z + b.z);
+}
+
+/// 判定螺旋选项的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）
+///
+/// @note 入参本身是结构体指针 ⇒ 浮点字段藏在签名之外 ⇒ 只按入口签名枚举
+///       **必然漏掉**这一类（D-94 的审计方法论补一条）。`NaN` 让区间/比较判据
+///       **恒为 false** ⇒ 判据静默失效；`±Inf` 让判据退化为无意义的界。
+/// @note 本判据置于**既有守卫之后**：半径/螺距/圈数/有效半径/单齿进给五项的
+///       既有守卫（判据与错误码 `XN_MATH_DEGENERATE`）**原样保留**，不被改写。
+bool helixOptsFinite(const XnHelixOpts* o)
+{
+    return isfinite(o->cx) && isfinite(o->cy) && isfinite(o->z0) &&
+           isfinite(o->radius) && isfinite(o->pitch) && isfinite(o->turns) &&
+           isfinite(o->rEff) && isfinite(o->wallRadius) && isfinite(o->clearance) &&
+           isfinite(o->fz) && isfinite(o->fluteLen) && isfinite(o->radialPitch);
+}
+
+/// 判定摆线/HSM 选项的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）
+///
+/// @note 同 `helixOptsFinite`：**逐字段**审计该结构体携带的全部浮点字段——
+///       未被本入口公式用到的字段同样不得携带非有限值（调用方会把同一份选项
+///       结构体复用于多个入口，字段里的 NaN 会在别的入口静默失效）。
+bool trochoidOptsFinite(const XnTrochoidOpts* o)
+{
+    return isfinite(o->rcOsc) && isfinite(o->rBall) && isfinite(o->ae) &&
+           isfinite(o->v) && isfinite(o->omega);
 }
 
 }  // namespace
@@ -84,6 +122,13 @@ extern "C" XnStatus XnEntry_HelixCheck(const XnHelixOpts* opts, int32_t* failMas
     }
     if (!(opts->fz > 0.0) || !isfinite(opts->fz)) {
         return XN_MATH_DEGENERATE;
+    }
+    /* **第三类浮点入参（D-94）**：`wallRadius` / `clearance` / `fluteLen` /
+       `radialPitch` / `cx` / `cy` / `z0` 非有限时，H1/H4/径向螺距三个判据
+       **恒为 false 或被静默跳过** ⇒ 判据静默失效。校验置于**任何落笔之前**
+       ⇒ 失败时 `*failMask` 逐字节未改写。 */
+    if (!helixOptsFinite(opts)) {
+        return XN_BAD_PARAM;
     }
 
     int32_t mask = 0;
@@ -129,6 +174,12 @@ extern "C" XnStatus XnEntry_HelixAngle(const XnHelixOpts* opts, double* angleDeg
     if (!(opts->pitch > 0.0) || !isfinite(opts->pitch)) {
         return XN_MATH_DEGENERATE;
     }
+    /* **第三类浮点入参（D-94）**：本入口只用到 `radius` / `pitch`，但入参结构体
+       携带的**其余浮点字段**同样须有限（同一份选项会复用于多个入口，字段里的
+       非有限值会在别的入口静默失效）。校验置于**任何落笔之前**。 */
+    if (!helixOptsFinite(opts)) {
+        return XN_BAD_PARAM;
+    }
     *angleDegOut = atan2(opts->pitch, 2.0 * kPi * opts->radius) * 180.0 / kPi;
     return XN_OK;
 }
@@ -155,6 +206,12 @@ extern "C" XnStatus XnEntry_HelixPoint(const XnHelixOpts* opts, double theta,
     if (!isfinite(theta) || !isfinite(opts->cx) || !isfinite(opts->cy) ||
         !isfinite(opts->z0)) {
         return XN_MATH_DEGENERATE;
+    }
+    /* **第三类浮点入参（D-94）**：其余浮点字段（`turns` / `rEff` / `wallRadius` /
+       `clearance` / `fz` / `fluteLen` / `radialPitch`）同样须有限 ⇒ 显式报错，
+       不静默忽略。校验置于**任何落笔之前** ⇒ 失败时 `*ptOut` 逐字节未改写。 */
+    if (!helixOptsFinite(opts)) {
+        return XN_BAD_PARAM;
     }
     /* x = cx + r_h·cosθ；y = cy + r_h·sinθ；z = z0 − σ·(p/2π)·θ */
     const double cs = cos(theta);
@@ -183,6 +240,11 @@ extern "C" XnStatus XnEntry_TrochoidEngage(const XnTrochoidOpts* opts,
     }
     if (!(ae >= 0.0) || !isfinite(ae)) {
         return XN_MATH_DEGENERATE;      // 径向步距为负
+    }
+    /* **第三类浮点入参（D-94）**：`rBall` / `v` / `omega` 虽不参与本公式，仍须
+       有限（同一份选项会复用于 HSM 入口，非有限值在那里静默失效）。 */
+    if (!trochoidOptsFinite(opts)) {
+        return XN_BAD_PARAM;
     }
     /* θ = 2·arctan(ae/(2·Rc))；ap_rad = 2·Rc·(1 − Rc/sqrt(Rc² + (ae/2)²)) */
     const double half = ae / (2.0 * rc);
@@ -214,6 +276,11 @@ extern "C" XnStatus XnEntry_HsmEngageAngle(const XnTrochoidOpts* opts,
     if (!(ae >= 0.0) || !isfinite(ae)) {
         return XN_MATH_DEGENERATE;
     }
+    /* **第三类浮点入参（D-94）**：`rcOsc` / `v` / `omega` 虽不参与本公式，仍须
+       有限（同一份选项会复用于摆线族入口，非有限值在那里静默失效）。 */
+    if (!trochoidOptsFinite(opts)) {
+        return XN_BAD_PARAM;
+    }
     /* θ = 2·arctan(ae/(2·R_ball))（07 篇 §13） */
     *thetaRadOut = 2.0 * atan(ae / (2.0 * rBall));
     return XN_OK;
@@ -240,6 +307,10 @@ extern "C" XnStatus XnEntry_TrochoidArcAngles(const XnTrochoidOpts* opts,
     }
     if (!(v >= 0.0) || !isfinite(v)) {
         return XN_MATH_DEGENERATE;
+    }
+    /* **第三类浮点入参（D-94）**：`rBall` / `ae` 虽不参与本公式，仍须有限。 */
+    if (!trochoidOptsFinite(opts)) {
+        return XN_BAD_PARAM;
     }
     const double alpha = v / (rc * omega);
     if (!(alpha >= 0.0) || !(alpha < 1.0)) {
@@ -268,6 +339,11 @@ extern "C" XnStatus XnEntry_TrochoidStepFromApRad(const XnTrochoidOpts* opts,
     }
     if (!(apRad >= 0.0) || !isfinite(apRad)) {
         return XN_MATH_DEGENERATE;
+    }
+    /* **第三类浮点入参（D-94）**：`rBall` / `ae` / `v` / `omega` 虽不参与本
+       公式，仍须有限（同一份选项会复用于摆线族入口）。 */
+    if (!trochoidOptsFinite(opts)) {
+        return XN_BAD_PARAM;
     }
     const double limit = 2.0 * rc;
     if (apRad >= limit) {
@@ -305,6 +381,10 @@ extern "C" XnStatus XnEntry_TrochoidPoint(const XnTrochoidOpts* opts, double t,
     }
     if (!isfinite(v) || !isfinite(t)) {
         return XN_MATH_DEGENERATE;
+    }
+    /* **第三类浮点入参（D-94）**：`rBall` / `ae` 虽不参与本公式，仍须有限。 */
+    if (!trochoidOptsFinite(opts)) {
+        return XN_BAD_PARAM;
     }
     const double phase = omega * t;
     const double sn = sin(phase);

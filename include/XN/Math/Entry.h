@@ -37,6 +37,9 @@
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W56：补 8 个入口的"**结构体入参的浮点字段非有限 ⇒
+ *                    `XN_BAD_PARAM`**" `@retval`（**纯注释，零 ABI**，D-94 第三类
+ *                    浮点入参）
  *      2026-10-19  rev1  初版（L1 数学契约补齐组：由 CAM 原型冻结而来）
  *============================================================================*/
 #ifndef XN_MATH_ENTRY_H
@@ -110,6 +113,9 @@ typedef struct XnTrochoidOpts {
  *                      `XN_HELIX_FAIL_NONE`；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针或 `structSize` 不符）。
+ * @retval XN_BAD_PARAM `opts` 的**下列浮点字段任一非有限**（NaN/±Inf）：
+ *              `cx` / `cy` / `z0` / `wallRadius` / `clearance` / `fluteLen` /
+ *              `radialPitch`。
  * @retval XN_MATH_DEGENERATE 数值退化（半径、螺距、圈数、刃数、单齿进给非正，
  *         或刀具有效半径为负）。
  * @retval XN_MATH_SELF_INTERSECT 工艺判据不通过（原因见 `failMask`）。
@@ -134,6 +140,9 @@ XnStatus XnEntry_HelixCheck(const XnHelixOpts* opts, int32_t* failMask);
  * @param[out] angleDegOut 接收螺旋角（度；`atan(p/(2π·r_h))`；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针或 `structSize` 不符）。
+ * @retval XN_BAD_PARAM `opts` 的**下列浮点字段任一非有限**（NaN/±Inf）：
+ *              `cx` / `cy` / `z0` / `turns` / `rEff` / `wallRadius` / `clearance` /
+ *              `fz` / `fluteLen` / `radialPitch`。
  * @retval XN_MATH_DEGENERATE 数值退化（半径或螺距非正，或分量非有限）。
  * @note 本入口**只算角、不判区间**：区间判据由 `XnEntry_HelixCheck` 的 H3 承担，
  *       拆开是因为策略层常需要在不判红的情况下把角度报给用户看。
@@ -150,6 +159,9 @@ XnStatus XnEntry_HelixAngle(const XnHelixOpts* opts, double* angleDegOut);
  * @param[out] ptOut  接收螺旋上的点（mm；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针、`structSize` 不符，或 `sense` 不是 ±1）。
+ * @retval XN_BAD_PARAM `opts` 的**下列浮点字段任一非有限**（NaN/±Inf）：
+ *              `turns` / `rEff` / `wallRadius` / `clearance` / `fz` / `fluteLen` /
+ *              `radialPitch`。
  * @retval XN_MATH_DEGENERATE 数值退化（半径或螺距非正，或参数非有限）。
  * @note **公式**：`x = cx + r_h·cosθ`；`y = cy + r_h·sinθ`；
  *       `z = z0 − sense·(p/2π)·θ`（`03 篇` §4.1）。
@@ -166,6 +178,8 @@ XnStatus XnEntry_HelixPoint(const XnHelixOpts* opts, double theta, XnVec3* ptOut
  * @param[out] apRadOut   接收摆线自动提供的径向切深（mm；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针或 `structSize` 不符）。
+ * @retval XN_BAD_PARAM `opts` 的**下列浮点字段任一非有限**（NaN/±Inf）：
+ *              `rBall` / `v` / `omega`。
  * @retval XN_MATH_DEGENERATE 数值退化（摆动圆半径非正或径向步距为负）。
  * @note **公式**（`07 篇` §7.1）：啮合弧角 `θ = 2·arctan(ae/(2·rcOsc))`；
  *       径向切深 `ap_rad = 2·rcOsc·(1 − rcOsc/sqrt(rcOsc² + (ae/2)²))`。
@@ -186,6 +200,8 @@ XnStatus XnEntry_TrochoidEngage(const XnTrochoidOpts* opts, double* thetaRadOut,
  * @param[out] thetaRadOut 接收啮合弧角（全角，rad；`2·arctan(ae/(2·rBall))`；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针或 `structSize` 不符）。
+ * @retval XN_BAD_PARAM `opts` 的**下列浮点字段任一非有限**（NaN/±Inf）：
+ *              `rcOsc` / `v` / `omega`。
  * @retval XN_MATH_DEGENERATE 数值退化（刀球半径非正或径向步距为负）。
  * @note **公式**（`07 篇` §13）：`θ = 2·arctan(ae/(2·R_ball))`，角下限按工况
  *       取 45°–60°。本入口**只算角、不判下限**——下限是材料相关的工艺参数，
@@ -206,6 +222,8 @@ XnStatus XnEntry_HsmEngageAngle(const XnTrochoidOpts* opts, double* thetaRadOut)
  * @param[out] retRadOut 接收回退弧角（rad；`2·arccos(α)`；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针或 `structSize` 不符）。
+ * @retval XN_BAD_PARAM `opts` 的**下列浮点字段任一非有限**（NaN/±Inf）：
+ *              `rBall` / `ae`。
  * @retval XN_MATH_DEGENERATE 数值退化（摆动圆半径或摆动频率非正、前进速度为负，
  *         或 `α = v/(R_c·ω)` 不落在 [0, 1)）。
  * @note **公式**（`03 篇` §4.2）：`α = v/(R_c·ω)`；`θ_ret = 2·arccos(α)`；
@@ -228,6 +246,8 @@ XnStatus XnEntry_TrochoidArcAngles(const XnTrochoidOpts* opts, double* cutRadOut
  * @param[out] aeOut  接收径向步距（mm；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针或 `structSize` 不符）。
+ * @retval XN_BAD_PARAM `opts` 的**下列浮点字段任一非有限**（NaN/±Inf）：
+ *              `rBall` / `ae` / `v` / `omega`。
  * @retval XN_MATH_DEGENERATE 数值退化（摆动圆半径非正、目标径向切深为负，
  *         或目标径向切深不小于 `2·rcOsc`——该值不可达到）。
  * @note **公式**：`ap_rad = 2·R_c·(1 − R_c/sqrt(R_c² + (ae/2)²))` 的精确反解
@@ -250,6 +270,8 @@ XnStatus XnEntry_TrochoidStepFromApRad(const XnTrochoidOpts* opts, double apRad,
  * @param[out] ptOut  接收刀心点（mm；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针或 `structSize` 不符）。
+ * @retval XN_BAD_PARAM `opts` 的**下列浮点字段任一非有限**（NaN/±Inf）：
+ *              `rBall` / `ae`。
  * @retval XN_MATH_DEGENERATE 数值退化（摆动圆半径或摆动频率非正，或参数非有限）。
  * @note **公式**（`03 篇` §4.2）：`C(t) = (v·t, 0)`；
  *       `T(t) = C(t) + R_c·(sin(ωt), −cos(ωt))`。

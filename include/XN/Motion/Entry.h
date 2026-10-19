@@ -86,6 +86,9 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W56：补 3 个入口的"**结构体入参的浮点字段非有限 ⇒
+ *                    `XN_BAD_PARAM`**" `@retval`（**纯注释，零 ABI**，D-94 第三类
+ *                    浮点入参；`LeadLength` 另补标量入参 `depth` 的非有限拒绝）
  *      2026-10-20  rev3  **D-92**：新增 `XnEntry_DeriveDepth`（**只追加**，零 ABI 破坏）
  *                     —— 关闭**深度口径双轨**（缺口⑥）：进刀深度自此**唯一真源**，
  *                     `Build` 的产出深度与本入口返回值**同源**；`LeadLength` 的
@@ -183,6 +186,10 @@ XnStatus XnEntry_Default(XnEntryOpts* opts);
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针、`structSize` 不符、`out` 非空流或
  *         `out == in`、输入流含 `jointValid` 非 0 的 Move）。
+ * @retval XN_BAD_PARAM `opts` 的**任一浮点字段非有限**（NaN/±Inf）：
+ *              `length` / `lengthFactor` / `rampAngleDeg` / `helixFactor` /
+ *              `helixPitch` / `stepDown` / `arcAngleDeg` / `arcRadius` /
+ *              `maxAxisTiltDeg` / `maxGrowFactor` / `entryDir` 的三分量。
  * @retval XN_MOTION_LEAD_INFEASIBLE 进刀构造不可行（原因见 `fault`）。
  * @retval XN_OVERFLOW 产出膨胀超出 `opts->maxGrowFactor` 预算。
  * @retval XN_OOM 输出流的 Arena 配额不足。
@@ -233,6 +240,11 @@ XnStatus XnEntry_Build(const XnEntryOpts* opts, const XnTool* tool,
  *                    时为 `XN_ENTRY_FAULT_NONE`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针、`structSize` 不符、`depth` <= 0）。
+ * @retval XN_BAD_PARAM `depth` **非有限**（NaN/±Inf）。
+ * @retval XN_BAD_PARAM `opts` 的**任一浮点字段非有限**（NaN/±Inf）：
+ *              `length` / `lengthFactor` / `rampAngleDeg` / `helixFactor` /
+ *              `helixPitch` / `stepDown` / `arcAngleDeg` / `arcRadius` /
+ *              `maxAxisTiltDeg` / `maxGrowFactor` / `entryDir` 的三分量。
  * @retval XN_MOTION_LEAD_INFEASIBLE 构造不可行（原因见 `fault`）。
  * @note 长度口径：`XN_ENTRY_PLUNGE` 为 `depth`；`XN_ENTRY_RAMP` 为
  *       `depth / sin α`；`XN_ENTRY_HELIX` 为整圈数下的螺旋弧长
@@ -268,6 +280,10 @@ XnStatus XnEntry_LeadLength(const XnEntryOpts* opts, const XnTool* tool,
  * @param[out] outDepth 接收进刀的轴向深度（mm）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针、`structSize` 不符）。
+ * @retval XN_BAD_PARAM `opts` 的**任一浮点字段非有限**（NaN/±Inf）：
+ *              `length` / `lengthFactor` / `rampAngleDeg` / `helixFactor` /
+ *              `helixPitch` / `stepDown` / `arcAngleDeg` / `arcRadius` /
+ *              `maxAxisTiltDeg` / `maxGrowFactor` / `entryDir` 的三分量。
  * @retval XN_MOTION_LEAD_INFEASIBLE 派生不出正深度（`opts->length` 与
  *         `lengthFactor`·R 均非正 ⇒ 进退刀构造不可行；与 `XnEntry_Build` 的
  *         `XN_ENTRY_FAULT_LENGTH` 同一条件）。

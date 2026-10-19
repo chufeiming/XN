@@ -67,6 +67,9 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W56：补 3 个入口的"**结构体入参的浮点字段非有限 ⇒
+ *                    `XN_BAD_PARAM`**" `@retval`（**纯注释，零 ABI**，D-94 第三类
+ *                    浮点入参）
  *      2026-10-19  rev1  初版（阶段二：L7 运动合成契约冻结）
  *============================================================================*/
 #ifndef XN_MOTION_SMOOTH_H
@@ -161,6 +164,9 @@ XnStatus XnSmooth_Default(XnSmoothOpts* opts);
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针、`structSize` 不符、`out` 非空流或
  *         `out == in`、输入流含 `jointValid` 非 0 的 Move）。
+ * @retval XN_BAD_PARAM `opts` 的**下列浮点字段任一非有限**（NaN/±Inf）：
+ *              `pos.tolChord` / `pos.maxTurnDeg` / `pos.relaxFactor` /
+ *              `maxGrowFactor`。
  * @retval XN_MOTION_SMOOTH_DEGENERATE 光顺退化（原因见 `fault`）。
  * @retval XN_OVERFLOW 产出膨胀超出 `opts->maxGrowFactor` 预算。
  * @retval XN_OOM 输出流的 Arena 配额不足。
@@ -194,6 +200,8 @@ XnStatus XnSmooth_Positions(const XnSmoothOpts* opts, const XnToolpath* in,
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针、`structSize` 不符、`out` 非空流或
  *         `out == in`、输入流含 `jointValid` 非 0 的 Move）。
+ * @retval XN_BAD_PARAM `opts` 的**下列浮点字段任一非有限**（NaN/±Inf）：
+ *              `axis.maxStepDeg` / `axis.morphStepDeg` / `maxGrowFactor`。
  * @retval XN_MOTION_SMOOTH_DEGENERATE 光顺退化（原因见 `fault`）。
  * @retval XN_OVERFLOW 产出膨胀超出 `opts->maxGrowFactor` 预算。
  * @retval XN_OOM 输出流的 Arena 配额不足。
@@ -227,6 +235,8 @@ XnStatus XnSmooth_Axes(const XnSmoothOpts* opts, const XnToolpath* in,
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针、`structSize` 不符、`out` 非空流或
  *         `out == in`、输入流含 `jointValid` 非 0 的 Move）。
+ * @retval XN_BAD_PARAM `opts` 的**下列浮点字段任一非有限**（NaN/±Inf）：
+ *              `pos.tolChord` / `maxGrowFactor`。
  * @retval XN_MOTION_SMOOTH_DEGENERATE 合并退化（相邻点重合或方向退化）。
  * @retval XN_OOM 输出流的 Arena 配额不足。
  * @note **删除判据**：设两段长 a、b，内角 φ，合并后弦长 c；删除中间点的

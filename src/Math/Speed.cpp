@@ -18,6 +18,17 @@
  *
  *      **不消费刀具额定值**：额定线速/切宽/切深由调用方按刀具实体先行裁剪，
  *      理由是 L1 不依赖 L2 刀具库、且材料知识库归 L11（`03 篇` §5.2 的裁决）。
+ *
+ *      **契约缺口 ⑨（第三类浮点入参，D-94）**：入参是**结构体指针** ⇒ 浮点字段
+ *      藏在**签名之外** ⇒ 只按入口签名枚举**必然漏掉**这一类。现象——`maxFz` /
+ *      `feedMax` / `powerKw` / `kc` / `ae` / `ap` / `torqueNm` / `rEff` / `rpmMin`
+ *      非有限时，`> 0.0` 判据恒为 false ⇒ 该约束项被**静默忽略**（约束退化为
+ *      "不约束"）⇒ 产出**偏乐观**的进给与切宽上限；`±Inf` 则让约束退化为无意义
+ *      的上限（`maxGrowFactor` 同款）。依据——D-94（枚举口径不完整）、D-88（探针
+ *      优先于读码）。处置——逐字段 `isfinite` 校验，置于**任何落笔之前**（失败时
+ *      出参逐字节未改写）；**既有守卫（直径/线速/单齿进给/转速上限）的判据与
+ *      错误码原样保留**。待裁——全树同类入口的普查由门禁 `tools/structfloat.py`
+ *      驱动（台账 `tools/structfloat-audit.txt`）。
  *------------------------------------------------------------------------------
  *  依赖:   math/speed、core/status
  *  导出:   XnSpeed_Resolve
@@ -26,6 +37,7 @@
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W56：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）
  *      2026-10-19  rev1  初版（L1 数学契约补齐组：由 CAM 原型迁入）
  *============================================================================*/
 
@@ -37,6 +49,24 @@ namespace {
 
 /// 圆周率（内部一律弧度；出口/入口才转度）。
 constexpr double kPi = 3.14159265358979323846;
+
+/// 判定速度链入参的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）
+///
+/// @note 入参本身是结构体指针 ⇒ 浮点字段藏在签名之外 ⇒ 只按入口签名枚举
+///       **必然漏掉**这一类（D-94 的审计方法论补一条）。`NaN` 让 `> 0.0` 判据
+///       恒为 false ⇒ 该约束项被**静默忽略**（约束退化为"不约束"）⇒ 产出
+///       **偏乐观**的进给（工时与刀具寿命估算随之偏乐观）；`±Inf` 则让约束
+///       退化为无意义的上限。
+/// @note 本判据置于**既有守卫之后**：直径/目标线速/目标单齿进给/转速上限四项
+///       的既有守卫（判据与错误码 `XN_MATH_DEGENERATE`）**原样保留**，不被改写。
+bool speedInFinite(const XnSpeedIn* in)
+{
+    return isfinite(in->vcTarget) && isfinite(in->dia) && isfinite(in->fzTarget) &&
+           isfinite(in->maxFz) && isfinite(in->rpmMin) && isfinite(in->rpmMax) &&
+           isfinite(in->feedMax) && isfinite(in->powerKw) && isfinite(in->kc) &&
+           isfinite(in->ae) && isfinite(in->ap) && isfinite(in->torqueNm) &&
+           isfinite(in->rEff);
+}
 
 }  // namespace
 
@@ -72,6 +102,12 @@ extern "C" XnStatus XnSpeed_Resolve(const XnSpeedIn* in, XnSpeedOut* out)
     }
     if (in->rpmMin > in->rpmMax) {
         return XN_BAD_PARAM;            // 转速区间自相矛盾
+    }
+    /* **第三类浮点入参（D-94）**：浮点字段藏在结构体里，只按入口签名枚举会漏。
+       校验置于**任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。
+       非有限 ⇒ 显式报错（不夹值、不换缺省、不静默忽略该约束项）。 */
+    if (!speedInFinite(in)) {
+        return XN_BAD_PARAM;
     }
 
     /* n = 1000·v_c / (π·D)  [rpm]，v_c 以 m/min 计（03 篇 §5.1） */
