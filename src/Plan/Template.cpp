@@ -94,6 +94,8 @@
  *      ⑥ **XK 几何未接入**：本层**不依赖**几何——模板的增删查、参数表读取与
  *         diff、变量引用标记全部是纯簿记，故**无诚实桩**：本文件不返回
  *         XN_NOT_IMPLEMENTED。真正需要几何的是"刀轨实体重算"，那属 L6/L7。
+ *
+ *      **diff 合并表的条数上限是 `kTmplMaxSort`（512）**——原 `kTmplMergeMax` 是同值重复定义的死常量（rev4 已删）。
  *------------------------------------------------------------------------------
  *  依赖:   core/handle、core/mem、core/status、strategy/strategy、plan/template
  *  导出:   XnTemplate_Create、XnTemplate_Ask、XnTemplate_Delete、
@@ -114,6 +116,7 @@
  *                         终局校验（不钳位）、回填 constrained / cLo / cHi；
  *                         关闭文件头缺口 ④
  *      2026-10-20  rev3  W57：结构体入参的浮点字段拒非有限值（D-94）⇒ `XN_BAD_PARAM`。
+ *      2026-10-20  rev4  删死常量 `kTmplMergeMax`（`kTmplMaxSort` 同值重复定义，clang 构型暴露）——零行为变更。
  *============================================================================*/
 
 #include "XN/Core/Handle.h"
@@ -137,7 +140,6 @@ constexpr int32_t kTmplParamKeyMax  = 32;    ///< 参数键长度上限（ASCII�
 constexpr int32_t kTmplVarNameMax   = 32;    ///< 变量名长度上限（ASCII，<= 32）
 constexpr int32_t kTmplUnitMax      = 16;    ///< 单位串长度上限
 constexpr int32_t kTmplChainMax     = 32;    ///< 父链最大深度
-constexpr int32_t kTmplMergeMax     = 512;   ///< diff 合并键表上限
 
 /// 字符串缓冲尺寸（含结尾 `\0`）。
 constexpr size_t kTmplKeyBuf   = static_cast<size_t>(kTmplKeyMax) + 1u;

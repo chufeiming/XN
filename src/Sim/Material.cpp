@@ -72,6 +72,11 @@
  *         用 `mv->rpmMax` 封顶，**没有**机床主轴上限的二次封顶。工时链模块
  *         取到更低的进给时，两边的切削时间会有差（差额只允许出现在"封顶"这
  *         一项上）。待裁：给 `XnMaterialRequest` 追加机床句柄以对齐口径。
+ *
+ *      **`kPi` 是死常量**（rev3 登记）：本文件的圆周率需求由 `kTwoPi`（2π）与
+ *      `kRadToDeg` / `kDegToRad`（换算）覆盖 ⇒ 原 `kPi` **全文件无任何使用点**
+ *      （clang `-Wunused-const-variable` 判红，gcc 默认不报）⇒ **已删**（零行为
+ *      变更）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、core/thread、tool/tool、motion/toolpath、
  *           setup/setup、setup/stockquery、sim/material、sim/time
@@ -83,6 +88,8 @@
  *  线程:   partition-confined（只读刀路与残料模型；本地场随调用创建与销毁）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  删死常量 `kPi`（本文件的 π 需求由 `kTwoPi` 覆盖；
+ *                    clang 构型暴露，gcc 不报）——零行为变更。
  *      2026-10-20  rev2  W46：`part` 兑现为**分区校验**（调用方声明的分区必须
  *                    就是本线程绑定的分区；跨区 ⇒ `XN_WRONG_PARTITION`），
  *                    不再是"读了不用"的形参
@@ -103,7 +110,6 @@
 namespace {
 
 // ── 常量 ────────────────────────────────────────────────────────────────────
-constexpr double kPi = 3.14159265358979323846;       ///< π
 constexpr double kTwoPi = 6.28318530717958647692;     ///< 2π
 constexpr double kRadToDeg = 57.29577951308232087680; ///< 弧度 → 度
 constexpr double kDegToRad = 0.01745329251994329577;  ///< 度 → 弧度

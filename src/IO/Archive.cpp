@@ -48,6 +48,12 @@
  *      ④ `XnArchive_AskMarks` 与 `XnArchive_ReplayToMark` 之外，冻结头未给
  *         归档**版本协商**细则：本实现以 `XnArchiveMeta.versionMajor` 为主
  *         版本（不同即拒读）、`versionMinor` 为次版本（高于读取端即拒读）。
+ *
+ *      **回放结果不带"存活记录数"**（rev2，clang 构型暴露的死变量清理）：内容区
+ *      的快照区**没有条数字段**——记录区由**内容区长度**界定（读侧自己重数，见
+ *      `XnArchive_ReplayToMark` 的两遍走）⇒ "存活记录数"这个局部计数**没有消费
+ *      方** ⇒ 原 `nAlive` 是死变量（clang `-Wunused-but-set-variable` 判红；gcc
+ *      默认不报 ⇒ 只有 clang 构型能发现）⇒ **已删**（不改变任何一个输出字节）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、io/xnformat
  *  导出:   XnArchive_Write、XnArchive_Read、XnArchive_AskMarks、
@@ -57,6 +63,8 @@
  *  线程:   immutable（纯编解码与回放，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  删死变量 `nAlive`（回放结果的快照区无条数字段 ⇒ 该
+ *                    计数无消费方；clang 构型暴露，gcc 不报）——零行为变更。
  *      2026-10-20  rev1  初版（W25 实现组：L12 归档容器实现）
  *============================================================================*/
 #include "XN/Core/Mem.h"
@@ -711,12 +719,10 @@ XnStatus XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId
     }
     // ── 产出结果内容区（纯快照：标记表与操作表为空）──────────────────────
     int64_t total = 8;
-    int32_t nAlive = 0;
     for (int32_t i = 0; i < nSlots; ++i) {
         if (slots[i].removed != 0) {
             continue;
         }
-        ++nAlive;
         total += AlignUp8(static_cast<int64_t>(kOpHeaderBytes) + slots[i].bytes);
     }
     if (total > lim.maxBytes) {
