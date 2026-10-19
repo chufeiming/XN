@@ -185,9 +185,19 @@ XnStatus XnRemove_Apply(int32_t part, XnRemoveRequest* req, XnStockModel* stock)
  * @param[in]  part  所属分区号。
  * @param[in]  stock 残料模型（只读）。
  * @param[in]  layer 层号（取值域见 `XnStockModelInfo.nLayer`）。
- * @param[out] out   接收轮廓（`out->structSize` 须为 `sizeof(XnStockBoundary)`）。
+ * @param[out] out   接收轮廓（**借用视图；`XnStockBoundary` 无 `structSize` 字段**，
+ *                   故本入口**不校验版本**——见下方注记）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法、`structSize` 不符或层号越界。
+ * @retval XN_BAD_PARAM 参数非法或层号越界。
+ * @note **2026-10-20 修正契约描述**（负责人裁定 D-38）：原文写的是
+ *       「`out->structSize` 须为 `sizeof(XnStockBoundary)`」并把"structSize
+ *       不符"列入 `@retval`——**但 `XnStockBoundary` 根本没有 `structSize`
+ *       字段**（它是 `StockQuery.h` 里的**无版本借用视图**结构体，首字段是
+ *       `nContour`）。该要求**无法被实现满足**，实现组如实报告后由负责人裁决。
+ *       裁决：**改契约描述，不改结构体**——理由见 D-38。本 API 的版本化点
+ *       另有其处：`XnRemoveOpts` / `XnRemoveCursor` / `XnRemoveStat` /
+ *       `XnRemoveRequest` 四者都带 `structSize`，出参的版本自检落在它们身上；
+ *       借用视图不需要版本化（它的生命周期由残料模型约束，不是由版本约束）。
  * @note **借用视图**：点数组随**残料模型**存活，调用方**不得**释放或改写；
  *       需跨生命周期持有请深拷贝到宿主内存。
  * @note **本入口是两级精度策略的"准"那一半**：残料推进走网格（快、保守），

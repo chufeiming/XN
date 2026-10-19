@@ -1602,7 +1602,7 @@ XN_TEST(Layout, Strategy)
     XN_CHECK_NO_RESERVED_HOLE(XnToolLife, structSize, consumedPct);
 
     /* XnTrochoidOpts（Strategy/Trochoid.h） */
-    XN_CHECK_SIZE(XnTrochoidOpts, 64);
+    XN_CHECK_SIZE(XnTrochoidOpts, 72);
     XN_CHECK_OFFSET(XnTrochoidOpts, structSize, 0);
     XN_CHECK_OFFSET(XnTrochoidOpts, pad0, 4);
     XN_CHECK_OFFSET(XnTrochoidOpts, rc, 8);
@@ -1612,6 +1612,7 @@ XN_TEST(Layout, Strategy)
     XN_CHECK_OFFSET(XnTrochoidOpts, arcMaxDeg, 40);
     XN_CHECK_OFFSET(XnTrochoidOpts, axisTiltDeg, 48);
     XN_CHECK_OFFSET(XnTrochoidOpts, fz, 56);
+    XN_CHECK_OFFSET(XnTrochoidOpts, stepDown, 64);   /* rev2：末尾追加 z 向层高（D-37）*/
     XN_CHECK_ALIGN(XnTrochoidOpts, 8);
 
     /* XnWfReport（Plan/Workflow.h） */

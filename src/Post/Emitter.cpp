@@ -1,0 +1,1341 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Emitter.cpp
+ *  模块:   post（L10 后处理） / emitter（事件驱动状态机）
+ *  职责:   消费 Move IR 的事件流，推进模态状态并产出 NC 块
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **事件驱动而非遍历翻译**（11 篇 §4）：上下文完整性（上一块写了什么、当前
+ *      在哪个平面、切削是否已开始）收敛到**唯一的状态机**里；方言表只声明"遇到
+ *      某个事件时写什么命令字面量"。本层**不得出现任何具体命令字面量**——一切
+ *      取自方言表（`Dialect.h`），这是"一条刀轨多机复用"的技术前提。
+ *
+ *      **IR 表达意图，方言决定怎么写**（ADR-1 / 08 篇 §2.1）：`XN_MOVE_TROCHOID`
+ *      之类的复合动作**不在 IR 里展开**——展开与否由方言的能力位决定。摆线在
+ *      本层的处置见下方"契约缺口"②。
+ *
+ *      **模态闭合是硬要求**（11 篇 §5）：任何"状态可能被外部改变"的位置（程序头、
+ *      程序尾、子程序入口/出口、换刀点、圆弧前后、循环前后）**强制全量输出**，
+ *      且程序尾与子程序返回处**把活动模态写回**。判据取自 `Modal.h` 的
+ *      `XnModal_Decide`（纯函数），状态推进只在本文件一处发生——这是"判据说省、
+ *      状态机说写"不会打架的唯一保证。
+ *
+ *      **不自动修正运动**（20 篇 §4.3）：超限、不可表达、关节角缺失，一律**报错**
+ *      并停止翻译，绝不裁剪、绝不用近似代替、绝不沿用上一组角度顶替。
+ *
+ *      **确定性（P6）**：同一 IR + 同一方言 + 同一选项 ⇒ **逐字节相同**的 NC。
+ *      状态推进只依赖 IR 顺序与方言表；不含时间戳、随机数与哈希序迭代。
+ *
+ *      **统计口径（`nModalSaved`）**：模态压缩**不减少块数**——"输出块数 >= Move
+ *      数"是本层的硬不变量（每个 Move 至少一个块）。故 `nModalSaved` 计的是
+ *      **被省略的模态字个数**（平面/运动/补偿/进给/转速五类中被判"可省"者），
+ *      这是门禁可用的压缩力度指标。头文件里"节省的块数"一语按此口径解读。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① 模态状态无"圆弧旋向"字段：`XnModalState.motion` 只有"直线/圆弧"，而
+ *         同一平面内 G02↔G03 的切换**不是模态变化**。故本层对**每个圆弧块恒显式
+ *         输出旋向字**（保守多写，不是自动修正）。登记待裁（`XnModalState` 是否
+ *         增旋向位）。
+ *      ② 摆线（`XN_MOVE_TROCHOID`）**不可表达**：IR 未携带摆动参数（振幅/频率），
+ *         方言表亦无摆线字面量字段。展开为"圆弧+直线"需要振幅与频率，二者皆无
+ *         来源 ⇒ 报 `XN_POST_UNREPRESENTABLE`，**不臆造参数**。方言若未置
+ *         `XN_DIALECT_CAP_TROCHOID`，则报"方言不支持"；置位但缺参数，报"IR 缺参数"。
+ *      ③ 固定循环参数（Q 切深 / R 退刀面 / P 暂停 / L 次数）在 IR 中**无对应字段**
+ *         （`Toolpath.h` rev2 勘误已明确"次数由分组表达"）。故本层只填可从 IR
+ *         得到的字（X/Y/Z/F）；方言的循环字序模板若要求其余参数字 ⇒ 报
+ *         `XN_POST_UNREPRESENTABLE`（fault = `XN_POST_CYCLE`），**不臆造数值**。
+ *      ④ 停留（`XN_MOVE_DWELL`）时长在 IR 中无字段 ⇒ 报不可表达。
+ *      ⑤ 旋转字 A/B/C 与 IR 的 `a/b/c` 的对应：本层按**链中物理串联序**一一对应
+ *         （第 1/2/3 旋转关节 ↔ A/B/C），与 `Toolpath.h` rev3 勘误一致；机床运动链
+ *         不携带轴名，故该对应是**约定**而非查表结果。登记待裁。
+ *      ⑥ `XnModal_Decide` 的签名无 `XnModalOpts` 入参，但其 @note 规定"压缩未
+ *         启用 ⇒ full = 1"。故本层在调用**之前**自行判定：压缩关闭时不调用判据，
+ *         直接构造全量判定（reason = `XN_MODAL_REASON_DISABLED`）。登记待裁。
+ *      ⑦ 子程序号在 IR 中无字段：本层按出现次序自增（1, 2, …），并按方言的
+ *         `programNoDigits` 补零；IR 亦无"调用子程序"事件，故本层只产出子程序体
+ *         与其返回，调用方由上层另行编排。
+ *==============================================================================
+ *  依赖:   core/handle、core/mem、core/status、math/pos、machine/machine、
+ *           motion/toolpath、ik/ik、post/post、post/dialect、post/modal、
+ *           post/ncwriter、post/macro
+ *  导出:   XnEmitter_Create、XnEmitter_DefaultOpts、XnEmitter_SetMacro、
+ *          XnEmitter_Begin、XnEmitter_Move、XnEmitter_End、XnEmitter_Fault
+ *  不变量: 输出块数 >= Move 数（每个 Move 至少产出一个块）；判定为"可省"的模态
+ *          字其当前值与状态机持有的值逐位相同；落在强制全量边界上的块必为全量
+ *          输出；同一输入重复执行产出逐字节相同的文本
+ *  线程:   ctx-confined（状态机实例由调用方独占；方言表与机床句柄只读）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（W23a 实现组：事件状态机 + 模态推进 + 块产出）
+ *============================================================================*/
+#include "XN/Core/Handle.h"
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/IK/IK.h"
+#include "XN/Post/Dialect.h"
+#include "XN/Post/Emitter.h"
+#include "XN/Post/Macro.h"
+#include "XN/Post/Modal.h"
+#include "XN/Post/NcWriter.h"
+#include "XN/Post/Post.h"
+
+#include <math.h>
+#include <string.h>
+
+/// 状态机本体（不透明类型 `XnEmitter` 的私有布局；公共头只前置声明）
+struct XnEmitter {
+    XnArena*              arena;       ///< 所属 Arena
+    const XnDialectTable* dialect;     ///< 方言表（只读借用）
+    XnEmitterOpts         opts;        ///< 生效选项
+    XnModalState          st;          ///< 模态状态（状态的唯一表示）
+    XnNcWriter*           writer;      ///< 写出器
+    XnMacro*              macro;       ///< 用户宏（借用；可空）
+    XnPostFault           fault;       ///< 最近一次失败分类
+    XnVec3                pos;         ///< 当前刀位（工件系 mm）
+    int32_t               havePos;    ///< 是否已有刀位
+    int32_t               begun;       ///< 是否已 Begin
+    int32_t               ended;       ///< 是否已 End
+    int32_t               headerDone; ///< 程序头是否已产出
+    int32_t               tool;        ///< 当前刀号（0 = 未装刀）
+    int32_t               nSub;        ///< 已产出的子程序数
+    int32_t               nBlocks;     ///< 已产出块数
+    int32_t               nModalSaved; ///< 被省略的模态字数
+    int32_t               nFullBlocks; ///< 强制全量块数
+    int32_t               nJoined;     ///< 块合并省下的块数
+    int32_t               nArcs;       ///< 圆弧块数
+    int32_t               nCycles;     ///< 固定循环块数
+    int32_t               pendValid;   ///< 是否有待写出的块（块合并的一步前瞻）
+    XnMove                pendMove;    ///< 待写出的块对应的 Move
+    XnNcWord              pendWords[32]; ///< 待写出的块的字
+    int32_t               pendN;       ///< 待写出的块的字数
+    XnPostEvent           pendEvent;   ///< 待写出的块的事件
+    uint32_t              pendFlags;   ///< 待写出的块的标志
+    int32_t               pendIndex;   ///< 待写出的块对应的 Move 序号
+    int32_t               inCut;       ///< 是否处于切削段内
+    int32_t               firstMotion; ///< 首个运动块（强制全量）
+    double                prevJoints[6]; ///< 上一刀位的关节角（IK 连续性）
+    int32_t               nPrev;         ///< `prevJoints` 有效长度
+};
+
+namespace {
+
+constexpr int32_t kMaxWords = 32;      ///< 单块最大字数
+constexpr double kAxisTol = 1e-6;      ///< 刀轴"竖直"判定的容差
+constexpr double kArcTol = 1e-4;       ///< 圆弧半径自洽的相对容差
+
+/// 字列表（固定容量；不分配）
+struct XnWordList {
+    XnNcWord words[kMaxWords];  ///< 字数组
+    int32_t  n;                 ///< 字数
+};
+
+/// 追加一个字面量。
+void AddText(XnWordList* l, const char* t) {
+    if ((l->n >= kMaxWords) || (t == nullptr)) {
+        return;
+    }
+    l->words[l->n].kind = XN_DIALECT_WORD_NONE;
+    l->words[l->n].isText = 1;
+    l->words[l->n].text = t;
+    l->words[l->n].value = 0.0;
+    ++l->n;
+}
+
+/// 追加一个地址字。
+void AddNum(XnWordList* l, XnDialectWord kind, double v) {
+    if (l->n >= kMaxWords) {
+        return;
+    }
+    l->words[l->n].kind = kind;
+    l->words[l->n].isText = 0;
+    l->words[l->n].text = nullptr;
+    l->words[l->n].value = v;
+    ++l->n;
+}
+
+/// 判定刀轴是否竖直（+Z；三轴刀路的典型情形）。
+/// @return 非 0 = 竖直（无需旋转字）。
+int32_t IsVertical(const XnAxis* axis) {
+    if (axis == nullptr) {
+        return 1;
+    }
+    double d = fabs(axis->z - 1.0);
+    return (d <= kAxisTol) ? 1 : 0;
+}
+
+/// 取运动模态对应的命令字面量。
+/// @return 字面量；无对应字面量时返回空串。
+const char* MotionLiteral(const XnDialectTable* d, XnMoveKind kind,
+                          XnArcSense sense) {
+    switch (kind) {
+        case XN_MOVE_RAPID:
+            return (d->modalRapid != nullptr) ? d->modalRapid : "";
+        case XN_MOVE_FEED:
+        case XN_MOVE_LEAD_IN:
+        case XN_MOVE_LEAD_OUT:
+            return (d->modalFeed != nullptr) ? d->modalFeed : "";
+        case XN_MOVE_ARC:
+        case XN_MOVE_HELIX:
+            if (sense == XN_ARC_CW) {
+                return (d->arcCW != nullptr) ? d->arcCW : "";
+            }
+            return (d->arcCCW != nullptr) ? d->arcCCW : "";
+        default:
+            return "";
+    }
+}
+
+/// 取平面选择字面量。
+/// @return 字面量；无对应字面量时返回空串。
+const char* PlaneLiteral(const XnDialectTable* d, XnArcPlane plane) {
+    switch (plane) {
+        case XN_ARC_XY:
+            return (d->planeXY != nullptr) ? d->planeXY : "";
+        case XN_ARC_XZ:
+            return (d->planeXZ != nullptr) ? d->planeXZ : "";
+        case XN_ARC_YZ:
+            return (d->planeYZ != nullptr) ? d->planeYZ : "";
+        default:
+            return "";
+    }
+}
+
+/// 取补偿字面量。
+/// @return 字面量；无对应字面量时返回空串。
+const char* CompLiteral(const XnDialectTable* d, XnCompMode comp) {
+    switch (comp) {
+        case XN_COMP_LEFT:
+            return (d->compLeft != nullptr) ? d->compLeft : "";
+        case XN_COMP_RIGHT:
+            return (d->compRight != nullptr) ? d->compRight : "";
+        default:
+            return (d->compCancel != nullptr) ? d->compCancel : "";
+    }
+}
+
+/// 产出一个块并交给写出器。
+/// @param text 块的整块文本（可空 = 由 `words` 渲染）。
+/// @return Xn_OK；写出失败时同步写入 `em->fault`。
+XnStatus EmitBlock(XnEmitter* em, const XnWordList* words, XnPostEvent ev,
+                   uint32_t flags, int32_t moveIndex, const char* text,
+                   int32_t textLen) {
+    XnNcBlock b;
+    memset(&b, 0, sizeof(b));
+    b.structSize = static_cast<int32_t>(sizeof(XnNcBlock));
+    b.blockNo = 0;
+    b.lineNo = 0;
+    b.moveIndex = moveIndex;
+    b.event = ev;
+    b.flags = flags;
+    b.nWords = (words != nullptr) ? words->n : 0;
+    b.reserved0 = 0;
+    b.words = (words != nullptr) ? words->words : nullptr;
+    b.text = text;
+    b.textLen = textLen;
+    b.reserved1 = 0;
+    XnPostFault fault = XN_POST_OK;
+    XnStatus st = XnNcWriter_Append(em->writer, &b, &fault);
+    if (!XN_SUCCEEDED(st)) {
+        em->fault = fault;
+        return st;
+    }
+    ++em->nBlocks;
+    return XN_OK;
+}
+
+/// 产出一个纯文本块（如安全行、回参考点、模板）。
+/// @return Xn_OK。
+XnStatus EmitText(XnEmitter* em, const char* text, XnPostEvent ev,
+                  uint32_t flags, int32_t moveIndex) {
+    if ((text == nullptr) || (text[0] == '\0')) {
+        return XN_OK;
+    }
+    int32_t len = 0;
+    while (text[len] != '\0') {
+        ++len;
+    }
+    return EmitBlock(em, nullptr, ev, flags, moveIndex, text, len);
+}
+
+/// 判定模态输出要求（压缩关闭时直接构造全量判定，见文件头缺口 ⑥）。
+/// @return XN_OK。
+XnStatus Decide(XnEmitter* em, const XnModalEvent* mev, XnModalDecision* dec) {
+    memset(dec, 0, sizeof(*dec));
+    dec->structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+    if (em->opts.modal == 0) {
+        dec->full = 1;
+        dec->needMotion = 1;
+        dec->needPlane = 1;
+        dec->needFeed = 1;
+        dec->needComp = 1;
+        dec->needSpindle = 1;
+        dec->fullMask = 0;
+        dec->reason = XN_MODAL_REASON_DISABLED;
+        return XN_OK;
+    }
+    return XnModal_Decide(&em->st, mev, dec);
+}
+
+/// 推进模态状态（**状态迁移的唯一入口**）。
+/// @param motion 该 Move 之后的运动模态。
+/// @param plane  该 Move 之后的平面模态。
+void AdvanceMove(XnEmitter* em, const XnMove* mv, XnMoveKind motion,
+                 XnArcPlane plane) {
+    em->st.plane = plane;
+    em->st.motion = motion;
+    em->st.comp = mv->comp;
+    if (mv->tool != 0) {
+        em->st.tool = mv->tool;
+        em->tool = mv->tool;
+    }
+    if (mv->kind != XN_MOVE_RAPID) {
+        em->st.feed = mv->feed;
+        em->st.rpm = mv->rpm;
+    }
+    em->pos = mv->pt;
+    em->havePos = 1;
+}
+
+} // namespace
+
+// ── 生命周期 ────────────────────────────────────────────────────────────
+
+extern "C" XnStatus XnEmitter_Create(XnArena* arena, XnEmitter** out) {
+    if ((arena == nullptr) || (out == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    XnEmitter* em = nullptr;
+    XnStatus st = XN_ARENA_NEW(arena, XnEmitter, 1, &em);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    memset(em, 0, sizeof(*em));
+    em->arena = arena;
+    em->fault = XN_POST_OK;
+    *out = em;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnEmitter_DefaultOpts(XnEmitterOpts* opts) {
+    if (opts == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnEmitterOpts))) {
+        return XN_BAD_PARAM;
+    }
+    opts->programNo = 1;
+    opts->metric = 1;
+    opts->decimals = 0;
+    opts->modal = 1;
+    opts->blockJoin = 0;
+    opts->safetyLine = 0;
+    opts->solveIk = 0;
+    opts->machine = XN_HANDLE_NULL;
+    opts->headerTpl = nullptr;
+    opts->footerTpl = nullptr;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnEmitter_SetMacro(XnEmitter* em, XnMacro* macro) {
+    if (em == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    em->macro = macro;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnEmitter_Begin(XnEmitter* em, const XnDialectTable* dialect,
+                                    const XnEmitterOpts* opts) {
+    if ((em == nullptr) || (dialect == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if (em->begun != 0) {
+        return XN_BAD_PARAM;
+    }
+    XnEmitterOpts o;
+    if (opts != nullptr) {
+        if (opts->structSize != static_cast<int32_t>(sizeof(XnEmitterOpts))) {
+            return XN_BAD_PARAM;
+        }
+        o = *opts;
+    } else {
+        o.structSize = static_cast<int32_t>(sizeof(XnEmitterOpts));
+        o.programNo = 1;
+        o.metric = 1;
+        o.decimals = 0;
+        o.modal = 1;
+        o.blockJoin = 0;
+        o.safetyLine = 0;
+        o.solveIk = 0;
+        o.machine = XN_HANDLE_NULL;
+        o.headerTpl = nullptr;
+        o.footerTpl = nullptr;
+    }
+    // 方言的最小能力：运动模态的命令字面量必须存在，否则无法表达任何运动。
+    if (((dialect->modalRapid == nullptr) || (dialect->modalRapid[0] == '\0')) &&
+        ((dialect->modalFeed == nullptr) || (dialect->modalFeed[0] == '\0'))) {
+        em->fault = XN_POST_DIALECT;
+        return XN_POST_DIALECT_UNKNOWN;
+    }
+    em->dialect = dialect;
+    em->opts = o;
+    XnStatus st = XnModal_InitState(&em->st);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    st = XnNcWriter_Create(em->arena, &em->writer);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    XnNcWriterOpts wo;
+    wo.structSize = static_cast<int32_t>(sizeof(XnNcWriterOpts));
+    wo.metric = o.metric;
+    wo.decimals = o.decimals;
+    wo.lineNumbers = 0;          // 用方言默认
+    wo.maxLineLen = 0;           // 用方言默认
+    wo.blockNoStart = 0;         // 用方言默认
+    wo.blockNoStep = 0;          // 用方言默认
+    wo.reserved0 = 0;
+    wo.reserved1 = 0;
+    wo.reserved2 = 0;
+    st = XnNcWriter_Begin(em->writer, dialect, &wo);
+    if (!XN_SUCCEEDED(st)) {
+        em->fault = XN_POST_LIMIT;
+        return st;
+    }
+    em->begun = 1;
+    em->ended = 0;
+    em->headerDone = 0;
+    em->firstMotion = 1;
+    return XN_OK;
+}
+
+namespace {
+
+/// 三维距离。
+double dist3(double dx, double dy, double dz) {
+    return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+/// 把整数按补零宽度格式化为十进制文本（程序号/子程序号）。
+/// @return 字符数（不含结尾 NUL）；0 = 失败。
+int32_t FormatPaddedInt(char* buf, int32_t cap, int32_t value, int32_t digits) {
+    if (value < 0) {
+        return 0;
+    }
+    char tmp[24];
+    int32_t k = 0;
+    uint32_t v = static_cast<uint32_t>(value);
+    if (v == 0U) {
+        tmp[k] = '0';
+        ++k;
+    }
+    while (v > 0U) {
+        tmp[k] = static_cast<char>('0' + static_cast<int32_t>(v % 10U));
+        ++k;
+        v /= 10U;
+    }
+    int32_t total = (digits > k) ? digits : k;
+    if (total + 1 > cap) {
+        return 0;
+    }
+    int32_t o = 0;
+    for (int32_t i = k; i < total; ++i) {
+        buf[o] = '0';
+        ++o;
+    }
+    for (int32_t i = k - 1; i >= 0; --i) {
+        buf[o] = tmp[i];
+        ++o;
+    }
+    buf[o] = '\0';
+    return o;
+}
+
+/// 判定该 Move 触发的事件种类。
+/// @note **事件枚举无"直线运动"项**（契约缺口）：本层以所属切削段的事件标注
+///       直线运动块（段首/段内 = `XN_EV_CUT_BEGIN`，段末 = `XN_EV_CUT_END`），
+///       切削段外的定位快移记为 `XN_EV_LEAD`。
+XnPostEvent EventOf(const XnMove* mv, int32_t* inCut) {
+    switch (mv->kind) {
+        case XN_MOVE_ARC:
+        case XN_MOVE_HELIX:
+            return XN_EV_ARC;
+        case XN_MOVE_LEAD_IN:
+        case XN_MOVE_LEAD_OUT:
+            return XN_EV_LEAD;
+        case XN_MOVE_DRILL:
+            return XN_EV_CYCLE;
+        case XN_MOVE_DWELL:
+            return XN_EV_DWELL;
+        default:
+            break;
+    }
+    if (mv->link == XN_LINK_CUT) {
+        *inCut = 1;
+        return XN_EV_CUT_BEGIN;
+    }
+    if (mv->link == XN_LINK_RETRACT) {
+        *inCut = 0;
+        return XN_EV_CUT_END;
+    }
+    return (*inCut != 0) ? XN_EV_CUT_BEGIN : XN_EV_LEAD;
+}
+
+/// 查机床运动链的旋转关节数。
+/// @return 旋转关节数（0..3）；机床句柄无效时返回 -1（未知）。
+int32_t RotaryCount(const XnEmitter* em) {
+    if (em->opts.machine == XN_HANDLE_NULL) {
+        return -1;
+    }
+    XnMachine m;
+    if (!XN_SUCCEEDED(XnMachine_Ask(em->opts.machine, &m))) {
+        return -1;
+    }
+    int32_t n = 0;
+    for (int32_t i = 0; i < m.chain.nJoints; ++i) {
+        if (m.chain.joints[i].type != XN_JOINT_LINEAR) {
+            ++n;
+        }
+    }
+    return (n > 3) ? 3 : n;
+}
+
+/// 产出程序头（模板 + 程序号 + 安全行）。
+/// @return XN_OK。
+XnStatus EmitProgramHeader(XnEmitter* em) {
+    const XnDialectTable* d = em->dialect;
+    XnStatus st = EmitText(em, em->opts.headerTpl, XN_EV_COMMENT,
+                           XN_NC_BLOCK_COMMENT | XN_NC_BLOCK_PROGRAM, -1);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if ((d->progBegin != nullptr) && (d->progBegin[0] != '\0')) {
+        XnWordList l;
+        memset(&l, 0, sizeof(l));
+        // 程序号是**一个字**（"O1000"），不是两个字（"O" + "1000"）——后者在
+        // ISO 6983 里是非法词。
+        char buf[64];
+        int32_t k = 0;
+        while ((d->progBegin[k] != '\0') && (k < 32)) {
+            buf[k] = d->progBegin[k];
+            ++k;
+        }
+        char num[32];
+        int32_t no = (em->opts.programNo > 0) ? em->opts.programNo : 1;
+        int32_t n = FormatPaddedInt(num, 32, no, d->programNoDigits);
+        for (int32_t i = 0; (i < n) && (k < 60); ++i) {
+            buf[k] = num[i];
+            ++k;
+        }
+        buf[k] = '\0';
+        AddText(&l, buf);
+        st = EmitBlock(em, &l, XN_EV_PROGRAM_BEGIN,
+                       XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL, -1,
+                       nullptr, 0);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    }
+    return EmitText(em, d->safetyLine, XN_EV_PROGRAM_BEGIN,
+                    XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL, -1);
+}
+
+/// 产出程序尾（活动模态写回 → 取消补偿 → 取消循环 → 停主轴 → 程序尾）。
+/// @return XN_OK。
+XnStatus EmitProgramFooter(XnEmitter* em) {
+    const XnDialectTable* d = em->dialect;
+    XnWordList l;
+    memset(&l, 0, sizeof(l));
+    if (em->st.plane != XN_ARC_NONE) {
+        const char* p = PlaneLiteral(d, em->st.plane);
+        if (p[0] != '\0') {
+            AddText(&l, p);
+        }
+    }
+    if (em->st.motion == XN_MOVE_RAPID) {
+        AddText(&l, d->modalRapid);
+    } else if (em->st.motion == XN_MOVE_FEED) {
+        AddText(&l, d->modalFeed);
+    }
+    if (em->st.comp != XN_COMP_OFF) {
+        AddText(&l, d->compCancel);
+    }
+    if (em->st.inCycle != 0) {
+        AddText(&l, d->cycleCancel);
+    }
+    AddText(&l, d->spindleStop);
+    AddText(&l, d->progEnd);
+    XnStatus st = EmitBlock(em, &l, XN_EV_PROGRAM_END,
+                            XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL, -1,
+                            nullptr, 0);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    return EmitText(em, em->opts.footerTpl, XN_EV_COMMENT,
+                    XN_NC_BLOCK_COMMENT | XN_NC_BLOCK_PROGRAM, -1);
+}
+
+/// 产出换刀块组（定向 → 退刀 → 换刀）。
+/// @return XN_OK。
+XnStatus EmitToolChange(XnEmitter* em, int32_t tool) {
+    const XnDialectTable* d = em->dialect;
+    int32_t capable = 0;
+    XnStatus st = XnDialect_Capable(d, XN_DIALECT_CAP_TOOL_CHANGE, &capable);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if ((capable == 0) || (d->toolChangeWords == nullptr)) {
+        em->fault = XN_POST_DIALECT;
+        return XN_POST_DIALECT_UNKNOWN;
+    }
+    if ((d->caps & XN_DIALECT_CAP_ORIENT) != 0) {
+        XnWordList l;
+        memset(&l, 0, sizeof(l));
+        AddText(&l, d->orient);
+        st = EmitBlock(em, &l, XN_EV_TOOL_CHANGE,
+                       XN_NC_BLOCK_TOOL_CHANGE | XN_NC_BLOCK_MODAL_FULL, -1,
+                       nullptr, 0);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    }
+    st = EmitText(em, d->refPoint, XN_EV_TOOL_CHANGE,
+                  XN_NC_BLOCK_TOOL_CHANGE | XN_NC_BLOCK_MODAL_FULL, -1);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    XnWordList l;
+    memset(&l, 0, sizeof(l));
+    for (int32_t i = 0; d->toolChangeWords[i].word != XN_DIALECT_WORD_NONE ||
+                        (d->toolChangeWords[i].text != nullptr); ++i) {
+        const XnDialectToken* tk = &d->toolChangeWords[i];
+        if (tk->word == XN_DIALECT_WORD_NONE) {
+            AddText(&l, tk->text);
+            continue;
+        }
+        if (tk->word == XN_DIALECT_WORD_T) {
+            AddNum(&l, XN_DIALECT_WORD_T, static_cast<double>(tool));
+            continue;
+        }
+        if (tk->word == XN_DIALECT_WORD_D) {
+            // 补偿号约定与刀号同值（控制器事实上的默认约定）
+            AddNum(&l, XN_DIALECT_WORD_D, static_cast<double>(tool));
+            continue;
+        }
+        // 其余字：IR 无来源 ⇒ 不可表达（不臆造数值）
+        em->fault = XN_POST_DIALECT;
+        return XN_POST_UNREPRESENTABLE;
+    }
+    return EmitBlock(em, &l, XN_EV_TOOL_CHANGE,
+                     XN_NC_BLOCK_TOOL_CHANGE | XN_NC_BLOCK_MODAL_FULL, -1,
+                     nullptr, 0);
+}
+
+/// 产出子程序入口块。
+/// @return XN_OK。
+XnStatus EmitSubBegin(XnEmitter* em) {
+    const XnDialectTable* d = em->dialect;
+    if ((d->subBegin == nullptr) || (d->subBegin[0] == '\0')) {
+        em->fault = XN_POST_DIALECT;
+        return XN_POST_DIALECT_UNKNOWN;
+    }
+    ++em->nSub;
+    XnWordList l;
+    memset(&l, 0, sizeof(l));
+    AddText(&l, d->subBegin);
+    char buf[32];
+    if (FormatPaddedInt(buf, 32, em->nSub, d->programNoDigits) > 0) {
+        AddText(&l, buf);
+    }
+    return EmitBlock(em, &l, XN_EV_SUB_BEGIN,
+                     XN_NC_BLOCK_SUB | XN_NC_BLOCK_MODAL_FULL, -1, nullptr, 0);
+}
+
+/// 产出子程序返回块（活动模态写回 → 取消补偿 → 取消循环 → 返回）。
+/// @return XN_OK。
+XnStatus EmitSubEnd(XnEmitter* em) {
+    const XnDialectTable* d = em->dialect;
+    XnWordList l;
+    memset(&l, 0, sizeof(l));
+    if (em->st.plane != XN_ARC_NONE) {
+        const char* p = PlaneLiteral(d, em->st.plane);
+        if (p[0] != '\0') {
+            AddText(&l, p);
+        }
+    }
+    if (em->st.motion == XN_MOVE_RAPID) {
+        AddText(&l, d->modalRapid);
+    } else if (em->st.motion == XN_MOVE_FEED) {
+        AddText(&l, d->modalFeed);
+    }
+    if (em->st.comp != XN_COMP_OFF) {
+        AddText(&l, d->compCancel);
+    }
+    if (em->st.inCycle != 0) {
+        AddText(&l, d->cycleCancel);
+    }
+    AddText(&l, d->subEnd);
+    return EmitBlock(em, &l, XN_EV_SUB_END,
+                     XN_NC_BLOCK_SUB | XN_NC_BLOCK_MODAL_FULL, -1, nullptr, 0);
+}
+
+/// 产出固定循环取消块（循环组结束时）。
+/// @return XN_OK。
+XnStatus EmitCycleCancel(XnEmitter* em) {
+    const XnDialectTable* d = em->dialect;
+    if (d->cycleCancel == nullptr) {
+        em->fault = XN_POST_CYCLE;
+        return XN_POST_UNREPRESENTABLE;
+    }
+    XnWordList l;
+    memset(&l, 0, sizeof(l));
+    AddText(&l, d->cycleCancel);
+    em->st.inCycle = 0;
+    return EmitBlock(em, &l, XN_EV_CYCLE,
+                     XN_NC_BLOCK_CYCLE | XN_NC_BLOCK_MODAL_FULL, -1,
+                     nullptr, 0);
+}
+
+/// 追加一个字到待写出的块。
+void PendAddNum(XnEmitter* em, XnDialectWord kind, double v) {
+    if (em->pendN >= kMaxWords) {
+        return;
+    }
+    XnNcWord* w = &em->pendWords[em->pendN];
+    w->kind = kind;
+    w->isText = 0;
+    w->text = nullptr;
+    w->value = v;
+    ++em->pendN;
+}
+
+/// 写出一个待写出的块（块合并的前瞻落地）。
+/// @return XN_OK。
+XnStatus FlushPending(XnEmitter* em) {
+    if (em->pendValid == 0) {
+        return XN_OK;
+    }
+    XnWordList l;
+    memset(&l, 0, sizeof(l));
+    memcpy(l.words, em->pendWords, sizeof(em->pendWords));
+    l.n = em->pendN;
+    em->pendValid = 0;
+    em->pendN = 0;
+    return EmitBlock(em, &l, em->pendEvent, em->pendFlags, em->pendIndex,
+                     nullptr, 0);
+}
+
+/// 追加旋转字（A/B/C）；必要时就地求 IK。
+/// @return XN_OK。
+XnStatus AddRotary(XnEmitter* em, XnWordList* l, const XnMove* mv) {
+    const XnDialectTable* d = em->dialect;
+    double ang[3] = {0.0, 0.0, 0.0};
+    int32_t nAng = 0;
+    if (mv->jointValid != 0) {
+        ang[0] = mv->a;
+        ang[1] = mv->b;
+        ang[2] = mv->c;
+        nAng = 3;
+    } else {
+        if (IsVertical(&mv->axis) != 0) {
+            return XN_OK;            // 三轴刀路：无需旋转字
+        }
+        if ((em->opts.solveIk == 0) || (em->opts.machine == XN_HANDLE_NULL)) {
+            // 不沿用上一组角度（那会造成跳变）：无解即报错
+            em->fault = XN_POST_OTHER;
+            return XN_POST_UNREPRESENTABLE;
+        }
+        XnIkOpts io;
+        memset(&io, 0, sizeof(io));
+        io.structSize = static_cast<int32_t>(sizeof(XnIkOpts));
+        io.mode = XN_IK_NEAREST;
+        io.lockAxis = -1;
+        io.nPrev = em->nPrev;
+        for (int32_t i = 0; i < em->nPrev && i < 6; ++i) {
+            io.prev[i] = em->prevJoints[i];
+        }
+        io.tolDeg = 0.0;
+        XnIkResult ir;
+        memset(&ir, 0, sizeof(ir));
+        ir.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+        XnStatus st = XnIk_Solve(em->opts.machine, &mv->pt, &mv->axis, &io, &ir);
+        if (!XN_SUCCEEDED(st)) {
+            em->fault = XN_POST_OTHER;
+            return XN_POST_UNREPRESENTABLE;
+        }
+        XnMachine m;
+        int32_t nRot = -1;
+        if (XN_SUCCEEDED(XnMachine_Ask(em->opts.machine, &m))) {
+            nRot = 0;
+            for (int32_t i = 0; i < m.chain.nJoints; ++i) {
+                if (m.chain.joints[i].type != XN_JOINT_LINEAR) {
+                    if (nRot < 3) {
+                        ang[nRot] = ir.joints[i];
+                    }
+                    ++nRot;
+                }
+            }
+            if (nRot > 3) {
+                nRot = 3;
+            }
+            nAng = nRot;
+        }
+        em->nPrev = (ir.nJoints <= 6) ? ir.nJoints : 6;
+        for (int32_t i = 0; i < em->nPrev; ++i) {
+            em->prevJoints[i] = ir.joints[i];
+        }
+    }
+    int32_t nRot = RotaryCount(em);
+    if ((nRot >= 0) && (nRot < nAng)) {
+        nAng = nRot;
+    }
+    if (nAng <= 0) {
+        return XN_OK;
+    }
+    if ((d->caps & XN_DIALECT_CAP_5AXIS) == 0) {
+        em->fault = XN_POST_DIALECT;
+        return XN_POST_UNREPRESENTABLE;
+    }
+    AddNum(l, XN_DIALECT_WORD_A, ang[0]);
+    if (nAng > 1) {
+        AddNum(l, XN_DIALECT_WORD_B, ang[1]);
+    }
+    if (nAng > 2) {
+        AddNum(l, XN_DIALECT_WORD_C, ang[2]);
+    }
+    return XN_OK;
+}
+
+/// 统计被省略的模态字数（门禁指标）。
+void CountSaved(XnEmitter* em, const XnModalDecision* dec, int32_t isCut) {
+    if (dec->needPlane == 0) {
+        ++em->nModalSaved;
+    }
+    if (dec->needMotion == 0) {
+        ++em->nModalSaved;
+    }
+    if (dec->needComp == 0) {
+        ++em->nModalSaved;
+    }
+    if ((isCut != 0) && (dec->needFeed == 0)) {
+        ++em->nModalSaved;
+    }
+    if ((isCut != 0) && (dec->needSpindle == 0)) {
+        ++em->nModalSaved;
+    }
+}
+
+/// 派发宏事件（宏缺席不影响正确性）。
+/// @return XN_OK。
+XnStatus DispatchMacro(XnEmitter* em, const XnMove* mv, XnPostEvent ev,
+                       int32_t index) {
+    if (em->macro == nullptr) {
+        return XN_OK;
+    }
+    XnMacroCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.structSize = static_cast<int32_t>(sizeof(XnMacroCtx));
+    ctx.event = ev;
+    ctx.moveIndex = index;
+    ctx.tool = mv->tool;
+    ctx.kind = mv->kind;
+    ctx.plane = mv->arcPlane;
+    ctx.comp = mv->comp;
+    ctx.error = 0;
+    ctx.textLen = 0;
+    ctx.text = nullptr;
+    ctx.feed = mv->feed;
+    ctx.rpm = mv->rpm;
+    XnStatus st = XnMacro_Dispatch(em->macro, ev, &ctx);
+    if (!XN_SUCCEEDED(st)) {
+        em->fault = XN_POST_MACRO;
+        return XN_POST_MACRO_ERROR;
+    }
+    if ((ctx.error != 0) || (ctx.textLen <= 0) || (ctx.text == nullptr)) {
+        return XN_OK;
+    }
+    return EmitText(em, ctx.text, ev, XN_NC_BLOCK_MACRO, index);
+}
+
+/// 产出圆弧块的字表（**恒用 I/J/K，绝不与 R 同现**）。
+/// @return XN_OK。
+XnStatus BuildArc(XnEmitter* em, const XnMove* mv, XnWordList* l,
+                  const XnModalDecision* dec) {
+    const XnDialectTable* d = em->dialect;
+    XnArcPlane plane = mv->arcPlane;
+    uint32_t need = 0;
+    if (plane == XN_ARC_XY) {
+        need = XN_DIALECT_CAP_ARC_XY;
+    } else if (plane == XN_ARC_XZ) {
+        need = XN_DIALECT_CAP_ARC_XZ;
+    } else if (plane == XN_ARC_YZ) {
+        need = XN_DIALECT_CAP_ARC_YZ;
+    } else {
+        em->fault = XN_POST_ARC;
+        return XN_POST_UNREPRESENTABLE;
+    }
+    int32_t capable = 0;
+    XnStatus st = XnDialect_Capable(d, need, &capable);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if (capable == 0) {
+        em->fault = XN_POST_DIALECT;
+        return XN_POST_DIALECT_UNKNOWN;
+    }
+    // 起点：上一条 Move 的终点（IR 不携带圆弧起点）
+    double sx = 0.0, sy = 0.0, sz = 0.0;
+    if (em->havePos != 0) {
+        sx = em->pos.x;
+        sy = em->pos.y;
+        sz = em->pos.z;
+    } else if (mv->arcFull != 0) {
+        sx = mv->pt.x;
+        sy = mv->pt.y;
+        sz = mv->pt.z;
+    } else {
+        em->fault = XN_POST_ARC;
+        return XN_POST_UNREPRESENTABLE;
+    }
+    if ((mv->arcFull != 0) && ((d->caps & XN_DIALECT_CAP_ARC_FULL) == 0)) {
+        // 整圆不可表达：报错而非拆成两个半圆（近似即不一致）
+        em->fault = XN_POST_ARC;
+        return XN_POST_UNREPRESENTABLE;
+    }
+    double r1 = dist3(mv->center.x - sx, mv->center.y - sy, mv->center.z - sz);
+    double r2 = dist3(mv->center.x - mv->pt.x, mv->center.y - mv->pt.y,
+                      mv->center.z - mv->pt.z);
+    double tol = kArcTol * ((r1 > 1.0) ? r1 : 1.0);
+    if (fabs(r1 - r2) > tol) {
+        em->fault = XN_POST_ARC;
+        return XN_POST_UNREPRESENTABLE;
+    }
+    // 圆心偏移（平面决定轴向；ISO 的 I/J 在各平面下的含义）
+    double di = 0.0, dj = 0.0;
+    if (plane == XN_ARC_XY) {
+        di = mv->center.x - sx;
+        dj = mv->center.y - sy;
+    } else if (plane == XN_ARC_XZ) {
+        di = mv->center.x - sx;
+        dj = mv->center.z - sz;
+    } else {
+        di = mv->center.y - sy;
+        dj = mv->center.z - sz;
+    }
+    if ((mv->arcFull != 0) && ((d->caps & XN_DIALECT_CAP_ARC_FULL_ABS_IJK) != 0)) {
+        if (plane == XN_ARC_XY) {
+            di = mv->center.x;
+            dj = mv->center.y;
+        } else if (plane == XN_ARC_XZ) {
+            di = mv->center.x;
+            dj = mv->center.z;
+        } else {
+            di = mv->center.y;
+            dj = mv->center.z;
+        }
+    }
+    const char* p = PlaneLiteral(d, plane);
+    if (p[0] != '\0') {
+        AddText(l, p);                     // 圆弧恒显式平面
+    }
+    const char* m = MotionLiteral(d, XN_MOVE_ARC, mv->arcSense);
+    if (m[0] != '\0') {
+        AddText(l, m);                     // 圆弧恒显式旋向（缺口 ①）
+    }
+    if (dec->needComp != 0) {
+        const char* c = CompLiteral(d, mv->comp);
+        if (c[0] != '\0') {
+            AddText(l, c);
+            if (mv->comp != XN_COMP_OFF) {
+                AddNum(l, XN_DIALECT_WORD_D, static_cast<double>(em->tool));
+            }
+        }
+    }
+    if (mv->arcFull == 0) {
+        AddNum(l, XN_DIALECT_WORD_X, mv->pt.x);
+        AddNum(l, XN_DIALECT_WORD_Y, mv->pt.y);
+        AddNum(l, XN_DIALECT_WORD_Z, mv->pt.z);
+    }
+    st = AddRotary(em, l, mv);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    AddNum(l, XN_DIALECT_WORD_I, di);
+    AddNum(l, XN_DIALECT_WORD_J, dj);
+    if ((dec->needFeed != 0) && (mv->feed > 0.0)) {
+        AddNum(l, XN_DIALECT_WORD_F, mv->feed);
+    }
+    if ((dec->needSpindle != 0) && (mv->rpm > 0.0)) {
+        AddNum(l, XN_DIALECT_WORD_S, mv->rpm);
+    }
+    return XN_OK;
+}
+
+/// 产出固定循环块的字表（只填可从 IR 得到的字）。
+/// @return XN_OK。
+XnStatus BuildCycle(XnEmitter* em, const XnMove* mv, XnWordList* l) {
+    const XnDialectTable* d = em->dialect;
+    if (d->cycleDrillWords == nullptr) {
+        em->fault = XN_POST_CYCLE;
+        return XN_POST_UNREPRESENTABLE;
+    }
+    int32_t capable = 0;
+    XnStatus st = XnDialect_Capable(d, XN_DIALECT_CAP_CYCLE, &capable);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if (capable == 0) {
+        em->fault = XN_POST_DIALECT;
+        return XN_POST_DIALECT_UNKNOWN;
+    }
+    for (int32_t i = 0; d->cycleDrillWords[i].word != XN_DIALECT_WORD_NONE ||
+                        (d->cycleDrillWords[i].text != nullptr); ++i) {
+        const XnDialectToken* tk = &d->cycleDrillWords[i];
+        if (tk->word == XN_DIALECT_WORD_NONE) {
+            AddText(l, tk->text);
+            continue;
+        }
+        if (tk->word == XN_DIALECT_WORD_X) {
+            AddNum(l, tk->word, mv->pt.x);
+            continue;
+        }
+        if (tk->word == XN_DIALECT_WORD_Y) {
+            AddNum(l, tk->word, mv->pt.y);
+            continue;
+        }
+        if (tk->word == XN_DIALECT_WORD_Z) {
+            AddNum(l, tk->word, mv->pt.z);
+            continue;
+        }
+        if (tk->word == XN_DIALECT_WORD_F) {
+            AddNum(l, tk->word, mv->feed);
+            continue;
+        }
+        // 其余字（Q 切深 / R 退刀面 / P 暂停 / L 次数）：IR 无来源 ⇒ 不可表达
+        em->fault = XN_POST_CYCLE;
+        return XN_POST_UNREPRESENTABLE;
+    }
+    em->st.inCycle = 1;
+    return XN_OK;
+}
+
+} // namespace
+
+// ── 翻译入口 ────────────────────────────────────────────────────────────
+
+extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
+                                    int32_t index) {
+    if ((em == nullptr) || (mv == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if (mv->structSize != static_cast<int32_t>(sizeof(XnMove))) {
+        return XN_BAD_PARAM;
+    }
+    if (index < 0) {
+        return XN_BAD_PARAM;
+    }
+    if ((em->begun == 0) || (em->ended != 0)) {
+        return XN_BAD_PARAM;
+    }
+    const XnDialectTable* d = em->dialect;
+    XnStatus st;
+
+    // ① 程序头（首条 Move 触发）
+    if (em->headerDone == 0) {
+        st = EmitProgramHeader(em);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+        em->headerDone = 1;
+    }
+    // ② 事件种类
+    XnPostEvent ev = EventOf(mv, &em->inCut);
+
+    // ③ 不可表达的 Move（先判：不在半截程序上继续）
+    if (mv->kind == XN_MOVE_TROCHOID) {
+        int32_t capable = 0;
+        XnStatus cs = XnDialect_Capable(d, XN_DIALECT_CAP_TROCHOID, &capable);
+        if (XN_SUCCEEDED(cs) && (capable != 0)) {
+            em->fault = XN_POST_OTHER;      // 方言支持，但 IR 缺摆动参数
+        } else {
+            em->fault = XN_POST_DIALECT;    // 方言不支持摆线
+        }
+        return XN_POST_UNREPRESENTABLE;
+    }
+    if (mv->kind == XN_MOVE_DWELL) {
+        em->fault = XN_POST_OTHER;          // IR 无停留时长字段
+        return XN_POST_UNREPRESENTABLE;
+    }
+
+    // ④ 块合并：与待写出的块合并（一步前瞻）
+    if ((em->opts.blockJoin != 0) && (em->pendValid != 0) &&
+        (mv->kind == XN_MOVE_FEED) &&
+        (mv->link != XN_LINK_SUB_BEGIN) && (mv->link != XN_LINK_SUB_END) &&
+        ((mv->tool == 0) || (mv->tool == em->tool))) {
+        int32_t joinable = 0;
+        XnModalOpts mo;
+        memset(&mo, 0, sizeof(mo));
+        mo.structSize = static_cast<int32_t>(sizeof(XnModalOpts));
+        mo.enableCompress = em->opts.modal;
+        mo.enableBlockJoin = 1;
+        mo.enableArcFit = 0;
+        mo.joinTolMm = 0.0;
+        mo.fitTolMm = 0.0;
+        mo.fitTolDeg = 0.0;
+        XnStatus js = XnModal_Join(&mo, &em->pendMove, mv, &joinable);
+        int32_t sameRot = (em->pendMove.jointValid == mv->jointValid) &&
+                          (em->pendMove.a == mv->a) &&
+                          (em->pendMove.b == mv->b) &&
+                          (em->pendMove.c == mv->c);
+        if (XN_SUCCEEDED(js) && (joinable != 0) && (sameRot != 0)) {
+            // 合并不改变运动：中间点只作共线校验点，终点仍是本 Move 的终点
+            PendAddNum(em, XN_DIALECT_WORD_X, mv->pt.x);
+            PendAddNum(em, XN_DIALECT_WORD_Y, mv->pt.y);
+            PendAddNum(em, XN_DIALECT_WORD_Z, mv->pt.z);
+            em->pendMove = *mv;
+            em->pendIndex = index;
+            ++em->nJoined;
+            st = DispatchMacro(em, mv, ev, index);
+            if (!XN_SUCCEEDED(st)) {
+                return st;
+            }
+            AdvanceMove(em, mv, XN_MOVE_FEED, em->st.plane);
+            return XN_OK;
+        }
+    }
+
+    // ⑤ 写出一个待写出的块
+    st = FlushPending(em);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    // ⑥ 固定循环取消（循环组结束）
+    if ((em->st.inCycle != 0) && (mv->kind != XN_MOVE_DRILL)) {
+        st = EmitCycleCancel(em);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    }
+    // ⑦ 子程序边界
+    if (mv->link == XN_LINK_SUB_BEGIN) {
+        st = EmitSubBegin(em);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    } else if (mv->link == XN_LINK_SUB_END) {
+        st = EmitSubEnd(em);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    }
+    // ⑧ 换刀
+    if ((mv->tool != 0) && (mv->tool != em->tool)) {
+        st = EmitToolChange(em, mv->tool);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    }
+    // ⑨ 宏事件派发
+    st = DispatchMacro(em, mv, ev, index);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+
+    // ⑩ 模态判定
+    XnModalEvent mev;
+    memset(&mev, 0, sizeof(mev));
+    mev.structSize = static_cast<int32_t>(sizeof(XnModalEvent));
+    mev.event = ev;
+    mev.kind = mv->kind;
+    mev.plane = em->st.plane;
+    mev.comp = mv->comp;
+    mev.tool = (mv->tool != 0) ? mv->tool : em->st.tool;
+    mev.arcFull = mv->arcFull;
+    mev.feed = (mv->kind != XN_MOVE_RAPID) ? mv->feed : em->st.feed;
+    mev.rpm = (mv->kind != XN_MOVE_RAPID) ? mv->rpm : em->st.rpm;
+    mev.reserved0 = 0;
+    XnModalDecision dec;
+    st = Decide(em, &mev, &dec);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if (em->firstMotion != 0) {
+        // 控制器的初态不可假定 ⇒ 首个运动块必为全量输出
+        dec.full = 1;
+        dec.needMotion = 1;
+        dec.needPlane = 1;
+        dec.needFeed = 1;
+        dec.needComp = 1;
+        dec.needSpindle = 1;
+        em->firstMotion = 0;
+    }
+    if (dec.full != 0) {
+        ++em->nFullBlocks;
+    }
+
+    // ⑪ 字表
+    XnWordList l;
+    memset(&l, 0, sizeof(l));
+    int32_t isCut = (mv->kind != XN_MOVE_RAPID) ? 1 : 0;
+    XnMoveKind motion = em->st.motion;
+    XnArcPlane plane = em->st.plane;
+    if ((mv->kind == XN_MOVE_ARC) || (mv->kind == XN_MOVE_HELIX)) {
+        motion = XN_MOVE_ARC;
+        plane = mv->arcPlane;
+        st = BuildArc(em, mv, &l, &dec);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    } else if (mv->kind == XN_MOVE_DRILL) {
+        st = BuildCycle(em, mv, &l);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    } else if (mv->kind == XN_MOVE_ARC_MORPH) {
+        st = AddRotary(em, &l, mv);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    } else {
+        motion = (mv->kind == XN_MOVE_RAPID) ? XN_MOVE_RAPID : XN_MOVE_FEED;
+        if (dec.needPlane != 0) {
+            const char* p = PlaneLiteral(d, em->st.plane);
+            if (p[0] != '\0') {
+                AddText(&l, p);
+            }
+        }
+        if (dec.needMotion != 0) {
+            const char* m = MotionLiteral(d, mv->kind, XN_ARC_CCW);
+            if (m[0] != '\0') {
+                AddText(&l, m);
+            }
+        }
+        if (dec.needComp != 0) {
+            const char* c = CompLiteral(d, mv->comp);
+            if (c[0] != '\0') {
+                AddText(&l, c);
+                if (mv->comp != XN_COMP_OFF) {
+                    AddNum(&l, XN_DIALECT_WORD_D, static_cast<double>(em->tool));
+                }
+            }
+        }
+        AddNum(&l, XN_DIALECT_WORD_X, mv->pt.x);
+        AddNum(&l, XN_DIALECT_WORD_Y, mv->pt.y);
+        AddNum(&l, XN_DIALECT_WORD_Z, mv->pt.z);
+        st = AddRotary(em, &l, mv);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+        if ((dec.needFeed != 0) && (mv->feed > 0.0)) {
+            AddNum(&l, XN_DIALECT_WORD_F, mv->feed);
+        }
+        if ((dec.needSpindle != 0) && (mv->rpm > 0.0)) {
+            AddNum(&l, XN_DIALECT_WORD_S, mv->rpm);
+        }
+    }
+
+    // ⑫ 产出块
+    uint32_t flags = 0;
+    if (dec.full != 0) {
+        flags |= XN_NC_BLOCK_MODAL_FULL;
+    }
+    if ((mv->kind == XN_MOVE_ARC) || (mv->kind == XN_MOVE_HELIX)) {
+        flags |= XN_NC_BLOCK_ARC;
+        ++em->nArcs;
+    }
+    if (mv->kind == XN_MOVE_DRILL) {
+        flags |= XN_NC_BLOCK_CYCLE;
+        ++em->nCycles;
+    }
+    if ((em->opts.blockJoin != 0) && (mv->kind == XN_MOVE_FEED) &&
+        (l.n <= (kMaxWords - 3))) {
+        em->pendValid = 1;
+        em->pendMove = *mv;
+        memcpy(em->pendWords, l.words, sizeof(em->pendWords));
+        em->pendN = l.n;
+        em->pendEvent = ev;
+        em->pendFlags = flags;
+        em->pendIndex = index;
+    } else {
+        st = EmitBlock(em, &l, ev, flags, index, nullptr, 0);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    }
+    CountSaved(em, &dec, isCut);
+    AdvanceMove(em, mv, motion, plane);
+    return XN_OK;
+}
+
+extern "C" XnStatus XnEmitter_End(XnEmitter* em, XnEmitterStats* stats,
+                                  XnNcText* text) {
+    if ((em == nullptr) || (text == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if (text->structSize != static_cast<int32_t>(sizeof(XnNcText))) {
+        return XN_BAD_PARAM;
+    }
+    if ((stats != nullptr) &&
+        (stats->structSize != static_cast<int32_t>(sizeof(XnEmitterStats)))) {
+        return XN_BAD_PARAM;
+    }
+    if ((em->begun == 0) || (em->ended != 0)) {
+        return XN_BAD_PARAM;
+    }
+    XnStatus st = FlushPending(em);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    // 程序尾事件（宏缺席不影响正确性）
+    // **空刀路不产出"只有头尾"的程序**（`Emitter.h` 的 @note）：没有走过任何 Move
+    // ⇒ 不产出程序尾。
+    if (em->headerDone != 0) {
+        XnMove dummy;
+        memset(&dummy, 0, sizeof(dummy));
+        dummy.structSize = static_cast<int32_t>(sizeof(XnMove));
+        dummy.kind = XN_MOVE_RAPID;
+        st = DispatchMacro(em, &dummy, XN_EV_PROGRAM_END, -1);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+        st = EmitProgramFooter(em);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+    }
+    XnNcText t;
+    memset(&t, 0, sizeof(t));
+    t.structSize = static_cast<int32_t>(sizeof(XnNcText));
+    st = XnNcWriter_Finish(em->writer, &t);
+    if (!XN_SUCCEEDED(st)) {
+        em->fault = XN_POST_OTHER;
+        return st;
+    }
+    if (stats != nullptr) {
+        stats->nBlocks = em->nBlocks;
+        stats->nLines = t.nLines;
+        stats->nModalSaved = em->nModalSaved;
+        stats->nFullBlocks = em->nFullBlocks;
+        stats->nJoined = em->nJoined;
+        stats->nArcs = em->nArcs;
+        stats->nCycles = em->nCycles;
+    }
+    *text = t;
+    em->ended = 1;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnEmitter_Fault(const XnEmitter* em, XnPostFault* out) {
+    if ((em == nullptr) || (out == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    *out = em->fault;
+    return XN_OK;
+}
+

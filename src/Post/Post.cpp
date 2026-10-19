@@ -1,0 +1,225 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Post.cpp
+ *  模块:   post（L10 后处理） / post（后处理门面）
+ *  职责:   方言登记、刀路 IR → NC 的门面编排、WCS 变换与结果交付
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **门面只做"翻译与编排"，不含 NC 语义**（`Post.h`）：把公开选项翻译成内部
+ *      选项、取出方言表、把 IR 逐条喂给状态机、最后把文本与统计交回调用方。
+ *      命令字面量、坐标格式、模态判据分别在方言表 / 写出器 / 模态判据层，本层
+ *      **不出现任何 G/M 码字面量**。
+ *
+ *      **WCS / 工位 / 预旋转角通道是安全性必需，不是锦上添花**（`Post.h` rev2）：
+ *      五轴的 `XN_IK_SWAPPED` 会让**工件坐标系**发生变化（C 轴转 90° 后 XY 平面
+ *      在机床系里换了向）。若后处理不知道这个预旋转角，就会在错误的平面上解释 XY
+ *      刀位 ⇒ **程序与刀路不一致** ⇒ 实际过切。故本层把工件系到机床系的复合变换
+ *      显式做出来：
+ *
+ *          p_machine = T_part · T_wcs · p_work
+ *          T_wcs(p) = R_z(preRotDeg) · p + wcsShift
+ *
+ *      变换的**次序与符号**依 `Machine.h` 的 `XnWcs`（`shift` + `rotary`）与
+ *      `IK/PostXf.cpp` 的复合次序（`T_part · T_wcs · p_work`）取定：`preRotDeg`
+ *      是**工件系相对机床系绕 Z 的旋转角**（右手系，逆时针为正），故工件系点
+ *      映射到机床系时**同向旋转 `preRotDeg`** 再平移 `wcsShift`。刀轴（方向量）
+ *      只旋转、不平移。圆心与圆弧偏移随点同变 ⇒ 圆弧在机床系里仍是同一圆。
+ *
+ *      **机床句柄的权威性**（D-12 裁定，`Post.h` 的 @note）：`opts->machine` 为准；
+ *      它为 0 时以 `mach` 形参为准；两者都非 0 且不相等 ⇒ `XN_BAD_PARAM`
+ *      （静默取其一会掩盖"机床配错了"这种真实错误）。
+ *
+ *      **核心零第三方依赖**（ADR-7）：本层**不引入 Lua 或任何第三方库**。宏扩展
+ *      （`Macro.h`）是后续组的可选链 Lua 能力，本层只做内核。`XnPost_LoadMacro`
+ *      因此恒返回 `XN_POST_DIALECT_UNKNOWN`（**优雅降级**，非致命）——这是冻结头
+ *      明文写定的行为，不是临时桩。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① 工件坐标系号（`opts->wcsIndex`）与工位号（`opts->station`）**无处输出**：
+ *         方言表没有 G54 族与工位选择的命令字面量字段，而本层不得臆造 G/M 码
+ *         字面量（`NcWriter.h` 明令）。故这两个通道**只被记入本层诊断**（见下方
+ *         "待裁"），几何一致性由 `wcsShift` 的**数值换算**保证。登记待裁（建议
+ *         在方言表增补 `wcsWord` / `stationWord` 字段）。
+ *      ② `opts->safetyLine`（int32）与方言表的 `safetyLine`（字符串）**类型不同、
+ *         语义无法直接对应**。本层取"是否输出安全行"的开关义：安全行文本恒取
+ *         方言表给定的字符串，本层不臆造安全行内容。登记待裁。
+ *      ③ `opts->modal` 的缺省值：门面选项的 0 表示"不压缩"，而内部选项的缺省是
+ *         1（压缩开）。本层**原样透传**（0 = 关），不替用户假定。登记待裁。
+ *==============================================================================
+ *  依赖:   core/handle、core/mem、core/status、math/pos、machine/machine、
+ *           motion/toolpath、post/post、post/dialect、post/emitter
+ *  导出:   XnPost_Run、XnPost_RegisterDialect、XnPost_LoadMacro
+ *  不变量: 输出块数 >= Move 数；模态压缩后程序与未压缩程序语义等价；所有已声明
+ *          方言均须产出可被目标控制器解析的代码；失败路径除 `res->fault`（失败
+ *          分类的指定通道）外不改写调用方出参
+ *  线程:   ctx-confined
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（W23a 实现组：门面编排 + WCS 变换 + 方言登记）
+ *============================================================================*/
+#include "XN/Core/Handle.h"
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/Post/Dialect.h"
+#include "XN/Post/Emitter.h"
+#include "XN/Post/Post.h"
+
+#include <math.h>
+#include <string.h>
+
+namespace {
+
+constexpr double kDeg2Rad = 3.14159265358979323846 / 180.0;  ///< 度→弧度
+
+/// 绕 Z 轴旋转一个方向/位置向量（右手系，逆时针为正）。
+/// @param p 被旋转的向量。
+/// @param deg 旋转角（度）。
+void RotateZ(XnVec3* p, double deg) {
+    double r = deg * kDeg2Rad;
+    double c = cos(r);
+    double s = sin(r);
+    double x = p->x * c - p->y * s;
+    double y = p->x * s + p->y * c;
+    p->x = x;
+    p->y = y;
+}
+
+/// 工件系点 → 机床系点（旋转 + 偏置）。
+/// @param p 被变换的点。
+/// @param opts 门面选项（提供 `preRotDeg` 与 `wcsShift`）。
+void TransformPos(XnVec3* p, const XnPostOpts* opts) {
+    RotateZ(p, opts->preRotDeg);
+    p->x += opts->wcsShift[0];
+    p->y += opts->wcsShift[1];
+    p->z += opts->wcsShift[2];
+}
+
+/// 工件系方向 → 机床系方向（**只旋转，不平移**）。
+/// @param d 被变换的方向。
+/// @param opts 门面选项（提供 `preRotDeg`）。
+void TransformDir(XnVec3* d, const XnPostOpts* opts) {
+    RotateZ(d, opts->preRotDeg);
+}
+
+} // namespace
+
+extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
+                                const XnPostOpts* opts, XnArena* arena,
+                                XnPostResult* res) {
+    if ((tp == nullptr) || (opts == nullptr) || (arena == nullptr) ||
+        (res == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnPostOpts))) {
+        return XN_BAD_PARAM;
+    }
+    if (res->structSize != static_cast<int32_t>(sizeof(XnPostResult))) {
+        return XN_BAD_PARAM;
+    }
+    // 机床句柄的权威性（D-12）：opts 优先；两者都非 0 且不相等 ⇒ 参数非法
+    XnHandle machine = opts->machine;
+    if (machine == XN_HANDLE_NULL) {
+        machine = mach;
+    } else if ((mach != XN_HANDLE_NULL) && (mach != machine)) {
+        return XN_BAD_PARAM;
+    }
+    // 方言表（自定义方言按名登记，公开选项只带标识 ⇒ 无从解析）
+    const XnDialectTable* table = nullptr;
+    XnStatus st = XnDialect_Builtin(opts->dialect, &table);
+    if (!XN_SUCCEEDED(st)) {
+        res->fault = XN_POST_DIALECT;
+        return XN_POST_DIALECT_UNKNOWN;
+    }
+    // 状态机
+    XnEmitter* em = nullptr;
+    st = XnEmitter_Create(arena, &em);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    XnEmitterOpts eo;
+    memset(&eo, 0, sizeof(eo));
+    eo.structSize = static_cast<int32_t>(sizeof(XnEmitterOpts));
+    eo.programNo = opts->programNo;
+    eo.metric = opts->metric;
+    eo.decimals = opts->decimals;
+    eo.modal = opts->modal;
+    eo.blockJoin = opts->blockJoin;
+    eo.safetyLine = opts->safetyLine;
+    eo.solveIk = (machine != XN_HANDLE_NULL) ? 1 : 0;
+    eo.machine = machine;
+    eo.headerTpl = opts->headerTpl;
+    eo.footerTpl = opts->footerTpl;
+    st = XnEmitter_Begin(em, table, &eo);
+    if (!XN_SUCCEEDED(st)) {
+        XnPostFault f = XN_POST_OTHER;
+        (void)XnEmitter_Fault(em, &f);
+        res->fault = f;
+        return st;
+    }
+    // 逐条消费 IR（工件系 → 机床系变换在门面完成）
+    int32_t nMoves = XnToolpath_Count(tp);
+    for (int32_t i = 0; i < nMoves; ++i) {
+        const XnMove* mv = nullptr;
+        XnStatus ms = XnToolpath_At(tp, i, &mv);
+        if (!XN_SUCCEEDED(ms)) {
+            res->fault = XN_POST_OTHER;
+            return ms;
+        }
+        XnMove t = *mv;
+        TransformPos(&t.pt, opts);
+        TransformDir(&t.axis, opts);
+        if ((t.kind == XN_MOVE_ARC) || (t.kind == XN_MOVE_HELIX)) {
+            TransformPos(&t.center, opts);
+        }
+        XnStatus es = XnEmitter_Move(em, &t, i);
+        if (!XN_SUCCEEDED(es)) {
+            XnPostFault f = XN_POST_OTHER;
+            (void)XnEmitter_Fault(em, &f);
+            res->fault = f;
+            return es;
+        }
+    }
+    // 收尾
+    XnEmitterStats stats;
+    memset(&stats, 0, sizeof(stats));
+    stats.structSize = static_cast<int32_t>(sizeof(XnEmitterStats));
+    XnNcText text;
+    memset(&text, 0, sizeof(text));
+    text.structSize = static_cast<int32_t>(sizeof(XnNcText));
+    st = XnEmitter_End(em, &stats, &text);
+    if (!XN_SUCCEEDED(st)) {
+        XnPostFault f = XN_POST_OTHER;
+        (void)XnEmitter_Fault(em, &f);
+        res->fault = f;
+        return st;
+    }
+    res->fault = XN_POST_OK;
+    res->nBlocks = stats.nBlocks;
+    res->nLines = stats.nLines;
+    res->nModalSaved = stats.nModalSaved;
+    res->text = text.text;
+    res->bytes = text.bytes;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnPost_RegisterDialect(const char* name, const void* table) {
+    if ((name == nullptr) || (table == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    return XnDialect_Register(name, static_cast<const XnDialectTable*>(table));
+}
+
+extern "C" XnStatus XnPost_LoadMacro(const char* path) {
+    if (path == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    // **核心零第三方依赖**（ADR-7）：核心构建不链接 Lua，宏能力优雅降级。
+    // 这是冻结头 `Post.h` 明文写定的返回码（"XN_POST_DIALECT_UNKNOWN 引擎未
+    // 链接 Lua（优雅降级，非致命）"），不是临时桩。
+    return XN_POST_DIALECT_UNKNOWN;
+}

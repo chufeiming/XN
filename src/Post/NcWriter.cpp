@@ -1,0 +1,1523 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   NcWriter.cpp
+ *  模块:   post（L10 后处理） / ncwriter（NC 文本输出与语法自检）
+ *  职责:   NC 块的渲染与写出、G8 三层自检、归一化与语义等价比对
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **写出器是"渲染器"而非"决策者"**（`NcWriter.h`）：哪些字该输出由模态判据
+ *      决定（`Modal.h`），状态机推进在 `Emitter.h`，本层只把"字列表"渲染成文本并
+ *      管住行缓冲、块号与行宽。**本层不出现任何 G/M 码字面量**——所有命令字面量
+ *      取自方言表（`Dialect.h`），这是"一条刀轨多机复用"的技术前提。
+ *
+ *      **数值格式化不经 printf**（`NcWriter.h` 的确定性条款）：`printf` 受 locale
+ *      影响（德语 locale 下小数点是逗号），会让同一刀轨在两台机器上产出不同的字节。
+ *      故本层自实现定点格式化：**十进制四舍五入、半值远离零**、固定小数位、
+ *      负零归一（`-0.000` 输出为 `0.000`）。
+ *
+ *      **整数字与定点字的分工**（本层裁决，登记于下方"契约缺口"①）：
+ *      坐标/角度/半径/圆心偏移（X/Y/Z/A/B/C/R/I/J/K/Q）按方言小数位输出定点；
+ *      进给/转速/刀号/补偿号/重复次数/子程序号（F/S/T/D/L/P）按整数输出——这是
+ *      控制器事实上的通用约定，且**属于格式化决策而非运动修正**。
+ *
+ *      **G8 门禁的产物侧判据**（`NcWriter.h` §三层分工）：传统 C++ 门禁看源码查不
+ *      出"语法合法但语义错误"的 NC，故本层提供对**产物**的三层判据：① 词法（字符
+ *      /数值格式/取值范围）；② 语法（块结构/G 码/M 码/模态闭合）；③ 语义（圆弧
+ *      I/J/K 与 R 的**互斥**与自洽、子程序配对、补偿配对、循环配对）。失败必须
+ *      报出**行号与块号**，否则使用者无法定位。
+ *
+ *      **圆弧 I/J/K 与 R 互斥**是本层语义判据的核心：二者同时出现会让控制器按
+ *      各自的优先级解释，产出的圆弧**既不是调用方要的，也不是控制器唯一确定的**
+ *      ——这是"语法合法但语义错误"的典型。归一化器据此只认一种形式。
+ *
+ *      **不自动修正运动**（20 篇 §4.3）：单行超长即**报错**，不折行、不截断；坐标
+ *      数值不可表达即报错，不静默改精度。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① 整数/定点分界无契约字段：方言表只有 `decimals`（坐标小数位），无"哪些字
+ *         按整数输出"的字段。本层按控制器通用约定裁决（见上），登记待裁。
+ *      ② 方言表无 WCS（G54 族）命令字面量字段：故工件坐标系号在**写出层**无处
+ *         输出。本层不臆造字面量（`NcWriter.h` 明令本层不出现 G/M 码字面量），
+ *         WCS 通道由门面（`Post.cpp`）以**坐标数值换算**兜底，登记待裁。
+ *      ③ `XnNcWriterOpts.decimals` 的合法区间未在头中给出（`Post.h` 给的是 2..6）：
+ *         本层取 [0,6]（0 = 用方言默认），越界按 `XN_BAD_PARAM` 拒绝；与方言
+ *         `decimalsMax` 冲突时按 `XN_POST_UNREPRESENTABLE` 报"控制器表达不了"。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/mem、math/pos、motion/toolpath、post/post、post/dialect
+ *  导出:   XnNcWriter_Create、XnNcWriter_DefaultOpts、XnNcWriter_Begin、
+ *          XnNcWriter_Append、XnNcWriter_Finish、XnNcCheck_Parse、
+ *          XnNcNormalize、XnNcCompare
+ *  不变量: 同一输入（文本 + 方言表 + 选项）经 `XnNcNormalize` 得到逐字段相同的算子
+ *          序列；写出的文本以 NUL 结尾且 `bytes` 与实际长度一致；失败路径不改写
+ *          调用方出参（`XN_NC_CHECK_*` 的报告除外——它就是失败通道）
+ *  线程:   ctx-confined（写出器实例由调用方独占；方言表只读）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（W23a 实现组：渲染器 + G8 三层自检 + 归一化 + 比对）
+ *============================================================================*/
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/Post/Dialect.h"
+#include "XN/Post/NcWriter.h"
+#include "XN/Post/Post.h"
+
+#include <math.h>
+#include <string.h>
+
+/// 写出器本体（不透明类型 `XnNcWriter` 的私有布局；公共头只前置声明）
+struct XnNcWriter {
+    XnArena*              arena;    ///< 所属 Arena
+    const XnDialectTable* dialect;  ///< 方言表（只读借用）
+    int32_t               decimals; ///< 生效坐标小数位
+    int32_t               maxLen;   ///< 生效单行上限（<=0 = 不限）
+    int32_t               lineNo;   ///< 行号策略（1 = 输出 N 块号）
+    int32_t               noStart;  ///< 块号起始值
+    int32_t               noStep;   ///< 块号增量
+    int32_t               metric;   ///< 1 = 公制（0 = 英制，换算只在此发生）
+    char*                 buf;      ///< 文本缓冲（Arena 分配；扩容时旧块随 Arena 释放）
+    int64_t               cap;      ///< 缓冲容量
+    int64_t               len;      ///< 已用长度
+    int32_t               nBlocks;  ///< 已写块数
+    int32_t               nLines;   ///< 已写行数
+    int32_t               begun;    ///< 是否已 Begin
+    int32_t               finished; ///< 是否已 Finish
+};
+
+namespace {
+
+// ── 常量 ────────────────────────────────────────────────────────────────
+constexpr int64_t kChunkData = 4096;   ///< 文本缓冲初始容量（字节）
+constexpr int32_t kMaxWords = 48;      ///< 单块最大词数（防御上限）
+constexpr int32_t kMaxDecimals = 6;    ///< 小数位上限（与方言 `decimalsMax` 同域）
+constexpr int32_t kMinDecimals = 2;    ///< 小数位下限（方言契约）
+constexpr double kUnitInch = 25.4;     ///< 毫米→英寸换算因子
+constexpr double kEps = 1e-6;          ///< 等价性比较容差（`NcWriter.h` 的 1e-6）
+constexpr double kGeomTol = 1e-3;      ///< 圆弧几何自洽容差（mm）
+constexpr int32_t kCodeMax = 128;      ///< 可登记的 G/M 码上限
+
+/// 解析出的一个词
+struct XnNcParsedWord {
+    char    letter;  ///< 地址字母（'G'/'M'/'X'…；'\0' = 纯数值）
+    int32_t isCode;  ///< 非 0 = 本词是 G/M 码（`value` 为码号）
+    int32_t isNum;   ///< 非 0 = 本词带数值
+    double  value;   ///< 数值
+    int32_t col;     ///< 列号（1 起）
+};
+
+/// 解析出的一行（= 一个块）
+struct XnNcLine {
+    int32_t              line;    ///< 行号（1 起）
+    int32_t              blockNo; ///< 行首 N 块号（0 = 无）
+    int32_t              nWords;  ///< 词数
+    XnNcParsedWord       words[kMaxWords]; ///< 词序列
+};
+
+/// 自检失败信息
+struct XnNcErr {
+    XnNcCheckLevel level;   ///< 失败层
+    XnNcCheckCode  code;    ///< 失败码
+    int32_t        line;    ///< 行号
+    int32_t        blockNo; ///< 块号
+    int32_t        col;     ///< 列号
+    const char*   message; ///< 描述（静态字面量，恒非 NULL）
+};
+
+/// 解析结果
+struct XnNcParseResult {
+    int32_t nLines;    ///< 非空行（块）数
+    int32_t errCode;   ///< 0 = 无词法错误；否则为 `XnNcCheckCode`
+    int32_t errLine;   ///< 词法错误所在行
+    int32_t errCol;    ///< 词法错误所在列
+    const char* errMsg;///< 词法错误描述
+};
+
+/// 三维距离。
+double dist3(double dx, double dy, double dz) {
+    return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// ── 数值格式化（不经 printf；半值远离零；负零归一）───────────────────────
+
+/// 把无符号整数写成十进制。
+/// @return 写入字符数。
+int32_t WriteU64(char* buf, uint64_t v) {
+    char tmp[24];
+    int32_t k = 0;
+    if (v == 0U) {
+        buf[0] = '0';
+        return 1;
+    }
+    while (v > 0U) {
+        tmp[k] = static_cast<char>('0' + static_cast<int32_t>(v % 10U));
+        ++k;
+        v /= 10U;
+    }
+    for (int32_t i = 0; i < k; ++i) {
+        buf[i] = tmp[k - 1 - i];
+    }
+    return k;
+}
+
+/// 定点格式化。
+/// @param decimals 小数位（0 = 整数）。
+/// @param integral 非 0 = 强制整数输出（忽略 decimals）。
+/// @return 写入字符数；0 = 失败（值非有限或越界）。
+int32_t FormatValue(char* buf, int32_t cap, double value, int32_t decimals,
+                    int32_t integral) {
+    if (!isfinite(value)) {
+        return 0;
+    }
+    int32_t dec = integral ? 0 : decimals;
+    if (dec < 0 || dec > kMaxDecimals) {
+        return 0;
+    }
+    int64_t p10 = 1;
+    for (int32_t i = 0; i < dec; ++i) {
+        p10 *= 10;
+    }
+    double scaled = value * static_cast<double>(p10);
+    if (scaled > 9.0e15 || scaled < -9.0e15) {
+        return 0;
+    }
+    double mag = (scaled < 0.0) ? -scaled : scaled;
+    int64_t n = static_cast<int64_t>(mag + 0.5);
+    int32_t neg = (scaled < 0.0 && n != 0) ? 1 : 0;
+    uint64_t ip = static_cast<uint64_t>(n / p10);
+    uint64_t fp = static_cast<uint64_t>(n - (n / p10) * p10);
+
+    int32_t k = 0;
+    if (neg != 0) {
+        if (k >= cap) {
+            return 0;
+        }
+        buf[k] = '-';
+        ++k;
+    }
+    k += WriteU64(buf + k, ip);
+    if (dec > 0) {
+        if (k + 1 + dec > cap) {
+            return 0;
+        }
+        buf[k] = '.';
+        ++k;
+        for (int32_t i = dec - 1; i >= 0; --i) {
+            buf[k + i] = static_cast<char>('0' + static_cast<int32_t>(fp % 10U));
+            fp /= 10U;
+        }
+        k += dec;
+    }
+    return k;
+}
+
+/// 取地址字对应的 ISO 6983 字母（**固定，不随方言变**）。
+/// @return 字母；`XN_DIALECT_WORD_NONE` 返回空串（= 字面量）。
+const char* AddressLetter(XnDialectWord w) {
+    switch (w) {
+        case XN_DIALECT_WORD_X:    return "X";
+        case XN_DIALECT_WORD_Y:    return "Y";
+        case XN_DIALECT_WORD_Z:    return "Z";
+        case XN_DIALECT_WORD_A:    return "A";
+        case XN_DIALECT_WORD_B:    return "B";
+        case XN_DIALECT_WORD_C:    return "C";
+        case XN_DIALECT_WORD_R:    return "R";
+        case XN_DIALECT_WORD_Q:    return "Q";
+        case XN_DIALECT_WORD_P:    return "P";
+        case XN_DIALECT_WORD_F:    return "F";
+        case XN_DIALECT_WORD_S:    return "S";
+        case XN_DIALECT_WORD_T:    return "T";
+        case XN_DIALECT_WORD_D:    return "D";
+        case XN_DIALECT_WORD_I:    return "I";
+        case XN_DIALECT_WORD_J:    return "J";
+        case XN_DIALECT_WORD_K:    return "K";
+        case XN_DIALECT_WORD_L:    return "L";
+        case XN_DIALECT_WORD_PROG: return "O";
+        default:                   return "";
+    }
+}
+
+/// 判定该地址字按整数输出（见文件头"整数字与定点字的分工"）。
+/// @return 非 0 = 按整数输出。
+int32_t IsIntegralWord(XnDialectWord w) {
+    switch (w) {
+        case XN_DIALECT_WORD_F:
+        case XN_DIALECT_WORD_S:
+        case XN_DIALECT_WORD_T:
+        case XN_DIALECT_WORD_D:
+        case XN_DIALECT_WORD_L:
+        case XN_DIALECT_WORD_P:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/// 判定该地址字是长度量（英制时需换算）。
+/// @return 非 0 = 长度量。
+int32_t IsLengthWord(XnDialectWord w) {
+    switch (w) {
+        case XN_DIALECT_WORD_X:
+        case XN_DIALECT_WORD_Y:
+        case XN_DIALECT_WORD_Z:
+        case XN_DIALECT_WORD_R:
+        case XN_DIALECT_WORD_I:
+        case XN_DIALECT_WORD_J:
+        case XN_DIALECT_WORD_K:
+        case XN_DIALECT_WORD_Q:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+// ── 文本缓冲管理 ────────────────────────────────────────────────────────
+
+/// 确保文本缓冲容量足够（按 2 倍增长；旧块随 Arena 整体释放）。
+/// @return XN_OK / XN_OOM
+XnStatus EnsureCapacity(XnNcWriter* w, int64_t need) {
+    if (need <= w->cap) {
+        return XN_OK;
+    }
+    int64_t ncap = (w->cap > 0) ? (w->cap * 2) : kChunkData;
+    while (ncap < need) {
+        ncap *= 2;
+    }
+    char* nb = nullptr;
+    XnStatus st = XnArena_Alloc(w->arena, ncap, 16,
+                                 reinterpret_cast<void**>(&nb));
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if ((w->buf != nullptr) && (w->len > 0)) {
+        memcpy(nb, w->buf, static_cast<size_t>(w->len));
+    }
+    w->buf = nb;
+    w->cap = ncap;
+    return XN_OK;
+}
+
+/// 向文本缓冲追加字节。
+/// @return XN_OK / XN_OOM
+XnStatus BufferAppend(XnNcWriter* w, const char* data, int64_t len) {
+    if (len <= 0) {
+        return XN_OK;
+    }
+    XnStatus st = EnsureCapacity(w, w->len + len + 1);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    memcpy(w->buf + w->len, data, static_cast<size_t>(len));
+    w->len += len;
+    return XN_OK;
+}
+
+// ── 词法解析 ────────────────────────────────────────────────────────────
+
+/// 判定字符是否空白。
+/// @return 非 0 = 空白。
+int32_t IsSpace(char c) {
+    return (c == ' ') || (c == '\t') || (c == '\r');
+}
+
+/// 判定字符是否大写字母。
+/// @return 非 0 = 字母。
+int32_t IsAlpha(char c) {
+    return (c >= 'A') && (c <= 'Z');
+}
+
+/// 判定字符是否数字。
+/// @return 非 0 = 数字。
+int32_t IsDigit(char c) {
+    return (c >= '0') && (c <= '9');
+}
+
+/// 解析一行。
+/// @param[out] out  接收解析结果。
+/// @param[out] err  接收词法错误（无错误时 `errCode` 置 0）。
+/// @return XN_OK / XN_POST_FAULT
+XnStatus ParseLine(const char* text, int64_t bytes, int32_t lineNo,
+                   XnNcLine* out, XnNcErr* err) {
+    out->line = lineNo;
+    out->blockNo = 0;
+    out->nWords = 0;
+    err->level = XN_NC_CHECK_OK;
+    err->code = XN_NC_CHECK_CODE_OK;
+    err->line = lineNo;
+    err->blockNo = 0;
+    err->col = 0;
+    err->message = "";
+
+    int64_t i = 0;
+    // 行首的 N 块号
+    while ((i < bytes) && IsSpace(text[i])) {
+        ++i;
+    }
+    if ((i < bytes) && (text[i] == 'N')) {
+        int64_t j = i + 1;
+        int64_t v = 0;
+        int32_t digits = 0;
+        while ((j < bytes) && IsDigit(text[j])) {
+            v = v * 10 + (text[j] - '0');
+            ++digits;
+            ++j;
+        }
+        if (digits > 0) {
+            out->blockNo = static_cast<int32_t>(v);
+            i = j;
+        }
+    }
+
+    while (i < bytes) {
+        while ((i < bytes) && IsSpace(text[i])) {
+            ++i;
+        }
+        if (i >= bytes) {
+            break;
+        }
+        char c = text[i];
+        if (c == '(') {
+            break;                      // ISO 注释：行尾全部忽略
+        }
+        if (c == ';') {
+            break;                      // 分号注释：行尾全部忽略
+        }
+        if (!IsAlpha(c)) {
+            err->level = XN_NC_CHECK_LEXICAL;
+            err->code = XN_NC_CHECK_CODE_BAD_CHAR;
+            err->col = static_cast<int32_t>(i + 1);
+            err->blockNo = out->blockNo;
+            err->message = "非法字符：NC 块只允许地址字母、数字、符号与空白";
+            return XN_POST_FAULT;
+        }
+        if (out->nWords >= kMaxWords) {
+            err->level = XN_NC_CHECK_LEXICAL;
+            err->code = XN_NC_CHECK_CODE_BAD_WORD;
+            err->col = static_cast<int32_t>(i + 1);
+            err->blockNo = out->blockNo;
+            err->message = "单块词数超限";
+            return XN_POST_FAULT;
+        }
+        int64_t wordStart = i;
+        ++i;
+        // 数值部分（可缺省 → 裸字母判非法字）
+        int32_t hasNum = 0;
+        double value = 0.0;
+        int32_t isCode = 0;
+        if (i < bytes) {
+            char n = text[i];
+            int32_t sign = 1;
+            if ((n == '-') || (n == '+')) {
+                if (n == '-') {
+                    sign = -1;
+                }
+                ++i;
+                n = (i < bytes) ? text[i] : '\0';
+            }
+            if (IsDigit(n) || (n == '.')) {
+                int32_t intDigits = 0;
+                int32_t fracDigits = 0;
+                int32_t seenDot = 0;
+                double ip = 0.0;
+                double fp = 0.0;
+                while (i < bytes) {
+                    char d = text[i];
+                    if (IsDigit(d)) {
+                        if (seenDot == 0) {
+                            ip = ip * 10.0 + static_cast<double>(d - '0');
+                            ++intDigits;
+                        } else {
+                            fp = fp * 10.0 + static_cast<double>(d - '0');
+                            ++fracDigits;
+                        }
+                        ++i;
+                    } else if ((d == '.') && (seenDot == 0)) {
+                        seenDot = 1;
+                        ++i;
+                    } else {
+                        break;
+                    }
+                }
+                double scale = 1.0;
+                for (int32_t k = 0; k < fracDigits; ++k) {
+                    scale *= 10.0;
+                }
+                double v = (fracDigits > 0) ? (ip + fp / scale) : ip;
+                if (intDigits == 0) {
+                    err->level = XN_NC_CHECK_LEXICAL;
+                    err->code = XN_NC_CHECK_CODE_BAD_NUMBER;
+                    err->col = static_cast<int32_t>(wordStart + 1);
+                    err->blockNo = out->blockNo;
+                    err->message = "数值格式非法：缺少整数位";
+                    return XN_POST_FAULT;
+                }
+                value = sign < 0 ? -v : v;
+                hasNum = 1;
+                isCode = ((c == 'G') || (c == 'M')) ? 1 : 0;
+            }
+        }
+        if (hasNum == 0) {
+            err->level = XN_NC_CHECK_LEXICAL;
+            err->code = XN_NC_CHECK_CODE_BAD_WORD;
+            err->col = static_cast<int32_t>(wordStart + 1);
+            err->blockNo = out->blockNo;
+            err->message = "非法地址字：字母后必须跟数值";
+            return XN_POST_FAULT;
+        }
+        XnNcParsedWord* w = &out->words[out->nWords];
+        w->letter = c;
+        w->isCode = isCode;
+        w->isNum = 1;
+        w->value = value;
+        w->col = static_cast<int32_t>(wordStart + 1);
+        ++out->nWords;
+    }
+    return XN_OK;
+}
+
+/// 行区间（文本的一行）
+struct XnNcLineSpan {
+    int64_t begin;  ///< 行首偏移
+    int64_t end;    ///< 行尾偏移（不含换行）
+};
+
+/// 取下一行。
+/// @return 非 0 = 取到一行；0 = 已到文本末尾。
+int32_t NextLine(const char* text, int64_t bytes, int64_t* pos,
+                 XnNcLineSpan* span) {
+    if (*pos >= bytes) {
+        return 0;
+    }
+    span->begin = *pos;
+    int64_t i = *pos;
+    while ((i < bytes) && (text[i] != '\n')) {
+        ++i;
+    }
+    span->end = i;
+    *pos = (i < bytes) ? (i + 1) : bytes;
+    return 1;
+}
+
+/// G/M 码合法集合（由方言表字面量抽取）
+struct XnNcCodeSet {
+    bool g[kCodeMax];  ///< G 码合法集（按码号索引）
+    bool m[kCodeMax];  ///< M 码合法集（按码号索引）
+};
+
+/// 在一个字面量里抽取 "G<数字>" / "M<数字>" 码号。
+void ScanCodesInText(const char* s, XnNcCodeSet* set) {
+    if (s == nullptr) {
+        return;
+    }
+    int32_t i = 0;
+    while (s[i] != '\0') {
+        char c = s[i];
+        if ((c != 'G') && (c != 'M')) {
+            ++i;
+            continue;
+        }
+        int32_t j = i + 1;
+        int32_t v = 0;
+        int32_t digits = 0;
+        while (IsDigit(s[j])) {
+            v = v * 10 + (s[j] - '0');
+            ++digits;
+            ++j;
+        }
+        if (digits > 0) {
+            if (v < kCodeMax) {
+                if (c == 'G') {
+                    set->g[v] = true;
+                } else {
+                    set->m[v] = true;
+                }
+            }
+            i = j;
+        } else {
+            ++i;
+        }
+    }
+}
+
+/// 在一个字序模板里抽取码号。
+/// @note **模板的终止标记是"字种类为 NONE 且无字面量文本"**——因为字面量项本身
+///       的 `word` 也是 `XN_DIALECT_WORD_NONE`（`Dialect.h` 的字面量约定），故
+///       不能只按 `word` 判终止。
+void ScanCodesInTokens(const XnDialectToken* toks, XnNcCodeSet* set) {
+    if (toks == nullptr) {
+        return;
+    }
+    for (int32_t i = 0; toks[i].word != XN_DIALECT_WORD_NONE ||
+                        (toks[i].text != nullptr); ++i) {
+        if (toks[i].text != nullptr) {
+            ScanCodesInText(toks[i].text, set);
+        }
+    }
+}
+
+/// 从方言表收集合法的 G/M 码集合（**方言无关的判据来源**）。
+void CollectCodes(const XnDialectTable* t, XnNcCodeSet* set) {
+    memset(set, 0, sizeof(*set));
+    if (t == nullptr) {
+        return;
+    }
+    ScanCodesInText(t->modalRapid, set);
+    ScanCodesInText(t->modalFeed, set);
+    ScanCodesInText(t->arcCW, set);
+    ScanCodesInText(t->arcCCW, set);
+    ScanCodesInText(t->planeXY, set);
+    ScanCodesInText(t->planeXZ, set);
+    ScanCodesInText(t->planeYZ, set);
+    ScanCodesInText(t->spindleFwd, set);
+    ScanCodesInText(t->spindleRev, set);
+    ScanCodesInText(t->spindleStop, set);
+    ScanCodesInText(t->orient, set);
+    ScanCodesInText(t->compLeft, set);
+    ScanCodesInText(t->compRight, set);
+    ScanCodesInText(t->compCancel, set);
+    ScanCodesInText(t->progBegin, set);
+    ScanCodesInText(t->progEnd, set);
+    ScanCodesInText(t->subBegin, set);
+    ScanCodesInText(t->subEnd, set);
+    ScanCodesInText(t->safetyLine, set);
+    ScanCodesInText(t->refPoint, set);
+    ScanCodesInText(t->cycleCancel, set);
+    ScanCodesInTokens(t->toolChangeWords, set);
+    ScanCodesInTokens(t->subCallWords, set);
+    ScanCodesInTokens(t->cycleDrillWords, set);
+}
+
+/// 判定地址字是否在 ISO 6983 允许集内。
+/// @return 非 0 = 合法。
+int32_t IsValidAddress(char c) {
+    switch (c) {
+        case 'A': case 'B': case 'C': case 'D': case 'F': case 'G':
+        case 'H': case 'I': case 'J': case 'K': case 'L': case 'M':
+        case 'N': case 'O': case 'P': case 'Q': case 'R': case 'S':
+        case 'T': case 'U': case 'V': case 'W': case 'X': case 'Y':
+        case 'Z':
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/// 渲染一个块到缓冲区（`buf` 可空 = 只算长度）。
+/// @param[out] len 接收写入长度（不含 NUL）。
+/// @return XN_OK；数值不可表达时返回 `XN_POST_UNREPRESENTABLE`。
+XnStatus RenderBlockTo(char* buf, int64_t cap, const XnNcWriter* w,
+                       const XnNcBlock* b, int32_t blockNo, int64_t* len) {
+    int64_t k = 0;
+    if ((w->lineNo != 0) && (blockNo > 0)) {
+        char tmp[24];
+        int32_t n = WriteU64(tmp, static_cast<uint64_t>(blockNo));
+        if (k < cap) { buf[k] = 'N'; }
+        ++k;
+        for (int32_t i = 0; i < n; ++i) {
+            if (k < cap) { buf[k] = tmp[i]; }
+            ++k;
+        }
+        if (k < cap) { buf[k] = ' '; }
+        ++k;
+    }
+    if (b->text != nullptr) {
+        int64_t n = b->textLen;
+        if (n < 0) {
+            n = 0;
+        }
+        for (int64_t i = 0; i < n; ++i) {
+            if (k < cap) { buf[k] = b->text[i]; }
+            ++k;
+        }
+    } else {
+        for (int32_t i = 0; i < b->nWords; ++i) {
+            const XnNcWord* wd = &b->words[i];
+            if (i > 0) {
+                if (k < cap) { buf[k] = ' '; }
+                ++k;
+            }
+            if (wd->isText != 0) {
+                const char* t = wd->text;
+                if (t != nullptr) {
+                    while (*t != '\0') {
+                        if (k < cap) { buf[k] = *t; }
+                        ++k;
+                        ++t;
+                    }
+                }
+                continue;
+            }
+            const char* L = AddressLetter(wd->kind);
+            if (L[0] == '\0') {
+                continue;                      // 无地址字的种类不渲染
+            }
+            if (k < cap) { buf[k] = L[0]; }
+            ++k;
+            double v = wd->value;
+            if ((w->metric == 0) &&
+                ((IsLengthWord(wd->kind) != 0) ||
+                 (wd->kind == XN_DIALECT_WORD_F))) {
+                v /= kUnitInch;
+            }
+            char tmp[32];
+            int32_t n = FormatValue(tmp, 32, v, w->decimals,
+                                    IsIntegralWord(wd->kind));
+            if (n <= 0) {
+                return XN_POST_UNREPRESENTABLE;
+            }
+            for (int32_t i2 = 0; i2 < n; ++i2) {
+                if (k < cap) { buf[k] = tmp[i2]; }
+                ++k;
+            }
+        }
+    }
+    *len = k;
+    return XN_OK;
+}
+
+/// 归一化时的模态状态
+struct XnNcNormState {
+    XnArcPlane plane;   ///< 当前平面模态
+    XnMoveKind motion;  ///< 当前运动模态
+    XnCompMode comp;    ///< 当前补偿状态
+    int32_t    tool;    ///< 当前刀号
+    double     feed;    ///< 当前进给
+    double     rpm;     ///< 当前转速
+    XnVec3     pos;     ///< 当前刀位（工件系 mm）
+    int32_t    havePos; ///< 是否已有刀位
+    int32_t    progNo;  ///< 程序号
+    int32_t    seenProg;///< 是否已见到程序号
+};
+
+/// 取字序模板里的某个 M 码（用于识别换刀/子程序调用）。
+/// @note 模板的终止标记是"字种类为 NONE 且无字面量文本"（见 `ScanCodesInTokens`）。
+/// @return 码号；未找到返回 -1。
+int32_t TemplateCode(const XnDialectToken* toks, char letter) {
+    if (toks == nullptr) {
+        return -1;
+    }
+    for (int32_t i = 0; toks[i].word != XN_DIALECT_WORD_NONE ||
+                        (toks[i].text != nullptr); ++i) {
+        const char* t = toks[i].text;
+        if ((t != nullptr) && (t[0] == letter) && IsDigit(t[1])) {
+            int32_t v = 0;
+            int32_t j = 1;
+            while (IsDigit(t[j])) {
+                v = v * 10 + (t[j] - '0');
+                ++j;
+            }
+            return v;
+        }
+    }
+    return -1;
+}
+
+/// 取一个字面量里的 M 码（用于识别子程序返回与程序结束）。
+/// @return 码号；未找到返回 -1。
+int32_t LiteralCode(const char* s, char letter) {
+    if (s == nullptr) {
+        return -1;
+    }
+    int32_t i = 0;
+    while (s[i] != '\0') {
+        if ((s[i] == letter) && IsDigit(s[i + 1])) {
+            int32_t v = 0;
+            int32_t j = i + 1;
+            while (IsDigit(s[j])) {
+                v = v * 10 + (s[j] - '0');
+                ++j;
+            }
+            return v;
+        }
+        ++i;
+    }
+    return -1;
+}
+
+} // namespace
+
+// ── 写出器 ──────────────────────────────────────────────────────────────
+
+extern "C" XnStatus XnNcWriter_Create(XnArena* arena, XnNcWriter** out) {
+    if ((arena == nullptr) || (out == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    XnNcWriter* w = nullptr;
+    XnStatus st = XN_ARENA_NEW(arena, XnNcWriter, 1, &w);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    w->arena = arena;
+    w->dialect = nullptr;
+    w->decimals = kMinDecimals;
+    w->maxLen = 0;
+    w->lineNo = 0;
+    w->noStart = 1;
+    w->noStep = 1;
+    w->metric = 1;
+    w->buf = nullptr;
+    w->cap = 0;
+    w->len = 0;
+    w->nBlocks = 0;
+    w->nLines = 0;
+    w->begun = 0;
+    w->finished = 0;
+    *out = w;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnNcWriter_DefaultOpts(XnNcWriterOpts* opts) {
+    if (opts == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnNcWriterOpts))) {
+        return XN_BAD_PARAM;
+    }
+    opts->metric = 1;
+    opts->decimals = 0;
+    opts->lineNumbers = 0;
+    opts->maxLineLen = 0;
+    opts->blockNoStart = 0;
+    opts->blockNoStep = 0;
+    opts->reserved0 = 0;
+    opts->reserved1 = 0;
+    opts->reserved2 = 0;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnNcWriter_Begin(XnNcWriter* w, const XnDialectTable* dialect,
+                                     const XnNcWriterOpts* opts) {
+    if ((w == nullptr) || (dialect == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if (w->begun != 0) {
+        return XN_BAD_PARAM;              // 重复 Begin 会丢弃已写内容
+    }
+    XnNcWriterOpts o;
+    if (opts != nullptr) {
+        if (opts->structSize != static_cast<int32_t>(sizeof(XnNcWriterOpts))) {
+            return XN_BAD_PARAM;
+        }
+        o = *opts;
+    } else {
+        o.structSize = static_cast<int32_t>(sizeof(XnNcWriterOpts));
+        o.metric = 1;
+        o.decimals = 0;
+        o.lineNumbers = 0;
+        o.maxLineLen = 0;
+        o.blockNoStart = 0;
+        o.blockNoStep = 0;
+        o.reserved0 = 0;
+        o.reserved1 = 0;
+        o.reserved2 = 0;
+    }
+    // 小数位：选项优先，其次方言默认；越界按"控制器表达不了"报不可表达。
+    int32_t dec = (o.decimals > 0) ? o.decimals : dialect->decimals;
+    if ((dec < kMinDecimals) || (dec > kMaxDecimals)) {
+        return XN_BAD_PARAM;
+    }
+    if ((dialect->decimalsMax > 0) && (dec > dialect->decimalsMax)) {
+        return XN_POST_UNREPRESENTABLE;
+    }
+    w->dialect = dialect;
+    w->decimals = dec;
+    w->maxLen = (o.maxLineLen > 0) ? o.maxLineLen : dialect->maxLineLen;
+    if (o.lineNumbers == 1) {
+        w->lineNo = 1;
+    } else if (o.lineNumbers == -1) {
+        w->lineNo = 0;
+    } else {
+        w->lineNo = (dialect->needLineNumbers != 0) ? 1 : 0;
+    }
+    w->noStart = (o.blockNoStart > 0) ? o.blockNoStart
+                : ((dialect->blockNoStart > 0) ? dialect->blockNoStart : 1);
+    w->noStep = (o.blockNoStep > 0) ? o.blockNoStep
+               : ((dialect->blockNoStep >= 1) ? dialect->blockNoStep : 1);
+    w->metric = (o.metric != 0) ? 1 : 0;
+    w->begun = 1;
+    w->finished = 0;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnNcWriter_Append(XnNcWriter* w, const XnNcBlock* block,
+                                       XnPostFault* fault) {
+    if (fault != nullptr) {
+        *fault = XN_POST_OK;
+    }
+    if ((w == nullptr) || (block == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if (block->structSize != static_cast<int32_t>(sizeof(XnNcBlock))) {
+        return XN_BAD_PARAM;
+    }
+    if ((w->begun == 0) || (w->finished != 0)) {
+        return XN_BAD_PARAM;
+    }
+    int32_t blockNo = 0;
+    if (w->lineNo != 0) {
+        blockNo = (block->blockNo > 0) ? block->blockNo
+                 : (w->noStart + w->noStep * w->nBlocks);
+    }
+    int64_t len = 0;
+    XnStatus st = RenderBlockTo(nullptr, 0, w, block, blockNo, &len);
+    if (!XN_SUCCEEDED(st)) {
+        if (fault != nullptr) {
+            *fault = XN_POST_LIMIT;
+        }
+        return st;
+    }
+    if ((w->maxLen > 0) && (len > w->maxLen)) {
+        if (fault != nullptr) {
+            *fault = XN_POST_LIMIT;
+        }
+        return XN_POST_UNREPRESENTABLE;  // 不折行、不截断
+    }
+    // 渲染到缓冲（栈上小缓冲优先，超出则走 Arena）
+    char stackBuf[1024];
+    char* buf = stackBuf;
+    int64_t cap = 1024;
+    char* arenaBuf = nullptr;
+    if (len + 1 > cap) {
+        XnStatus as = XnArena_Alloc(w->arena, len + 1, 16,
+                                    reinterpret_cast<void**>(&arenaBuf));
+        if (!XN_SUCCEEDED(as)) {
+            return as;
+        }
+        buf = arenaBuf;
+        cap = len + 1;
+    }
+    int64_t written = 0;
+    st = RenderBlockTo(buf, cap, w, block, blockNo, &written);
+    if (!XN_SUCCEEDED(st)) {
+        if (fault != nullptr) {
+            *fault = XN_POST_LIMIT;
+        }
+        return st;
+    }
+    st = BufferAppend(w, buf, written);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    st = BufferAppend(w, "\n", 1);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    ++w->nBlocks;
+    ++w->nLines;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnNcWriter_Finish(XnNcWriter* w, XnNcText* out) {
+    if ((w == nullptr) || (out == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if (out->structSize != static_cast<int32_t>(sizeof(XnNcText))) {
+        return XN_BAD_PARAM;
+    }
+    if ((w->begun == 0) || (w->finished != 0)) {
+        return XN_BAD_PARAM;
+    }
+    XnStatus st = EnsureCapacity(w, w->len + 1);
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    w->buf[w->len] = '\0';
+    out->nBlocks = w->nBlocks;
+    out->nLines = w->nLines;
+    out->reserved0 = 0;
+    out->bytes = w->len;
+    out->text = w->buf;
+    w->finished = 1;
+    return XN_OK;
+}
+
+// ── G8 三层自检 ─────────────────────────────────────────────────────────
+
+extern "C" XnStatus XnNcCheck_Parse(const char* text, int64_t bytes,
+                                    const XnDialectTable* dialect,
+                                    XnNcCheckLevel depth,
+                                    XnNcCheckReport* rep) {
+    if ((text == nullptr) || (rep == nullptr) || (dialect == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if (rep->structSize != static_cast<int32_t>(sizeof(XnNcCheckReport))) {
+        return XN_BAD_PARAM;
+    }
+    if (bytes < 0) {
+        return XN_BAD_PARAM;
+    }
+    rep->level = XN_NC_CHECK_OK;
+    rep->code = XN_NC_CHECK_CODE_OK;
+    rep->line = 0;
+    rep->blockNo = 0;
+    rep->col = 0;
+    rep->message = "自检通过";
+
+    XnNcCodeSet codes;
+    CollectCodes(dialect, &codes);
+
+    // ── 词法层 ───────────────────────────────────────────────────────────
+    int64_t pos = 0;
+    int32_t lineNo = 0;
+    XnNcLine ln;
+    XnNcErr err;
+    XnNcLineSpan span;
+    while (NextLine(text, bytes, &pos, &span)) {
+        ++lineNo;
+        int64_t lineLen = span.end - span.begin;
+        if ((dialect->maxLineLen > 0) && (lineLen > dialect->maxLineLen)) {
+            rep->level = XN_NC_CHECK_LEXICAL;
+            rep->code = XN_NC_CHECK_CODE_LINE_TOO_LONG;
+            rep->line = lineNo;
+            rep->col = static_cast<int32_t>(dialect->maxLineLen + 1);
+            rep->message = "单行超长：控制器的行长上限由方言表给定";
+            return XN_POST_FAULT;
+        }
+        XnStatus ps = ParseLine(text + span.begin, lineLen, lineNo, &ln, &err);
+        if (!XN_SUCCEEDED(ps)) {
+            rep->level = err.level;
+            rep->code = err.code;
+            rep->line = err.line;
+            rep->blockNo = err.blockNo;
+            rep->col = err.col;
+            rep->message = err.message;
+            return XN_POST_FAULT;
+        }
+        if (ln.nWords == 0) {
+            continue;                       // 空行不是块
+        }
+        for (int32_t i = 0; i < ln.nWords; ++i) {
+            const XnNcParsedWord* w = &ln.words[i];
+            if (!IsValidAddress(w->letter)) {
+                rep->level = XN_NC_CHECK_LEXICAL;
+                rep->code = XN_NC_CHECK_CODE_BAD_WORD;
+                rep->line = lineNo;
+                rep->blockNo = ln.blockNo;
+                rep->col = w->col;
+                rep->message = "非法地址字：不在 ISO 6983 地址集内";
+                return XN_POST_FAULT;
+            }
+            if (w->isCode != 0) {
+                int32_t code = static_cast<int32_t>(w->value);
+                if ((code < 0) || (code >= kCodeMax)) {
+                    rep->level = XN_NC_CHECK_LEXICAL;
+                    rep->code = (w->letter == 'G') ? XN_NC_CHECK_CODE_BAD_GCODE
+                                                  : XN_NC_CHECK_CODE_BAD_MCODE;
+                    rep->line = lineNo;
+                    rep->blockNo = ln.blockNo;
+                    rep->col = w->col;
+                    rep->message = "G/M 码越界";
+                    return XN_POST_FAULT;
+                }
+                bool ok = (w->letter == 'G') ? codes.g[code] : codes.m[code];
+                if (!ok) {
+                    rep->level = XN_NC_CHECK_SYNTAX;
+                    rep->code = (w->letter == 'G') ? XN_NC_CHECK_CODE_BAD_GCODE
+                                                  : XN_NC_CHECK_CODE_BAD_MCODE;
+                    rep->line = lineNo;
+                    rep->blockNo = ln.blockNo;
+                    rep->col = w->col;
+                    rep->message = (w->letter == 'G')
+                        ? "非法 G 码：不在方言表声明的命令字面量集合内"
+                        : "非法 M 码：不在方言表声明的命令字面量集合内";
+                    return XN_POST_FAULT;
+                }
+            }
+        }
+    }
+    if (depth < XN_NC_CHECK_SYNTAX) {
+        return XN_OK;
+    }
+
+    // ── 语法层：模态闭合 / 循环配对 / 子程序配对 / 空块 ───────────────────
+    int32_t toolChgCode = TemplateCode(dialect->toolChangeWords, 'M');
+    int32_t subCallCode = TemplateCode(dialect->subCallWords, 'M');
+    int32_t subEndCode = LiteralCode(dialect->subEnd, 'M');
+    int32_t compActive = 0;        // 0 = 无补偿；1 = 左；2 = 右
+    int32_t cycleActive = 0;       // 固定循环是否在模态体系内
+    int32_t subDepth = 0;          // 子程序嵌套深度
+    int32_t progSeen = 0;          // 是否已见程序号
+    int32_t progNo = 0;            // 程序号
+    pos = 0;
+    lineNo = 0;
+    while (NextLine(text, bytes, &pos, &span)) {
+        ++lineNo;
+        XnStatus ps = ParseLine(text + span.begin, span.end - span.begin,
+                                lineNo, &ln, &err);
+        if (!XN_SUCCEEDED(ps)) {
+            return XN_POST_FAULT;    // 词法层已拦下，这里不会到
+        }
+        if (ln.nWords == 0) {
+            continue;
+        }
+        int32_t hasInstr = 0;
+        int32_t isProgNo = 0;
+        for (int32_t i = 0; i < ln.nWords; ++i) {
+            const XnNcParsedWord* w = &ln.words[i];
+            if (w->letter == 'N') {
+                continue;               // 块号不是指令
+            }
+            hasInstr = 1;
+            if ((w->letter == 'O') && (w->isCode == 0)) {
+                if (progSeen == 0) {
+                    progSeen = 1;
+                    progNo = static_cast<int32_t>(w->value);
+                    isProgNo = 1;
+                } else {
+                    ++subDepth;         // 子程序定义
+                }
+                continue;
+            }
+            if (w->isCode == 0) {
+                continue;
+            }
+            int32_t code = static_cast<int32_t>(w->value);
+            if (w->letter == 'G') {
+                if (code == 40) { compActive = 0; }
+                else if (code == 41) { compActive = 1; }
+                else if (code == 42) { compActive = 2; }
+                else if (code == 80) { cycleActive = 0; }
+                else if ((code >= 81) && (code <= 89)) { cycleActive = 1; }
+            } else {
+                if ((code == subEndCode) && (subEndCode >= 0)) {
+                    if (subDepth <= 0) {
+                        rep->level = XN_NC_CHECK_SEMANTIC;
+                        rep->code = XN_NC_CHECK_CODE_SUB_UNPAIRED;
+                        rep->line = lineNo;
+                        rep->blockNo = ln.blockNo;
+                        rep->col = w->col;
+                        rep->message = "子程序返回多出：没有对应的子程序入口";
+                        return XN_POST_FAULT;
+                    }
+                    --subDepth;
+                } else if ((code == subCallCode) && (subCallCode >= 0)) {
+                    // 子程序调用：不是定义，不改深度
+                } else if ((code == toolChgCode) && (toolChgCode >= 0)) {
+                    // 换刀：指令存在
+                }
+            }
+        }
+        if (hasInstr == 0) {
+            rep->level = XN_NC_CHECK_SYNTAX;
+            rep->code = XN_NC_CHECK_CODE_EMPTY_BLOCK;
+            rep->line = lineNo;
+            rep->blockNo = ln.blockNo;
+            rep->col = 1;
+            rep->message = "空块：只有块号而无任何指令";
+            return XN_POST_FAULT;
+        }
+        (void)isProgNo;
+        (void)progNo;
+    }
+    if (compActive != 0) {
+        rep->level = XN_NC_CHECK_SEMANTIC;
+        rep->code = XN_NC_CHECK_CODE_MODAL_OPEN;
+        rep->line = lineNo;
+        rep->blockNo = 0;
+        rep->col = 0;
+        rep->message = "模态未闭合：补偿已进入但程序结束前未取消";
+        return XN_POST_FAULT;
+    }
+    if (cycleActive != 0) {
+        rep->level = XN_NC_CHECK_SEMANTIC;
+        rep->code = XN_NC_CHECK_CODE_CYCLE_UNPAIRED;
+        rep->line = lineNo;
+        rep->blockNo = 0;
+        rep->col = 0;
+        rep->message = "固定循环未闭合：循环已进入但程序结束前未取消";
+        return XN_POST_FAULT;
+    }
+    if (subDepth != 0) {
+        rep->level = XN_NC_CHECK_SEMANTIC;
+        rep->code = XN_NC_CHECK_CODE_SUB_UNPAIRED;
+        rep->line = lineNo;
+        rep->blockNo = 0;
+        rep->col = 0;
+        rep->message = "子程序未闭合：子程序入口数与返回数不等";
+        return XN_POST_FAULT;
+    }
+    if (depth < XN_NC_CHECK_SEMANTIC) {
+        return XN_OK;
+    }
+
+    // ── 语义层：圆弧自洽（I/J/K 与 R 互斥）与几何完整性 ───────────────────
+    XnNcNormState st;
+    memset(&st, 0, sizeof(st));
+    st.plane = XN_ARC_XY;
+    st.motion = XN_MOVE_RAPID;
+    st.comp = XN_COMP_OFF;
+    pos = 0;
+    lineNo = 0;
+    while (NextLine(text, bytes, &pos, &span)) {
+        ++lineNo;
+        XnStatus ps = ParseLine(text + span.begin, span.end - span.begin,
+                                lineNo, &ln, &err);
+        if (!XN_SUCCEEDED(ps)) {
+            return XN_POST_FAULT;
+        }
+        if (ln.nWords == 0) {
+            continue;
+        }
+        int32_t motionCode = -1;
+        int32_t nInstr = 0;
+        int32_t hasI = 0, hasJ = 0, hasK = 0, hasR = 0;
+        double vi = 0.0, vj = 0.0, vk = 0.0, vr = 0.0;
+        int32_t hasCoord = 0;
+        double ex = st.pos.x, ey = st.pos.y, ez = st.pos.z;
+        for (int32_t i = 0; i < ln.nWords; ++i) {
+            const XnNcParsedWord* w = &ln.words[i];
+            if (w->letter == 'N') {
+                continue;                   // 块号不是指令
+            }
+            ++nInstr;
+            if (w->isCode != 0) {
+                int32_t code = static_cast<int32_t>(w->value);
+                if (w->letter == 'G') {
+                    if ((code >= 0) && (code <= 3)) {
+                        motionCode = code;
+                    }
+                    if ((code >= 17) && (code <= 19)) {
+                        if (code == 17) { st.plane = XN_ARC_XY; }
+                        else if (code == 18) { st.plane = XN_ARC_XZ; }
+                        else { st.plane = XN_ARC_YZ; }
+                    }
+                }
+                continue;
+            }
+            switch (w->letter) {
+                case 'X': ex = w->value; hasCoord = 1; break;
+                case 'Y': ey = w->value; hasCoord = 1; break;
+                case 'Z': ez = w->value; hasCoord = 1; break;
+                case 'I': vi = w->value; hasI = 1; break;
+                case 'J': vj = w->value; hasJ = 1; break;
+                case 'K': vk = w->value; hasK = 1; break;
+                case 'R': vr = w->value; hasR = 1; break;
+                default: break;
+            }
+        }
+        int32_t isArc = ((motionCode == 2) || (motionCode == 3)) ? 1 : 0;
+        if (isArc != 0) {
+            if ((hasI + hasJ + hasK) > 0) {
+                if (hasR != 0) {
+                    rep->level = XN_NC_CHECK_SEMANTIC;
+                    rep->code = XN_NC_CHECK_CODE_ARC_IJK;
+                    rep->line = lineNo;
+                    rep->blockNo = ln.blockNo;
+                    rep->col = 1;
+                    rep->message = "圆弧块同时含 I/J/K 与 R：二者互斥，"
+                                   "同现会让圆弧定义不唯一";
+                    return XN_POST_FAULT;
+                }
+                // 圆心 = 起点 + 偏移（平面决定轴向）
+                double cx = st.pos.x, cy = st.pos.y, cz = st.pos.z;
+                if (st.plane == XN_ARC_XY) {
+                    cx += vi; cy += vj; cz += vk;
+                } else if (st.plane == XN_ARC_XZ) {
+                    cx += vi; cz += vj; cy += vk;
+                } else {
+                    cy += vi; cz += vj; cx += vk;
+                }
+                double r1 = dist3(st.pos.x - cx, st.pos.y - cy, st.pos.z - cz);
+                double r2 = dist3(ex - cx, ey - cy, ez - cz);
+                if (fabs(r1 - r2) > kGeomTol) {
+                    rep->level = XN_NC_CHECK_SEMANTIC;
+                    rep->code = XN_NC_CHECK_CODE_ARC_IJK;
+                    rep->line = lineNo;
+                    rep->blockNo = ln.blockNo;
+                    rep->col = 1;
+                    rep->message = "圆弧不自洽：I/J/K 给出的圆心到起点与终点的"
+                                   "距离不相等";
+                    return XN_POST_FAULT;
+                }
+            } else if (hasR == 0) {
+                rep->level = XN_NC_CHECK_SEMANTIC;
+                rep->code = XN_NC_CHECK_CODE_ARC_IJK;
+                rep->line = lineNo;
+                rep->blockNo = ln.blockNo;
+                rep->col = 1;
+                rep->message = "圆弧块既无 I/J/K 也无 R：圆弧不可表达";
+                return XN_POST_FAULT;
+            } else {
+                double r = fabs(vr);
+                double chord = dist3(ex - st.pos.x, ey - st.pos.y, ez - st.pos.z);
+                if ((r <= 0.0) || (chord > 2.0 * r + kGeomTol)) {
+                    rep->level = XN_NC_CHECK_SEMANTIC;
+                    rep->code = XN_NC_CHECK_CODE_ARC_IJK;
+                    rep->line = lineNo;
+                    rep->blockNo = ln.blockNo;
+                    rep->col = 1;
+                    rep->message = "圆弧不自洽：R 半径无法覆盖起终点弦长";
+                    return XN_POST_FAULT;
+                }
+            }
+        } else if ((motionCode >= 0) && (hasCoord == 0) &&
+                   (motionCode <= 1) && (nInstr == 1)) {
+            rep->level = XN_NC_CHECK_SEMANTIC;
+            rep->code = XN_NC_CHECK_CODE_NO_GEOMETRY;
+            rep->line = lineNo;
+            rep->blockNo = ln.blockNo;
+            rep->col = 1;
+            rep->message = "几何块缺终点字：运动块只含运动字而未给出任何坐标";
+            return XN_POST_FAULT;
+        }
+        if (hasCoord != 0) {
+            st.pos.x = ex;
+            st.pos.y = ey;
+            st.pos.z = ez;
+            st.havePos = 1;
+        }
+    }
+    return XN_OK;
+}
+
+// ── 归一化与等价性比对 ─────────────────────────────────────────────────
+extern "C" XnStatus XnNcNormalize(XnArena* arena, const char* text, int64_t bytes,
+                                   const XnDialectTable* dialect,
+                                   XnNcNorm* out) {
+    if ((arena == nullptr) || (text == nullptr) || (dialect == nullptr) ||
+        (out == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if (out->structSize != static_cast<int32_t>(sizeof(XnNcNorm))) {
+        return XN_BAD_PARAM;
+    }
+    if (bytes < 0) {
+        return XN_BAD_PARAM;
+    }
+    // 先数块（两遍扫描：先数后分配，避免无界增长的临时缓冲）
+    int32_t nBlocks = 0;
+    int64_t pos = 0;
+    XnNcLineSpan span;
+    XnNcLine ln;
+    XnNcErr err;
+    while (NextLine(text, bytes, &pos, &span)) {
+        XnStatus ps = ParseLine(text + span.begin, span.end - span.begin, 1,
+                                &ln, &err);
+        if (!XN_SUCCEEDED(ps)) {
+            return XN_POST_FAULT;
+        }
+        if (ln.nWords > 0) {
+            ++nBlocks;
+        }
+    }
+    XnNcOp* ops = nullptr;
+    if (nBlocks > 0) {
+        XnStatus as = XN_ARENA_NEW(arena, XnNcOp, nBlocks, &ops);
+        if (!XN_SUCCEEDED(as)) {
+            return as;
+        }
+    }
+    XnNcNormState st;
+    memset(&st, 0, sizeof(st));
+    st.plane = XN_ARC_XY;
+    st.motion = XN_MOVE_RAPID;
+    st.comp = XN_COMP_OFF;
+    int32_t toolChgCode = TemplateCode(dialect->toolChangeWords, 'M');
+    int32_t subCallCode = TemplateCode(dialect->subCallWords, 'M');
+    int32_t subEndCode = LiteralCode(dialect->subEnd, 'M');
+    int32_t progEndCode = LiteralCode(dialect->progEnd, 'M');
+    int32_t nOps = 0;
+    pos = 0;
+    int32_t lineNo = 0;
+    while (NextLine(text, bytes, &pos, &span)) {
+        ++lineNo;
+        XnStatus ps = ParseLine(text + span.begin, span.end - span.begin,
+                                lineNo, &ln, &err);
+        if (!XN_SUCCEEDED(ps)) {
+            return XN_POST_FAULT;
+        }
+        if (ln.nWords == 0) {
+            continue;
+        }
+        XnNcOp op;
+        memset(&op, 0, sizeof(op));
+        op.structSize = static_cast<int32_t>(sizeof(XnNcOp));
+        op.line = lineNo;
+        op.kind = XN_NC_OP_MOTION;
+        int32_t motionCode = -1;
+        int32_t hasI = 0, hasJ = 0, hasK = 0, hasR = 0;
+        double vi = 0.0, vj = 0.0, vk = 0.0, vr = 0.0;
+        int32_t hasCoord = 0;
+        double ex = st.pos.x, ey = st.pos.y, ez = st.pos.z;
+        int32_t isProgNo = 0;
+        for (int32_t i = 0; i < ln.nWords; ++i) {
+            const XnNcParsedWord* w = &ln.words[i];
+            if (w->letter == 'N') {
+                continue;
+            }
+            if ((w->letter == 'O') && (w->isCode == 0)) {
+                if (st.seenProg == 0) {
+                    st.seenProg = 1;
+                    st.progNo = static_cast<int32_t>(w->value);
+                    isProgNo = 1;
+                } else {
+                    op.kind = XN_NC_OP_SUB_BEGIN;
+                }
+                continue;
+            }
+            if (w->isCode != 0) {
+                int32_t code = static_cast<int32_t>(w->value);
+                if (w->letter == 'G') {
+                    if ((code >= 0) && (code <= 3)) {
+                        motionCode = code;
+                    }
+                    if ((code >= 17) && (code <= 19)) {
+                        if (code == 17) { st.plane = XN_ARC_XY; }
+                        else if (code == 18) { st.plane = XN_ARC_XZ; }
+                        else { st.plane = XN_ARC_YZ; }
+                    }
+                    if (code == 4) {
+                        op.kind = XN_NC_OP_DWELL;
+                    }
+                    if ((code >= 81) && (code <= 89)) {
+                        op.kind = XN_NC_OP_CYCLE;
+                    }
+                    if (code == 40) { st.comp = XN_COMP_OFF; }
+                    else if (code == 41) { st.comp = XN_COMP_LEFT; }
+                    else if (code == 42) { st.comp = XN_COMP_RIGHT; }
+                } else {
+                    if ((code == toolChgCode) && (toolChgCode >= 0)) {
+                        op.kind = XN_NC_OP_TOOL_CHG;
+                    }
+                    if ((code == subEndCode) && (subEndCode >= 0)) {
+                        op.kind = XN_NC_OP_SUB_END;
+                    }
+                    if ((code == progEndCode) && (progEndCode >= 0)) {
+                        op.kind = XN_NC_OP_PROG_END;
+                    }
+                    if ((code == subCallCode) && (subCallCode >= 0)) {
+                        op.kind = XN_NC_OP_SUB_BEGIN;
+                    }
+                }
+                continue;
+            }
+            switch (w->letter) {
+                case 'X': ex = w->value; hasCoord = 1; break;
+                case 'Y': ey = w->value; hasCoord = 1; break;
+                case 'Z': ez = w->value; hasCoord = 1; break;
+                case 'I': vi = w->value; hasI = 1; break;
+                case 'J': vj = w->value; hasJ = 1; break;
+                case 'K': vk = w->value; hasK = 1; break;
+                case 'R': vr = w->value; hasR = 1; break;
+                case 'F': st.feed = w->value; break;
+                case 'S': st.rpm = w->value; break;
+                case 'T': st.tool = static_cast<int32_t>(w->value); break;
+                default: break;
+            }
+        }
+        if (isProgNo != 0) {
+            op.kind = XN_NC_OP_PROG_BEGIN;
+        }
+        op.plane = st.plane;
+        op.comp = st.comp;
+        op.tool = st.tool;
+        op.feed = st.feed;
+        op.rpm = st.rpm;
+        if (motionCode == 0) {
+            st.motion = XN_MOVE_RAPID;
+        } else if (motionCode == 1) {
+            st.motion = XN_MOVE_FEED;
+        } else if ((motionCode == 2) || (motionCode == 3)) {
+            st.motion = XN_MOVE_ARC;
+        }
+        op.motion = st.motion;
+        if (op.kind == XN_NC_OP_MOTION) {
+            if (hasCoord != 0) {
+                op.end.x = ex;
+                op.end.y = ey;
+                op.end.z = ez;
+            } else {
+                op.end = st.pos;
+            }
+            if ((motionCode == 2) || (motionCode == 3)) {
+                if ((hasI + hasJ + hasK) > 0) {
+                    double cx = st.pos.x, cy = st.pos.y, cz = st.pos.z;
+                    if (st.plane == XN_ARC_XY) {
+                        cx += vi; cy += vj; cz += vk;
+                    } else if (st.plane == XN_ARC_XZ) {
+                        cx += vi; cz += vj; cy += vk;
+                    } else {
+                        cy += vi; cz += vj; cx += vk;
+                    }
+                    op.center.x = cx;
+                    op.center.y = cy;
+                    op.center.z = cz;
+                    op.radius = dist3(st.pos.x - cx, st.pos.y - cy, st.pos.z - cz);
+                    op.arcFull = (dist3(op.end.x - st.pos.x, op.end.y - st.pos.y,
+                                        op.end.z - st.pos.z) <= kGeomTol) ? 1 : 0;
+                } else {
+                    op.radius = (hasR != 0) ? fabs(vr) : 0.0;
+                }
+            }
+            st.pos = op.end;
+            st.havePos = 1;
+        }
+        ops[nOps] = op;
+        ++nOps;
+    }
+    out->nOps = nOps;
+    out->reserved0 = 0;
+    out->reserved1 = 0;
+    out->ops = ops;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnNcCompare(const XnNcNorm* a, const XnNcNorm* b,
+                                XnNcCompareResult* out) {
+    if ((a == nullptr) || (b == nullptr) || (out == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if ((a->structSize != static_cast<int32_t>(sizeof(XnNcNorm))) ||
+        (b->structSize != static_cast<int32_t>(sizeof(XnNcNorm))) ||
+        (out->structSize != static_cast<int32_t>(sizeof(XnNcCompareResult)))) {
+        return XN_BAD_PARAM;
+    }
+    XnNcCompareResult r;
+    memset(&r, 0, sizeof(r));
+    r.structSize = static_cast<int32_t>(sizeof(XnNcCompareResult));
+    r.nOpsA = a->nOps;
+    r.nOpsB = b->nOps;
+    r.firstDiff = -1;
+    int32_t n = (a->nOps < b->nOps) ? a->nOps : b->nOps;
+    for (int32_t i = 0; i < n; ++i) {
+        const XnNcOp* oa = &a->ops[i];
+        const XnNcOp* ob = &b->ops[i];
+        XnNcDiffKind kind = XN_NC_DIFF_NONE;
+        if (oa->kind != ob->kind) {
+            kind = XN_NC_DIFF_KIND;
+        } else if ((oa->tool != ob->tool)) {
+            kind = XN_NC_DIFF_TOOL;
+        } else if ((oa->motion != ob->motion) || (oa->plane != ob->plane) ||
+                   (oa->comp != ob->comp) ||
+                   (fabs(oa->feed - ob->feed) > kEps) ||
+                   (fabs(oa->rpm - ob->rpm) > kEps)) {
+            kind = XN_NC_DIFF_MODAL;
+        } else if ((fabs(oa->end.x - ob->end.x) > kEps) ||
+                   (fabs(oa->end.y - ob->end.y) > kEps) ||
+                   (fabs(oa->end.z - ob->end.z) > kEps) ||
+                   (fabs(oa->center.x - ob->center.x) > kEps) ||
+                   (fabs(oa->center.y - ob->center.y) > kEps) ||
+                   (fabs(oa->center.z - ob->center.z) > kEps) ||
+                   (fabs(oa->radius - ob->radius) > kEps) ||
+                   (oa->arcFull != ob->arcFull)) {
+            kind = XN_NC_DIFF_GEOMETRY;
+        }
+        if (kind != XN_NC_DIFF_NONE) {
+            r.firstDiff = i;
+            r.lineA = oa->line;
+            r.lineB = ob->line;
+            r.diffKind = kind;
+            break;
+        }
+    }
+    if ((r.firstDiff < 0) && (a->nOps != b->nOps)) {
+        r.firstDiff = n;
+        r.diffKind = XN_NC_DIFF_COUNT;
+    }
+    r.equivalent = (r.firstDiff < 0) ? 1 : 0;
+    *out = r;
+    return XN_OK;
+}
+
