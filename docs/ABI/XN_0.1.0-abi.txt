@@ -140,7 +140,7 @@ XN_TOOL_OVERLOAD = XN_MAKE_STATUS(XN_SEG_TOOL, 2)
 XN_UNREACHABLE = (err) do { XnDiag_Assert(__FILE__, __LINE__, "unreachable", (err)); return (err); } while (0)
 XN_WRONG_PARTITION = XN_MAKE_STATUS(XN_SEG_CORE, 4)
 
-[ENUM] 622
+[ENUM] 626
 XnArcPlane.XN_ARC_NONE = 0
 XnArcPlane.XN_ARC_XY = 1
 XnArcPlane.XN_ARC_XZ = 2
@@ -648,8 +648,12 @@ XnSingularCause.XN_SING_DETERMINANT = 2
 XnSingularCause.XN_SING_NONE = 0
 XnSingularCause.XN_SING_REDUNDANT = 4
 XnSkipReason.XN_SKIP_CONDITION = 2
+XnSkipReason.XN_SKIP_CONSTRAINT = 5
 XnSkipReason.XN_SKIP_DISABLED = 1
 XnSkipReason.XN_SKIP_NONE = 0
+XnSkipReason.XN_SKIP_NO_STOCK = 3
+XnSkipReason.XN_SKIP_NO_TOOL = 4
+XnSkipReason.XN_SKIP_UNRESOLVED = 6
 XnSmoothFault.XN_SMOOTH_FAULT_AXIS = 2
 XnSmoothFault.XN_SMOOTH_FAULT_BUDGET = 4
 XnSmoothFault.XN_SMOOTH_FAULT_NONE = 0
@@ -871,8 +875,8 @@ XnOpOrder { int32_t structSize ; int32_t nItems ; const XnOpOrderItem* items }
 XnOpOrderItem { XnHandle op ; XnHandle tool ; int32_t setupSeq ; int32_t groupSeq ; int32_t opSeq ; int32_t enabled ; XnSkipReason skipReason }
 XnOpRequirement { XnHandle op ; int32_t need5Axis ; int32_t needProbe ; int32_t needOrient }
 XnOpSkip { XnHandle op ; XnSkipReason reason ; const char* detail }
-XnOperation { int32_t number ; XnHandle strategy ; XnHandle tool ; XnHandle group ; int32_t seq ; int32_t enabled ; int32_t simulated ; double stockAllow ; const char* comment }
-XnOverride { int32_t structSize ; XnOverrideKind kind ; const char* paramKey ; const char* unit ; double v ; double hi ; XnParamSource src ; const char* origin ; const char* varName ; XnCond cond }
+XnOperation { int32_t number ; XnHandle strategy ; XnHandle tool ; XnHandle group ; int32_t seq ; int32_t enabled ; int32_t simulated ; double stockAllow ; const char* comment ; int32_t skipReason }
+XnOverride { int32_t structSize ; XnOverrideKind kind ; const char* paramKey ; const char* unit ; double v ; double hi ; XnParamSource src ; const char* origin ; const char* varName ; XnCond cond ; int32_t constrained ; double cLo ; double cHi }
 XnParallelOpts { int32_t structSize ; int32_t nThreads ; int32_t slotBytes ; int32_t capSlots ; int32_t partition ; int32_t reserved0 ; void* slots ; int32_t* nUsed ; int32_t reserved1 }
 XnParallelStratOpts { int32_t structSize ; int32_t pad0 ; XnVec3 planeNormal ; XnVec3 planeRef ; double cutAngle ; double stepOver ; double stepDown ; int32_t bidirectional ; XnParallelDir dirMode ; XnParallelFace faceSet }
 XnParamDesc { const char* name ; XnParamType type ; int32_t offset ; double minVal ; double maxVal ; double defVal ; int32_t group ; const char* unit ; const char* label }
@@ -991,7 +995,7 @@ XnSimAirCutProbe = int32_t (*)(void* ctx, int32_t moveIndex)
 XnSimClashQueryFn = int32_t (*)(void* ctx, const XnSimClashQuery* q, XnSimClashAnswer* ans)
 XnStatus = int32_t
 
-[FUNC] 317
+[FUNC] 318
 XnArchive_AskMarks(const uint8_t* data, int64_t len, XnArchiveMark* buf, int32_t cap, int32_t* n)
 XnArchive_Read(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArena* arena, XnArchiveContent* out)
 XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId, XnArena* arena, XnArchiveContent* out)
@@ -1188,6 +1192,7 @@ XnSchedule_CheckTools(const int32_t* toolSeq, int32_t n, const XnAtcLayout* layo
 XnSchedule_PlanToolChange(const int32_t* toolSeq, int32_t n, const XnAtc* atc, const XnAtcLayout* layout, const XnChangeCost* cost, XnArena* arena, XnToolChangePlan** out)
 XnSchedule_SumTime(const XnTimeRecord* recs, int32_t n, XnTimeSummary* out)
 XnSchedule_ToolLife(const XnTool* tool, const XnTimeRecord* rec, const XnLifeModel* model, double remainPct, XnToolLife* out)
+XnSetup_Ask(XnHandle h, XnSetup* out)
 XnSetup_CanDelete(XnHandle h, int32_t* out)
 XnSetup_Create(int32_t part, const XnSetup* opts, XnHandle* out)
 XnSetup_Delete(XnHandle h)

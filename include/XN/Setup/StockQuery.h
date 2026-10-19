@@ -38,6 +38,17 @@
  *      （来源声明、已加工标记、残料推进），仅供 L9 残料更新路径调用；
  *      它们与查询面在命名上以 `XnStockModel_` 前缀区分。
  *
+ *      **rev2（2026-10-20，负责人裁决 D-44）——写入面调用方限定放宽至 L11**：
+ *      10 篇 §3 的残料三态里，"实测回写"含**在机测量 / 手动修正**两种；其中
+ *      "在机测量闭环"按 12 篇 §6 属 MES 层、本期不做，但**"手动修正"是 XN 自己
+ *      的职责**（人工输入若干点的残料厚度，XN 回写并驱动工艺闭环校准）。
+ *      而 L11 Plan 的实测回写路径此前被这条限定挡在门外，只能把
+ *      `XnProbe_ApplyMeasured` 悬成诚实桩——**桩的真正原因是调用方限定，
+ *      不是"残料模型无处可写"**（列级写入面 `XnStockModel_MarkMachinedColumn` /
+ *      `XnStockModel_TrimColumn` 一直都在）。
+ *      故将调用方限定放宽为"L9 残料更新路径 **与** L11 实测回写路径"。
+ *      **"仅限调用方"的纪律不变**：写入面仍非查询面，仍不得被 App 层直接调用。
+ *
  *      **待新增契约登记**（本组不修改既有头）：
  *      ① `Setup.h` 的 `XnStockModel` 只有二值 `predicted`，承载不了"实测"这
  *         一第三态；建议尾部追加来源字段并提 `structSize`。
@@ -443,11 +454,11 @@ XnStatus XnStockQuery_LayerContour(const XnStockModel* model, int32_t layer,
                                     XnStockBoundary* out);
 
 /* ───────────────────────────────────────────────────────────────────────────
- * 写入面（**非查询**；残料模型归 L5 所有，仅 L9 残料更新路径调用）
+ * 写入面（**非查询**；残料模型归 L5 所有，仅 L9 残料更新路径与 L11 实测回写路径调用）
  * ──────────────────────────────────────────────────────────────────────── */
 
 /**
- * @brief 声明残料模型的来源（写入面；仅 L9 残料更新路径调用）。[STABLE]
+ * @brief 声明残料模型的来源（写入面；仅 L9 残料更新路径与 L11 实测回写路径调用）。[STABLE]
  * @param[in,out] model 残料模型。
  * @param[in]     src   新来源（不得为 `XN_STOCKSRC_NONE`）。
  * @return XnStatus 成功返回 `XN_OK`。
@@ -465,7 +476,7 @@ XnStatus XnStockQuery_LayerContour(const XnStockModel* model, int32_t layer,
 XnStatus XnStockModel_SetSource(XnStockModel* model, XnStockSource src);
 
 /**
- * @brief 标记某面已被切削（写入面；仅 L9 残料更新路径调用）。[STABLE]
+ * @brief 标记某面已被切削（写入面；仅 L9 残料更新路径与 L11 实测回写路径调用）。[STABLE]
  * @param[in,out] model   残料模型。
  * @param[in]     geomSet 几何集句柄。
  * @param[in]     face    几何集内面下标（取值域见 `XnGeomSet`）。
@@ -481,7 +492,7 @@ XnStatus XnStockModel_MarkMachinedFace(XnStockModel* model, XnHandle geomSet,
                                         int32_t face);
 
 /**
- * @brief 标记某列已被切削（写入面；仅 L9 残料更新路径调用）。[STABLE]
+ * @brief 标记某列已被切削（写入面；仅 L9 残料更新路径与 L11 实测回写路径调用）。[STABLE]
  * @param[in,out] model 残料模型。
  * @param[in]     x     列坐标 X（工件系，mm）。
  * @param[in]     y     列坐标 Y（工件系，mm）。

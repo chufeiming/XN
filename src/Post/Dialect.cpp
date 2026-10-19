@@ -1,0 +1,681 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Dialect.cpp
+ *  模块:   post（L10 后处理） / dialect（控制器方言表）
+ *  职责:   控制器方言的纯数据表、能力位声明与方言注册/查找
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **方言表是纯数据**（`Dialect.h`）：命令字面量、字序模板、能力位，**不含
+ *      函数指针**。本文件是那张表的实现，分三块：① 七张内置方言表（静态只读
+ *      数据）；② 方言注册表（进程级、按名唯一、**重名不覆盖**）；③ 表自洽性
+ *      校验（注册时一次做完）。
+ *
+ *      **"不支持"与"没写"必须可区分**（`Dialect.h` 说明段）：能力位是**显式声明**
+ *      的——置位表示控制器**能**表达该运动，未置位表示**不能**。调用方据此
+ *      **报错**（`XN_POST_DIALECT_UNKNOWN` / `XN_POST_UNREPRESENTABLE`），
+ *      **绝不以近似运动代替**（20 篇 §4.3）。
+ *
+ *      **本表不含坐标数值**（`Dialect.h` 的 @note）：小数位与单位换算由写出器
+ *      统一处理，故方言之间不会因"谁负责四舍五入"产出不同字节。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① **HEIDENHAIN 的原生对话式程序格式无法由本表结构表达**：该格式用
+ *         `L`/`CC`/`C` 块与 `BEGIN PGM`/`END PGM` 头尾，而本表的 `modalRapid`/
+ *         `modalFeed`/`progBegin`/`progEnd` 是**单串字面量**而非模板（设计篇
+ *         §3 的示意是草图，冻结头已细化为"字面量 + 字序模板"两段）。故本层给出
+ *         的 HEIDENHAIN 内置表表达的是该控制器的 **ISO 编程子集**（iTNC 支持
+ *         ISO 模式），**不是**其原生格式；原生格式须待方言表增补模板字段后另建。
+ *         登记待裁（建议增补 `progBeginTpl` / `modalTpl` 一类模板字段）。
+ *      ② **WCS（G54 族）与工位选择无字面量字段**：方言表没有承载 G54 族与工位
+ *         选择的字段，故工件坐标系号在方言层**无处输出**（与 `NcWriter.cpp`
+ *         缺口 ②、`Post.cpp` 缺口 ① 同源）。本层**不臆造字面量**，登记待裁。
+ *      ③ **"整数/定点"分界无契约字段**：方言表只有 `decimals`（坐标小数位），
+ *         无"哪些字按整数输出"的字段。写出层按控制器通用约定裁决（`NcWriter.cpp`
+ *         缺口 ①），本层**不重复裁决**。
+ *      ④ **整圆 I/J/K 的绝对/增量不设默认**：本层**不替任何内置方言假定**绝对
+ *         语义（ISO 6983 与各厂主流控制器均为增量），故七张内置表**均未置位**
+ *         `XN_DIALECT_CAP_ARC_FULL_ABS_IJK`。该位是**控制器的选项**而非本层的
+ *         默认——取错一边会把整圆画成**偏心圆**（过切）。
+ *      ⑤ **`XN_DIALECT_CAP_ARC_R` 无对应字面量字段**：R 是**地址字**
+ *         （`XN_DIALECT_WORD_R`）不是命令字，故本表无"R 支持与否"的字符串字段；
+ *         "圆弧用 I/J 还是 R"由**状态机**在产出时决定（`Emitter.cpp` 恒用 I/J，
+ *         两者互斥）。登记待裁。
+ *      ⑥ **单行长度上限取不限**：各厂机床的行长上限不同（手册值），内置表统一
+ *         取 `<= 0`（不限），由 `XnDialectOpts.maxLineLen` 覆盖。登记待裁。
+ *      ⑦ **"填默认值"入口不校验入参 `structSize`**（**裁决**）：冻结头的 `@retval`
+ *         对 `XnDialect_DefaultOpts` 只列了"空指针"一种失败，而 `@param` 的
+ *         "`structSize` 须为 `sizeof(...)`"是**调用方的前置约定**。本层据此**写入**
+ *         正确的 `structSize`（出参自描述），**不**因入参不匹配而失败。
+ *         （`XnDialect_Validate` / `XnDialect_Register` 的 @retval **明列**了
+ *         "`structSize` 不符"⇒ 该两条路径**仍严格校验**。）
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、post/post
+ *  导出:   XnDialect_DefaultOpts、XnDialect_Validate、XnDialect_Register、
+ *          XnDialect_Find、XnDialect_Builtin、XnDialect_Capable
+ *  不变量: 已注册方言名全局唯一；**重名注册必被拒绝（不覆盖）**；方言表的
+ *          `structSize` 恒为 `sizeof(XnDialectTable)`；能力位与表内字面量自洽
+ *          （置位的能力必有对应的命令字面量或字序模板）
+ *  线程:   ctx-confined（注册只在引擎初始化期；运行期只读）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（W26 实现组：七张内置方言表 + 注册表 + 自洽性校验）
+ *============================================================================*/
+#include "XN/Core/Status.h"
+#include "XN/Post/Post.h"
+#include "XN/Post/Dialect.h"
+
+#include <string.h>
+
+// ── 能力位分组（便于逐条核对"置位的能力必有对应字面量"）────────────────────
+constexpr uint32_t kCapArcs3 = static_cast<uint32_t>(XN_DIALECT_CAP_ARC_XY) |
+                               static_cast<uint32_t>(XN_DIALECT_CAP_ARC_XZ) |
+                               static_cast<uint32_t>(XN_DIALECT_CAP_ARC_YZ);
+constexpr uint32_t kCapArcR = static_cast<uint32_t>(XN_DIALECT_CAP_ARC_R) |
+                              static_cast<uint32_t>(XN_DIALECT_CAP_ARC_R_NEG);
+constexpr uint32_t kCapArcFull = static_cast<uint32_t>(XN_DIALECT_CAP_ARC_FULL);
+constexpr uint32_t kCapIsoCore = static_cast<uint32_t>(XN_DIALECT_CAP_CYCLE) |
+                                 static_cast<uint32_t>(XN_DIALECT_CAP_COMP) |
+                                 static_cast<uint32_t>(XN_DIALECT_CAP_TOOL_CHANGE) |
+                                 static_cast<uint32_t>(XN_DIALECT_CAP_ORIENT) |
+                                 static_cast<uint32_t>(XN_DIALECT_CAP_M30) |
+                                 static_cast<uint32_t>(XN_DIALECT_CAP_G28) |
+                                 static_cast<uint32_t>(XN_DIALECT_CAP_HELIX);
+constexpr uint32_t kCapSubProgram = static_cast<uint32_t>(XN_DIALECT_CAP_SUBPROGRAM);
+constexpr uint32_t kCap5Axis = static_cast<uint32_t>(XN_DIALECT_CAP_5AXIS);
+constexpr uint32_t kCapLineNo = static_cast<uint32_t>(XN_DIALECT_CAP_LINE_NUMBER);
+
+// ── 单个能力位（供自洽性校验逐条核对用）──────────────────────────────────
+constexpr uint32_t kBitArcXY = static_cast<uint32_t>(XN_DIALECT_CAP_ARC_XY);
+constexpr uint32_t kBitArcXZ = static_cast<uint32_t>(XN_DIALECT_CAP_ARC_XZ);
+constexpr uint32_t kBitArcYZ = static_cast<uint32_t>(XN_DIALECT_CAP_ARC_YZ);
+constexpr uint32_t kBitArcR = static_cast<uint32_t>(XN_DIALECT_CAP_ARC_R);
+constexpr uint32_t kBitArcRNeg = static_cast<uint32_t>(XN_DIALECT_CAP_ARC_R_NEG);
+constexpr uint32_t kBitArcFull = static_cast<uint32_t>(XN_DIALECT_CAP_ARC_FULL);
+constexpr uint32_t kBitArcFullAbsIJK =
+    static_cast<uint32_t>(XN_DIALECT_CAP_ARC_FULL_ABS_IJK);
+constexpr uint32_t kBitCycle = static_cast<uint32_t>(XN_DIALECT_CAP_CYCLE);
+constexpr uint32_t kBitSubProgram = static_cast<uint32_t>(XN_DIALECT_CAP_SUBPROGRAM);
+constexpr uint32_t kBitComp = static_cast<uint32_t>(XN_DIALECT_CAP_COMP);
+constexpr uint32_t kBitToolChange = static_cast<uint32_t>(XN_DIALECT_CAP_TOOL_CHANGE);
+constexpr uint32_t kBitOrient = static_cast<uint32_t>(XN_DIALECT_CAP_ORIENT);
+constexpr uint32_t kBitLineNumber = static_cast<uint32_t>(XN_DIALECT_CAP_LINE_NUMBER);
+constexpr uint32_t kBitM30 = static_cast<uint32_t>(XN_DIALECT_CAP_M30);
+constexpr uint32_t kBitG28 = static_cast<uint32_t>(XN_DIALECT_CAP_G28);
+
+// ── 字序模板（静态只读）──────────────────────────────────────────────────
+// **模板的终止标记是"字种类为 NONE 且无字面量文本"**：字面量项的 `word` 也是
+// `XN_DIALECT_WORD_NONE`（字面量约定），故不能只按 `word` 判终止。
+const XnDialectToken kTokToolChangeM06[] = {
+    {XN_DIALECT_WORD_T,    0, nullptr},   ///< 刀号字（数值由状态机给出）
+    {XN_DIALECT_WORD_NONE, 0, "M06"},     ///< 换刀命令
+    {XN_DIALECT_WORD_NONE, 0, nullptr}    ///< 终止标记
+};
+
+const XnDialectToken kTokToolChangeM6[] = {
+    {XN_DIALECT_WORD_T,    0, nullptr},   ///< 刀号字（数值由状态机给出）
+    {XN_DIALECT_WORD_NONE, 0, "M6"},      ///< 换刀命令
+    {XN_DIALECT_WORD_NONE, 0, nullptr}    ///< 终止标记
+};
+
+const XnDialectToken kTokSubCallM98[] = {
+    {XN_DIALECT_WORD_P,    0, nullptr},   ///< 子程序号字
+    {XN_DIALECT_WORD_NONE, 0, "M98"},     ///< 子程序调用命令
+    {XN_DIALECT_WORD_NONE, 0, nullptr}    ///< 终止标记
+};
+
+const XnDialectToken kTokCycleDrill[] = {
+    {XN_DIALECT_WORD_NONE, 0, "G81"},     ///< 钻孔循环命令
+    {XN_DIALECT_WORD_X,    0, nullptr},   ///< X 字（IR 孔位）
+    {XN_DIALECT_WORD_Y,    0, nullptr},   ///< Y 字（IR 孔位）
+    {XN_DIALECT_WORD_Z,    0, nullptr},   ///< Z 字（IR 孔位）
+    {XN_DIALECT_WORD_F,    0, nullptr},   ///< F 字（IR 进给）
+    {XN_DIALECT_WORD_NONE, 0, nullptr}    ///< 终止标记
+};
+
+// ── 内置方言表（静态只读；**调用方不得改写**）─────────────────────────────
+const XnDialectTable kTableGeneric = {
+    .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
+    .id            = XN_DIALECT_GENERIC,
+    .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore | kCapSubProgram,
+    .reserved0     = 0,
+    .modalRapid    = "G00",
+    .modalFeed     = "G01",
+    .arcCW         = "G02",
+    .arcCCW        = "G03",
+    .planeXY       = "G17",
+    .planeXZ       = "G18",
+    .planeYZ       = "G19",
+    .spindleFwd    = "M03",
+    .spindleRev    = "M04",
+    .spindleStop   = "M05",
+    .orient        = "M19",
+    .compLeft      = "G41",
+    .compRight     = "G42",
+    .compCancel    = "G40",
+    .progBegin     = "O",
+    .progEnd       = "M30",
+    .subBegin      = "O",
+    .subEnd        = "M99",
+    .safetyLine    = "G90 G40 G49 G80",
+    .refPoint      = "G28 Z0",
+    .commentPrefix = "(",
+    .toolChangeWords = kTokToolChangeM06,
+    .subCallWords    = kTokSubCallM98,
+    .cycleDrillWords = kTokCycleDrill,
+    .cycleCancel     = "G80",
+    .decimals      = 3,
+    .decimalsMax   = 4,
+    .maxLineLen    = 0,
+    .needLineNumbers = 0,
+    .programNoDigits = 4,
+    .blockNoStart  = 1,
+    .blockNoStep   = 1,
+    .reserved1     = 0,
+    .feedMax       = 0.0,
+    .rapidMax      = 0.0
+};
+
+const XnDialectTable kTableFanuc = {
+    .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
+    .id            = XN_DIALECT_FANUC,
+    .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore |
+                     kCapSubProgram | kCap5Axis,
+    .reserved0     = 0,
+    .modalRapid    = "G00",
+    .modalFeed     = "G01",
+    .arcCW         = "G02",
+    .arcCCW        = "G03",
+    .planeXY       = "G17",
+    .planeXZ       = "G18",
+    .planeYZ       = "G19",
+    .spindleFwd    = "M03",
+    .spindleRev    = "M04",
+    .spindleStop   = "M05",
+    .orient        = "M19",
+    .compLeft      = "G41",
+    .compRight     = "G42",
+    .compCancel    = "G40",
+    .progBegin     = "O",
+    .progEnd       = "M30",
+    .subBegin      = "O",
+    .subEnd        = "M99",
+    .safetyLine    = "G90 G40 G49 G80",
+    .refPoint      = "G28 Z0",
+    .commentPrefix = "(",
+    .toolChangeWords = kTokToolChangeM06,
+    .subCallWords    = kTokSubCallM98,
+    .cycleDrillWords = kTokCycleDrill,
+    .cycleCancel     = "G80",
+    .decimals      = 3,
+    .decimalsMax   = 4,
+    .maxLineLen    = 0,
+    .needLineNumbers = 0,
+    .programNoDigits = 4,
+    .blockNoStart  = 1,
+    .blockNoStep   = 1,
+    .reserved1     = 0,
+    .feedMax       = 0.0,
+    .rapidMax      = 0.0
+};
+
+/// HEIDENHAIN（iTNC/TNC）——**ISO 编程子集**（见文件头缺口 ①）。
+/// @note 原生对话式格式（`L`/`CC`/`C` 块 + `BEGIN PGM`）在本表结构中无字段可放，
+///       故 `progBegin`/`subBegin` 取空（该控制器不用 O 号），程序识别靠外部文件名。
+const XnDialectTable kTableHeidenhain = {
+    .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
+    .id            = XN_DIALECT_HEIDENHAIN,
+    .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore,
+    .reserved0     = 0,
+    .modalRapid    = "G00",
+    .modalFeed     = "G01",
+    .arcCW         = "G02",
+    .arcCCW        = "G03",
+    .planeXY       = "G17",
+    .planeXZ       = "G18",
+    .planeYZ       = "G19",
+    .spindleFwd    = "M03",
+    .spindleRev    = "M04",
+    .spindleStop   = "M05",
+    .orient        = "M19",
+    .compLeft      = "G41",
+    .compRight     = "G42",
+    .compCancel    = "G40",
+    .progBegin     = "",
+    .progEnd       = "M30",
+    .subBegin      = "",
+    .subEnd        = "",
+    .safetyLine    = "G90 G40 G49 G80",
+    .refPoint      = "G28 Z0",
+    .commentPrefix = ";",
+    .toolChangeWords = kTokToolChangeM6,
+    .subCallWords    = kTokSubCallM98,
+    .cycleDrillWords = kTokCycleDrill,
+    .cycleCancel     = "G80",
+    .decimals      = 3,
+    .decimalsMax   = 3,
+    .maxLineLen    = 0,
+    .needLineNumbers = 0,
+    .programNoDigits = 0,
+    .blockNoStart  = 1,
+    .blockNoStep   = 1,
+    .reserved1     = 0,
+    .feedMax       = 0.0,
+    .rapidMax      = 0.0
+};
+
+/// SINUMERIK（840D / 828D）——G 码不带前导零；**N 块序号为强制**。
+/// @note 该控制器的子程序以 `;` 标签独立成块，本表无标签字段，故不置位
+///       `XN_DIALECT_CAP_SUBPROGRAM`（不可表达者**不置能力位**）。
+const XnDialectTable kTableSinumerik = {
+    .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
+    .id            = XN_DIALECT_SINUMERIK,
+    .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore |
+                     kCap5Axis | kCapLineNo,
+    .reserved0     = 0,
+    .modalRapid    = "G0",
+    .modalFeed     = "G1",
+    .arcCW         = "G2",
+    .arcCCW        = "G3",
+    .planeXY       = "G17",
+    .planeXZ       = "G18",
+    .planeYZ       = "G19",
+    .spindleFwd    = "M3",
+    .spindleRev    = "M4",
+    .spindleStop   = "M5",
+    .orient        = "M19",
+    .compLeft      = "G41",
+    .compRight     = "G42",
+    .compCancel    = "G40",
+    .progBegin     = "",
+    .progEnd       = "M30",
+    .subBegin      = "",
+    .subEnd        = "",
+    .safetyLine    = "G90 G40 G49 G80",
+    .refPoint      = "G28 Z0",
+    .commentPrefix = ";",
+    .toolChangeWords = kTokToolChangeM6,
+    .subCallWords    = kTokSubCallM98,
+    .cycleDrillWords = kTokCycleDrill,
+    .cycleCancel     = "G80",
+    .decimals      = 3,
+    .decimalsMax   = 5,
+    .maxLineLen    = 0,
+    .needLineNumbers = 1,
+    .programNoDigits = 0,
+    .blockNoStart  = 1,
+    .blockNoStep   = 1,
+    .reserved1     = 0,
+    .feedMax       = 0.0,
+    .rapidMax      = 0.0
+};
+
+/// MAZAK（MAZATROL 兼容 + G 代码）。
+const XnDialectTable kTableMazak = {
+    .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
+    .id            = XN_DIALECT_MAZAK,
+    .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore |
+                     kCapSubProgram | kCap5Axis,
+    .reserved0     = 0,
+    .modalRapid    = "G00",
+    .modalFeed     = "G01",
+    .arcCW         = "G02",
+    .arcCCW        = "G03",
+    .planeXY       = "G17",
+    .planeXZ       = "G18",
+    .planeYZ       = "G19",
+    .spindleFwd    = "M03",
+    .spindleRev    = "M04",
+    .spindleStop   = "M05",
+    .orient        = "M19",
+    .compLeft      = "G41",
+    .compRight     = "G42",
+    .compCancel    = "G40",
+    .progBegin     = "O",
+    .progEnd       = "M30",
+    .subBegin      = "O",
+    .subEnd        = "M99",
+    .safetyLine    = "G90 G40 G49 G80",
+    .refPoint      = "G28 Z0",
+    .commentPrefix = "(",
+    .toolChangeWords = kTokToolChangeM06,
+    .subCallWords    = kTokSubCallM98,
+    .cycleDrillWords = kTokCycleDrill,
+    .cycleCancel     = "G80",
+    .decimals      = 3,
+    .decimalsMax   = 4,
+    .maxLineLen    = 0,
+    .needLineNumbers = 0,
+    .programNoDigits = 4,
+    .blockNoStart  = 1,
+    .blockNoStep   = 1,
+    .reserved1     = 0,
+    .feedMax       = 0.0,
+    .rapidMax      = 0.0
+};
+
+/// HAAS（紧凑型 5 轴；英制机默认 4 位小数）。
+const XnDialectTable kTableHaas = {
+    .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
+    .id            = XN_DIALECT_HAAS,
+    .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore |
+                     kCapSubProgram | kCap5Axis,
+    .reserved0     = 0,
+    .modalRapid    = "G00",
+    .modalFeed     = "G01",
+    .arcCW         = "G02",
+    .arcCCW        = "G03",
+    .planeXY       = "G17",
+    .planeXZ       = "G18",
+    .planeYZ       = "G19",
+    .spindleFwd    = "M03",
+    .spindleRev    = "M04",
+    .spindleStop   = "M05",
+    .orient        = "M19",
+    .compLeft      = "G41",
+    .compRight     = "G42",
+    .compCancel    = "G40",
+    .progBegin     = "O",
+    .progEnd       = "M30",
+    .subBegin      = "O",
+    .subEnd        = "M99",
+    .safetyLine    = "G90 G40 G49 G80",
+    .refPoint      = "G28 Z0",
+    .commentPrefix = "(",
+    .toolChangeWords = kTokToolChangeM06,
+    .subCallWords    = kTokSubCallM98,
+    .cycleDrillWords = kTokCycleDrill,
+    .cycleCancel     = "G80",
+    .decimals      = 3,
+    .decimalsMax   = 4,
+    .maxLineLen    = 0,
+    .needLineNumbers = 0,
+    .programNoDigits = 4,
+    .blockNoStart  = 1,
+    .blockNoStep   = 1,
+    .reserved1     = 0,
+    .feedMax       = 0.0,
+    .rapidMax      = 0.0
+};
+
+/// OKUMA（OSP-P）。
+const XnDialectTable kTableOkuma = {
+    .structSize    = static_cast<int32_t>(sizeof(XnDialectTable)),
+    .id            = XN_DIALECT_OKUMA,
+    .caps          = kCapArcs3 | kCapArcR | kCapArcFull | kCapIsoCore |
+                     kCapSubProgram | kCap5Axis,
+    .reserved0     = 0,
+    .modalRapid    = "G00",
+    .modalFeed     = "G01",
+    .arcCW         = "G02",
+    .arcCCW        = "G03",
+    .planeXY       = "G17",
+    .planeXZ       = "G18",
+    .planeYZ       = "G19",
+    .spindleFwd    = "M03",
+    .spindleRev    = "M04",
+    .spindleStop   = "M05",
+    .orient        = "M19",
+    .compLeft      = "G41",
+    .compRight     = "G42",
+    .compCancel    = "G40",
+    .progBegin     = "O",
+    .progEnd       = "M30",
+    .subBegin      = "O",
+    .subEnd        = "M99",
+    .safetyLine    = "G90 G40 G49 G80",
+    .refPoint      = "G28 Z0",
+    .commentPrefix = "(",
+    .toolChangeWords = kTokToolChangeM06,
+    .subCallWords    = kTokSubCallM98,
+    .cycleDrillWords = kTokCycleDrill,
+    .cycleCancel     = "G80",
+    .decimals      = 3,
+    .decimalsMax   = 4,
+    .maxLineLen    = 0,
+    .needLineNumbers = 0,
+    .programNoDigits = 4,
+    .blockNoStart  = 1,
+    .blockNoStep   = 1,
+    .reserved1     = 0,
+    .feedMax       = 0.0,
+    .rapidMax      = 0.0
+};
+
+namespace {
+
+// ── 注册表（**进程级**；按名唯一；重名注册被拒绝而不覆盖）─────────────────
+constexpr int32_t kMaxDialects = 64;   ///< 注册表容量（超出即拒绝注册）
+constexpr int32_t kMaxNameLen  = 32;   ///< 方言名最大字符数
+constexpr int32_t kMaxTokens   = 64;   ///< 字序模板最大项数（防御上限）
+
+/// 注册表条目。
+struct XnDialectSlot {
+    char                  name[kMaxNameLen + 1];  ///< 方言名（ASCII 可见字符；NUL 结尾）
+    const XnDialectTable* table;                 ///< 方言表（借用视图；生命周期随注册方）
+};
+
+XnDialectSlot g_slots[kMaxDialects];  ///< 全局注册表（零初始化；按索引升序遍历）
+int32_t       g_count = 0;            ///< 已注册方言数
+
+/// 判定一个字符串字段是否"有内容"（非 NULL 且非空串）。
+/// @param s 待判字符串。
+/// @return 非 0 = 有内容。
+bool HasText(const char* s) {
+    return (s != nullptr) && (s[0] != '\0');
+}
+
+/// 判定方言名是否可接受（ASCII 可见字符；不含空白与控制字符）。
+/// @param name 方言名（非 NULL）。
+/// @return 非 0 = 可接受。
+bool IsValidName(const char* name) {
+    for (int32_t i = 0; i <= kMaxNameLen; ++i) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        if (c == '\0') {
+            return (i > 0);
+        }
+        if ((c < 0x21u) || (c > 0x7Eu)) {
+            return false;
+        }
+    }
+    return false;   // 未在长度上限内遇到 NUL ⇒ 过长
+}
+
+/// 校验一个字序模板（终止标记存在、保留位为零、字面量非空串）。
+/// @param toks 模板（可空 = 该方言不用此模板）。
+/// @return 非 0 = 模板合法。
+bool TokensOk(const XnDialectToken* toks) {
+    if (toks == nullptr) {
+        return true;
+    }
+    for (int32_t i = 0; i < kMaxTokens; ++i) {
+        const XnDialectToken* tk = &toks[i];
+        if (tk->reserved0 != 0) {
+            return false;
+        }
+        if (tk->word == XN_DIALECT_WORD_NONE) {
+            if (tk->text == nullptr) {
+                return true;            // 终止标记（字面量项 + 无文本）
+            }
+            if (tk->text[0] == '\0') {
+                return false;           // 字面量不得为空串
+            }
+            continue;
+        }
+    }
+    return false;                       // 超出项数上限仍未见终止标记 ⇒ 模板畸形
+}
+
+} // namespace
+
+extern "C" XnStatus XnDialect_DefaultOpts(XnDialectOpts* opts) {
+    if (opts == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    opts->structSize = static_cast<int32_t>(sizeof(XnDialectOpts));
+    opts->decimals = 0;        // 0 = 用方言默认
+    opts->maxLineLen = 0;      // 0 = 用方言默认
+    opts->lineNumbers = 0;     // 0 = 用方言默认
+    opts->requireCaps = 0;     // 0 = 不追加要求
+    opts->reserved0 = 0;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnDialect_Validate(const XnDialectTable* table) {
+    if (table == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (table->structSize != static_cast<int32_t>(sizeof(XnDialectTable))) {
+        return XN_BAD_PARAM;
+    }
+    if ((table->reserved0 != 0) || (table->reserved1 != 0)) {
+        return XN_BAD_PARAM;      // ABI 保留位必须为零
+    }
+    const int32_t id = static_cast<int32_t>(table->id);
+    if ((id < static_cast<int32_t>(XN_DIALECT_GENERIC)) ||
+        (id > static_cast<int32_t>(XN_DIALECT_CUSTOM))) {
+        return XN_BAD_PARAM;
+    }
+    // 小数位：方言契约域 [2, 6]，且实际值不得超上限
+    if ((table->decimals < 2) || (table->decimals > 6)) {
+        return XN_BAD_PARAM;
+    }
+    if ((table->decimalsMax < 2) || (table->decimalsMax > 6)) {
+        return XN_BAD_PARAM;
+    }
+    if (table->decimals > table->decimalsMax) {
+        return XN_BAD_PARAM;
+    }
+    if (table->programNoDigits < 0) {
+        return XN_BAD_PARAM;
+    }
+    if (table->blockNoStep < 1) {
+        return XN_BAD_PARAM;
+    }
+    // 能力位与表内字面量自洽（**置位的能力必有对应的命令字面量或字序模板**）
+    const uint32_t caps = table->caps;
+    if (((caps & kBitArcXY) != 0u) && !HasText(table->planeXY)) {
+        return XN_BAD_PARAM;
+    }
+    if (((caps & kBitArcXZ) != 0u) && !HasText(table->planeXZ)) {
+        return XN_BAD_PARAM;
+    }
+    if (((caps & kBitArcYZ) != 0u) && !HasText(table->planeYZ)) {
+        return XN_BAD_PARAM;
+    }
+    if (((caps & kBitCycle) != 0u) &&
+        ((table->cycleDrillWords == nullptr) || !TokensOk(table->cycleDrillWords))) {
+        return XN_BAD_PARAM;
+    }
+    if (((caps & kBitSubProgram) != 0u) &&
+        ((table->subCallWords == nullptr) || !TokensOk(table->subCallWords) ||
+         !HasText(table->subBegin) || !HasText(table->subEnd))) {
+        return XN_BAD_PARAM;
+    }
+    if (((caps & kBitComp) != 0u) &&
+        (!HasText(table->compLeft) || !HasText(table->compRight) ||
+         !HasText(table->compCancel))) {
+        return XN_BAD_PARAM;
+    }
+    if (((caps & kBitToolChange) != 0u) &&
+        ((table->toolChangeWords == nullptr) || !TokensOk(table->toolChangeWords))) {
+        return XN_BAD_PARAM;
+    }
+    if (((caps & kBitOrient) != 0u) && !HasText(table->orient)) {
+        return XN_BAD_PARAM;
+    }
+    if (((caps & kBitLineNumber) != 0u) && (table->needLineNumbers == 0)) {
+        return XN_BAD_PARAM;
+    }
+    if (((caps & kBitM30) != 0u) && !HasText(table->progEnd)) {
+        return XN_BAD_PARAM;
+    }
+    if (((caps & kBitG28) != 0u) && !HasText(table->refPoint)) {
+        return XN_BAD_PARAM;
+    }
+    // 依赖性能力位：绝对 IJK 蕴含整圆，R 可负蕴含 R 字
+    if (((caps & kBitArcFullAbsIJK) != 0u) && ((caps & kBitArcFull) == 0u)) {
+        return XN_BAD_PARAM;
+    }
+    if (((caps & kBitArcRNeg) != 0u) && ((caps & kBitArcR) == 0u)) {
+        return XN_BAD_PARAM;
+    }
+    // 字序模板本身（即便能力位未置位，也不得畸形）
+    if (!TokensOk(table->toolChangeWords) || !TokensOk(table->subCallWords) ||
+        !TokensOk(table->cycleDrillWords)) {
+        return XN_BAD_PARAM;
+    }
+    return XN_OK;
+}
+
+extern "C" XnStatus XnDialect_Register(const char* name,
+                                        const XnDialectTable* table) {
+    if ((name == nullptr) || (table == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if (!IsValidName(name)) {
+        return XN_BAD_PARAM;      // 空名 / 过长 / 非 ASCII 可见字符
+    }
+    XnStatus st = XnDialect_Validate(table);
+    if (!XN_SUCCEEDED(st)) {
+        return st;                // 表不合法 ⇒ 拒绝注册（不覆盖任何东西）
+    }
+    // 重名注册**必被拒绝**（不覆盖）：静默覆盖会让已存档工艺文件指向错误的方言表
+    for (int32_t i = 0; i < g_count; ++i) {
+        if (strcmp(g_slots[i].name, name) == 0) {
+            return XN_OVERFLOW;
+        }
+    }
+    if (g_count >= kMaxDialects) {
+        return XN_OVERFLOW;       // 注册表已满
+    }
+    const size_t n = strlen(name);
+    memcpy(g_slots[g_count].name, name, n + 1u);
+    g_slots[g_count].table = table;
+    ++g_count;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnDialect_Find(const char* name, const XnDialectTable** out) {
+    if ((name == nullptr) || (out == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    for (int32_t i = 0; i < g_count; ++i) {
+        if (strcmp(g_slots[i].name, name) == 0) {
+            *out = g_slots[i].table;   // 借用视图：不可改写、不可释放
+            return XN_OK;
+        }
+    }
+    return XN_POST_DIALECT_UNKNOWN;
+}
+
+extern "C" XnStatus XnDialect_Builtin(XnDialect id, const XnDialectTable** out) {
+    if (out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    const XnDialectTable* t = nullptr;
+    switch (id) {
+        case XN_DIALECT_GENERIC:    t = &kTableGeneric;    break;
+        case XN_DIALECT_FANUC:      t = &kTableFanuc;      break;
+        case XN_DIALECT_HEIDENHAIN: t = &kTableHeidenhain; break;
+        case XN_DIALECT_SINUMERIK:  t = &kTableSinumerik;  break;
+        case XN_DIALECT_MAZAK:      t = &kTableMazak;      break;
+        case XN_DIALECT_HAAS:       t = &kTableHaas;       break;
+        case XN_DIALECT_OKUMA:      t = &kTableOkuma;      break;
+        case XN_DIALECT_CUSTOM:     return XN_POST_DIALECT_UNKNOWN;
+        default:                    return XN_BAD_PARAM;
+    }
+    *out = t;                      // 借用视图：只读静态数据
+    return XN_OK;
+}
+
+extern "C" XnStatus XnDialect_Capable(const XnDialectTable* table, uint32_t required,
+                                      int32_t* out) {
+    if (out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    const uint32_t caps = (table != nullptr) ? table->caps : 0u;
+    *out = (((caps & required) == required) ? 1 : 0);
+    return XN_OK;
+}

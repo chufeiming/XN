@@ -35,10 +35,11 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、tool/tool、machine/machine、
  *           setup/setup、plan/template
- *  导出:   XnSkipReason、XnWfConstraint、XnWfSeverity、XnOpCondition、
+ *  导出:   XnWfConstraint、XnWfSeverity、XnOpCondition、
  *          XnOpSkip、XnSkipSet、XnOpRequirement、XnOpOrderItem、XnOpOrder、
  *          XnWfViolation、XnWfReport、XnWorkflow_Order / _Check / _SetEnabled /
  *          _SetSkip / _Evaluate
+ *          （`XnSkipReason` **自本头迁至 `setup/setup`**：见下方 rev2 注记）
  *  不变量: 排序结果中**同一装夹的工序连续**（不同装夹不混排）；
  *          抑制/跳过**不改变任何工艺参数**（只改标志与跳过原因）；
  *          报告中每条违反都带定位下标与严重级；未判定的约束**单列计数**，
@@ -47,6 +48,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（阶段一：L11 工艺规划契约冻结；工艺规划组）
+ *      2026-10-20  rev2  `XnSkipReason` 迁至 `setup/setup`（负责人裁决 D-42 附注）：
+ *                       `skipReason` 字段落在 **L5** 的 `XnOperation` 上，而 L5 不得
+ *                       依赖 L11 ⇒ 枚举须与字段同层可及。**既有枚举值逐值不变**
+ *                       （0 / 1 / 2），仅追加新值 ⇒ 枚举即 ABI 的约束满足；
+ *                       本头已 include `setup/setup`，故**源码兼容**，调用方无须改。
  *============================================================================*/
 #ifndef XN_PLAN_WORKFLOW_H
 #define XN_PLAN_WORKFLOW_H
@@ -64,13 +70,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/// 工序跳过原因（12 篇 §3.2）[EVOLVING]
-typedef enum XnSkipReason {
-    XN_SKIP_NONE      = 0,  ///< 未跳过
-    XN_SKIP_DISABLED  = 1,  ///< 人工抑制（`enabled = 0`；**参数保留**）
-    XN_SKIP_CONDITION = 2   ///< 条件不成立（如"仅当毛坯为棒料时才执行"）
-} XnSkipReason;
 
 /// 约束类别（12 篇 §3.1 的四类）[EVOLVING]
 typedef enum XnWfConstraint {

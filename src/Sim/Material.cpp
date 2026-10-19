@@ -1,0 +1,715 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Material.cpp
+ *  模块:   sim（L9 仿真与验证） / material（材料模型与去除量核算）
+ *  职责:   切削 / 空切分列统计、去除量与利用率核算、刀具寿命消耗估算、空切段清单
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **空切与切削是两类问题，绝不可合并成一个数字**（`Material.h` 的定位）。
+ *      空切不浪费材料（根本没切掉东西），但**浪费工时**——刀具在空气中走完全程。
+ *      两者混报时，材料利用率看起来正常而工时成本被低估，报价就错了。
+ *
+ *      **本层就地模拟"高度场推进"，但不写残料模型**：入参 `stock` 是**只读**
+ *      的（L5 拥有残料数据，见 `Sim/Remove.h` 的边界约定），故本层在**本地**
+ *      维护一份"有效顶面"场（`effTop`）来推进判读：某列的材料一旦被本刀路切
+ *      掉，本地顶面即下降，后续 Move 看到的是**切过之后**的料高。于是：
+ *      ① 同一列的材料**只被计一次**（顶面单调下降，天然无重复计数）；
+ *      ② 每个 Move 的"切到料 / 空切"判据与它自己的去除量**同源**——不会出现
+ *      "判为空切却算了它的去除量"这种自相矛盾的账。
+ *
+ *      **网格体素是本层的授权精度**：10 篇 §2 把"残料体积 / 材料利用率 / 工时"
+ *      判给"网格体素"，理由是"统计量对离散误差不敏感"；B-Rep 精确那一半留给
+ *      `Sim/Remove.h` 的残差轮廓。故本层用残料模型**自身的**网格（`cellXY`）
+ *      推进，**不另立分辨率**——残料模型的分辨率就是本层的精度下限。
+ *
+ *      **刀具半径含磨损带**：扫掠半径取 `dia/2 + wearR`。磨损后的实际刃口比
+ *      名义刀径大，判空切时不计磨损会把"贴着旧刀走的那一刀"误判成切削。
+ *
+ *      **刀具寿命是估算，不是测量**：`toolLifePct` = 实际材料去除率与刀具额定
+ *      去除率之比，乘磨损系数与材料加工性系数。两个系数由调用方给定——**工艺
+ *      知识库属 L11，本层只消费不裁决**。刀具未登记额定上限（`maxVc` /
+ *      `maxFz` / 刃数）时本项**不可估算**，此时 `toolLifeValid` 为 0，调用方
+ *      **不得**把 `toolLifePct` 读成"刀具未磨损"。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① **额定去除率的公式未在冻结头写死**：`Material.h` 只说"由实际材料
+ *         去除率与刀具额定去除率之比"，未给额定去除率怎么算。本实现取工程
+ *         通式 `Q = 1000·maxVc·maxFz·fluteZ`（mm³/min：线速度 × 单齿进给 ×
+ *         刃数），并在文件头登记。待裁：把该公式写进冻结头，否则不同实现
+ *         给出的 `toolLifePct` 不可比。
+ *      ② **`mrr` 的分母取"真正切到材料的时间"**：`cutTimeSec` 在本层与
+ *         `airTimeSec` 是**互斥**的两列（与工时链模块的"切削含空切"口径
+ *         **不同**，勿混用），故 MRR 取 `cutVolume / cutTimeSec × 60`。把空切
+ *         时间计入分母会低估去除率，进而低估刀具寿命消耗——那正是"空切浪费
+ *         工时"最该被看见的地方被抹平。
+ *      ③ **入参残料是"本刀路执行前"还是"执行后"未写死**：`XnMaterialRequest`
+ *         的 `stock` 字段只说"提供剩余体积"。本实现取**当前状态**口径：
+ *         `stockVolume` 直取残料模型的 `residualVol`，**不**在本层就地推进
+ *         残料模型（入参只读）。若调用方要"本刀路执行后"的剩余量，应在推进
+ *         残料后再次调用本入口。待裁：写死口径，或给请求结构追加"残料状态"。
+ *      ④ **残料模型不带分区标识**：`XnStockModel` 无 `part` 字段 ⇒
+ *         `XN_WRONG_PARTITION` **在本层无法校验**。本实现**不伪造**分区检查
+ *         （伪造一个恒真的检查比不检查更坏：它会让调用方以为分区已被守住）。
+ *         待裁：`XnStockModel` 追加 `part` 字段，或提供带句柄的残料访问面。
+ *      ⑤ **扫掠体的覆盖判据是"列中心落在刀盘内"**：这是高度场的标准体素
+ *         口径，误差量级为 O(周长 × 网格 / 2)（毫米量级），且**无偏**（多报与
+ *         少报相抵）。残料模型的网格分辨率是本层体积精度的**下限**。
+ *      ⑥ **段长辅助函数与 `Time.cpp` / `Sim.cpp` 重复**：L9 内部无共享私有头
+ *         的机制（公共头冻结，私有头不在本组归属内）⇒ 三处各存一份。三者
+ *         必须逐位一致；改动其一必须同步其余两处。
+ *      ⑦ **材料模块拿不到机床**：请求结构无机床句柄 ⇒ 恒线速段的进给只能
+ *         用 `mv->rpmMax` 封顶，**没有**机床主轴上限的二次封顶。工时链模块
+ *         取到更低的进给时，两边的切削时间会有差（差额只允许出现在"封顶"这
+ *         一项上）。待裁：给 `XnMaterialRequest` 追加机床句柄以对齐口径。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/mem、tool/tool、motion/toolpath、setup/setup、
+ *           setup/stockquery、sim/material、sim/time
+ *  导出:   XnMaterial_DefaultOpts、XnMaterial_Account、XnMaterial_AskAirRuns
+ *  不变量: 切削与空切的 Move 数之和 == 参与判读的 Move 数；
+ *          `cutVolume` 只统计切削（空切恒不贡献材料去除）；
+ *          `utilization` == `cutVolume` / `stockTotal`；
+ *          同一列的材料只被计一次（有效顶面单调下降）；遍历按 Move 序号升序
+ *  线程:   partition-confined（只读刀路与残料模型；本地场随调用创建与销毁）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（L9 仿真实现组：材料核算 / 空切分列 / 寿命估算）
+ *============================================================================*/
+#include "XN/Core/Status.h"
+#include "XN/Core/Mem.h"
+#include "XN/Tool/Tool.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/Setup/Setup.h"
+#include "XN/Setup/StockQuery.h"
+#include "XN/Sim/Material.h"
+#include "XN/Sim/Time.h"
+
+#include <math.h>
+
+namespace {
+
+// ── 常量 ────────────────────────────────────────────────────────────────────
+constexpr double kPi = 3.14159265358979323846;       ///< π
+constexpr double kTwoPi = 6.28318530717958647692;     ///< 2π
+constexpr double kRadToDeg = 57.29577951308232087680; ///< 弧度 → 度
+constexpr double kDegToRad = 0.01745329251994329577;  ///< 度 → 弧度
+constexpr double kLenEps = 1.0e-9;                    ///< 段长判零容差（mm）
+constexpr double kTimeEps = 1.0e-12;                  ///< 时间判零容差（s）
+constexpr double kMinToSec = 60.0;                    ///< 分钟 → 秒
+constexpr double kUnprobed = 1.0e300;                 ///< "尚未探测"的哨兵（真实 Z 不会取到）
+
+// ── 该 Move 是否**参与判读**（切削类；RAPID / DWELL / ARC_MORPH 不参与）──────
+//
+// 口径与 `Time.cpp` 的 `sIsCutKind` 一致：空切是"切削段没切到料"，快移与停留
+// 本来就不切，把它们算成空切会让"空切工时"虚高（快移时间另有其段）。
+bool sIsCutKind(XnMoveKind kind)
+{
+    switch (kind) {
+    case XN_MOVE_FEED:
+    case XN_MOVE_ARC:
+    case XN_MOVE_HELIX:
+    case XN_MOVE_TROCHOID:
+    case XN_MOVE_LEAD_IN:
+    case XN_MOVE_LEAD_OUT:
+    case XN_MOVE_DRILL:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// ── 两点距离 ────────────────────────────────────────────────────────────────
+double sDist(const XnVec3& a, const XnVec3& b)
+{
+    const double dx = a.x - b.x;
+    const double dy = a.y - b.y;
+    const double dz = a.z - b.z;
+    return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// ── 绕圆心的方位角（度）：取值域 [0, 360) ───────────────────────────────────
+double sAzimuthDeg(const XnVec3& p, const XnVec3& center)
+{
+    const double a = atan2(p.y - center.y, p.x - center.x) * kRadToDeg;
+    return (a < 0.0) ? (a + 360.0) : a;
+}
+
+// ── 圆弧类段长：radius × |Δθ|（带符号小角差；整圆取 2π）────────────────────
+double sArcLength(const XnMove* mv, const XnVec3& prev)
+{
+    if (mv->arcFull != 0) {
+        return mv->radius * kTwoPi;
+    }
+    double d = sAzimuthDeg(mv->pt, mv->center) - sAzimuthDeg(prev, mv->center);
+    if (d > 180.0) {
+        d -= 360.0;
+    } else if (d < -180.0) {
+        d += 360.0;
+    }
+    return mv->radius * fabs(d) * kDegToRad;
+}
+
+// ── 段长：自上一 Move 的刀尖到本 Move 刀尖（首段无起点，长度记 0）──────────
+double sSegmentLength(const XnMove* prev, const XnMove* mv)
+{
+    if (prev == nullptr) {
+        return 0.0;
+    }
+    switch (mv->kind) {
+    case XN_MOVE_ARC:
+    case XN_MOVE_HELIX:
+        return sArcLength(mv, prev->pt);
+    case XN_MOVE_TROCHOID:
+        return sDist(prev->pt, mv->pt);  // 摆线段取弦长（IR 未携带摆线幅度）
+    case XN_MOVE_DWELL:
+    case XN_MOVE_ARC_MORPH:
+        return 0.0;                      // 无位移
+    default:
+        return sDist(prev->pt, mv->pt);
+    }
+}
+
+// ── 材料判读的内部产物（**不进公共 ABI**）──────────────────────────────────
+typedef struct XnMaterialJudge {
+    int32_t nCutMoves;   ///< 切到材料的 Move 数
+    int32_t nAirMoves;   ///< 空切的 Move 数
+    int32_t nAirRuns;    ///< 连续空切段数
+    double  cutVolume;   ///< 去除材料体积（mm³）
+    double  cutLength;   ///< 有效切削长度（mm）
+    double  airLength;   ///< 空切长度（mm）
+    double  cutTimeSec;  ///< 切削工时（s；**不含**空切）
+    double  airTimeSec;  ///< 空切工时（s）
+} XnMaterialJudge;
+
+// ── 本地高度场（**判读用**，不写回残料模型）────────────────────────────────
+//
+// `effTop` = 该列的**有效顶面**（残料顶面被本刀路切掉后下降）；`floorZ` = 该列
+// 的已加工基准面。两者都是**首次访问**时才从残料模型探测（惰性探测），未探测
+// 的格子以 `kUnprobed` 标记。
+typedef struct XnMaterialField {
+    const XnStockModel* stock;  ///< 残料模型（只读）
+    XnVec3  bbMin;              ///< 残料包围盒最小角（工件系，mm）
+    double  cellXY;             ///< 网格边长（mm）
+    int32_t nx;                 ///< X 方向列数
+    int32_t ny;                 ///< Y 方向列数
+    double* effTop;             ///< 每列有效顶面（未探测 = `kUnprobed`）
+    double* floorZ;             ///< 每列已加工基准面（mm）
+} XnMaterialField;
+
+// ── 列下标 → 场数组下标（**行主序**：j 优先，与 L5 的列排布一致）──────────
+int64_t sFieldIndex(const XnMaterialField* f, int32_t i, int32_t j)
+{
+    return static_cast<int64_t>(j) * static_cast<int64_t>(f->nx) +
+           static_cast<int64_t>(i);
+}
+
+// ── 惰性探测一列：首次访问时读残料模型，填入有效顶面与基准面 ───────────────
+//
+// 返回 `hasMaterial` = 该列当前**还有料**（`effTop > floorZ`）。
+// 探测失败（模型句柄异常等）**如实上报**，不静默当作"无料"——那会让去除量
+// 被悄悄少算，而少算的去除量没人会发现。
+XnStatus sProbeColumn(XnMaterialField* f, int32_t i, int32_t j, bool* hasMaterial)
+{
+    const int64_t idx = sFieldIndex(f, i, j);
+    if (f->effTop[idx] == kUnprobed) {
+        const double cx = f->bbMin.x + (static_cast<double>(i) + 0.5) * f->cellXY;
+        const double cy = f->bbMin.y + (static_cast<double>(j) + 0.5) * f->cellXY;
+        XnStockProbe probe = {};
+        probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+        const XnStatus st = XnStockQuery_Probe(f->stock, cx, cy, &probe);
+        if (st != XN_OK) {
+            return st;
+        }
+        f->floorZ[idx] = probe.floorZ;
+        f->effTop[idx] = (probe.hasResidual != 0) ? probe.topZ : probe.floorZ;
+    }
+    *hasMaterial = (f->effTop[idx] > f->floorZ[idx]);
+    return XN_OK;
+}
+
+// ── 走一遍 Move 的扫掠体：逐样本、逐列推进有效顶面并累计本 Move 的去除量 ──
+//
+// **推进即判据**：某列的有效顶面被本次扫掠压低 ⇒ 该 Move 切到了料。
+// 顶面单调下降 ⇒ 同一列的材料只被计一次（无重复计数）。
+//
+// 样本步长取 `max(网格/2, 半径/8)`：前者保证不跳过整列，后者把"大刀具"的
+// 样本数压到与半径成正比（成本 O(长度 × 半径 / 网格²)）。
+XnStatus sSweepMove(XnMaterialField* f, const XnVec3& from, const XnVec3& to,
+                    double radius, double* removedVol, bool* engaged)
+{
+    *removedVol = 0.0;
+    *engaged = false;
+
+    const double dx = to.x - from.x;
+    const double dy = to.y - from.y;
+    const double dz = to.z - from.z;
+    const double len = sqrt(dx * dx + dy * dy + dz * dz);
+
+    double step = f->cellXY * 0.5;
+    const double byRadius = radius * 0.125;
+    if (byRadius > step) {
+        step = byRadius;
+    }
+    if (step < kLenEps) {
+        step = kLenEps;
+    }
+    int32_t nSamples = 1;
+    if (len > kLenEps) {
+        nSamples = static_cast<int32_t>(ceil(len / step));
+        if (nSamples < 1) {
+            nSamples = 1;
+        }
+    }
+
+    const double cellArea = f->cellXY * f->cellXY;
+    const double r2 = radius * radius;
+
+    for (int32_t s = 0; s < nSamples; ++s) {
+        const double t = (nSamples == 1)
+                             ? 1.0
+                             : static_cast<double>(s) / static_cast<double>(nSamples - 1);
+        const double px = from.x + dx * t;
+        const double py = from.y + dy * t;
+        const double pz = from.z + dz * t;
+
+        // 刀盘覆盖的列范围（先在 double 域裁剪，避免越界转换）
+        const double fx0 = floor((px - radius - f->bbMin.x) / f->cellXY);
+        const double fx1 = floor((px + radius - f->bbMin.x) / f->cellXY);
+        const double fy0 = floor((py - radius - f->bbMin.y) / f->cellXY);
+        const double fy1 = floor((py + radius - f->bbMin.y) / f->cellXY);
+        if (fx1 < 0.0 || fx0 >= static_cast<double>(f->nx) ||
+            fy1 < 0.0 || fy0 >= static_cast<double>(f->ny)) {
+            continue;  // 整片在残料模型之外 ⇒ 无料可切
+        }
+        const int32_t i0 = (fx0 < 0.0) ? 0 : static_cast<int32_t>(fx0);
+        const int32_t i1 = (fx1 >= static_cast<double>(f->nx))
+                               ? (f->nx - 1)
+                               : static_cast<int32_t>(fx1);
+        const int32_t j0 = (fy0 < 0.0) ? 0 : static_cast<int32_t>(fy0);
+        const int32_t j1 = (fy1 >= static_cast<double>(f->ny))
+                               ? (f->ny - 1)
+                               : static_cast<int32_t>(fy1);
+
+        for (int32_t j = j0; j <= j1; ++j) {
+            for (int32_t i = i0; i <= i1; ++i) {
+                // 覆盖判据：列中心落在刀盘内（体素口径，误差无偏）
+                const double cx = f->bbMin.x + (static_cast<double>(i) + 0.5) * f->cellXY;
+                const double cy = f->bbMin.y + (static_cast<double>(j) + 0.5) * f->cellXY;
+                const double ddx = cx - px;
+                const double ddy = cy - py;
+                if (ddx * ddx + ddy * ddy > r2) {
+                    continue;
+                }
+                bool has = false;
+                const XnStatus st = sProbeColumn(f, i, j, &has);
+                if (st != XN_OK) {
+                    return st;
+                }
+                const int64_t idx = sFieldIndex(f, i, j);
+                double cut = pz;
+                if (cut < f->floorZ[idx]) {
+                    cut = f->floorZ[idx];  // 不低于已加工基准面（基准面以下无残料）
+                }
+                if (f->effTop[idx] > cut) {
+                    *removedVol += (f->effTop[idx] - cut) * cellArea;
+                    f->effTop[idx] = cut;
+                    *engaged = true;
+                }
+            }
+        }
+    }
+    return XN_OK;
+}
+
+// ── 收尾一个连续空切段：写入清单（容量不足时只计数）并累加段数 ─────────────
+//
+// **段数恒为真实段数**（不是写入数）：两段式溢出契约要靠它写出"需求数"。
+void sEmitAirRun(XnMaterialAirRun* runs, int32_t capRuns, int32_t* nWritten,
+                 int32_t* nRuns, int32_t firstMove, int32_t lastMove,
+                 double length, double timeSec)
+{
+    if (runs != nullptr && *nWritten < capRuns) {
+        XnMaterialAirRun rec = {};
+        rec.firstMove = firstMove;
+        rec.lastMove = lastMove;
+        rec.pad0 = 0;
+        rec.pad1 = 0;
+        rec.length = length;
+        rec.timeSec = timeSec;
+        runs[*nWritten] = rec;
+        *nWritten += 1;
+    }
+    *nRuns += 1;
+}
+
+// ── 判读主循环：逐 Move 推进本地高度场，产出判读结果与空切段清单 ──────────
+//
+// **空切段的定义**：参与判读的 Move 序列中**极大连续**的空切子序列。
+// RAPID / DWELL / ARC_MORPH 不参与判读，故**不打断**空切段，也不计入其长度
+// 与工时（快移工时另有其段，混进来会让"空切段工时"虚高）。
+XnStatus sJudgeRun(XnMaterialField* field, const XnToolpath* tp, const XnTool* tool,
+                   const XnMaterialOpts* o, XnMaterialAirRun* runs, int32_t capRuns,
+                   int32_t* nRuns, XnMaterialJudge* jg)
+{
+    const double radius = tool->dia * 0.5 + tool->wearR;  // 磨损带计入实际刃口
+    const int32_t nMoves = XnToolpath_Count(tp);
+    const XnMove* prev = nullptr;
+    int32_t runFirst = -1;
+    int32_t runLast = -1;
+    int32_t nWritten = 0;
+    double runLen = 0.0;
+    double runTime = 0.0;
+    *nRuns = 0;
+
+    for (int32_t i = 0; i < nMoves; ++i) {
+        const XnMove* mv = nullptr;
+        const XnStatus stMv = XnToolpath_At(tp, i, &mv);
+        if (stMv != XN_OK || mv == nullptr) {
+            return (stMv != XN_OK) ? stMv : XN_BAD_PARAM;
+        }
+        const double len = sSegmentLength(prev, mv);
+        if (!sIsCutKind(mv->kind)) {
+            prev = mv;
+            continue;  // 不参与判读的 Move
+        }
+
+        // ── 进给与工时（本模块拿不到机床 ⇒ 无主轴二次封顶，见文件头缺口 ⑦）──
+        int32_t capped = 0;
+        const double feed = XnSimTime_EffectiveFeed(mv, tool, nullptr, 1.0, &capped);
+        const double segTime =
+            (feed > kTimeEps && len > kLenEps) ? (len / feed * kMinToSec) : 0.0;
+
+        // ── 扫掠判读：推进本地高度场，得到本 Move 的去除量与"切到料"结论 ────
+        const XnVec3 from = (prev != nullptr) ? prev->pt : mv->pt;
+        double removed = 0.0;
+        bool engaged = false;
+        const XnStatus stSw = sSweepMove(field, from, mv->pt, radius, &removed, &engaged);
+        if (stSw != XN_OK) {
+            return stSw;
+        }
+        if (o->airDetect == 0) {
+            engaged = true;  // 不做空切判定：全部计入切削列
+        }
+
+        if (engaged) {
+            jg->nCutMoves += 1;
+            jg->cutLength += len;
+            jg->cutTimeSec += segTime;
+            jg->cutVolume += removed;
+            if (runFirst >= 0) {
+                sEmitAirRun(runs, capRuns, &nWritten, nRuns, runFirst, runLast,
+                            runLen, runTime);
+                runFirst = -1;
+            }
+        } else {
+            jg->nAirMoves += 1;
+            jg->airLength += len;
+            jg->airTimeSec += segTime;
+            if (runFirst < 0) {
+                runFirst = i;
+                runLen = 0.0;
+                runTime = 0.0;
+            }
+            runLast = i;
+            runLen += len;
+            runTime += segTime;
+        }
+        prev = mv;
+    }
+    if (runFirst >= 0) {
+        sEmitAirRun(runs, capRuns, &nWritten, nRuns, runFirst, runLast, runLen, runTime);
+    }
+    jg->nAirRuns = *nRuns;  // 段数与清单同源（清单可能未写全，段数恒为真实值）
+    return XN_OK;
+}
+
+// ── 判读编排：建场 → 跑主循环 → 拷清单 → 拆场（拆场点唯一 ⇒ 无泄漏）───────
+//
+// `outBuf` 为调用方的清单缓冲（可空 = 不产出清单，只给段数）；**只有判读成功
+// 且段数不超过 `capRuns` 时才写入**——失败路径与溢出路径都不碰它。
+XnStatus sJudge(const XnMaterialRequest* req, const XnMaterialOpts* o,
+                XnMaterialAirRun* outBuf, int32_t capRuns, int32_t* nRuns,
+                XnMaterialJudge* jg)
+{
+    const XnStockModel* stock = req->stock;
+    const XnTool* tool = req->tool;
+    if (stock == nullptr || tool == nullptr || req->tp == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (tool->dia <= 0.0) {
+        return XN_BAD_PARAM;  // 扫掠体包络无来源（刀径非法）
+    }
+
+    // ── 残料网格（**用残料模型自身的分辨率**，不另立网格）──────────────────
+    XnStockModelInfo info = {};
+    info.structSize = static_cast<int32_t>(sizeof(XnStockModelInfo));
+    const XnStatus stInfo = XnStockQuery_Info(stock, &info);
+    if (stInfo != XN_OK) {
+        return stInfo;
+    }
+    if (info.nx <= 0 || info.ny <= 0 || info.cellXY <= 0.0) {
+        return XN_BAD_PARAM;  // 残料模型无网格 ⇒ 无从判读
+    }
+    const int64_t nx = static_cast<int64_t>(info.nx);
+    const int64_t ny = static_cast<int64_t>(info.ny);
+    const int64_t nCol = nx * ny;
+    if (nx > 0 && nCol / nx != ny) {
+        return XN_OOM;  // 列数乘法溢出
+    }
+
+    // ── 空切段清单的**内部缓冲**（Arena 作用域）──────────────────────────
+    //
+    // 清单先落在内部缓冲，**判读成功之后**才拷给调用方 ⇒ 失败路径绝不写调用方
+    // 的缓冲（"除 `XN_OVERFLOW` 外的一切失败必须不写 `buf`"的契约）。
+    const int64_t nMoveTotal = static_cast<int64_t>(XnToolpath_Count(req->tp));
+    const int64_t maxRuns = nMoveTotal / 2 + 2;  // 空切段数上界（切 / 空交替）
+
+    // ── 本地高度场（两张 double 表；Arena 作用域分配，失败如实报 XN_OOM）────
+    XnArena* arena = nullptr;
+    XnArenaQuota quota = {};
+    quota.structSize = static_cast<int32_t>(sizeof(XnArenaQuota));
+    quota.maxBytes = nCol * 16 + maxRuns * static_cast<int64_t>(sizeof(XnMaterialAirRun)) +
+                     4096;
+    quota.maxBlocks = 8;
+    quota.maxBlockBytes = quota.maxBytes;
+    const XnStatus stArena = XnArena_Create(&arena, &quota);
+    if (stArena != XN_OK) {
+        return stArena;
+    }
+    XnMaterialField field = {};
+    field.stock = stock;
+    field.bbMin = info.bbMin;
+    field.cellXY = info.cellXY;
+    field.nx = info.nx;
+    field.ny = info.ny;
+    XnMaterialAirRun* runs = nullptr;
+    XnStatus stField = XN_ARENA_NEW(arena, double, nCol, &field.effTop);
+    if (stField == XN_OK) {
+        stField = XN_ARENA_NEW(arena, double, nCol, &field.floorZ);
+    }
+    if (stField == XN_OK) {
+        stField = XN_ARENA_NEW(arena, XnMaterialAirRun, maxRuns, &runs);
+    }
+    if (stField == XN_OK) {
+        for (int64_t k = 0; k < nCol; ++k) {
+            field.effTop[k] = kUnprobed;  // 惰性探测的"未访问"标记
+            field.floorZ[k] = 0.0;
+        }
+        stField = sJudgeRun(&field, req->tp, tool, o, runs,
+                            static_cast<int32_t>(maxRuns), nRuns, jg);
+    }
+    // ── 判读成功 ⇒ 才把清单拷给调用方（溢出时**不写**，由调用方报需求数）──
+    if (stField == XN_OK && outBuf != nullptr && *nRuns <= capRuns) {
+        for (int32_t i = 0; i < *nRuns; ++i) {
+            outBuf[i] = runs[i];
+        }
+    }
+    XnArena_Destroy(arena);  // 拆场点唯一（整体释放，无泄漏）
+    return stField;
+}
+
+// ── 选项归一（可空 = 全部默认）─────────────────────────────────────────────
+XnStatus sNormalizeOpts(const XnMaterialRequest* req, XnMaterialOpts* out)
+{
+    if (req->opts != nullptr) {
+        if (req->opts->structSize != static_cast<int32_t>(sizeof(XnMaterialOpts))) {
+            return XN_BAD_PARAM;
+        }
+        *out = *req->opts;
+        return XN_OK;
+    }
+    out->structSize = static_cast<int32_t>(sizeof(XnMaterialOpts));
+    out->airDetect = 1;   // 默认**开启**空切判定
+    out->toolLife = 1;    // 默认**开启**刀具寿命估算
+    out->pad0 = 0;
+    out->pad1 = 0;
+    out->wearFactor = 1.0;  // 基准磨损
+    out->matFactor = 1.0;   // 基准材料
+    out->stockTotal = 0.0;  // <= 0 = 由残料模型推导
+    return XN_OK;
+}
+
+}  // namespace
+
+/**
+ * @brief 写入材料核算的默认选项。[STABLE]
+ * @param[out] opts 接收默认选项（`opts->structSize` **由本入口写入**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `opts` 为 NULL。
+ * @note 默认**开启**空切判定与刀具寿命估算：两者都是工业报价与排程的必需
+ *       输入，默认关闭等于让上层拿到一份"看起来干净"的错账。
+ * @note 默认两个系数取 1.0（基准材料 + 基准磨损）；真实值属工艺知识库，
+ *       由 L11 给出。
+ * @note 默认 `stockTotal` 为 0（<= 0），即由残料模型的剩余量与已去除量之和
+ *       推导。
+ */
+XnStatus XnMaterial_DefaultOpts(XnMaterialOpts* opts)
+{
+    if (opts == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    opts->structSize = static_cast<int32_t>(sizeof(XnMaterialOpts));
+    opts->airDetect = 1;
+    opts->toolLife = 1;
+    opts->pad0 = 0;
+    opts->pad1 = 0;
+    opts->wearFactor = 1.0;
+    opts->matFactor = 1.0;
+    opts->stockTotal = 0.0;
+    return XN_OK;
+}
+
+/**
+ * @brief 核算一条刀路的材料去除与工时（切削与空切分列）。[STABLE]
+ * @param[in]  part 所属分区号（残料模型须与本分区同属；见文件头缺口 ④）。
+ * @param[in]  req  核算请求（刀路 / 刀具 / 残料模型 / 选项）。
+ * @param[out] out  接收统计（`out->structSize` 必须为 `sizeof(XnMaterialStat)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法、`structSize` 不符，或残料模型无网格。
+ * @retval XN_OOM 本地判读场分配失败（残料模型过大）。
+ * @note **切削与空切必须分列读**：`cutVolume` 只统计切削；空切不贡献任何
+ *       材料去除量，但它的长度与工时计入 `airLength` / `airTimeSec`。
+ *       两者不可相加成一个"总工作量"——那正是把两类问题混为一谈。
+ * @note `utilization` 的口径是 **去除占比**（`cutVolume / ` `stockTotal`），
+ *       见 10 篇 §6。坯料利用率（零件体积 / 毛坯体积）**不是**本项。
+ * @note `stockTotal` 取 `opts->stockTotal`；该值 <= 0 时由残料模型的剩余量
+ *       与已去除量之和推导。
+ * @note `toolLifePct` > 1 表示**刀具过载**，调用方应据此触发换刀或报警
+ *       （与刀具段的过载告警联动）。刀具未登记额定上限时 `toolLifeValid`
+ *       为 0，该项**不可估算**。
+ * @note **本层不就地推进残料模型**（入参只读）：判读在本地高度场上进行，
+ *       残料模型的状态保持不变。需要"执行后"的剩余量请在推进残料后复算。
+ * @see XnMaterial_AskAirRuns
+ */
+XnStatus XnMaterial_Account(int32_t part, const XnMaterialRequest* req,
+                             XnMaterialStat* out)
+{
+    (void)part;  // 残料模型不带分区标识 ⇒ 无法校验（文件头缺口 ④）
+    if (req == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (req->structSize != static_cast<int32_t>(sizeof(XnMaterialRequest))) {
+        return XN_BAD_PARAM;
+    }
+    if (out->structSize != static_cast<int32_t>(sizeof(XnMaterialStat))) {
+        return XN_BAD_PARAM;
+    }
+    XnMaterialOpts o = {};
+    const XnStatus stOpt = sNormalizeOpts(req, &o);
+    if (stOpt != XN_OK) {
+        return stOpt;
+    }
+    if (req->tp == nullptr || req->tool == nullptr || req->stock == nullptr) {
+        return XN_BAD_PARAM;
+    }
+
+    XnMaterialJudge jg = {};
+    int32_t nRuns = 0;
+    const XnStatus st = sJudge(req, &o, nullptr, 0, &nRuns, &jg);
+    if (st != XN_OK) {
+        return st;  // 失败路径不改写调用方出参
+    }
+
+    // ── 汇总（切削与空切**分列**；去除量只来自切削）────────────────────────
+    const double cutTimeSec = jg.cutTimeSec;
+    const double mrr = (cutTimeSec > kTimeEps) ? (jg.cutVolume / cutTimeSec * kMinToSec) : 0.0;
+    const double stockVolume = req->stock->residualVol;
+    const double stockTotal = (o.stockTotal > 0.0)
+                                  ? o.stockTotal
+                                  : (req->stock->residualVol + req->stock->removedVol);
+    const double utilization = (stockTotal > 0.0) ? (jg.cutVolume / stockTotal) : 0.0;
+
+    // ── 刀具寿命消耗（**估算**，非测量；额定去除率公式见文件头缺口 ①）──────
+    double toolLifePct = 0.0;
+    int32_t toolLifeValid = 0;
+    if (o.toolLife != 0 && req->tool->maxVc > 0.0 && req->tool->maxFz > 0.0 &&
+        req->tool->fluteZ > 0.0) {
+        const double ratedMrr = 1000.0 * req->tool->maxVc * req->tool->maxFz *
+                                req->tool->fluteZ;  // mm³/min
+        if (ratedMrr > 0.0) {
+            toolLifeValid = 1;
+            if (mrr > 0.0) {
+                toolLifePct = (mrr / ratedMrr) * o.wearFactor * o.matFactor;
+            }
+        }
+    }
+
+    out->nCutMoves = jg.nCutMoves;
+    out->nAirMoves = jg.nAirMoves;
+    out->nAirRuns = jg.nAirRuns;
+    out->toolLifeValid = toolLifeValid;
+    out->pad0 = 0;
+    out->cutVolume = jg.cutVolume;
+    out->stockVolume = stockVolume;
+    out->stockTotal = stockTotal;
+    out->utilization = utilization;
+    out->cutLength = jg.cutLength;
+    out->airLength = jg.airLength;
+    out->cutTimeSec = cutTimeSec;
+    out->airTimeSec = jg.airTimeSec;
+    out->mrr = mrr;
+    out->toolLifePct = toolLifePct;
+    return XN_OK;
+}
+
+/**
+ * @brief 取连续空切段清单（两段式）。[STABLE]
+ * @param[in]  part 所属分区号（残料模型须与本分区同属；见文件头缺口 ④）。
+ * @param[in]  req  核算请求（与核算入口同一组输入）。
+ * @param[out] buf  接收空切段（**调用方提供**的缓冲，容量 `cap`）。
+ * @param[in]  cap  `buf` 的容量（元素数）。
+ * @param[out] n    接收段数（成功时为已写入数；溢出时为**需求数**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容**不得依赖**。
+ * @retval XN_BAD_PARAM 参数非法或 `cap < 0`。
+ * @note **失败契约**：除 `XN_OVERFLOW` 外的一切失败**必须不**写 `*n` 与
+ *       `buf`——写 0 与"没有空切段"不可区分。
+ * @note **本实现比契约更强**：空切段清单先落**内部缓冲**，判读成功且段数不
+ *       超过 `cap` 时才拷给 `buf` ⇒ 失败路径与溢出路径都**不写** `buf`
+ *       （契约只要求"溢出时不得依赖"，本实现连写都不写）。
+ * @note **"没有空切段"是正常结果**：返回 `XN_OK` 且 `*n == 0`。
+ * @note 本入口与核算入口复用同一套判读，**同输入必给同输出**。
+ * @note **空切段的定义**：参与判读的 Move 序列中**极大连续**的空切子序列；
+ *       RAPID / DWELL / ARC_MORPH 不参与判读，故不打断空切段，也不计入其
+ *       长度与工时。
+ * @see XnMaterial_Account
+ */
+XnStatus XnMaterial_AskAirRuns(int32_t part, const XnMaterialRequest* req,
+                                XnMaterialAirRun* buf, int32_t cap, int32_t* n)
+{
+    (void)part;  // 残料模型不带分区标识 ⇒ 无法校验（文件头缺口 ④）
+    if (req == nullptr || n == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (cap < 0) {
+        return XN_BAD_PARAM;
+    }
+    if (buf == nullptr && cap > 0) {
+        return XN_BAD_PARAM;
+    }
+    if (req->structSize != static_cast<int32_t>(sizeof(XnMaterialRequest))) {
+        return XN_BAD_PARAM;
+    }
+    if (req->tp == nullptr || req->tool == nullptr || req->stock == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    XnMaterialOpts o = {};
+    const XnStatus stOpt = sNormalizeOpts(req, &o);
+    if (stOpt != XN_OK) {
+        return stOpt;
+    }
+
+    XnMaterialJudge jg = {};
+    int32_t nRuns = 0;
+    const XnStatus st = sJudge(req, &o, buf, cap, &nRuns, &jg);
+    if (st != XN_OK) {
+        return st;  // 失败路径不改写调用方出参
+    }
+    if (nRuns > cap) {
+        *n = nRuns;  // 需求数
+        return XN_OVERFLOW;  // `buf` 内容不得依赖
+    }
+    *n = nRuns;
+    return XN_OK;
+}

@@ -193,6 +193,13 @@ XnStatus XnModal_DefaultOpts(XnModalOpts* opts);
  * @note 初态即"**什么都没假定**"：平面未选、运动模态未设、补偿关闭、子程序
  *       深度 0。**不得**把初态设成某个常见控制器的默认值——那等于替用户假定
  *       控制器处于某种状态。
+ * @note **rev2 澄清（2026-10-20，负责人裁决 D-40）——`st` 是出参，本函数
+ *       **写入** `structSize`，调用方无需预置**：本函数的 `structSize` 属于
+ *       **被写出的结果**，不是被校验的输入（对比 `XnModal_Decide` 的 `st` 是
+ *       `[in]`，其 `structSize` **必须**由调用方预置为 `sizeof(XnModalState)`，
+ *       不符即 `XN_BAD_PARAM`）。两者的差异来自**参数方向**，不是口径不一致。
+ *       调用方**不得**据此推断"本层不校验 `structSize`"——那会波及
+ *       `XnModal_Decide` 这类真正需要校验的入参。
  */
 XnStatus XnModal_InitState(XnModalState* st);
 

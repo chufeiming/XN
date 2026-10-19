@@ -33,14 +33,17 @@
  *  依赖:   core/status、core/handle、math/pos、tool/tool、machine/machine、
  *           motion/toolpath（IR 类型引用，不产生实现期反向依赖）
  *  导出:   XnStockType、XnStock、XnFixture、XnSetup、XnGroup、XnOperation、
- *          XnStockModel、Setup/Group/Operation/StockModel 系列接口
- *          （含 rev2 增补的 XnGroup_Ask / XnOperation_Ask 读入口）
+ *          XnSkipReason、XnStockModel、Setup/Group/Operation/StockModel 系列接口
+ *          （含 rev2 增补的 XnGroup_Ask / XnOperation_Ask 读入口，
+ *           rev3 增补的 XnSetup_Ask 读入口）
  *  不变量: 毛坯包围盒体积 > 0；Operation 必须挂在某个 Group 下；
  *          残料模型的包围盒覆盖其全部毛坯
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-12  rev1  初版（阶段一：L5 工艺建模契约冻结）
+ *      2026-10-20  rev3  增补 `XnSetup_Ask` 读入口（D-41）与 `XnOperation.skipReason`
+ *                       字段 + `XnSkipReason` 枚举（D-42）；均为**末尾追加**，不改既有字段
  *============================================================================*/
 #ifndef XN_SETUP_SETUP_H
 #define XN_SETUP_SETUP_H
@@ -83,6 +86,31 @@ typedef struct XnFixture {
     int32_t    active;     ///< 非 0 = 参与碰撞检查
 } XnFixture;
 
+/** 工序跳过原因（"为什么这一步没有生成刀路"）[EVOLVING]
+ *
+ *  @note **与 `XnOperation.enabled` 分工**：抑制是**用户意图**（`enabled == 0`，
+ *        用户主动按下的），跳过是**系统判定结果**（条件不成立、毛坯不足、
+ *        约束冲突……）。12 篇 §3.2 要求"抑制与跳过**保留参数**"——参数是工艺资产，
+ *        恢复时不能丢。故"没跑"这件事必须**持久可查**：重启工程后仍要能回答
+ *        "这步为什么被跳过"，否则使用者只会看到一道空洞的缺口。
+ *  @note **rev3 追加（2026-10-20，负责人裁决 D-42）**：此前本层自持侧表记录跳过原因，
+ *        侧表**不随工程文件持久化** ⇒ 语义在持久化边界处丢失。改为落在工序属性上。
+ *  @note **rev3 附注——枚举自 `Plan/Workflow.h` 迁入本头**：本枚举原本定义在 L11
+ *        Plan 头，但 `skipReason` 字段在 **L5** 的 `XnOperation` 上，而 L5 **不得**
+ *        依赖 L11（依赖只向下）⇒ 枚举必须与字段同层可及，故迁至本头。
+ *        **既有枚举值逐值不变**（`XN_SKIP_NONE = 0` / `XN_SKIP_DISABLED = 1` /
+ *        `XN_SKIP_CONDITION = 2`），仅**追加** 4 个新值 ⇒ 枚举即 ABI 的约束满足。
+ */
+typedef enum XnSkipReason {
+    XN_SKIP_NONE       = 0,  ///< 未跳过（本工序已正常参与排序与生成）
+    XN_SKIP_DISABLED   = 1,  ///< 人工抑制（`enabled = 0`；**参数保留**）
+    XN_SKIP_CONDITION  = 2,  ///< 条件不成立（如"仅当毛坯为棒料时才执行"）
+    XN_SKIP_NO_STOCK   = 3,  ///< 毛坯不足（该工序无任何可加工余量）
+    XN_SKIP_NO_TOOL    = 4,  ///< 无刀在库（刀库中无所需刀具）
+    XN_SKIP_CONSTRAINT = 5,  ///< 约束冲突（残料依赖 / 刀具冲突 / 机床能力未解）
+    XN_SKIP_UNRESOLVED = 6   ///< 判据不可得（如机床能力表缺项；计入"未判定"而非"无违反"）
+} XnSkipReason;
+
 /// 工序属性 [EVOLVING]
 typedef struct XnOperation {
     int32_t    number;     ///< 工序号（1 起；NC 中的 O 号）
@@ -94,6 +122,8 @@ typedef struct XnOperation {
     int32_t    simulated;  ///< 非 0 = 已通过仿真验证
     double     stockAllow; ///< 本工序目标留量（mm；半精加工用）
     const char* comment;   ///< 工序注释（借用视图；写入 NC 头部）
+    int32_t    skipReason; ///< 跳过原因（`XnSkipReason`；`XN_SKIP_NONE` = 未跳过）
+                           ///< **rev3 追加**（2026-10-20，负责人裁决 D-42）
 } XnOperation;
 
 /// Group 属性（共享目标几何的一组工序）[EVOLVING]
@@ -174,6 +204,23 @@ XnStatus XnSetup_Delete(XnHandle h);
  * @return XnStatus 成功返回 `XN_OK`。
  */
 XnStatus XnSetup_CanDelete(XnHandle h, int32_t* out);
+
+/**
+ * @brief 读取 Setup 属性。[STABLE]
+ * @param[in]  h    Setup 句柄。
+ * @param[out] out  接收属性拷贝（含 `machine` / `part` / `stock` / `fixture` /
+ *                  `fixtureSetup` / `seq` / `name`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @note **rev3 追加（2026-10-20，负责人裁决 D-41）**：此前本层只写不读——
+ *       `XnSetup` 无读入口，而 **12 篇 §3 的排序键第一条就是"装夹顺序（`Setup.seq`）
+ *       —— 硬约束：不同装夹不能混排"**。上层于是绕开本层公共接口，直接经
+ *       `XnStore_Lookup` 读 `XN_STORE_SETUP` 的载荷——那是**存储层后门**：
+ *       绕过层接口读私有载荷，使本层的字段语义失去唯一出处。
+ *       故补此读入口；上层**应当**改用它，不得再走后门。
+ */
+XnStatus XnSetup_Ask(XnHandle h, XnSetup* out);
 
 /**
  * @brief 创建 Group 并挂到 Setup 下。[STABLE]
