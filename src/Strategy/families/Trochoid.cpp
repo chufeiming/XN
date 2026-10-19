@@ -35,6 +35,29 @@
  *      法向倾斜 φ 时有效径向切深为 `apRad·cos φ`——故约束校验在倾斜之后进行，
  *      否则会把切深悄悄算大。
  *
+ *      **z 向层高 `stepDown`（D-37 的实现缺口，本 rev3 关闭）**：D-37 裁定"摆线/HSM
+ *      共享 opts 缺 z 向层高"⇒ 在 `XnTrochoidOpts` 末尾追加了 `stepDown` 与参数表
+ *      键 `tc_stepdown`。**契约缺口关了，实现缺口当时还在**：该字段只写在默认值
+ *      里、只被 `offsetof` 绑定到参数键上，验证与生成路径都不读它 ⇒ 层高参数
+ *      "声明了、列出来了、却不生效"。本 rev3 把它**真正接进本族**三条路径：
+ *        ① **参数合法性校验**（`sValidateOpts`）：层高必须有限、非负（0 = 按刀径
+ *           自动派生，是**被定义过的合法值**）、且不超过 `kTrochoidStepDownMaxMm`
+ *           （50 mm）——该上界与参数表 `tc_stepdown` 的区间、以及 HSM 族
+ *           `hsm_stepdown` 的区间**逐字一致** ⇒ 跨族同义（D-10 的判据）。
+ *        ② **实际分层推进**（族内规划原语 XnTrochoid_PlanLayers）：按
+ *           `Z_k = zTop - k·dz`
+ *           给出层序列（**乘法递推** ⇒ 无浮点累积漂移），层数由 dz 唯一决定；
+ *           dz = 层高（用户给定）或 0.25·D（自动派生，与 `ZLevel.h` 的 `stepDown`
+ *           同口径；HSM 族的自动派生系数 0.03·D 在 `HSM.cpp` 内，**语义跨族同义**、
+ *           **系数按族分**，即 D-37 的原裁定）。
+ *        ③ **进刀/退刀量**：层间下刀量（plunge）与层间抬刀量（retract）**都等于
+ *           dz**——摆线族的层间过渡就是"退到上一层 z 再下刀 dz"，故二者同值。
+ *      **可达性说明**：本族的生成入口在 XK 接入前是**诚实桩**（几何四步缺一不可），
+ *      故层序列规划由**族内规划原语** XnTrochoid_PlanLayers 承担——与
+ *      `ZLevel.cpp` 的族内层序列规划原语 XnZLevel_PlanLayers 同一形态（族内接口，
+ *      几何接入后由生成入口调用）。**层高已进校验路径**（参数非法即报错），
+ *      故参数一落地即生效。
+ *
  *      **契约缺口登记（同名冲突，本族被迫局部复刻 L1 公式）**：
  *      `XnTrochoidOpts` 在 L1 `XN/Math/Entry.h` 与 L6 `XN/Strategy/Trochoid.h`
  *      中**同名（struct 标签与 typedef 均同名）但布局不同** ⇒ 同一 TU 不可同时
@@ -63,7 +86,8 @@
  *           （族内符号 XnTrochoid_Solve、XnTrochoid_EffectiveApRad、
  *             XnTrochoid_ClassifyEmpty、XnTrochoid_ClassifyReach、
  *             XnTrochoid_ClassifyTolerance、XnTrochoid_ClassifyGouge、
- *             XnTrochoid_PlanMoves、XnTrochoid_StrategyDesc、
+ *             XnTrochoid_PlanMoves、XnTrochoid_PlanLayers、
+ *             XnTrochoid_StrategyDesc、
  *             XnTrochoid_Generate 属 L6 内部接口，不进公共头）
  *  不变量: 选项结构体首字段为 structSize 且等于 sizeof(XnTrochoidOpts)；
  *          参数表与结构体字段一一对应且 offset 落在结构体内；
@@ -75,6 +99,11 @@
  *      2026-10-20  rev1  初版（L6 策略实现组 B：摆线族实现；几何段为诚实桩）
  *      2026-10-20  rev2  补 `tc_stepdown` 参数条目与缺省（负责人裁定 D-37：
  *                      共享 opts 末尾追加 z 向层高），参数布局版本 1u → 2u
+ *      2026-10-20  rev3  **关闭 D-37 留下的实现缺口**：`stepDown` 接进本族三条
+ *                      路径——参数校验（有限 / 非负 / <= 50 mm）、实际分层推进
+ *                      （XnTrochoid_PlanLayers 的 z 序列与层数）、进刀/退刀量
+ *                      （层间 plunge 与 retract 均 = dz）。参数布局版本不变
+ *                      （字段未增删，仅语义接通）。
  *============================================================================*/
 
 #include "XN/Tool/Tool.h"
@@ -98,6 +127,20 @@ constexpr double kRadToDeg = 57.29577951308232087680;
 
 /// 度 → 弧度。
 constexpr double kDegToRad = 0.01745329251994329577;
+
+// ── z 向层高（`XnTrochoidOpts.stepDown`；D-37 的共享字段）────────────────────
+/// 层高的**绝对上界**（mm）：与参数表 `tc_stepdown` 的区间 [0, 50]、以及 HSM 族
+/// `hsm_stepdown` 的区间**逐字一致** ⇒ 跨族同义（D-10 的判据是"是否跨族同义"）。
+constexpr double kTrochoidStepDownMaxMm = 50.0;
+
+/// **自动派生系数**（层高 = 系数 × 刀径）：摆线取 0.25（与 `ZLevel.h` 的
+/// `stepDown` 同口径）；HSM 族取 0.03（07 篇 §13 的 0.02–0.05 D 中值，在
+/// `HSM.cpp` 内）。**语义跨族同义**（z 向层高，0 = 按刀径自动派生），
+/// **系数按族分**——D-37 的原裁定。
+constexpr double kTrochoidAutoStepDownFactor = 0.25;
+
+/// 层序列的**固定容量上限**（层数；固定容量容器 ⇒ 不用动态内存）。
+constexpr int32_t kTrochoidLayersMax = 256;
 
 /// 切削弧角（全角，deg）：θ = 2·arctan(ae / (2·rc))（07 篇 §7.1）。
 double sArcAngleDeg(double rc, double ae)
@@ -400,6 +443,83 @@ extern "C" XnStatus XnTrochoid_PlanMoves(int32_t nArcs, XnTrochoidMovePlan* out)
     return XN_OK;
 }
 
+// ── 层序列规划：Z_k = zTop - k·dz（乘法递推 ⇒ 无浮点累积漂移） ─────────────────
+//
+// **层高 `dz` 的唯一来源是 `XnTrochoidOpts.stepDown`**（D-37 追加的共享字段）：
+// 用户给定（> 0）直接采用；0 = 按刀径自动派生（0.25·D）。本族**不另立**层高入参
+// ——两个真值源会造出互相矛盾的层序列。
+typedef struct XnTrochoidLayerInput {
+    double zTop;      ///< 区域顶面 Z（mm）
+    double zFloor;    ///< 区域底面 Z（mm）
+    double toolDia;   ///< 刀具直径（mm；> 0；层高 = 0 时按它自动派生）
+    double stepDown;  ///< z 向层高（mm；> 0 = 用户指定；0 = 按 0.25·D 自动派生）
+} XnTrochoidLayerInput;
+
+/// 层序列规划结果（层数、z 序列、层间进刀/退刀量）。
+typedef struct XnTrochoidLayerPlan {
+    int32_t nLayers;   ///< 层数（k = 0..nLayers-1）
+    double  dz;        ///< 实际采用的层高（mm）
+    double  plunge;    ///< 层间进刀量（mm；= dz：相邻层之间的下刀量）
+    double  retract;   ///< 层间退刀量（mm；= dz：退到上一层 z 的抬刀量）
+    double  z[kTrochoidLayersMax];  ///< 每层 z（mm；zTop - k·dz）
+} XnTrochoidLayerPlan;
+
+// ── 层序列规划：层高决定层数与每层的 z 深度 ─────────────────────────────────
+extern "C" XnStatus XnTrochoid_PlanLayers(const XnTrochoidLayerInput* in,
+                                           XnTrochoidLayerPlan* out)
+{
+    if (in == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (!isfinite(in->zTop) || !isfinite(in->zFloor) || !isfinite(in->toolDia) ||
+        !isfinite(in->stepDown)) {
+        return XN_BAD_PARAM;
+    }
+    if (!(in->toolDia > 0.0)) {
+        return XN_BAD_PARAM;              // 无刀径 ⇒ 自动派生不可解
+    }
+    if (in->stepDown < 0.0 || in->stepDown > kTrochoidStepDownMaxMm) {
+        return XN_BAD_PARAM;              // 层高非法（负值 / 越上界）
+    }
+    // 层高解析：用户给定优先；0 = 按刀径自动派生（0.25·D）
+    double dz = in->stepDown;
+    if (dz <= 0.0) {
+        dz = kTrochoidAutoStepDownFactor * in->toolDia;
+    }
+    if (!(dz > 0.0) || dz > kTrochoidStepDownMaxMm) {
+        return XN_BAD_PARAM;              // 解析出的层高仍非法（如刀径过大）
+    }
+    const double h = in->zTop - in->zFloor;
+    if (!(h > 0.0)) {
+        return XN_STRAT_EMPTY_REGION;     // 顶面不高于底面 ⇒ 无层可去
+    }
+    // 层数：先取整除，再用乘法比较补足最后一层（不靠累加，故不漂移）
+    const double ratio = h / dz;
+    if (!isfinite(ratio) || ratio > 1.0e6) {
+        return XN_BAD_PARAM;              // 层数失控（层高过小 / 区域过高）
+    }
+    int32_t kMax = static_cast<int32_t>(floor(ratio));
+    if (kMax < 0) {
+        kMax = 0;
+    }
+    if (static_cast<double>(kMax) * dz < h) {
+        kMax += 1;
+    }
+    const int32_t nLayers = kMax + 1;     // k = 0..K
+    if (nLayers > kTrochoidLayersMax) {
+        out->nLayers = nLayers;           // XN_OVERFLOW 必须写出需求数
+        return XN_OVERFLOW;
+    }
+    out->nLayers = nLayers;
+    out->dz = dz;
+    out->plunge = dz;                    // 层间进刀量 = 层高
+    out->retract = dz;                   // 层间退刀量 = 层高
+    for (int32_t k = 0; k < nLayers; ++k) {
+        out->z[k] = in->zTop - static_cast<double>(k) * dz;
+    }
+    return XN_OK;
+}
+
 // ── 参数校验（纯算术：不依赖任何几何量） ───────────────────────────────────────
 static XnStatus sValidateOpts(const XnTrochoidOpts* o, const XnStratCommon* c)
 {
@@ -423,6 +543,13 @@ static XnStatus sValidateOpts(const XnTrochoidOpts* o, const XnStratCommon* c)
         return XN_BAD_PARAM;
     }
     if (!isfinite(o->fz) || !(o->fz > 0.0)) {
+        return XN_BAD_PARAM;
+    }
+    // z 向层高（D-37 的共享字段；本 rev3 起**真的参与判定**）：
+    // 0 = 按刀径自动派生（**被定义过的合法值**，不是"未填"哨兵）；
+    // 负值与超过上界一律拒绝（不夹紧、不静默修正）。
+    if (!isfinite(o->stepDown) || o->stepDown < 0.0 ||
+        o->stepDown > kTrochoidStepDownMaxMm) {
         return XN_BAD_PARAM;
     }
     return XN_OK;
@@ -472,8 +599,10 @@ extern "C" XnStatus XnTrochoid_Generate(const void* opts, const XnStratCommon* c
          ③ 摆动段扫掠体求交：残料预测的体积扣减（预测更新，predicted = 1）；
          ④ 过切预判：摆动段扫掠体与已加工面的干涉检出（MILD，可继续出刀路）。
        四者缺一 ⇒ 无法产出真实刀路 ⇒ 显式未实现（MILD），绝不产出假坐标刀路。
-       接上 XK 后的完整流程：参数校验 → 约束求解（反解 ae + 弧角窗口）→ 走廊
-       提取 → 摆动轨迹构造 → 逐段发射 IR → 残料预测更新 → 过切预判。
+       接上 XK 后的完整流程：参数校验（**含层高校验**）→ **层序列规划**（已实现：
+       XnTrochoid_PlanLayers，层高取自选项的 stepDown，0 = 按 0.25·D 自动派生）
+       → 约束求解（反解 ae + 弧角窗口）→ 走廊提取 → 摆动轨迹构造 → 逐层逐段发射
+       IR → 残料预测更新 → 过切预判。
        注：约束求解与刀具上限核对（ClassifyReach）在几何接入前即可执行，
        届时由族生成入口取工序刀具后调用。
     */

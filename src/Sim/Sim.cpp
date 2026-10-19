@@ -54,6 +54,20 @@
  *         几何（扫掠体 ∩ 毛坯的布尔差集），XK 未接入 ⇒ 门面在调用方要求
  *         `updateStock` 时**返回 `XN_NOT_IMPLEMENTED` 且不写残料**——**绝不**
  *         静默降级为"按名义余量清根"（06 篇 §4.6）。
+ *      ⑤ **三个选项此前"声明了从不读"（rev2 关闭）**：`voxel` / `checkHolder` /
+ *         `parallel` 原先只写在默认值里，仿真路径**从不读它们** ⇒ 体素分辨率、
+ *         刀柄检查开关与并行档位全是**假开关**。rev2 把三者接进本门面：
+ *         ① `voxel` = **残料/干涉判定的分辨率**（mm）：本门面据此核算网格规模，
+ *            **分辨率过高 ⇒ `XN_SIM_MEMORY`**（"体素分辨率过高"正是该分类的语义，
+ *            见 `Sim.h`）；0 = 按模型自动派生（按残料包围盒的最长边派生格数）。
+ *         ② `checkHolder` = **刀柄/主轴头碰撞检查是否在请求集内**：关闭时该检查
+ *            **不是"因能力缺失而未执行"**，故**不计入** `nSkipped`（该计数只计
+ *            "因能力缺失而未执行"的检查项）；开启时该检查被请求但本门面无几何
+ *            后端 ⇒ 计入 `nSkipped` 并如实披露。
+ *         ③ `parallel` = **并行档位**：本门面**只有串行档** ⇒ 请求 > 1 时
+ *            **显式拒绝**（`XN_NOT_IMPLEMENTED`，MILD），**不**"接住请求照样
+ *            串行跑"（那会让调用方以为并行档已生效）。P6：并行档落地后结果必须
+ *            与串行**逐位一致**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、tool/tool、machine/machine、
  *           motion/toolpath、setup/setup、sim/sim、sim/remove
@@ -65,6 +79,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L9 仿真实现组：门面 / 时间轴 / 统计汇总）
+ *      2026-10-20  rev2  **接通三个"写而不读"的选项**（D-50 派工）：`voxel`
+ *                      变成残料/干涉判定的真实分辨率（网格规模核算 + 分辨率过高
+ *                      ⇒ `XN_SIM_MEMORY`）、`checkHolder` 决定刀柄/主轴头检查是否
+ *                      在请求集内（影响 `nSkipped` 的披露口径）、`parallel` 在无
+ *                      并行档时**显式拒绝**（不留假开关）。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -373,6 +392,101 @@ XnStatus sCheckHitsBuffer(const XnSimOpts* opts)
     return XN_OK;
 }
 
+// ── 体素分辨率（`XnSimOpts.voxel`）的常量与网格规模核算 ───────────────────
+//
+// **体素边长是残料/干涉判定的分辨率**（mm）：网格越细，能分辨的过切越浅，
+// 但格数按三次方增长 ⇒ 分辨率过高就是内存不足。`XN_SIM_MEMORY` 的分类语义
+// 原文就是"内存不足（体素分辨率过高）"——本门面据此把分辨率与内存直接挂钩。
+constexpr int32_t kVoxelCellsPerAxis = 256;   ///< 自动派生时每轴的格数上限
+constexpr int64_t kVoxelCellsMax = 67108864;   ///< 网格总格数上限（64 Mi 格）
+constexpr double kVoxelMinMm = 1.0e-4;         ///< 体素边长下界（mm；更细无意义）
+
+// ── 刀路扫掠包围盒（**网格规模的下界**；残料模型不可得时用之）──────────────
+//
+// **不是模型**：残料模型不可得时，本门面用它核算"网格至少得有多大"，
+// 并在文件头登记（不冒充模型、不拿它当毛坯尺寸）。
+XnStatus sToolpathExtent(const XnToolpath* tp, XnVec3* bbMin, XnVec3* bbMax)
+{
+    if (tp == nullptr || bbMin == nullptr || bbMax == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t n = XnToolpath_Count(tp);
+    if (n <= 0) {
+        return XN_SIM_INPUT;               // 空刀路：失败原因出参
+    }
+    bool first = true;
+    for (int32_t i = 0; i < n; ++i) {
+        const XnMove* mv = nullptr;
+        const XnStatus st = XnToolpath_At(tp, i, &mv);
+        if (st != XN_OK || mv == nullptr) {
+            return (st != XN_OK) ? st : XN_BAD_PARAM;
+        }
+        if (first) {
+            *bbMin = mv->pt;
+            *bbMax = mv->pt;
+            first = false;
+            continue;
+        }
+        if (mv->pt.x < bbMin->x) { bbMin->x = mv->pt.x; }
+        if (mv->pt.y < bbMin->y) { bbMin->y = mv->pt.y; }
+        if (mv->pt.z < bbMin->z) { bbMin->z = mv->pt.z; }
+        if (mv->pt.x > bbMax->x) { bbMax->x = mv->pt.x; }
+        if (mv->pt.y > bbMax->y) { bbMax->y = mv->pt.y; }
+        if (mv->pt.z > bbMax->z) { bbMax->z = mv->pt.z; }
+    }
+    return XN_OK;
+}
+
+// ── 网格格数：各轴 ceil(边长 / 体素) 的乘积（各轴至少 1 格）────────────────
+//
+// **溢出保护**：任一轴的格数已超上限时**直接返回超限值**，不做乘法
+// （避免 int64 溢出后反而变小）。
+int64_t sGridCells(const XnVec3& bbMin, const XnVec3& bbMax, double voxel)
+{
+    const double ex = bbMax.x - bbMin.x;
+    const double ey = bbMax.y - bbMin.y;
+    const double ez = bbMax.z - bbMin.z;
+    double axes[3] = { ex, ey, ez };
+    int64_t n[3] = { 1, 1, 1 };
+    for (int32_t k = 0; k < 3; ++k) {
+        if (!(axes[k] > 0.0)) {
+            continue;                       // 该轴退化：按 1 格计
+        }
+        const double cells = ceil(axes[k] / voxel);
+        if (!isfinite(cells) || cells > static_cast<double>(kVoxelCellsMax)) {
+            return kVoxelCellsMax + 1;       // 明显超限：不做乘法
+        }
+        n[k] = static_cast<int64_t>(cells);
+        if (n[k] < 1) {
+            n[k] = 1;
+        }
+    }
+    return n[0] * n[1] * n[2];
+}
+
+// ── 体素分辨率的解析：用户值优先，0 = 按模型自动派生 ───────────────────────
+//
+// 自动派生规则：按**模型**（残料包围盒；不可得时用刀路扫掠包围盒）的最长边，
+// 使每轴格数不超过 `kVoxelCellsPerAxis`；并以下界 `kVoxelMinMm` 兜底。
+// @return 解析出的体素边长（mm，> 0）；0 = **分辨率不可解**（范围不可得）。
+double sResolveVoxel(const XnSimOpts* opts, const XnVec3& bbMin, const XnVec3& bbMax)
+{
+    if (opts != nullptr && opts->voxel > 0) {
+        return static_cast<double>(opts->voxel);
+    }
+    const double ex = bbMax.x - bbMin.x;
+    const double ey = bbMax.y - bbMin.y;
+    const double ez = bbMax.z - bbMin.z;
+    double longest = ex;
+    if (ey > longest) { longest = ey; }
+    if (ez > longest) { longest = ez; }
+    if (!(longest > 0.0)) {
+        return 0.0;                         // 范围不可得：分辨率不可解
+    }
+    const double auto_ = longest / static_cast<double>(kVoxelCellsPerAxis);
+    return (auto_ > kVoxelMinMm) ? auto_ : kVoxelMinMm;
+}
+
 // ── 门面私有：报告的零值初始化（成功路径一次性写全，杜绝半写）──────────────
 void sInitReport(XnSimReport* rep)
 {
@@ -437,6 +551,16 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
     const XnStatus stHits = sCheckHitsBuffer(opts);
     if (stHits != XN_OK) {
         return stHits;
+    }
+    // ── 并行档位：本门面**只有串行档** ⇒ 请求并行档时**显式拒绝** ──────────
+    //
+    // **不留假开关**：接住请求再照样串行跑，会让调用方以为并行档已生效。
+    // P6：并行档落地后，结果必须与串行**逐位一致**（遍历按 Move 序号升序）。
+    if (opts != nullptr && opts->parallel > 1) {
+        return XN_NOT_IMPLEMENTED;  // 失败路径：不改写调用方出参
+    }
+    if (opts != nullptr && opts->voxel < 0) {
+        return XN_BAD_PARAM;       // 非法分辨率（负值）：在动手之前就拒
     }
     if (op != XN_HANDLE_NULL && XN_HANDLE_PARTITION(op) != part) {
         return XN_WRONG_PARTITION;
@@ -511,6 +635,39 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
         }
     }
 
+    // ── 阶段 B'：体素分辨率与网格规模（**分辨率过高 ⇒ XN_SIM_MEMORY**）──────
+    //
+    // `voxel` 是残料/干涉判定的分辨率：网格必须覆盖**模型**（残料包围盒）；
+    // 残料模型不可得时以**刀路扫掠包围盒**为下界（只用于核算规模，登记在
+    // 文件头，不冒充模型）。格数按三次方增长 ⇒ 分辨率过高即内存不足，
+    // 这正是 `XN_SIM_MEMORY` 的分类语义（"内存不足（体素分辨率过高）"）。
+    // （负值分辨率已在动手之前被拒。）
+    XnVec3 bbMin = {};
+    XnVec3 bbMax = {};
+    bool haveBox = false;
+    if (stock != nullptr && stock->structSize == static_cast<int32_t>(sizeof(XnStockModel))) {
+        bbMin = stock->bbMin;
+        bbMax = stock->bbMax;
+        haveBox = true;
+    }
+    if (!haveBox) {
+        const XnStatus stExt = sToolpathExtent(tp, &bbMin, &bbMax);
+        if (stExt == XN_OK) {
+            haveBox = true;
+        }
+    }
+    if (haveBox) {
+        const double voxel = sResolveVoxel(opts, bbMin, bbMax);
+        if (voxel > 0.0) {
+            const int64_t cells = sGridCells(bbMin, bbMax, voxel);
+            if (cells > kVoxelCellsMax) {
+                rep->fault = XN_SIM_MEMORY;  // 体素分辨率过高：失败原因出参
+                return XN_SIM_FAULT;
+            }
+        }
+        // 分辨率不可解（范围不可得）时**不猜**：材料阶段照旧按"未执行"披露
+    }
+
     // ── 阶段 C：过切检测（几何能力缺失 ⇒ 未执行，如实披露）────────────────
     // ── 阶段 D：碰撞检测（门面级无几何后端注入点 ⇒ 未执行，如实披露）──────
     //
@@ -520,7 +677,12 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
     int32_t nSkipped = 0;
     nSkipped += 1;  // 材料去除（网格体素推进）：XK 未接入
     nSkipped += 1;  // 过切检测（扫掠体 vs 工件）：XK 未接入
-    nSkipped += 1;  // 碰撞检测（几何后端）：门面无注入点
+    // 刀柄/主轴头碰撞检查：**只在被请求时**才计入"因能力缺失而未执行"——
+    // `checkHolder` 关闭 ⇒ 该检查不在请求集内 ⇒ 不计入（否则用户关了检查却
+    // 仍被告知"报告不完整"，那是**误披露**）。
+    if (opts == nullptr || opts->checkHolder != 0) {
+        nSkipped += 1;  // 碰撞检测（几何后端）：门面无注入点
+    }
 
     // ── 交付报告（成功路径一次性写全）──────────────────────────────────────
     sInitReport(rep);

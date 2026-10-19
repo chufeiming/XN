@@ -54,10 +54,37 @@
  *         正确的 `structSize`（出参自描述），**不**因入参不匹配而失败。
  *         （`XnMacro_Load` 的 @retval **明列**了"`opts->structSize` 不符"⇒ 该入口
  *         **仍严格校验**。）
+ *      ⑥ **三项资源上限的执行期可达性（rev2 登记）**：指令数与调用深度的守门
+ *         点**已实装**并接在派发路径上（族内记账入口 XnMacro_SandboxEnter /
+ *         XnMacro_SandboxTick / XnMacro_SandboxLeave），但**核心构建无脚本运行时**
+ *         （ADR-7）⇒ 派发路径恒走"未加载脚本"的降级分支 ⇒ 守门点在本构建中
+ *         **不可由公共 API 到达**。运行时绑定接入后**必须**逐条调用那三个记账
+ *         入口。登记待裁（运行时接入即自动生效；在此之前，执行期两项上限只有
+ *         "可测的守门点"而无"可到达的守门点"——**如实登记，不假称已拦下**）。
+ *
+ *      **三项资源上限是 ADR-7 沙箱唯一的"量"的边界**（rev2 实装）：能力位管的是
+ *      "**能不能做**"（文件/网络/反射恒不授予），上限管的是"**能做多少**"——
+ *      脚本可以无限递归、无限吃内存，若无上限则"沙箱"只挡了能力、没挡住资源。
+ *      三者的落点各不相同：
+ *        ① `maxScriptBytes`（脚本字节上限）⇒ **加载路径实测**：读脚本文件并
+ *           **按块计数**（固定 4 KiB 栈缓冲，**不整读、不分配动态内存**），
+ *           **一旦超过上限立即停读并拒绝加载**（`XN_POST_MACRO_ERROR`）——不静默
+ *           截断、不"尽力而为"。本层**只测量、不保留脚本内容**（内容的所有权属
+ *           运行时，见缺口 ②）；文件不可读时**不按超限论处**（读不到就装不进
+ *           沙箱，由既有降级路径处置）。
+ *        ② `maxInstructions`（单次执行指令上限）⇒ **执行路径**的指令预算：一次
+ *           执行（最外层派发）重置预算，嵌套派发与运行时上报的指令都从**同一
+ *           预算**里扣；超预算 ⇒ **中止**（`XN_POST_MACRO_ERROR`），不截断执行。
+ *        ③ `maxCallDepth`（回调嵌套深度上限）⇒ **防无限递归**：进入回调即深度
+ *           +1，超上限 ⇒ **中止**（`XN_POST_MACRO_ERROR`）。
+ *      **确定性（P6）**：限额的判定只依赖**计数与深度**这两个整数量，不依赖浮点、
+ *      不依赖执行顺序 ⇒ 与调用次序无关地稳定。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、motion/toolpath、post/post、post/macro
  *  导出:   XnMacro_Create、XnMacro_DefaultOpts、XnMacro_Load、XnMacro_Unload、
  *          XnMacro_Available、XnMacro_Caps、XnMacro_HandlerName、XnMacro_Dispatch
+ *          （族内记账入口 XnMacro_SandboxEnter、XnMacro_SandboxTick、
+ *            XnMacro_SandboxLeave：运行时绑定与自测取证用，不进公共头）
  *  不变量: 宏管理器持有的一切能力位**不含** `XN_MACRO_CAP_FILE` /
  *          `XN_MACRO_CAP_NETWORK` / `XN_MACRO_CAP_REFLECT`；未加载脚本时
  *          `XnMacro_Dispatch` 恒返回 `XN_OK` 且不产生文本
@@ -65,6 +92,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W26 实现组：能力沙箱 + 处理器名契约 + 优雅降级）
+ *      2026-10-20  rev2  **三项资源上限实装**（D-50 派工）：`maxScriptBytes` 在
+ *                      加载路径实测并拒绝超限脚本；`maxInstructions` 与
+ *                      `maxCallDepth` 的守门点接进派发路径，并导出族内记账入口
+ *                      供运行时绑定接入与自测取证（执行期可达性缺口如实登记）。
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -72,6 +103,7 @@
 #include "XN/Post/Post.h"
 #include "XN/Post/Macro.h"
 
+#include <stdio.h>
 #include <string.h>
 
 namespace {
@@ -87,6 +119,12 @@ constexpr int32_t kDefaultMaxScriptBytes  = 1048576;  ///< 1 MiB
 constexpr int32_t kDefaultMaxInstructions = 1000000;   ///< 100 万条
 constexpr int32_t kDefaultMaxCallDepth    = 8;         ///< 8 层
 
+/// 测量脚本字节数时的**固定读缓冲**（栈上；不分配动态内存）。
+constexpr size_t kScriptProbeBufBytes = 4096;
+
+/// 脚本字节数的计数上限（防溢出；1 TiB 远超任何脚本，而选项上限是 int32）。
+constexpr int64_t kScriptBytesHardMax = 1099511627776;
+
 } // namespace
 
 /// 宏管理器本体（不透明类型 `XnMacro` 的私有布局；公共头只前置声明）。
@@ -94,8 +132,66 @@ struct XnMacro {
     XnArena* arena;      ///< 所属 Arena
     uint32_t caps;       ///< 实际持有的能力位（**恒不含**被禁能力）
     int32_t  loaded;     ///< 是否已加载脚本（核心构建无运行时 ⇒ 恒 0）
-    int32_t  reserved0;  ///< ABI 保留位（必须置 0）
+    int32_t  maxScriptBytes;  ///< 生效的脚本字节上限（> 0）
+    int32_t  maxInstructions; ///< 生效的单次执行指令上限（> 0）
+    int32_t  maxCallDepth;    ///< 生效的回调嵌套深度上限（> 0）
+    int32_t  callDepth;       ///< 当前回调嵌套深度（0 = 不在回调内）
+    int64_t  instrUsed;       ///< 当前执行已消耗的指令数
+    int64_t  scriptBytes;     ///< 已测得的脚本字节数（0 = 未测得）
+    int32_t  reserved0;       ///< ABI 保留位（必须置 0）
 };
+
+namespace {
+
+// ── 沙箱：生效上限的解析（<= 0 = 取缺省；与 `Macro.h` 的 @note 一致）──────────
+void sResolveLimits(const XnMacroOpts* opts, int32_t* maxBytes, int32_t* maxInstr,
+                    int32_t* maxDepth)
+{
+    *maxBytes = ((opts != nullptr) && (opts->maxScriptBytes > 0))
+                    ? opts->maxScriptBytes : kDefaultMaxScriptBytes;
+    *maxInstr = ((opts != nullptr) && (opts->maxInstructions > 0))
+                    ? opts->maxInstructions : kDefaultMaxInstructions;
+    *maxDepth = ((opts != nullptr) && (opts->maxCallDepth > 0))
+                    ? opts->maxCallDepth : kDefaultMaxCallDepth;
+}
+
+// ── 沙箱：脚本字节数**实测**（只测量，不保留内容）──────────────────────────
+//
+// 固定 4 KiB 栈缓冲 + **按块计数** ⇒ 不整读大文件、不分配动态内存。
+// **一旦超过上限立即停读**（不把超大文件读完再判）。
+// @return XN_OK = 已测得（`*bytesOut` = 字节数）；`XN_POST_MACRO_ERROR` = 超过上限；
+//         `XN_BAD_PARAM` = 文件不可读（**不按超限论处**：读不到就装不进沙箱）。
+XnStatus sMeasureScript(const char* path, int32_t limit, int64_t* bytesOut)
+{
+    *bytesOut = 0;
+    FILE* f = fopen(path, "rb");
+    if (f == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    char buf[kScriptProbeBufBytes];
+    int64_t total = 0;
+    XnStatus st = XN_OK;
+    for (;;) {
+        const size_t n = fread(buf, 1, sizeof(buf), f);
+        if (n == 0) {
+            break;                       // EOF 或读错误：按已测得的字节数处置
+        }
+        total += static_cast<int64_t>(n);
+        if (total > static_cast<int64_t>(limit)) {
+            st = XN_POST_MACRO_ERROR;    // 超限：立即停读（不静默截断）
+            break;
+        }
+        if (total > kScriptBytesHardMax) {
+            st = XN_POST_MACRO_ERROR;    // 计数封顶（不可能发生的极端情况）
+            break;
+        }
+    }
+    fclose(f);
+    *bytesOut = total;
+    return st;
+}
+
+} // namespace
 
 extern "C" XnStatus XnMacro_Create(XnArena* arena, XnMacro** out) {
     if ((arena == nullptr) || (out == nullptr)) {
@@ -109,6 +205,12 @@ extern "C" XnStatus XnMacro_Create(XnArena* arena, XnMacro** out) {
     m->arena = arena;
     m->caps = 0;
     m->loaded = 0;
+    m->maxScriptBytes = kDefaultMaxScriptBytes;
+    m->maxInstructions = kDefaultMaxInstructions;
+    m->maxCallDepth = kDefaultMaxCallDepth;
+    m->callDepth = 0;
+    m->instrUsed = 0;
+    m->scriptBytes = 0;
     m->reserved0 = 0;
     *out = m;
     return XN_OK;
@@ -150,6 +252,27 @@ extern "C" XnStatus XnMacro_Load(XnMacro* m, const char* path,
             return XN_BAD_PARAM;
         }
     }
+    // ── 资源上限：解析并落到管理器（<= 0 = 取缺省）────────────────────────
+    int32_t maxBytes = 0;
+    int32_t maxInstr = 0;
+    int32_t maxDepth = 0;
+    sResolveLimits(opts, &maxBytes, &maxInstr, &maxDepth);
+    m->maxScriptBytes = maxBytes;
+    m->maxInstructions = maxInstr;
+    m->maxCallDepth = maxDepth;
+    m->callDepth = 0;
+    m->instrUsed = 0;
+    // ── 脚本字节上限：**实测**并拒绝超限脚本 ─────────────────────────────
+    //
+    // 只测量、不保留内容（内容的所有权属运行时，见文件头缺口 ②）。
+    // 超限 ⇒ **拒绝加载**（`XN_POST_MACRO_ERROR`）：不静默截断、不"尽力而为"。
+    int64_t scriptBytes = 0;
+    const XnStatus stSize = sMeasureScript(path, maxBytes, &scriptBytes);
+    if (stSize == XN_POST_MACRO_ERROR) {
+        m->scriptBytes = scriptBytes;
+        return XN_POST_MACRO_ERROR;  // 脚本超出字节上限 ⇒ 拒绝
+    }
+    m->scriptBytes = (stSize == XN_OK) ? scriptBytes : 0;
     // **核心零第三方依赖**（ADR-7）：核心构建**不接入脚本运行时** ⇒ 恒"本机没有
     // 这个能力"。这是冻结头明定的**优雅降级**（非致命），与"脚本写错了"
     // （`XN_POST_MACRO_ERROR`）用**不同的码**，处置方式完全不同。
@@ -164,6 +287,8 @@ extern "C" XnStatus XnMacro_Unload(XnMacro* m) {
     }
     m->caps = 0;        // 幂等：未加载脚本时亦返回 XN_OK
     m->loaded = 0;
+    m->callDepth = 0;   // 沙箱记账复位：卸载后不留半截的执行上下文
+    m->instrUsed = 0;
     return XN_OK;
 }
 
@@ -213,6 +338,61 @@ extern "C" XnStatus XnMacro_HandlerName(XnPostEvent ev, const char** name) {
     return XN_OK;
 }
 
+// ── 沙箱记账入口（族内；运行时绑定与自测取证用；**不进公共头**）────────────
+//
+// **上报已执行的指令数**：超预算 ⇒ 中止，且**不**扣减（预算停在限额内 ⇒ 判定
+// 只依赖计数，与执行顺序无关，P6 稳定）。
+// @param[in,out] m     宏管理器。
+// @param[in]     nInstr 本次上报的指令条数（>= 0）。
+// @return XnStatus `XN_OK` = 记账成功；`XN_POST_MACRO_ERROR` = 超指令预算。
+extern "C" XnStatus XnMacro_SandboxTick(XnMacro* m, int32_t nInstr) {
+    if (m == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (nInstr < 0) {
+        return XN_BAD_PARAM;
+    }
+    const int64_t used = m->instrUsed + static_cast<int64_t>(nInstr);
+    if (used > static_cast<int64_t>(m->maxInstructions)) {
+        return XN_POST_MACRO_ERROR;   // 超指令预算 ⇒ 中止（不截断执行）
+    }
+    m->instrUsed = used;
+    return XN_OK;
+}
+
+// ── 沙箱记账：进入一次脚本执行（深度 +1；最外层进入时重置指令预算）─────────
+//
+// **防无限递归**：进入前先查深度，超上限 ⇒ 中止（不执行处理器）。
+// @return XnStatus `XN_OK` = 进入成功；`XN_POST_MACRO_ERROR` = 超深度 / 超预算。
+extern "C" XnStatus XnMacro_SandboxEnter(XnMacro* m) {
+    if (m == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (m->callDepth >= m->maxCallDepth) {
+        return XN_POST_MACRO_ERROR;   // 超嵌套深度 ⇒ 中止（防无限递归）
+    }
+    if (m->callDepth == 0) {
+        m->instrUsed = 0;              // 一次执行开始：指令预算重置
+    }
+    m->callDepth += 1;
+    const XnStatus st = XnMacro_SandboxTick(m, 1);   // 本次处理器调用计 1 条
+    if (!XN_SUCCEEDED(st)) {
+        m->callDepth -= 1;             // 记账失败：深度回退（不留脏状态）
+    }
+    return st;
+}
+
+// ── 沙箱记账：退出一次脚本执行（深度 -1；与 Enter 配对）─────────────────────
+extern "C" XnStatus XnMacro_SandboxLeave(XnMacro* m) {
+    if (m == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (m->callDepth > 0) {
+        m->callDepth -= 1;
+    }
+    return XN_OK;
+}
+
 extern "C" XnStatus XnMacro_Dispatch(XnMacro* m, XnPostEvent ev, XnMacroCtx* ctx) {
     if ((m == nullptr) || (ctx == nullptr)) {
         return XN_BAD_PARAM;
@@ -224,16 +404,21 @@ extern "C" XnStatus XnMacro_Dispatch(XnMacro* m, XnPostEvent ev, XnMacroCtx* ctx
         // 未加载脚本：宏是**可选增强** ⇒ 事件照常派发、不产生文本、**不改写 ctx**
         return XN_OK;
     }
-    // 已加载脚本：处理器名是本层的**稳定契约**（脚本按名字挂接，引擎按名字调用）
+    // 已加载脚本：**先过沙箱**（调用深度 + 指令预算）；超限 ⇒ **中止**——
+    // 不执行处理器、**不改写 ctx**（失败路径不改写调用方出参）。
+    const XnStatus stEnter = XnMacro_SandboxEnter(m);
+    if (!XN_SUCCEEDED(stEnter)) {
+        return stEnter;   // XN_POST_MACRO_ERROR：超深度 / 超预算 ⇒ 中止
+    }
+    // 处理器名是本层的**稳定契约**（脚本按名字挂接，引擎按名字调用）
     const char* handler = nullptr;
     XnStatus st = XnMacro_HandlerName(ev, &handler);
-    if (!XN_SUCCEEDED(st)) {
-        return st;
-    }
-    if (handler == nullptr) {
-        return XN_BAD_PARAM;
+    if (!XN_SUCCEEDED(st) || (handler == nullptr)) {
+        XnMacro_SandboxLeave(m);
+        return (handler == nullptr) ? XN_BAD_PARAM : st;
     }
     // 核心构建**无脚本运行时**（Lua 不进核心链接，ADR-7）⇒ 无文本可追加；
     // `ctx` 的出参保持调用方写入的值（宏不改写运动）。
+    XnMacro_SandboxLeave(m);
     return XN_OK;
 }

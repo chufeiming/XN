@@ -22,6 +22,11 @@
 #   调用方拥有，**引擎不解释其语义**，在 src/ 里"从不读"是正常的
 #   （结构性出参 / 调用方自有的数据记录）。
 #   与之相对，`XnTrochoidOpts.stepDown` 等 24 条**未登记**——按真缺陷处理。
+#   rev2（2026-10-20，裁决 D-61）：补登 3 条**出参向**字段（`OUT` 类），依据是
+#   头注释自身写明"由本层回填、供调用方/下游读取"——本层不读自己的出参是**分层正常**，
+#   不是"承诺了却不兑现"。这 3 条与上方 20 条 OUT 先例**同形**。
+#   **入参向（`Xn*Opts`）与状态向（`XnModalState`）的字段一条都不许登记豁免**——
+#   豁免是登记，不是额度。
 #
 # ── 阻断项（**未登记为豁免**，按真缺陷处理）────────────────────────────────────
 #   · XnTrochoidOpts.stepDown —— D-37（2026-10-20）追加到摆线/HSM 共享 opts
@@ -60,3 +65,6 @@ DEADOPT | XnProbeResult.accuracy | OUT | 探测结果由引擎回填（src/Plan/
 DEADOPT | XnFormatView.header | OUT | 存档视图由引擎回填（src/IO/XNFormat.cpp），由调用方读 | 2026-10-20 rev1 | 门禁工具组
 DEADOPT | XnChunkPlan.maxChunk | OUT | 分块计划由引擎回填（src/Core/Thread.cpp 的 XnThread_MakePlan），由调用方读 | 2026-10-20 rev1 | 门禁工具组
 DEADOPT | XnIkStation.part | OUT | 工位清单由调用方提供，引擎只按 seq 选站，part 由调用方读 | 2026-10-20 rev1 | 门禁工具组
+DEADOPT | XnModalEvent.arcFull | OUT | 模态事件由模态层产出、供调用方/宿主读；本层判定不依赖自己产出的字段（"本层不读自己的出参"是分层正常，非死选项） | 2026-10-20 rev2 | 负责人（D-61）
+DEADOPT | XnNcBlock.moveIndex | OUT | NC 块由写出器回填、供调用方读（追溯到 IR Move 序号）；引擎不据其再决策 | 2026-10-20 rev2 | 负责人（D-61）
+DEADOPT | XnNcBlock.event | OUT | 同上：触发该块的事件类型是写给调用方的元数据，引擎不据其再决策 | 2026-10-20 rev2 | 负责人（D-61）

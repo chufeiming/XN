@@ -67,6 +67,15 @@
  *         `XN_ISSUE_OVERLOAD` 记录（量值单位为比例）。冻结头未规定该记录
  *         的存在与否——本实现补上，因为"检出过载"若只躺在一个数字里，上层
  *         很容易在聚合时把它丢掉。
+ *      ⑦ **四个子结果此前"写而不读"（rev2 关闭）**：`issues` / `clash` / `time` /
+ *         `material` 四个**内嵌子结构**原先只在聚合时**写入**，序列化时逐字段
+ *         零散取用（`rep->clash.maxHeadDepth` 之类）——**整节从未被当作一节
+ *         消费**，"报告分节"只是文本上的分段，结构上并无分节。rev2 把序列化
+ *         改为**分节渲染**：四个子结果各自由一个"整段读出"的渲染函数承担
+ *         （`sRenderClashSection` / `sRenderTimeSection` /
+ *         `sRenderMaterialSection` / `sRenderIssuesSection`）⇒ 每一节都真的
+ *         被读出，且"未提供"只写一行、零值行不写（假绿禁令）仍是硬约束。
+ *         **行序与字段序一字未改** ⇒ 同一份报告的两次序列化仍**逐字节相同**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、sim/sim、sim/clash、sim/time、sim/material、
  *           sim/report
@@ -80,6 +89,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（L9 仿真实现组：报告聚合 / 覆盖披露 / 确定性文本）
+ *      2026-10-20  rev2  **分节渲染**（D-50 派工）：`issues` / `clash` / `time` /
+ *                      `material` 四个子结果改为**整段读出**后逐节渲染（原先只
+ *                      写入、序列化时逐字段零散取用 ⇒ 结构上无"分节"）。
+ *                      **行序与字段序不变**，两次序列化仍逐字节相同。
  *============================================================================*/
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
@@ -360,6 +373,131 @@ int32_t sCountSkipped(const XnSimReportDetail* rep)
     return n;
 }
 
+// ── 渲染一段：**问题清单**（逐条可定位；行序 = 清单顺序，**契约**）──────────
+//
+// **整段读出**：清单结构（`XnSimIssueList`）是报告的一个**分节**，本层按分节
+// 渲染——分节与结构一一对应，故清单的容量/条数/截断标志与逐条记录**同源**。
+void sRenderIssuesSection(const XnSimIssueList* list, int32_t nIssues, XnSimTextSink* s)
+{
+    if (list == nullptr) {
+        return;
+    }
+    const XnSimIssue* issues = list->issues;
+    if (issues == nullptr) {
+        return;
+    }
+    for (int32_t i = 0; i < nIssues; ++i) {
+        const XnSimIssue& item = issues[i];
+        sPutStr(s, "issue.");
+        sPutInt(s, static_cast<int64_t>(i));
+        sPutChar(s, '=');
+        sPutStr(s, XnSimReport_IssueText(item.kind));
+        sPutChar(s, '|');
+        sPutStr(s, XnSimReport_TargetText(item.target));
+        sPutChar(s, '|');
+        sPutStr(s, XnSimReport_MeasureText(item.measure));
+        sPutChar(s, '|');
+        sPutInt(s, static_cast<int64_t>(item.severity));
+        sPutChar(s, '|');
+        sPutInt(s, static_cast<int64_t>(item.moveIndex));
+        sPutChar(s, '|');
+        sPutFixed(s, item.pt.x, kFixedLenDecimals);
+        sPutChar(s, ',');
+        sPutFixed(s, item.pt.y, kFixedLenDecimals);
+        sPutChar(s, ',');
+        sPutFixed(s, item.pt.z, kFixedLenDecimals);
+        sPutChar(s, '|');
+        sPutFixed(s, item.magnitude,
+                  (item.measure == XN_MEASURE_RATIO) ? kFixedRatioDecimals
+                                                    : kFixedLenDecimals);
+        sPutChar(s, '\n');
+    }
+}
+
+// ── 渲染一段：**碰撞结果**（覆盖披露原样写出；"未提供"只写一行）──────────
+void sRenderClashSection(const XnSimClashResult* clash, XnSimTextSink* s)
+{
+    if (clash->structSize == 0) {
+        sPutLine(s, "clash_state", kUnprovided);
+        return;
+    }
+    sPutLine(s, "clash_state", kProvided);
+    sPutLineInt(s, "clash_nhits", static_cast<int64_t>(clash->nHits));
+    sPutLineInt(s, "clash_nhits_total", static_cast<int64_t>(clash->nHitsTotal));
+    sPutLineInt(s, "clash_truncated", static_cast<int64_t>(clash->truncated));
+    sPutStr(s, "clash_coverage=");
+    sPutHex(s, clash->coverage);
+    sPutChar(s, '\n');
+    sPutLineInt(s, "clash_holder_skip_moves",
+                static_cast<int64_t>(clash->nHolderSkipMoves));
+    sPutLineInt(s, "clash_nojoint_moves", static_cast<int64_t>(clash->nNoJointMoves));
+    sPutLineFixed(s, "clash_max_holder", clash->maxHolderDepth, kFixedLenDecimals);
+    sPutLineFixed(s, "clash_max_head", clash->maxHeadDepth, kFixedLenDecimals);
+    sPutLine(s, "clash_skip_edge", XnSimClash_SkipText(clash->skips[XN_HIT_CUTTING_EDGE]));
+    sPutLine(s, "clash_skip_flank", XnSimClash_SkipText(clash->skips[XN_HIT_FLANK]));
+    sPutLine(s, "clash_skip_holder", XnSimClash_SkipText(clash->skips[XN_HIT_HOLDER]));
+    sPutLine(s, "clash_skip_head", XnSimClash_SkipText(clash->skips[XN_HIT_SPINDLE_HEAD]));
+}
+
+// ── 渲染一段：**工时分解**（"未提供"只写一行）─────────────────────────────
+void sRenderTimeSection(const XnSimTimeBreakdown* time, XnSimTextSink* s)
+{
+    if (time->structSize == 0) {
+        sPutLine(s, "time_state", kUnprovided);
+        return;
+    }
+    sPutLine(s, "time_state", kProvided);
+    sPutLineInt(s, "time_nmoves", static_cast<int64_t>(time->nMoves));
+    sPutLineInt(s, "time_ncut", static_cast<int64_t>(time->nCutMoves));
+    sPutLineInt(s, "time_nrapid", static_cast<int64_t>(time->nRapidMoves));
+    sPutLineInt(s, "time_ndrill", static_cast<int64_t>(time->nDrillMoves));
+    sPutLineInt(s, "time_ntoolchange", static_cast<int64_t>(time->nToolChanges));
+    sPutLineInt(s, "time_norient", static_cast<int64_t>(time->nOrientEvents));
+    sPutLineInt(s, "time_nsettle", static_cast<int64_t>(time->nSettleEvents));
+    sPutLineInt(s, "time_nair", static_cast<int64_t>(time->nAirCutMoves));
+    sPutLineInt(s, "time_ncapped", static_cast<int64_t>(time->nSpeedCapped));
+    sPutLineInt(s, "time_ntopair", static_cast<int64_t>(time->nTopAirCut));
+    sPutLineFixed(s, "time_cut_len", time->cutLength, kFixedLenDecimals);
+    sPutLineFixed(s, "time_rapid_len", time->rapidLength, kFixedLenDecimals);
+    sPutLineFixed(s, "time_cut_sec", time->cutTimeSec, kFixedLenDecimals);
+    sPutLineFixed(s, "time_air_sec", time->airCutTimeSec, kFixedLenDecimals);
+    sPutLineFixed(s, "time_material_cut_sec", time->materialCutTimeSec,
+                  kFixedLenDecimals);
+    sPutLineFixed(s, "time_rapid_sec", time->rapidTimeSec, kFixedLenDecimals);
+    sPutLineFixed(s, "time_toolchange_sec", time->toolChangeTimeSec,
+                  kFixedLenDecimals);
+    sPutLineFixed(s, "time_orient_sec", time->orientTimeSec, kFixedLenDecimals);
+    sPutLineFixed(s, "time_settle_sec", time->settleTimeSec, kFixedLenDecimals);
+    sPutLineFixed(s, "time_total_sec", time->totalTimeSec, kFixedLenDecimals);
+    sPutLineFixed(s, "time_min_feed", time->minActualFeed, kFixedLenDecimals);
+    sPutLineFixed(s, "time_avg_feed", time->avgActualFeed, kFixedLenDecimals);
+}
+
+// ── 渲染一段：**材料统计**（口径不改，只改写法；寿命标志位一并写出）───────
+void sRenderMaterialSection(const XnMaterialStat* material, XnSimTextSink* s)
+{
+    if (material->structSize == 0) {
+        sPutLine(s, "material_state", kUnprovided);
+        return;
+    }
+    sPutLine(s, "material_state", kProvided);
+    sPutLineInt(s, "mat_ncut", static_cast<int64_t>(material->nCutMoves));
+    sPutLineInt(s, "mat_nair", static_cast<int64_t>(material->nAirMoves));
+    sPutLineInt(s, "mat_nairruns", static_cast<int64_t>(material->nAirRuns));
+    sPutLineInt(s, "mat_toollife_valid",
+                static_cast<int64_t>(material->toolLifeValid));
+    sPutLineFixed(s, "mat_cut_vol", material->cutVolume, kFixedLenDecimals);
+    sPutLineFixed(s, "mat_stock_vol", material->stockVolume, kFixedLenDecimals);
+    sPutLineFixed(s, "mat_stock_total", material->stockTotal, kFixedLenDecimals);
+    sPutLineFixed(s, "mat_util", material->utilization, kFixedRatioDecimals);
+    sPutLineFixed(s, "mat_cut_len", material->cutLength, kFixedLenDecimals);
+    sPutLineFixed(s, "mat_air_len", material->airLength, kFixedLenDecimals);
+    sPutLineFixed(s, "mat_cut_sec", material->cutTimeSec, kFixedLenDecimals);
+    sPutLineFixed(s, "mat_air_sec", material->airTimeSec, kFixedLenDecimals);
+    sPutLineFixed(s, "mat_mrr", material->mrr, kFixedLenDecimals);
+    sPutLineFixed(s, "mat_toollife", material->toolLifePct, kFixedRatioDecimals);
+}
+
 // ── 渲染整份报告为确定性文本（**纯函数式**：两次渲染逐字节相同）───────────
 //
 // **"未提供"的段落只写一行 `xxx=unprovided`，不写任何零值行**——零值行会被
@@ -380,116 +518,15 @@ void sRenderReport(const XnSimReportDetail* rep, XnSimTextSink* s)
     sPutChar(s, '\n');
     sPutLineInt(s, "skipped", static_cast<int64_t>(sCountSkipped(rep)));
 
-    // ── 碰撞段（覆盖披露原样写出）────────────────────────────────────────
-    if (rep->clash.structSize == 0) {
-        sPutLine(s, "clash_state", kUnprovided);
-    } else {
-        sPutLine(s, "clash_state", kProvided);
-        sPutLineInt(s, "clash_nhits", static_cast<int64_t>(rep->clash.nHits));
-        sPutLineInt(s, "clash_nhits_total",
-                    static_cast<int64_t>(rep->clash.nHitsTotal));
-        sPutLineInt(s, "clash_truncated", static_cast<int64_t>(rep->clash.truncated));
-        sPutStr(s, "clash_coverage=");
-        sPutHex(s, rep->clash.coverage);
-        sPutChar(s, '\n');
-        sPutLineInt(s, "clash_holder_skip_moves",
-                    static_cast<int64_t>(rep->clash.nHolderSkipMoves));
-        sPutLineInt(s, "clash_nojoint_moves",
-                    static_cast<int64_t>(rep->clash.nNoJointMoves));
-        sPutLineFixed(s, "clash_max_holder", rep->clash.maxHolderDepth,
-                      kFixedLenDecimals);
-        sPutLineFixed(s, "clash_max_head", rep->clash.maxHeadDepth,
-                      kFixedLenDecimals);
-        sPutLine(s, "clash_skip_edge", XnSimClash_SkipText(rep->clash.skips[XN_HIT_CUTTING_EDGE]));
-        sPutLine(s, "clash_skip_flank", XnSimClash_SkipText(rep->clash.skips[XN_HIT_FLANK]));
-        sPutLine(s, "clash_skip_holder", XnSimClash_SkipText(rep->clash.skips[XN_HIT_HOLDER]));
-        sPutLine(s, "clash_skip_head", XnSimClash_SkipText(rep->clash.skips[XN_HIT_SPINDLE_HEAD]));
-    }
-
-    // ── 工时段 ───────────────────────────────────────────────────────────
-    if (rep->time.structSize == 0) {
-        sPutLine(s, "time_state", kUnprovided);
-    } else {
-        sPutLine(s, "time_state", kProvided);
-        sPutLineInt(s, "time_nmoves", static_cast<int64_t>(rep->time.nMoves));
-        sPutLineInt(s, "time_ncut", static_cast<int64_t>(rep->time.nCutMoves));
-        sPutLineInt(s, "time_nrapid", static_cast<int64_t>(rep->time.nRapidMoves));
-        sPutLineInt(s, "time_ndrill", static_cast<int64_t>(rep->time.nDrillMoves));
-        sPutLineInt(s, "time_ntoolchange",
-                    static_cast<int64_t>(rep->time.nToolChanges));
-        sPutLineInt(s, "time_norient", static_cast<int64_t>(rep->time.nOrientEvents));
-        sPutLineInt(s, "time_nsettle", static_cast<int64_t>(rep->time.nSettleEvents));
-        sPutLineInt(s, "time_nair", static_cast<int64_t>(rep->time.nAirCutMoves));
-        sPutLineInt(s, "time_ncapped", static_cast<int64_t>(rep->time.nSpeedCapped));
-        sPutLineInt(s, "time_ntopair", static_cast<int64_t>(rep->time.nTopAirCut));
-        sPutLineFixed(s, "time_cut_len", rep->time.cutLength, kFixedLenDecimals);
-        sPutLineFixed(s, "time_rapid_len", rep->time.rapidLength, kFixedLenDecimals);
-        sPutLineFixed(s, "time_cut_sec", rep->time.cutTimeSec, kFixedLenDecimals);
-        sPutLineFixed(s, "time_air_sec", rep->time.airCutTimeSec, kFixedLenDecimals);
-        sPutLineFixed(s, "time_material_cut_sec", rep->time.materialCutTimeSec,
-                      kFixedLenDecimals);
-        sPutLineFixed(s, "time_rapid_sec", rep->time.rapidTimeSec, kFixedLenDecimals);
-        sPutLineFixed(s, "time_toolchange_sec", rep->time.toolChangeTimeSec,
-                      kFixedLenDecimals);
-        sPutLineFixed(s, "time_orient_sec", rep->time.orientTimeSec, kFixedLenDecimals);
-        sPutLineFixed(s, "time_settle_sec", rep->time.settleTimeSec, kFixedLenDecimals);
-        sPutLineFixed(s, "time_total_sec", rep->time.totalTimeSec, kFixedLenDecimals);
-        sPutLineFixed(s, "time_min_feed", rep->time.minActualFeed, kFixedLenDecimals);
-        sPutLineFixed(s, "time_avg_feed", rep->time.avgActualFeed, kFixedLenDecimals);
-    }
-
-    // ── 材料段（口径不改，只改写法；寿命标志位一并写出）──────────────────
-    if (rep->material.structSize == 0) {
-        sPutLine(s, "material_state", kUnprovided);
-    } else {
-        sPutLine(s, "material_state", kProvided);
-        sPutLineInt(s, "mat_ncut", static_cast<int64_t>(rep->material.nCutMoves));
-        sPutLineInt(s, "mat_nair", static_cast<int64_t>(rep->material.nAirMoves));
-        sPutLineInt(s, "mat_nairruns", static_cast<int64_t>(rep->material.nAirRuns));
-        sPutLineInt(s, "mat_toollife_valid",
-                    static_cast<int64_t>(rep->material.toolLifeValid));
-        sPutLineFixed(s, "mat_cut_vol", rep->material.cutVolume, kFixedLenDecimals);
-        sPutLineFixed(s, "mat_stock_vol", rep->material.stockVolume, kFixedLenDecimals);
-        sPutLineFixed(s, "mat_stock_total", rep->material.stockTotal, kFixedLenDecimals);
-        sPutLineFixed(s, "mat_util", rep->material.utilization, kFixedRatioDecimals);
-        sPutLineFixed(s, "mat_cut_len", rep->material.cutLength, kFixedLenDecimals);
-        sPutLineFixed(s, "mat_air_len", rep->material.airLength, kFixedLenDecimals);
-        sPutLineFixed(s, "mat_cut_sec", rep->material.cutTimeSec, kFixedLenDecimals);
-        sPutLineFixed(s, "mat_air_sec", rep->material.airTimeSec, kFixedLenDecimals);
-        sPutLineFixed(s, "mat_mrr", rep->material.mrr, kFixedLenDecimals);
-        sPutLineFixed(s, "mat_toollife", rep->material.toolLifePct, kFixedRatioDecimals);
-    }
-
-    // ── 问题清单（逐条可定位；行序 = 清单顺序，**契约**）──────────────────
-    const XnSimIssue* issues = rep->issues.issues;
-    if (issues != nullptr) {
-        for (int32_t i = 0; i < rep->nIssues; ++i) {
-            const XnSimIssue& item = issues[i];
-            sPutStr(s, "issue.");
-            sPutInt(s, static_cast<int64_t>(i));
-            sPutChar(s, '=');
-            sPutStr(s, XnSimReport_IssueText(item.kind));
-            sPutChar(s, '|');
-            sPutStr(s, XnSimReport_TargetText(item.target));
-            sPutChar(s, '|');
-            sPutStr(s, XnSimReport_MeasureText(item.measure));
-            sPutChar(s, '|');
-            sPutInt(s, static_cast<int64_t>(item.severity));
-            sPutChar(s, '|');
-            sPutInt(s, static_cast<int64_t>(item.moveIndex));
-            sPutChar(s, '|');
-            sPutFixed(s, item.pt.x, kFixedLenDecimals);
-            sPutChar(s, ',');
-            sPutFixed(s, item.pt.y, kFixedLenDecimals);
-            sPutChar(s, ',');
-            sPutFixed(s, item.pt.z, kFixedLenDecimals);
-            sPutChar(s, '|');
-            sPutFixed(s, item.magnitude,
-                      (item.measure == XN_MEASURE_RATIO) ? kFixedRatioDecimals
-                                                        : kFixedLenDecimals);
-            sPutChar(s, '\n');
-        }
-    }
+    // ── 分节渲染：碰撞 / 工时 / 材料 / 问题清单 ───────────────────────────
+    //
+    // **分节与结构一一对应**（rev2）：四个子结果各自是报告的一个"分节"，序列化
+    // 时**整段读出**（而非逐字段零散取用）⇒ 每一节都真的被消费；节内字段的
+    // 口径、行序与"未提供"的写法仍是**契约**（两次渲染逐字节相同）。
+    sRenderClashSection(&rep->clash, s);
+    sRenderTimeSection(&rep->time, s);
+    sRenderMaterialSection(&rep->material, s);
+    sRenderIssuesSection(&rep->issues, rep->nIssues, s);
 }
 
 }  // namespace

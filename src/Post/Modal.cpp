@@ -58,6 +58,46 @@
  *         复现）。登记待裁（可改由状态机预置 `structSize` 后，本层恢复严格校验）。
  *         注：`XnModal_Decide` 的 @retval **明列**了"`structSize` 不符"⇒ 该入口
  *         **仍严格校验**（且本层已保证初态的 `structSize` 正确）。
+ *      ⑦ **共线容差 `joinTolMm` 的真实落点（rev2）**：合同第 ④ 条的"三点共线"
+ *         判据在**冻结签名内不可证明**（缺"段起点"，见缺口 ③）⇒ 合并一律拒绝。
+ *         但**容差本身是实打实的判据**，本层用它做**退化段拒绝**：两块的终点
+ *         重合（距离 <= 容差）时合并不产生任何几何变化，却会在一行里写出**重复
+ *         的同一组坐标**（X/Y/Z 各两遍）——那是控制器侧的畸形行 ⇒ 显式判不可
+ *         合并。**残余缺口（待裁）**：容差的**主用途**（共线偏差）仍需段起点，
+ *         最小修法见缺口 ③。
+ *      ⑧ **拟合结果的"整圆 / 张角"自洽性（rev2）**：`XnArcFit` 的 `arcFull` 与
+ *         `sweepDeg` 原先只写不读 ⇒ 拟合器可以交出**自相矛盾**的结果（自称整圆
+ *         却只扫了 90°，或张角超过一整圈）而无人拦。本层据此加**自洽性判定**：
+ *         ① 张角非有限或超过一整圈 ⇒ 拒绝；② 自称整圆（`arcFull != 0`）时张角
+ *         必须是整圈（|sweepDeg| = 360°，在张角容差内）⇒ 否则拒绝。**理由**：
+ *         容差判定管的是"近似得多好"，自洽性判定管的是"**结果是不是真的那个
+ *         结果**"——自相矛盾的结果不是"近似可接受"，而是**错的**（20 篇 §4.3：
+ *         不接受即拒绝，绝不"尽量接近"）。
+ *      ⑨ **三个"写而不读"字段的诊断（rev2；如实登记，不在实现里偷偷绕过）**：
+ *         ① `XnModalOpts.enableCompress`——**契约冗余**：它与 `XnEmitterOpts.modal`
+ *            是同一个"模态压缩"开关的两份表述，实际生效的是后者（状态机的
+ *            `Decide()` 在调用本层前就构造了全量判定，reason =
+ *            `XN_MODAL_REASON_DISABLED`），前者只被写、从不被读。**根因**：
+ *            缺口 ②——`XnModal_Decide` 的冻结签名没有 opts 入参，判定层**无从
+ *            得知**压缩是否启用。**最小修法（需公共头裁决，二选一）**：
+ *            ▸ **只追加**新入口 `XnModal_DecideWithOpts(opts, st, mev, dec)`
+ *            （不改动既有 `XnModal_Decide` 的签名 ⇒ ABI 不破），把冻结头**已
+ *            写明**的"压缩未启用 ⇒ full = 1"这条规则落到判定层，并把两份开关
+ *            合并为一份事实源；▸ 或从 `XnModalOpts` 删除 `enableCompress`
+ *            （改 ABI，须版本递增）。**本组无权改公共头，故如实登记为待裁。**
+ *         ② `XnModalState.subDepth`——**消费方缺失**：子程序深度由**状态机**
+ *            推进（进入/退出子程序时 +1/−1），而状态机从未维护它 ⇒ 该字段恒为
+ *            初值 0。判定层**无法**用它做有效判据：子程序入口/出口恒命中强制全量
+ *            边界（`XnModal_FullBoundary`），深度再参与判定也不改变结果（那是
+ *            "读一下就丢掉"）。**最小修法**：状态机在 `EmitSubBegin` /
+ *            `EmitSubEnd` 处维护 `st.subDepth`（并在子程序边界做模态状态的
+ *            保存/恢复）。**不在本组所有权内（`Emitter.cpp`），故如实登记。**
+ *         ③ `XnModalEvent.arcFull`——**判定层冗余**：圆弧事件恒命中
+ *            `XN_MODAL_FULL_ARC_PRE|ARC_POST`（平面模态须显式）⇒ 圆弧块恒为
+ *            全量输出，"整圆与否"不改变判定结果。其真实作用在**写出层**（整圆
+ *            不可表达时报 `XN_POST_UNREPRESENTABLE`、整圆写 IJK 绝对）——
+ *            见 `Emitter.cpp`。**待裁**：或从 `XnModalEvent` 删除该字段，或让
+ *            判定层用它区分"整圆 / 非整圆"两类强制边界。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、motion/toolpath、post/post、post/modal
  *  导出:   XnModal_DefaultOpts、XnModal_InitState、XnModal_FullBoundary、
@@ -70,6 +110,11 @@
  *  变更:
  *      2026-10-20  rev1  初版（W26 实现组：模态判据 + 强制全量边界 + 块合并 +
  *                        圆弧拟合容差判定）
+ *      2026-10-20  rev2  **接通两个"写而不读"的字段**（D-50 派工）：`joinTolMm`
+ *                      真实参与块合并判定（退化段拒绝）；`XnArcFit` 的 `arcFull` /
+ *                      `sweepDeg` 真实参与拟合可接受性判定（整圆/张角自洽性）。
+ *                      另如实登记三个本层**无权**接通的字段（`enableCompress` /
+ *                      `subDepth` / `XnModalEvent.arcFull`）的根因与最小修法。
  *============================================================================*/
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
@@ -286,7 +331,21 @@ extern "C" XnStatus XnModal_Join(const XnModalOpts* opts, const XnMove* a,
     if ((a->tool != b->tool) || (a->comp != b->comp) || (a->feed != b->feed)) {
         return XN_OK;
     }
-    // ④ **三点共线**（合同第 ④ 条）：三点点列为 (P0, a.pt, b.pt)，P0 是 a 段的
+    // ④ **共线容差 `opts->joinTolMm` 真的参与判定**（rev2）：合同第 ④ 条的"三点
+    //    共线"在**冻结签名内不可证明**（缺"段起点"，见文件头缺口 ③）⇒ 合并一律
+    //    拒绝。但**容差本身是实打实的判据**：两块的终点重合（距离 <= 容差）时，
+    //    合并不产生任何几何变化，却会在一行里写出**重复的同一组坐标**
+    //    （X/Y/Z 各两遍）——那是控制器侧的畸形行 ⇒ 显式判不可合并。
+    //    容差 <= 0 时取缺省 1e-6 mm（与选项的缺省口径一致）。
+    const double tolMm = (opts->joinTolMm > 0.0) ? opts->joinTolMm : kDefaultJoinTolMm;
+    const double ddx = b->pt.x - a->pt.x;
+    const double ddy = b->pt.y - a->pt.y;
+    const double ddz = b->pt.z - a->pt.z;
+    const double segLen = sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+    if (!(segLen > tolMm)) {
+        return XN_OK;    // 终点重合（或非有限）：合并无几何收益且会产生畸形行
+    }
+    // ⑤ **三点共线**（合同第 ④ 条）：三点点列为 (P0, a.pt, b.pt)，P0 是 a 段的
     //    起点。IR 的 `XnMove` **只带终点**、不带走前一点 ⇒ P0 在冻结签名内
     //    **不可得** ⇒ 共线**不可证明**。合同要求"共线才合并"，而"不可证明"
     //    不等于"共线"：把两段非共线的直线并成一条，会让程序沿直线直达 b 的终点
@@ -319,6 +378,22 @@ extern "C" XnStatus XnModal_FitArcCheck(const XnModalOpts* opts, const XnArcFit*
     }
     if (fit->radius <= 0.0) {
         return XN_OK;    // 半径非正 ⇒ 拟合结果不成立
+    }
+    // ④ **整圆标志与张角的自洽性**（rev2）：拟合结果自称整圆（`arcFull != 0`）时，
+    //    其张角必须是整圈（|sweepDeg| = 360°，在张角容差内）；任何拟合结果的张角
+    //    都不得超过一整圈。**自相矛盾或越界的结果不是"近似可接受"的拟合结果，
+    //    而是错的结果** ⇒ 拒绝（20 篇 §4.3：不接受即拒绝，绝不"尽量接近"）。
+    const double sweep = fit->sweepDeg;
+    if (!isfinite(sweep)) {
+        return XN_OK;    // 张角非有限 ⇒ 拟合结果不成立
+    }
+    if (fabs(sweep) > 360.0 + tolDeg) {
+        return XN_OK;    // 张角超过一整圈 ⇒ 拟合结果不成立
+    }
+    if (fit->arcFull != 0) {
+        if (fabs(fabs(sweep) - 360.0) > tolDeg) {
+            return XN_OK;    // 自称整圆却不是整圈 ⇒ 结果自相矛盾 ⇒ 拒绝
+        }
     }
     *acceptable = 1;
     return XN_OK;
