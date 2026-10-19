@@ -76,6 +76,13 @@
  *  线程:   immutable（纯编解码与校验，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  订正 `XnProject_Validate` 的 `@return` / `@retval` /
+ *                    `@note 校验项`（**纯注释，零 ABI**）：旧措辞只写
+ *                    `XN_IO_MALFORMED`，而**实现早已在 ⑨（表段记录数超限）返回
+ *                    `XN_IO_LIMIT`** ⇒ **本头与实现本就有偏差**（D-91：注释必须
+ *                    真在代码里）。本轮把 ⑨ 与新增的 ⑩（单字符串字节上限，
+ *                    W77）一并写进校验项清单，并说明**超限与格式错分码**的
+ *                    理由（超限与宿主可收紧的 `limits` 直接相关）。
  *      2026-10-19  rev1  初版（阶段二：L12 数据交换契约冻结）
  *============================================================================*/
 #ifndef XN_IO_PROJECT_H
@@ -372,13 +379,25 @@ XnStatus XnProject_Read(const uint8_t* data, int64_t len, const XnFormatLimits* 
  * @param[in]  limits 安全上限（可空 ⇒ 用引擎默认）。
  * @param[out] diag   接收诊断（`diag->structSize` 必须为 `sizeof(XnProjectDiag)`；
  *                    可空 ⇒ 不取诊断）。
- * @return XnStatus 自洽返回 `XN_OK`；否则返回 `XN_IO_MALFORMED`。
+ * @return XnStatus 自洽返回 `XN_OK`；否则返回 `XN_IO_MALFORMED`（内容不自洽）
+ *         或 `XN_IO_LIMIT`（超出安全上限）。
  * @retval XN_BAD_PARAM 参数非法。
  * @retval XN_IO_MALFORMED 内容不自洽（详见 `diag`）。
+ * @retval XN_IO_LIMIT 超出安全上限（**表段记录数**或**单字符串字节数**）——
+ *         **超限不是"格式错"**：它与宿主可收紧的 `limits` 直接相关
+ *         （`XNFormat.h:183` 的"宿主可收紧"契约），故与 `XN_IO_MALFORMED`
+ *         **分码**（rev2 订正：⑨ 早已返回 `XN_IO_LIMIT`，而本 `@return`
+ *         的旧措辞只写了 `XN_IO_MALFORMED` ⇒ **与实现本就有偏差**，本轮订正）。
  * @note **校验项**：① 各类 id 在文件内唯一；② 机床/零件/组/刀具/几何引用全部
  *       闭合（-1 表示"无"是合法的）；③ 资源相对路径不含绝对路径、盘符、UNC
  *       前缀与越界的 `..`；④ 单位必须是毫米与毫米/分钟；⑤ 每个工序的刀路
- *       至多一条。
+ *       至多一条；⑥ **表段记录数**不超过安全上限（`maxRecords` 等，⑨）；
+ *       ⑦ **每个字符串字段**的字节数不超过 `maxStringBytes`（⑩）——与
+ *       **写端**（`BinStr`）与**读端**（`RdStr`）用**同一份**归一化上限
+ *       ⇒ **引擎写不出自己读不回的工程文件**（往返不变式）。
+ * @note ⑥⑦ 两项的失败**带定位**：`diag->fault` = `XN_IOFAULT_LIMIT`，
+ *       `diag->objectId` = 记录的文件内 id，`diag->index` = 记录在表内的下标，
+ *       诊断消息给出**表 + 字段**。
  */
 XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
                              XnProjectDiag* diag);
