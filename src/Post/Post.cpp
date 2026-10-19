@@ -42,23 +42,47 @@
  *         字面量（`NcWriter.h` 明令）。故这两个通道**只被记入本层诊断**（见下方
  *         "待裁"），几何一致性由 `wcsShift` 的**数值换算**保证。登记待裁（建议
  *         在方言表增补 `wcsWord` / `stationWord` 字段）。
+ *         **rev2 部分兑现**：`wcsIndex` 已被**真消费**——① 校验可表达性（超出 G
+ *         代码号范围 ⇒ `XN_BAD_PARAM`，不裁剪、不投影）；② 非 0 时发一条审计
+ *         诊断（如实登记"已指定坐标系号、但不输出选择命令、几何一致性由数值换算
+ *         保证"）。**"写出选择命令"仍缺方言字段**（公共头 ⇒ 负责人裁决），故本层
+ *         **不臆造** G54 字面量、也**不以注释冒充**命令（那是用假实现掩盖不可达）。
+ *         `opts->station` 不在本次范围（仍只写不读）。
  *      ② `opts->safetyLine`（int32）与方言表的 `safetyLine`（字符串）**类型不同、
  *         语义无法直接对应**。本层取"是否输出安全行"的开关义：安全行文本恒取
  *         方言表给定的字符串，本层不臆造安全行内容。登记待裁。
  *      ③ `opts->modal` 的缺省值：门面选项的 0 表示"不压缩"，而内部选项的缺省是
  *         1（压缩开）。本层**原样透传**（0 = 关），不替用户假定。登记待裁。
+ *         （rev2：透传关系即 D-62 的**恒等映射** `modal ⇒ enableCompress` ⇒
+ *         行为零变化，字段由"只写不读"变为真被消费。）
+ *
+ *      **用户宏脚本的真实加载路径（rev2）**：`opts->macroPath` 由本层**真消费**
+ *      ——在 Arena 里建宏管理器 → `XnMacro_Load`（含脚本字节上限实测）→ 成功则
+ *      `XnEmitter_SetMacro` 挂接（状态机逐事件派发 ⇒ 宏真的生效）→ 核心构建无
+ *      脚本运行时则**优雅降级为忽略**（发诊断）→ 脚本写错（超上限/编译错）则
+ *      **不降级**、如实报错 `XN_POST_MACRO_ERROR`。`XnPost_LoadMacro`（无 Arena
+ *      入参 ⇒ 无法建宏管理器）仍为核心构建的降级入口：它**恒**返回
+ *      `XN_POST_DIALECT_UNKNOWN`。
  *==============================================================================
- *  依赖:   core/handle、core/mem、core/status、math/pos、machine/machine、
- *           motion/toolpath、post/post、post/dialect、post/emitter
+ *  依赖:   core/diag、core/handle、core/mem、core/status、math/pos、machine/machine、
+ *           motion/toolpath、post/post、post/dialect、post/emitter、post/macro
  *  导出:   XnPost_Run、XnPost_RegisterDialect、XnPost_LoadMacro
  *  不变量: 输出块数 >= Move 数；模态压缩后程序与未压缩程序语义等价；所有已声明
  *          方言均须产出可被目标控制器解析的代码；失败路径除 `res->fault`（失败
- *          分类的指定通道）外不改写调用方出参
+ *          分类的指定通道）外不改写调用方出参；`macroPath` 非空 ⇒ 必经过
+ *          `XnMacro_Load`（脚本字节上限被实测，坏脚本 ⇒ 失败而非降级）
  *  线程:   ctx-confined
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W23a 实现组：门面编排 + WCS 变换 + 方言登记）
+ *      2026-10-20  rev2  **`macroPath` / `wcsIndex` 兑现**（D-61 死选项组 W43）：
+ *                    `macroPath` 真被消费（建宏管理器 → `XnMacro_Load` → 挂接
+ *                    `XnEmitter_SetMacro` ⇒ 宏生效；无脚本运行时 ⇒ 优雅降级并记
+ *                    诊断；脚本写错 ⇒ 报错不降级）；`wcsIndex` 真被消费（可表达
+ *                    性校验 + 审计诊断；"写出选择命令"缺方言字段 ⇒ 如实待裁，
+ *                    不臆造 G/M 码字面量）。
  *============================================================================*/
+#include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -67,6 +91,7 @@
 #include "XN/Motion/Toolpath.h"
 #include "XN/Post/Dialect.h"
 #include "XN/Post/Emitter.h"
+#include "XN/Post/Macro.h"
 #include "XN/Post/Post.h"
 
 #include <math.h>
@@ -75,6 +100,14 @@
 namespace {
 
 constexpr double kDeg2Rad = 3.14159265358979323846 / 180.0;  ///< 度→弧度
+
+/// 工件坐标系号的**可表达上界**（G 代码号的数字部分最多三位）。
+///
+/// 头注只写"G54 族"而未写明编码（族内序号 1..6？还是 G 代码号 54..59？），
+/// 故本层**只校验"是个可表达的 G 代码号"**，不解释其具体含义（不裁剪、不静默
+/// 投影到别的号）⇒ 上界取 G 代码号的数字部分上界 999。族内编码的歧义如实
+/// 登记为待裁（见文件头"待裁"）。
+constexpr int32_t kMaxWcsNumber = 999;
 
 /// 绕 Z 轴旋转一个方向/位置向量（右手系，逆时针为正）。
 /// @param p 被旋转的向量。
@@ -140,6 +173,77 @@ extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
     st = XnEmitter_Create(arena, &em);
     if (!XN_SUCCEEDED(st)) {
         return st;
+    }
+    // ── **用户宏脚本（`opts->macroPath`）真的被消费**（rev2，D-61 死选项组）──
+    //
+    // 头注："用户宏脚本路径（可空；**无 Lua 时降级为忽略**）"。此前该字段**只被
+    // 写、从不被读** ⇒ 调用方给了脚本路径却毫无动静（既不加载、也不报错、也不
+    // 记录）⇒ "以为车间惯例生效、实际没生效" = 潜在过切来源。本层据此：
+    // ① **真的去加载**：在 Arena 里建宏管理器 → `XnMacro_Load`（含 W34 实装的脚本
+    //    字节上限**实测**：超限脚本**拒绝加载**并报 `XN_POST_MACRO_ERROR`）；
+    // ② **加载成功就挂接**：`XnEmitter_SetMacro` ⇒ 状态机在每个事件处派发宏回调
+    //    （`Emitter.cpp` 的 `DispatchMacro`）⇒ 宏**真的生效**（在链接了脚本运行时
+    //    的构建里）；
+    // ③ **优雅降级**：核心构建未链接脚本运行时（ADR-7）⇒ `XnMacro_Load` 恒返回
+    //    `XN_POST_DIALECT_UNKNOWN`（"本机没有这个能力"，**不是**"脚本写错了"）⇒
+    //    按头注"降级为忽略"继续出程序，并发一条诊断如实记录该降级；
+    // ④ **脚本写错不降级**：`XN_POST_MACRO_ERROR`（脚本超限 / 编译错）⇒ 整个
+    //    `XnPost_Run` 失败（`res->fault = XN_POST_MACRO`）——静默忽略一个坏脚本，
+    //    等于让使用者以为车间惯例生效了（那正是"承诺了却不消费"的危害）。
+    XnMacro* macro = nullptr;
+    if (opts->macroPath != nullptr) {
+        st = XnMacro_Create(arena, &macro);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+        XnMacroOpts mopts;
+        memset(&mopts, 0, sizeof(mopts));
+        st = XnMacro_DefaultOpts(&mopts);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+        st = XnMacro_Load(macro, opts->macroPath, &mopts);
+        if (st == XN_POST_MACRO_ERROR) {
+            res->fault = XN_POST_MACRO;
+            return XN_POST_MACRO_ERROR;     // 脚本写错（如超字节上限）：不降级，如实报错
+        }
+        if (st == XN_OK) {
+            st = XnEmitter_SetMacro(em, macro);
+            if (!XN_SUCCEEDED(st)) {
+                return st;
+            }
+        } else if (st == XN_POST_DIALECT_UNKNOWN) {
+            // 优雅降级：本机没有脚本运行时（ADR-7）⇒ 按头注"降级为忽略"
+            XnDiag_Record(XN_DIAG_INFO, XN_OK,
+                          "后处理：已忽略用户宏脚本（本机构建未链接脚本运行时）");
+        } else {
+            res->fault = XN_POST_OTHER;
+            return st;                       // 其余失败（参数非法等）：如实返回
+        }
+    }
+    // ── **工件坐标系号（`opts->wcsIndex`）真的被消费**（rev2）──────────────
+    //
+    // 头注："工件坐标系号（G54 族；<= 0 = 用机床默认）"。此前该字段**只被写、
+    // 从不被读** ⇒ 调用方声明了"本程序用哪个工件坐标系"却无人过问。本层据此：
+    // ① **校验可表达性**：坐标系号必须是一个**可表达的 G 代码号**（1..999）；
+    //    超出 ⇒ `XN_BAD_PARAM`（不裁剪、不静默投影到别的号）；
+    // ② **审计登记**：非 0 时发一条诊断（诊断通道面向开发与审计），如实说明
+    //    "已指定工件坐标系号，但方言表没有 G54 族命令字面量 ⇒ 本层不输出选择
+    //    命令，几何一致性由 `wcsShift` / `preRotDeg` 的**数值换算**保证"。
+    // **待裁（须公共头裁决，本组无权改公共头）**：真正"写出"选择命令需要**方言表**
+    // 增一个 `wcsWord` 字段（G54 族字面量属方言的事，本层不得臆造 G/M 码
+    // 字面量）；另"G54 族号"的**编码**（族内序号 1..6 还是 G 代码号 54..59）在
+    // 冻结头里未写明 ⇒ 一并请裁。**反向风险**：在方言表补字段之前，本层只能
+    // "校验 + 登记"，**不输出**选择命令（写一个注释冒充命令 = 用假实现掩盖
+    // 不可达，方向错）。
+    if (opts->wcsIndex > kMaxWcsNumber) {
+        return XN_BAD_PARAM;                 // 不可表达的坐标系号：不修正、不投影
+    }
+    if (opts->wcsIndex > 0) {
+        XnDiag_Record(XN_DIAG_INFO, XN_OK,
+                      "后处理：已指定工件坐标系号（G54 族）；方言表无 G54 族命令"
+                      "字面量 ⇒ 不输出选择命令，几何一致性由 wcsShift / preRotDeg "
+                      "的数值换算保证");
     }
     XnEmitterOpts eo;
     memset(&eo, 0, sizeof(eo));

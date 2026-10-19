@@ -43,6 +43,32 @@
  *      **取消破坏确定性**：被取消的阶段产物一律作废。引擎**不代为清理**已写槽位
  *      （槽的所有权在调用方），但**不写** `*opts->nUsed`——调用方据此知道结果
  *      不完整、必须丢弃（半截残料会让下一道工序误判"前刀已到" = 静默过切）。
+ *
+ *      **槽位资源契约由本层校验（rev2）**：`XnParallelOpts` 的 `slotBytes`（每块
+ *      输出槽字节数）、`slots`（调用方预分配的块输出数组）、`capSlots`（数组可容纳
+ *      的槽数）三项合起来是**调用方对引擎的资源承诺**：`capSlots >= plan->nChunks`
+ *      且每块一块 `slotBytes` 字节的槽。此前这三项**只被声明、从未被消费** ⇒
+ *      调用方给出与任务体实际写入方式矛盾的组合时（无槽却给数组 / 有槽却无数组 /
+ *      声明容量却无数组），引擎照常派发任务体 ⇒ 任务体按错误假设写槽 ⇒ 越界写。
+ *      本层据此**校验契约并报错**（只报错，**不修正、不裁剪**）：
+ *      ① `slotBytes < 0` ⇒ 非法；② `slotBytes == 0`（= 任务无输出槽）却给了
+ *      槽数组 ⇒ 矛盾；③ `slotBytes > 0`（= 每块有输出槽）却没给槽数组 ⇒ 矛盾；
+ *      ④ `capSlots < nChunks` ⇒ `XN_OVERFLOW` 并写出需求槽数（既有行为，不做
+ *      部分执行）。**"任务无输出槽"模式**（`slotBytes == 0` + `slots == NULL`）
+ *      仍然可用：此时 `capSlots` 只是"容量声明"，不指向任何数组。
+ *
+ *      **待裁（签名缺口，非数据缺口）**：`XnChunkTask` 的签名是
+ *      `(chunkIndex, begin, end, user)`——**没有槽位参数** ⇒ 引擎**无从**把
+ *      "每块自己的那一块输出槽"交给任务体（任务体只能经 `user` 自带基址，
+ *      如 bench 的做法）。故 `slots` / `slotBytes` 在冻结签名内**只能是资源契约
+ *      项**（本层据此校验），不可能成为数据通道。最小修法二选一（**须公共头裁决**，
+ *      本组无权改公共头）：▸ `XnChunkTask` 增一个 `void* slot` 入参（改签名 ⇒
+ *      ABI 破坏 ⇒ 版本递增；反向风险：全部调用方与任务体签名同步改）；▸ **只追加**
+ *      新入口 `XnThread_RunChunksInto(plan, opts, task2, user)`，其中 `task2` 多带
+ *      一个槽位参数（ABI 不破；反向风险：两套任务体签名并存，调用方需迁移）。
+ *      **反向风险（本层已做的校验）**：`slotBytes == 0` 与"给了槽数组"被判为矛盾，
+ *      若既有调用方把 `slotBytes` 留 0 却仍传了数组，将被判 `XN_BAD_PARAM`——这是
+ *      **契约歧义的暴露**，不是行为退化（全树调用方仅 bench 一处，已核对一致）。
  *------------------------------------------------------------------------------
  *  依赖:   core/thread、core/host（取消来源）
  *  导出:   XnThread_PartitionId、XnThread_CheckPartition、XnThread_Bind、
@@ -53,11 +79,17 @@
  *          （`xn_core_store_partition_id` 由 `Store.cpp` 提供、
  *          `xn_core_thread_parallel_depth` 由本文件提供）——不在公共头导出、不属 ABI
  *  不变量: 块边界只由 (total, chunkSize) 决定；归约按块序号严格递增；跨区引用必返
- *          XN_WRONG_PARTITION；被取消的阶段不写 nUsed（产物一律作废）
+ *          XN_WRONG_PARTITION；被取消的阶段不写 nUsed（产物一律作废）；槽位契约
+ *          不自洽（有槽无数组 / 无槽有数组 / 容量与数组不符）必返 XN_BAD_PARAM
+ *          或 XN_OVERFLOW（只报错，不修正）
  *  线程:   partition-confined（绑定状态为线程局部；并行域内块间无共享写）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（L0 并发与实体实现组：句柄 / 实体表 / 并发 / 宿主边界）
+ *      2026-10-20  rev2  **槽位资源契约兑现**（D-61 死选项组 W43）：`slotBytes` /
+ *                    `slots` / `capSlots` 由"只声明不消费"改为**契约校验**——不自洽
+ *                    的组合一律报 `XN_BAD_PARAM`（容量不足仍报 `XN_OVERFLOW` 并写
+ *                    需求槽数）；签名缺口（任务体拿不到自己的输出槽）如实登记待裁
  *============================================================================*/
 #include "XN/Core/Thread.h"
 
@@ -265,6 +297,21 @@ XnStatus XnThread_RunChunks(const XnChunkPlan* plan, const XnParallelOpts* opts,
     int32_t partition = -1;
     if (opts != nullptr) {
         if (opts->structSize != static_cast<int32_t>(sizeof(XnParallelOpts))) {
+            return XN_BAD_PARAM;
+        }
+        // ── 槽位资源契约（rev2）：`slotBytes` / `slots` / `capSlots` 真的被消费 ──
+        //
+        // 这三项是**调用方对引擎的资源承诺**（见文件头"槽位资源契约由本层校验"）。
+        // 本层只**校验并报错**，绝不修正、绝不裁剪（`00 篇` §1 P3：不自动修正）。
+        if (opts->slotBytes < 0) {
+            return XN_BAD_PARAM;                    // 负的槽字节数：非法
+        }
+        if ((opts->slotBytes == 0) && (opts->slots != nullptr)) {
+            // `slotBytes == 0` = 任务无输出槽（头注），却给了槽数组 ⇒ 契约矛盾
+            return XN_BAD_PARAM;
+        }
+        if ((opts->slotBytes > 0) && (opts->slots == nullptr)) {
+            // 每块有输出槽（`slotBytes > 0`），却没有槽数组 ⇒ 任务体无处可写
             return XN_BAD_PARAM;
         }
         if (opts->capSlots < plan->nChunks) {

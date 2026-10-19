@@ -27,14 +27,16 @@
  *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **"运动模态未设"在初态里不可表达**：`XnMoveKind` 无"未设"成员，而
- *         `Modal.h` 要求初态"什么都没假定"。本层取枚举零值（`XN_MOVE_RAPID`）
- *         并在此登记。**安全性不依赖该取值**：状态机把**首个运动块恒为全量输出**
- *         （`Emitter.cpp` 的 `firstMotion`），故该初值**不会**导致漏写运动字。
- *         登记待裁（建议 `XnModalState.motion` 增"未设"位或 `XnMoveKind` 增哨兵）。
+ *         `Modal.h` 要求初态"什么都没假定"。本层取枚举零值（`XN_MOVE_RAPID`）。
+ *         **安全性不依赖该取值**：状态机把**首个运动块恒为全量输出**
+ *         （`Emitter.cpp` 的 `firstMotion`）⇒ 不会漏写运动字。登记待裁（建议
+ *         `XnModalState.motion` 增"未设"位或 `XnMoveKind` 增哨兵）。
  *      ② **`XnModal_Decide` 无 `XnModalOpts` 入参**：其 @note 规定"压缩未启用 ⇒
- *         full = 1"，而本函数**无从得知**压缩是否启用。故本层把该判据**交给调用
- *         方在调用前判定**（`Emitter.cpp` 已在调用前构造全量判定，reason =
- *         `XN_MODAL_REASON_DISABLED`）。登记待裁（建议 `XnModal_Decide` 增 opts 入参）。
+ *         full = 1"，而本函数**无从得知**压缩是否启用。**rev3 已由族内入口兑现**
+ *         （D-62）：判定层新增**族内**入口 `xn_modal_decide_with_opts`（不进公共头、
+ *         不进 ABI），以 `enableCompress` 为**权威开关**读它；冻结头的
+ *         `XnModal_Decide` 签名**不动**（公共头已冻结，追加公共入口被 D-62 明令
+ *         禁止）。登记待裁（公共头解冻后把族内入口并入公共 API）。
  *      ③ **块合并的"三点共线"缺一段起点**：合同要求三点点列 (P0, a.pt, b.pt)
  *         共线，其中 P0 是 a 段的**起点**。而 IR 的 `XnMove` **只带终点**、不带走
  *         前一点 ⇒ P0 在冻结签名内**不可得** ⇒ 共线**不可证明**。按"证明不了就
@@ -73,38 +75,33 @@
  *         容差判定管的是"近似得多好"，自洽性判定管的是"**结果是不是真的那个
  *         结果**"——自相矛盾的结果不是"近似可接受"，而是**错的**（20 篇 §4.3：
  *         不接受即拒绝，绝不"尽量接近"）。
- *      ⑨ **三个"写而不读"字段的诊断（rev2；如实登记，不在实现里偷偷绕过）**：
- *         ① `XnModalOpts.enableCompress`——**契约冗余**：它与 `XnEmitterOpts.modal`
- *            是同一个"模态压缩"开关的两份表述，实际生效的是后者（状态机的
- *            `Decide()` 在调用本层前就构造了全量判定，reason =
- *            `XN_MODAL_REASON_DISABLED`），前者只被写、从不被读。**根因**：
- *            缺口 ②——`XnModal_Decide` 的冻结签名没有 opts 入参，判定层**无从
- *            得知**压缩是否启用。**最小修法（需公共头裁决，二选一）**：
- *            ▸ **只追加**新入口 `XnModal_DecideWithOpts(opts, st, mev, dec)`
- *            （不改动既有 `XnModal_Decide` 的签名 ⇒ ABI 不破），把冻结头**已
- *            写明**的"压缩未启用 ⇒ full = 1"这条规则落到判定层，并把两份开关
- *            合并为一份事实源；▸ 或从 `XnModalOpts` 删除 `enableCompress`
- *            （改 ABI，须版本递增）。**本组无权改公共头，故如实登记为待裁。**
- *         ② `XnModalState.subDepth`——**消费方缺失**：子程序深度由**状态机**
- *            推进（进入/退出子程序时 +1/−1），而状态机从未维护它 ⇒ 该字段恒为
- *            初值 0。判定层**无法**用它做有效判据：子程序入口/出口恒命中强制全量
- *            边界（`XnModal_FullBoundary`），深度再参与判定也不改变结果（那是
- *            "读一下就丢掉"）。**最小修法**：状态机在 `EmitSubBegin` /
- *            `EmitSubEnd` 处维护 `st.subDepth`（并在子程序边界做模态状态的
- *            保存/恢复）。**不在本组所有权内（`Emitter.cpp`），故如实登记。**
+ *      ⑨ **三个"写而不读"字段的诊断（rev2 登记；rev3 兑现前两条）**：
+ *         ① `XnModalOpts.enableCompress`——原与 `XnEmitterOpts.modal` 双写而判定走
+ *            别的路径 ⇒ 字段死。**rev3 已兑现（D-62）**：判定层以它为**权威开关**
+ *            读它（族内入口，见缺口 ②）⇒ 公共头零改动、行为逐位不变。
+ *         ② `XnModalState.subDepth`——原恒为初值 0。**rev3 已兑现（D-62）**：状态机
+ *            （`Emitter.cpp`）维护深度（进入 +1 / 退出 −1）并按深度**隔离模态组
+ *            栈**（子程序内的模态态不泄漏到主程序，反之亦然）；本层不参与该判定
+ *            （深度不是判据，是**状态**）。
  *         ③ `XnModalEvent.arcFull`——**判定层冗余**：圆弧事件恒命中
- *            `XN_MODAL_FULL_ARC_PRE|ARC_POST`（平面模态须显式）⇒ 圆弧块恒为
- *            全量输出，"整圆与否"不改变判定结果。其真实作用在**写出层**（整圆
- *            不可表达时报 `XN_POST_UNREPRESENTABLE`、整圆写 IJK 绝对）——
- *            见 `Emitter.cpp`。**待裁**：或从 `XnModalEvent` 删除该字段，或让
- *            判定层用它区分"整圆 / 非整圆"两类强制边界。
+ *            `XN_MODAL_FULL_ARC_PRE|ARC_POST` ⇒ 圆弧块恒为全量输出，"整圆与否"
+ *            不改变判定结果。其真实作用在**写出层**（整圆不可表达时报
+ *            `XN_POST_UNREPRESENTABLE`）——见 `Emitter.cpp`。**待裁**：或从
+ *            `XnModalEvent` 删除该字段，或让判定层用它区分两类强制边界。
+ *      ⑩ **NaN / Inf 半径一律报 `XN_BAD_PARAM`（rev3，D-64）**：原写作
+ *         `radius <= 0.0`，而 **NaN 与任何值的比较恒为 false** ⇒ NaN 半径**穿过**
+ *         校验 ⇒ NaN 传播 ⇒ 后续比较恒为 false ⇒ 判据**静默失效**。本层据此
+ *         **只补校验、只报错**（不夹到 0、不替换默认值 ⇒ 不自动修正），且失败路径
+ *         **不改写** `*acceptable`。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、motion/toolpath、post/post、post/modal
  *  导出:   XnModal_DefaultOpts、XnModal_InitState、XnModal_FullBoundary、
- *          XnModal_Decide、XnModal_Join、XnModal_FitArcCheck
+ *          XnModal_Decide、XnModal_Join、XnModal_FitArcCheck；另含一个**族内**跨
+ *          TU 入口（`xn_modal_decide_with_opts`）——不在公共头导出、不属 ABI
  *  不变量: 判定为"可省"的模态字，其当前值必与状态机持有的值**逐位相同**；
  *          落在 `XnModalFull` 任一边界上的块**必为全量输出**；压缩关闭时判定
- *          结果与全量输出**逐块等价**
+ *          结果与全量输出**逐块等价**；拟合半径为 NaN / Inf 时**必报**
+ *          `XN_BAD_PARAM` 且不改写调用方出参
  *  线程:   ctx-confined（判据为纯函数；状态由状态机独占）
  *------------------------------------------------------------------------------
  *  变更:
@@ -112,9 +109,13 @@
  *                        圆弧拟合容差判定）
  *      2026-10-20  rev2  **接通两个"写而不读"的字段**（D-50 派工）：`joinTolMm`
  *                      真实参与块合并判定（退化段拒绝）；`XnArcFit` 的 `arcFull` /
- *                      `sweepDeg` 真实参与拟合可接受性判定（整圆/张角自洽性）。
- *                      另如实登记三个本层**无权**接通的字段（`enableCompress` /
- *                      `subDepth` / `XnModalEvent.arcFull`）的根因与最小修法。
+ *                      `sweepDeg` 真实参与拟合可接受性判定（整圆/张角自洽性）；另
+ *                      登记三个本层**无权**接通的字段的根因与最小修法。
+ *      2026-10-20  rev3  **`enableCompress` 兑现 + NaN 半径校验**（D-62 / D-64）：
+ *                      判定层新增**族内**入口 `xn_modal_decide_with_opts`，以
+ *                      `enableCompress` 为**权威开关**读它（公共头零改动、行为逐位
+ *                      不变）；`XnModal_FitArcCheck` 的 NaN / Inf 半径改报
+ *                      `XN_BAD_PARAM`（只补校验、不修正、不写出参）。
  *============================================================================*/
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
@@ -123,6 +124,7 @@
 #include "XN/Post/Modal.h"
 
 #include <math.h>
+#include <string.h>
 
 namespace {
 
@@ -312,6 +314,52 @@ extern "C" XnStatus XnModal_Decide(const XnModalState* st, const XnModalEvent* m
     return XN_OK;
 }
 
+// ── 族内入口（不进公共头、不进 ABI）：判定层以 `enableCompress` 为权威开关 ──
+//
+// **为什么需要族内入口**：`XnModal_Decide` 的冻结签名是 `(st, mev, dec)`——
+// **没有 `XnModalOpts` 入参** ⇒ 判定层**无从得知**压缩是否启用（文件头缺口 ②）。
+// D-62 裁决：**模态层以 `XnModalOpts.enableCompress` 为权威开关，判定必须读它**；
+// 上游总开关 `XnEmitterOpts.modal` 在**写入面**恒等映射为 `enableCompress`
+// （`modal ⇒ enableCompress`）⇒ **行为逐位不变**（既有 NC 输出逐字节相同），
+// 而字段从"只写不读"变为**真被消费**。
+//
+// **为什么不新增公共入口**（D-62 明令"禁止为此新增公共入口"）：公共头已冻结，
+// 追加一个带 opts 入参的判定入口会动公共头 ABI（须版本递增）。本入口是**族内**
+// 跨 TU 入口，与 `Thread.cpp` 的 `xn_core_thread_parallel_depth`、`Macro.cpp` 的
+// `XnMacro_Sandbox*` 同形：**不进公共头、不进 ABI、不承诺为公共符号**。
+//
+// @param[in]  opts 模态选项（`enableCompress` = 权威开关）。
+// @param[in]  st   模态状态（只读）。
+// @param[in]  mev  事件的结构化展开。
+// @param[out] dec  判定结果。
+// @return XnStatus 成功返回 `XN_OK`。
+extern "C" XnStatus xn_modal_decide_with_opts(const XnModalOpts* opts, const XnModalState* st,
+                                              const XnModalEvent* mev, XnModalDecision* dec) {
+    if ((opts == nullptr) || (st == nullptr) || (mev == nullptr) || (dec == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnModalOpts))) {
+        return XN_BAD_PARAM;
+    }
+    memset(dec, 0, sizeof(*dec));
+    dec->structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+    // ① **权威开关**：`enableCompress == 0` ⇒ 恒全量输出（`Modal.h` 的 @note：
+    //    压缩关闭时判定结果与全量输出**逐块等价**）
+    if (opts->enableCompress == 0) {
+        dec->full = 1;
+        dec->needMotion = 1;
+        dec->needPlane = 1;
+        dec->needFeed = 1;
+        dec->needComp = 1;
+        dec->needSpindle = 1;
+        dec->fullMask = 0;
+        dec->reason = XN_MODAL_REASON_DISABLED;
+        return XN_OK;
+    }
+    // ② 压缩启用 ⇒ 走纯判据（"值不同才输出"）
+    return XnModal_Decide(st, mev, dec);
+}
+
 extern "C" XnStatus XnModal_Join(const XnModalOpts* opts, const XnMove* a,
                                   const XnMove* b, int32_t* joinable) {
     if ((opts == nullptr) || (a == nullptr) || (b == nullptr) ||
@@ -361,6 +409,16 @@ extern "C" XnStatus XnModal_Join(const XnModalOpts* opts, const XnMove* a,
 extern "C" XnStatus XnModal_FitArcCheck(const XnModalOpts* opts, const XnArcFit* fit,
                                          int32_t* acceptable) {
     if ((opts == nullptr) || (fit == nullptr) || (acceptable == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    // **NaN / Inf 半径一律报 `XN_BAD_PARAM`（D-64）**：原校验写作 `radius <= 0.0`，
+    // 而 **NaN 与任何值的比较恒为 false** ⇒ NaN 半径能**穿过**校验 ⇒ NaN 传播进
+    // 模态判定与弧长 ⇒ 后续所有比较恒为 false ⇒ 判据**静默失效**（沉默的失败比
+    // 报错危险得多）。**只补校验、报错，绝不修正**（不夹到 0、不替换默认值——
+    // 那属"自动修正"，`00 篇` §3.3 禁）；失败路径**不改写** `*acceptable`。
+    // 理由（为何是 `XN_BAD_PARAM` 而非字面量格式类错误码）：NaN 是**参数值非法**，
+    // 不是**字面量格式非法**（后者按 D-54 的订正指"缺少整数位"一类问题）。
+    if (!isfinite(fit->radius)) {
         return XN_BAD_PARAM;
     }
     *acceptable = 0;

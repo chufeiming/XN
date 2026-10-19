@@ -50,13 +50,35 @@
  *      ⑤ 旋转字 A/B/C 与 IR 的 `a/b/c` 的对应：本层按**链中物理串联序**一一对应
  *         （第 1/2/3 旋转关节 ↔ A/B/C），与 `Toolpath.h` rev3 勘误一致；机床运动链
  *         不携带轴名，故该对应是**约定**而非查表结果。登记待裁。
- *      ⑥ `XnModal_Decide` 的签名无 `XnModalOpts` 入参，但其 @note 规定"压缩未
- *         启用 ⇒ full = 1"。故本层在调用**之前**自行判定：压缩关闭时不调用判据，
- *         直接构造全量判定（reason = `XN_MODAL_REASON_DISABLED`）。登记待裁。
+ *      ⑥ **"压缩未启用"改由判定层裁决**（rev3，D-62）：`XnModal_Decide` 的签名无
+ *         `XnModalOpts` 入参，但其 @note 规定"压缩未启用 ⇒ full = 1"。rev2 由本层
+ *         在调用**之前**自行判定（reason = `XN_MODAL_REASON_DISABLED`）；rev3 改为
+ *         **判定层以 `XnModalOpts.enableCompress` 为权威开关**读它（族内入口
+ *         `xn_modal_decide_with_opts`，`Modal.cpp` 提供，不进公共头）。本层的
+ *         `opts.modal` 在**写入面**恒等映射为 `mopts.enableCompress`
+ *         （`modal ⇒ enableCompress`）⇒ **行为逐位不变**（既有 NC 输出逐字节相同），
+ *         而 `enableCompress` 从"只写不读"变为真被消费。登记待裁（公共头解冻后
+ *         把族内入口并入公共 API）。
  *      ⑦ 子程序号在 IR 中无字段：本层按出现次序自增（1, 2, …），并按方言的
  *         `programNoDigits` 补零；IR 亦无"调用子程序"事件，故本层只产出子程序体
  *         与其返回，调用方由上层另行编排。
- *      ⑧ **"填默认值"入口是出参，写入 `structSize`**（**裁决**，D-53）：冻结头
+ *      ⑧ **子程序嵌套深度与模态组栈（rev3，D-62）**：本层是**状态迁移的唯一入口**，
+ *         故子程序嵌套深度（`XnModalState.subDepth`）由本层维护——进入子程序块 **+1**、
+ *         退出子程序块 **−1**，深度同时是**模态组栈**（`em->subStack`）的索引：
+ *         每层子程序各占一个栈槽。**隔离规则**（NC 方言标准语义）：
+ *         ① 进入子程序 ⇒ 压入**调用方**的模态态、深度 +1，并把模态态复位为
+ *         "什么都没假定"，且子程序内的**首个运动块强制全量输出**
+ *         （`em->subFirstMotion`）⇒ **主程序的状态不泄漏到子程序**（子程序可能
+ *         被多处调用，调用点的模态态未必相同）；② 退出子程序 ⇒ 弹出并**恢复调用方
+ *         的模态态**，返回块**写回调用方的**平面 / 运动 / 补偿态 ⇒ **子程序内的
+ *         模态状态不泄漏到主程序**（控制器侧的模态态与状态机必须逐位一致，否则
+ *         压缩会省掉控制器仍需要的字 ⇒ 程序与刀路不一致）。固定循环在子程序返回
+ *         处一律取消（控制器已退出循环 ⇒ 状态机不得再声称在循环内）。
+ *         **反向风险**：返回块的写回内容由"子程序的活动模态"改为"调用方的模态态"
+ *         ⇒ 含子程序的程序，其返回块**字节**与 rev2 不同（rev2 泄漏子程序状态）。
+ *         全树既有测试**不含子程序**（IR 的 `link` 全为 `XN_LINK_NONE`），故既有
+ *         NC 产物**逐字节不变**；含子程序的程序按本条语义重生成。
+ *      ⑨ **"填默认值"入口是出参，写入 `structSize`**（**裁决**，D-53）：冻结头
  *         `Emitter.h` 的 `@retval` 对 `XnEmitter_DefaultOpts` **只列了"空指针"一种
  *         失败**，而 `@param` 的"`structSize` 须为 `sizeof(...)`"是**调用方的前置
  *         约定**。本层据此**写入**正确的 `structSize`（出参自描述），**不**因入参
@@ -74,13 +96,19 @@
  *          XnEmitter_Begin、XnEmitter_Move、XnEmitter_End、XnEmitter_Fault
  *  不变量: 输出块数 >= Move 数（每个 Move 至少产出一个块）；判定为"可省"的模态
  *          字其当前值与状态机持有的值逐位相同；落在强制全量边界上的块必为全量
- *          输出；同一输入重复执行产出逐字节相同的文本
+ *          输出；同一输入重复执行产出逐字节相同的文本；子程序嵌套深度 = 模态组栈
+ *          深度，且各层模态态互不泄漏（进出子程序块各 ±1）
  *  线程:   ctx-confined（状态机实例由调用方独占；方言表与机床句柄只读）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W23a 实现组：事件状态机 + 模态推进 + 块产出）
  *      2026-10-20  rev2  `XnEmitter_DefaultOpts` 改为**写入** `structSize`（D-53）：
  *                     与同层其余四个 `*_DefaultOpts` 的出参口径统一
+ *      2026-10-20  rev3  **子程序嵌套深度与模态组栈兑现**（D-62）：`subDepth` 由
+ *                     状态机维护（进入 +1 / 退出 −1）并作为模态组栈索引；各层模态
+ *                     态**互不泄漏**（进入即复位 + 子程序内首块全量；退出恢复调用方
+ *                     模态态并写回）；`opts.modal ⇒ mopts.enableCompress` 的恒等
+ *                     映射落在此处（判定层以 `enableCompress` 为权威开关）
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
@@ -99,12 +127,29 @@
 #include <math.h>
 #include <string.h>
 
+// ── 族内跨 TU 入口（`Modal.cpp` 提供；**不进公共头、不进 ABI**）──────────────
+//
+// 判定层以 `XnModalOpts.enableCompress` 为**权威开关**读它（D-62）。冻结头
+// `XnModal_Decide` 的签名无 opts 入参（`Modal.cpp` 缺口 ②），故走族内入口；
+// D-62 明令"禁止为此新增公共入口" ⇒ 公共头零改动、既有 NC 输出逐字节不变。
+extern "C" XnStatus xn_modal_decide_with_opts(const XnModalOpts* opts, const XnModalState* st,
+                                              const XnModalEvent* mev, XnModalDecision* dec);
+
+/// 模态组栈的**最大嵌套深度**（子程序嵌套层数上限；超出即报不可表达）。
+///
+/// 深度是**状态**（`XnModalState.subDepth`）也是**模态组栈的索引**：每层子程序
+/// 各占一个栈槽 ⇒ 栈深 = 深度。定容 8 层（与宏的回调深度上限同量级），
+/// 超限**报错**（不截断、不静默合并层级——`00 篇` §3.3 不自动修正）。
+constexpr int32_t kMaxSubDepth = 8;
+
 /// 状态机本体（不透明类型 `XnEmitter` 的私有布局；公共头只前置声明）
 struct XnEmitter {
     XnArena*              arena;       ///< 所属 Arena
     const XnDialectTable* dialect;     ///< 方言表（只读借用）
     XnEmitterOpts         opts;        ///< 生效选项
+    XnModalOpts           mopts;       ///< 模态选项（**恒等映射**：`enableCompress` = `opts.modal`）
     XnModalState          st;          ///< 模态状态（状态的唯一表示）
+    XnModalState          subStack[kMaxSubDepth]; ///< 模态组栈（按嵌套深度隔离各层模态态）
     XnNcWriter*           writer;      ///< 写出器
     XnMacro*              macro;       ///< 用户宏（借用；可空）
     XnPostFault           fault;       ///< 最近一次失败分类
@@ -130,6 +175,7 @@ struct XnEmitter {
     int32_t               pendIndex;   ///< 待写出的块对应的 Move 序号
     int32_t               inCut;       ///< 是否处于切削段内
     int32_t               firstMotion; ///< 首个运动块（强制全量）
+    int32_t               subFirstMotion; ///< 子程序内的首个运动块（强制全量）
     double                prevJoints[6]; ///< 上一刀位的关节角（IK 连续性）
     int32_t               nPrev;         ///< `prevJoints` 有效长度
 };
@@ -274,23 +320,14 @@ XnStatus EmitText(XnEmitter* em, const char* text, XnPostEvent ev,
     return EmitBlock(em, nullptr, ev, flags, moveIndex, text, len);
 }
 
-/// 判定模态输出要求（压缩关闭时直接构造全量判定，见文件头缺口 ⑥）。
+/// 判定模态输出要求（**判定层以 `enableCompress` 为权威开关**，D-62）。
+///
+/// 上游总开关 `em->opts.modal` 在**写入面**恒等映射为 `em->mopts.enableCompress`
+/// （`modal ⇒ enableCompress`，见 `XnEmitter_Begin`）⇒ 判定结果与 rev2 之前
+/// **逐位相同**（压缩关闭 ⇒ 全量判定，reason = `XN_MODAL_REASON_DISABLED`）。
 /// @return XN_OK。
 XnStatus Decide(XnEmitter* em, const XnModalEvent* mev, XnModalDecision* dec) {
-    memset(dec, 0, sizeof(*dec));
-    dec->structSize = static_cast<int32_t>(sizeof(XnModalDecision));
-    if (em->opts.modal == 0) {
-        dec->full = 1;
-        dec->needMotion = 1;
-        dec->needPlane = 1;
-        dec->needFeed = 1;
-        dec->needComp = 1;
-        dec->needSpindle = 1;
-        dec->fullMask = 0;
-        dec->reason = XN_MODAL_REASON_DISABLED;
-        return XN_OK;
-    }
-    return XnModal_Decide(&em->st, mev, dec);
+    return xn_modal_decide_with_opts(&em->mopts, &em->st, mev, dec);
 }
 
 /// 推进模态状态（**状态迁移的唯一入口**）。
@@ -394,6 +431,18 @@ extern "C" XnStatus XnEmitter_Begin(XnEmitter* em, const XnDialectTable* dialect
     }
     em->dialect = dialect;
     em->opts = o;
+    // **模态选项：上游总开关的恒等映射**（D-62）——`XnEmitterOpts.modal`（总开关）
+    // ⇒ `XnModalOpts.enableCompress`（**判定层的权威开关**）。映射恒等 ⇒
+    // 既有 NC 输出**逐字节不变**，而 `enableCompress` 从"只写不读"变为真被消费。
+    em->mopts.structSize     = static_cast<int32_t>(sizeof(XnModalOpts));
+    em->mopts.enableCompress = o.modal;          // `modal ⇒ enableCompress`
+    em->mopts.enableBlockJoin = o.blockJoin;
+    em->mopts.enableArcFit   = 0;                // 圆弧拟合默认关闭（改的是几何）
+    em->mopts.reserved0      = 0;
+    em->mopts.reserved1      = 0;
+    em->mopts.joinTolMm      = 0.0;              // 0 = 用缺省容差
+    em->mopts.fitTolMm       = 0.0;
+    em->mopts.fitTolDeg      = 0.0;
     XnStatus st = XnModal_InitState(&em->st);
     if (!XN_SUCCEEDED(st)) {
         return st;
@@ -647,7 +696,7 @@ XnStatus EmitToolChange(XnEmitter* em, int32_t tool) {
                      nullptr, 0);
 }
 
-/// 产出子程序入口块。
+/// 产出子程序入口块（**模态组栈压入 + 深度 +1 + 子程序不继承调用方模态态**）。
 /// @return XN_OK。
 XnStatus EmitSubBegin(XnEmitter* em) {
     const XnDialectTable* d = em->dialect;
@@ -655,6 +704,30 @@ XnStatus EmitSubBegin(XnEmitter* em) {
         em->fault = XN_POST_DIALECT;
         return XN_POST_DIALECT_UNKNOWN;
     }
+    // ── 模态组栈：压入**调用方**的模态态，深度 +1（D-62）────────────────────
+    //
+    // 深度是**状态**（`XnModalState.subDepth`）也是**模态组栈的索引**：
+    // 每层子程序各占一个栈槽 ⇒ 栈深 = 嵌套深度。超限**报错**（不截断、不静默
+    // 合并层级——那会丢模态态 ⇒ 程序与刀路不一致）。
+    XnModalState* const stp = &em->st;             // 模态态的唯一表示
+    if (stp->subDepth >= kMaxSubDepth) {
+        em->fault = XN_POST_LIMIT;
+        return XN_POST_UNREPRESENTABLE;            // 嵌套深度超限：报不可表达
+    }
+    em->subStack[stp->subDepth] = *stp;            // 保存调用方的模态态
+    ++stp->subDepth;                               // 进入子程序块：深度 +1
+    // ── 子程序**不继承**调用方的模态态（"反之亦然"的那一半）────────────────
+    //
+    // 子程序可能被多处调用，调用点的模态态未必相同 ⇒ 子程序内的模态态必须
+    // **自足**：进入子程序即把模态态复位为"什么都没假定"，并令子程序内的
+    // **首个运动块强制全量输出**（`em->subFirstMotion`）⇒ 子程序不依赖调用点的
+    // 模态态（反之，主程序的状态不泄漏到子程序）。
+    stp->plane  = XN_ARC_NONE;                    // 平面未选
+    stp->motion = XN_MOVE_RAPID;                  // 运动模态"未设"不可表达（Modal.cpp 缺口 ①）
+    stp->comp   = XN_COMP_OFF;                    // 补偿关闭
+    stp->feed   = 0.0;                            // 无进给值（不假定）
+    stp->rpm    = 0.0;                            // 无转速值（不假定）
+    em->subFirstMotion = 1;
     ++em->nSub;
     XnWordList l;
     memset(&l, 0, sizeof(l));
@@ -667,28 +740,46 @@ XnStatus EmitSubBegin(XnEmitter* em) {
                      XN_NC_BLOCK_SUB | XN_NC_BLOCK_MODAL_FULL, -1, nullptr, 0);
 }
 
-/// 产出子程序返回块（活动模态写回 → 取消补偿 → 取消循环 → 返回）。
+/// 产出子程序返回块（**模态组栈弹出 + 深度 −1 + 写回调用方的模态态**）。
 /// @return XN_OK。
 XnStatus EmitSubEnd(XnEmitter* em) {
     const XnDialectTable* d = em->dialect;
+    XnModalState* const stp = &em->st;             // 模态态的唯一表示
+    // ── 模态组栈：弹出并**恢复调用方的模态态**（子程序内的状态不泄漏到主程序）─
+    if (stp->subDepth <= 0) {
+        // 子程序结束多于开始：IR 不自洽 ⇒ 报错（不静默忽略）
+        em->fault = XN_POST_OTHER;
+        return XN_POST_UNREPRESENTABLE;
+    }
+    const int32_t subInCycle = stp->inCycle;      // 子程序侧的固定循环态
+    --stp->subDepth;                              // 退出子程序块：深度 −1
+    *stp = em->subStack[stp->subDepth];            // 恢复调用方的模态态（含其深度）
+    // ── 写回**调用方**的模态态（控制器侧的模态态必须与状态机逐位一致）──────
     XnWordList l;
     memset(&l, 0, sizeof(l));
-    if (em->st.plane != XN_ARC_NONE) {
-        const char* p = PlaneLiteral(d, em->st.plane);
+    if (stp->plane != XN_ARC_NONE) {
+        const char* p = PlaneLiteral(d, stp->plane);
         if (p[0] != '\0') {
             AddText(&l, p);
         }
     }
-    if (em->st.motion == XN_MOVE_RAPID) {
+    if (stp->motion == XN_MOVE_RAPID) {
         AddText(&l, d->modalRapid);
-    } else if (em->st.motion == XN_MOVE_FEED) {
+    } else if (stp->motion == XN_MOVE_FEED) {
         AddText(&l, d->modalFeed);
     }
-    if (em->st.comp != XN_COMP_OFF) {
+    // 补偿：写回**调用方**的补偿态（无补偿 ⇒ 取消补偿）。不写回则子程序内的补偿
+    // 会泄漏到主程序（控制器侧仍带着补偿，而状态机以为已关闭 ⇒ 程序不一致）。
+    if (stp->comp != XN_COMP_OFF) {
+        AddText(&l, CompLiteral(d, stp->comp));
+    } else {
         AddText(&l, d->compCancel);
     }
-    if (em->st.inCycle != 0) {
+    // 固定循环：子程序侧的循环必须取消（控制器侧与状态机必须一致）；取消后调用方
+    // 的循环态一并作废（控制器已退出循环 ⇒ 状态机不得再声称在循环内）。
+    if (subInCycle != 0) {
         AddText(&l, d->cycleCancel);
+        stp->inCycle = 0;
     }
     AddText(&l, d->subEnd);
     return EmitBlock(em, &l, XN_EV_SUB_END,
@@ -1089,16 +1180,10 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
         (mv->link != XN_LINK_SUB_BEGIN) && (mv->link != XN_LINK_SUB_END) &&
         ((mv->tool == 0) || (mv->tool == em->tool))) {
         int32_t joinable = 0;
-        XnModalOpts mo;
-        memset(&mo, 0, sizeof(mo));
-        mo.structSize = static_cast<int32_t>(sizeof(XnModalOpts));
-        mo.enableCompress = em->opts.modal;
-        mo.enableBlockJoin = 1;
-        mo.enableArcFit = 0;
-        mo.joinTolMm = 0.0;
-        mo.fitTolMm = 0.0;
-        mo.fitTolDeg = 0.0;
-        XnStatus js = XnModal_Join(&mo, &em->pendMove, mv, &joinable);
+        // 模态选项用状态机持有的那一份（`em->mopts`）：`enableCompress` 已是
+        // `opts.modal` 的**恒等映射**（D-62）；本路径的前提就是 `opts.blockJoin
+        // != 0` ⇒ `enableBlockJoin` 必然非 0；容差取缺省（0 ⇒ 用缺省 1e-6 mm）。
+        XnStatus js = XnModal_Join(&em->mopts, &em->pendMove, mv, &joinable);
         int32_t sameRot = (em->pendMove.jointValid == mv->jointValid) &&
                           (em->pendMove.a == mv->a) &&
                           (em->pendMove.b == mv->b) &&
@@ -1184,6 +1269,17 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
         dec.needComp = 1;
         dec.needSpindle = 1;
         em->firstMotion = 0;
+    }
+    if (em->subFirstMotion != 0) {
+        // 子程序内的首个运动块：子程序可能被多处调用，调用点的模态态**不可假定**
+        // ⇒ 必为全量输出（"主程序的状态不泄漏到子程序"，D-62 的模态组栈隔离）
+        dec.full = 1;
+        dec.needMotion = 1;
+        dec.needPlane = 1;
+        dec.needFeed = 1;
+        dec.needComp = 1;
+        dec.needSpindle = 1;
+        em->subFirstMotion = 0;
     }
     if (dec.full != 0) {
         ++em->nFullBlocks;

@@ -50,21 +50,39 @@
  *           本实现按后者取值并据此判定可达性——**待裁**（措辞与语义二选一）。
  *        ⑤ 深径比记录的 `size` 量纲是比值 `h/w`（无量纲），与其余五类的长度
  *           量纲不同——**待裁**（应另设字段承载比值）。
+ *        ⑥ **逐条判定日志无公共读出口（rev2 登记）**：`keepLog != 0` 时日志区随
+ *           判定实体一次性分配（定容、不引入动态内存），逐条判定按序写入
+ *           （与记录同序、一一对应），"审计决定"另发一条诊断（诊断通道面向开发
+ *           与审计）。但**公共头没有读取该日志的入口**（`XnDefeat_AskRecs` 只给
+ *           `XnDefeatRec`）⇒ 轨迹**留存在实体载荷内**，宿主当前只能看到"已启用"
+ *           这条诊断。**待裁**（须公共头裁决，本组无权改公共头）：追加
+ *           `XnDefeat_AskLogs(h, buf, cap, n)`（只追加 ⇒ ABI 不破），或给
+ *           `XnDefeatRec` 增一个"判决"字段（改 ABI ⇒ 版本递增）。**反向风险**：
+ *           在读出口补上之前，日志区只增内存不增信息量（占用：2048 条 × 40 B
+ *           = 80 KiB / 实体，仅在调用方显式要求时才有）。
  *------------------------------------------------------------------------------
- *  依赖:   core/handle、core/status、core/store、core/thread、math/pos、
- *          tool/tool、geomprep/defeature、geomprep/geomset
+ *  依赖:   core/diag、core/handle、core/status、core/store、core/thread、
+ *          math/pos、tool/tool、geomprep/defeature、geomprep/geomset
  *  导出:   XnDefeat_Analyze、XnDefeat_Ask、XnDefeat_AskRecs、XnDefeat_CheckTool、
  *          XnDefeat_Delete
  *  不变量: 记录下标 elem ∈ [-1, 判定体的面数)；size > 0；
  *          report->tolEff 与全部 rec[i].tolEff 相等；
  *          report->minFeatRadius >= report->toolREff（判据不得宽于刀具能力）；
+ *          `keepLog == 0` ⇒ 日志区不存在（`payload->logs == nullptr`、nLog = 0）
+ *          且不发诊断；`keepLog != 0` ⇒ 日志条数与记录条数一一对应且同序；
  *          失败路径不改写调用方出参（XN_OVERFLOW 除外，它必须写需求数）
  *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（W20b 实现组：判据表与记录承载完整实现，
  *                    几何采集与有效容差按诚实桩原则降级）
+ *      2026-10-20  rev2  **`keepLog` 兑现**（D-61 死选项组 W43）：逐条判定日志
+ *                    真的被消费——非 0 时日志区随判定实体一次性分配（定容、无动态
+ *                    内存）、逐条判定按序写入（与记录同序一一对应），并发一条
+ *                    审计诊断；关闭时日志区根本不存在（占用可观测）。公共头无
+ *                    读出口一事如实登记为待裁（见说明段缺口 ⑥）。
  *============================================================================*/
+#include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
 #include "XN/Core/Store.h"
@@ -92,6 +110,13 @@ constexpr int64_t kDefeatMagic = 0x584E5F4446454154LL;  ///< "XN_DFEAT"
 // 而非截断——截断会让报告"少判了几百处不可达"（漏检级错误）。
 constexpr int32_t kDefeatMaxRecs = 2048;  ///< 记录数组容量（元素数）
 
+// ── 逐条判定日志容量（`keepLog != 0` 时才分配）──────────────────────────────
+//
+// 日志与记录**一一对应**（同一特征、同一次判定）⇒ 容量取记录容量。日志区是
+// **载荷尾部的定容区**（同一次实体分配内，不另开分配、不引入动态内存）⇒
+// `keepLog` 关闭时该区**根本不存在**（载荷字节数不同 ⇒ 占用可观测）。
+constexpr int32_t kDefeatMaxLogs = 2048;  ///< 逐条判定日志容量（元素数）
+
 // ── 引擎默认判据（《04 篇》§2.2 的工程默认值）──────────────────────────
 constexpr double kDefaultApMin = 0.5;        ///< 引擎默认最小切深 A_p_min（mm）
 constexpr double kDefaultSlenderMax = 5.0;   ///< 引擎默认深径比上限（《04 篇》§2.2）
@@ -101,13 +126,32 @@ constexpr int32_t kJudgeReachable   = 0;  ///< 可达：正常出刀路
 constexpr int32_t kJudgeUnreachable = 1;  ///< 不可达：刀路必然欠切
 constexpr int32_t kJudgeUnlayerable = 2;  ///< 不可分层：该层与相邻层合并
 
-// ── 判定实体载荷：汇总视图 + 定容记录数组 ─────────────────────────────────
+// ── 判定实体载荷：汇总视图 + 定容记录数组（+ 可选的逐条判定日志）────────────
+
+/// 逐条判定日志条目（`keepLog != 0` 时保留；**可审计**）。
+///
+/// 记录数组（`XnDefeatRec`）给出的是"**判了什么**"（特征类别 / 尺寸 / 所需刀半径），
+/// 而"**判成了什么**"（可达 / 不可达 / 不可分层）此前只进了汇总计数、**逐条判据
+/// 无处可查**——审计者无法回答"第 37 处特征为什么被判不可达"。本条目补上这一段
+/// 判决轨迹（与记录**同序**，一一对应）。
+typedef struct XnDefeatLogEntry {
+    int32_t elem;      ///< 定位下标（判定体的面序；-1 = 不可定位）
+    int32_t kind;      ///< 特征类别（`XnUnreachKind` 的值）
+    int32_t verdict;   ///< 判定结论（0 可达 / 1 不可达 / 2 不可分层）
+    int32_t reserved0; ///< 显式填充（保持 8 字节对齐）
+    double  size;      ///< 量化值（mm）
+    double  reqREff;   ///< 加工该特征所需的最小刀具半径（mm）
+    double  tolEff;    ///< 判定所用有效容差（mm）
+} XnDefeatLogEntry;
+
 typedef struct XnDefeatPayload {
     int64_t        magic;                 ///< 载荷魔数（与几何集合载荷区分）
     int32_t        nRec;                  ///< 记录数
+    int32_t        nLog;                  ///< 逐条判定日志条数（`keepLog` 关闭时恒 0）
     int32_t        reserved0;             ///< 显式填充（保持 8 字节对齐）
     XnDefeatReport report;                ///< 汇总视图（值拷贝）
     XnDefeatRec    recs[kDefeatMaxRecs];  ///< 记录数组（借用视图，随实体存活）
+    XnDefeatLogEntry* logs;               ///< 逐条判定日志（指向载荷尾部的定容区；可空）
 } XnDefeatPayload;
 
 // ── 生效判据（把可空 / <= 0 的选项解析成一组确定的数）────────────────────
@@ -332,6 +376,21 @@ extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
     if (st != XN_OK) {
         return st;
     }
+    // ── **逐条判定日志（`keepLog`）真的被消费**（rev2，D-61 死选项组）──────
+    //
+    // 头注："非 0 = 保留逐条判定日志（可审计，默认关）"。此前该字段**只被写、
+    // 从不被读** ⇒ 调用方承诺"要审计轨迹"却拿不到任何轨迹。本层据此：
+    // ① **审计决定入库**：非 0 时发一条诊断（诊断通道是"面向开发与审计"的结构化
+    //    记录通道，见 `Core/Diag.h` 文件头）⇒ 宿主可观测"逐条判定日志已启用"；
+    // ② **轨迹落进本层已有的簿记**：日志区随判定实体**一次性分配**（定容，不引入
+    //    动态内存），逐条判定时按序写入（与记录同序、一一对应）⇒ 审计者可查
+    //    "第 i 条特征判成了什么"；③ `keepLog == 0` 时日志区**根本不存在**
+    //    （载荷字节数更小 ⇒ 占用可观测），且不发诊断。
+    const int32_t keepLog = opts->keepLog;
+    if (keepLog != 0) {
+        XnDiag_Record(XN_DIAG_INFO, XN_OK,
+                      "去特征判定：逐条判定日志已启用（keepLog != 0）");
+    }
     // 有效容差：唯一来源是 XK。取不到即如实降级，**不建实体**——
     // 建了又废会留下一个语义空洞的判定实体，且实体表的载荷不归还。
     double tolEff = 0.0;
@@ -339,10 +398,13 @@ extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
     if (st != XN_OK) {
         return st;
     }
-    // 建实体：载荷一次性分配（定容记录数组）
+    // 建实体：载荷一次性分配（定容记录数组 + 可选的定容日志区）
+    const int32_t logCap = (keepLog != 0) ? kDefeatMaxLogs : 0;
+    const int64_t logBytes = static_cast<int64_t>(logCap) *
+                             static_cast<int64_t>(sizeof(XnDefeatLogEntry));
+    const int64_t payloadBytes = static_cast<int64_t>(sizeof(XnDefeatPayload)) + logBytes;
     XnHandle h = XN_HANDLE_NULL;
-    st = XnStore_Create(partition, XN_STORE_GEOMSET,
-                        static_cast<int64_t>(sizeof(XnDefeatPayload)), &h);
+    st = XnStore_Create(partition, XN_STORE_GEOMSET, payloadBytes, &h);
     if (st != XN_OK) {
         return st;                                 // 配额不足 ⇒ XN_OOM
     }
@@ -354,6 +416,11 @@ extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
     XnDefeatPayload* payload = static_cast<XnDefeatPayload*>(raw);
     payload->magic  = kDefeatMagic;
     payload->nRec   = 0;
+    payload->nLog   = 0;
+    payload->logs   = (logCap > 0)
+        ? reinterpret_cast<XnDefeatLogEntry*>(reinterpret_cast<char*>(raw) +
+                                              sizeof(XnDefeatPayload))
+        : nullptr;
     payload->report = XnDefeatReport{};
     payload->report.structSize    = static_cast<int32_t>(sizeof(XnDefeatReport));
     payload->report.fault         = XN_PREPFAULT_OK;
@@ -382,6 +449,19 @@ extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
             ++nUnreach;
         } else if (verdict == kJudgeUnlayerable) {
             ++nUnlayerable;
+        }
+        // 逐条判定日志（`keepLog != 0` 时才有日志区）：与记录**同序、一一对应**，
+        // 补上"判成了什么"这段判决轨迹（记录本身只给"判了什么"）。
+        if (payload->logs != nullptr) {
+            XnDefeatLogEntry* entry = &payload->logs[i];
+            entry->elem      = payload->recs[i].elem;
+            entry->kind      = static_cast<int32_t>(payload->recs[i].kind);
+            entry->verdict   = verdict;
+            entry->reserved0 = 0;
+            entry->size      = payload->recs[i].size;
+            entry->reqREff   = payload->recs[i].reqREff;
+            entry->tolEff    = payload->recs[i].tolEff;
+            payload->nLog    = i + 1;
         }
     }
     payload->nRec                 = scan.nRec;
