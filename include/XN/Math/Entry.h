@@ -25,9 +25,18 @@
  *      **两个"弧角"也是两回事**：07 篇 §7.1 的啮合弧角（全角，判啮合是否
  *      充分）与 03 篇 §4.2 的前进/回退弧角（摆线循环圆的一周内的分段）是
  *      不同的量，文档里都写作 θ。本契约用不同的出参名与不同的公式区分。
+ *
+ *      **本契约的摆线选项曾与 L6 撞名，已改名（D-109）**：L1 的摆线选项原名
+ *      `XnTrochoidOpts`，与 L6 `Strategy/Trochoid.h` 的同名结构体**字段完全
+ *      不同** ⇒ 同名不同布局的类型同时存在于一个程序 ⇒ 违反 ODR ⇒
+ *      `sizeof` 在不同 TU 算出不同值 ⇒ 版本化守卫判据在不同 TU 不一致 ⇒
+ *      字段可能在错误偏移上被读写 ⇒ **静默的错误几何**。
+ *      ⇒ 按 **D-23** 改名（不豁免）：本类型改名 `XnEntryTrochoidOpts`，
+ *      **与消费它的入口族 `XnEntry_*` 对齐**；L6 侧一字不改。
+ *      ⇒ **布局零变化**（只改名，不动字段）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos
- *  导出:   XnHelixFail、XnHelixOpts、XnTrochoidOpts、
+ *  导出:   XnHelixFail、XnHelixOpts、XnEntryTrochoidOpts、
  *          XnEntry_HelixCheck、XnEntry_HelixAngle、XnEntry_HelixPoint、
  *          XnEntry_TrochoidEngage、XnEntry_TrochoidArcAngles、
  *          XnEntry_TrochoidStepFromApRad、XnEntry_TrochoidPoint、
@@ -37,6 +46,9 @@
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W64：`XnTrochoidOpts` 改名 `XnEntryTrochoidOpts`
+ *                    （**只改名、布局零变化**）——消除与 L6 `Strategy/Trochoid.h`
+ *                    的 `XnTrochoidOpts` 的 **ODR 违规**（D-109 / D-23）
  *      2026-10-20  rev2  W56：补 8 个入口的"**结构体入参的浮点字段非有限 ⇒
  *                    `XN_BAD_PARAM`**" `@retval`（**纯注释，零 ABI**，D-94 第三类
  *                    浮点入参）
@@ -96,15 +108,31 @@ typedef struct XnHelixOpts {
  *  @note **两个半径不可互换**：`rcOsc` 是摆线振荡圆半径（`03 篇` §4.2 的 R_c），
  *        `rBall` 是刀球半径（`07 篇` §13 的 R_ball）。摆线族的弧角与径向切深
  *        用 `rcOsc`，HSM 族的啮合弧角用 `rBall`。
+ *
+ *  @note ⚠️ **本类型与 L6 的 `XnTrochoidOpts` 同名不同义，故改名（D-109）**：
+ *        `include/XN/Math/Entry.h`（L1，本类型）与
+ *        `include/XN/Strategy/Trochoid.h`（L6）**各自定义了一个
+ *        `XnTrochoidOpts`**，字段完全不同（本类型 5 个 double，L6 那个 8 个
+ *        double）⇒ **同名不同布局的两个类型同时存在于一个程序** ⇒ 违反 ODR
+ *        ⇒ 改名前 `sizeof` 在不同 TU **算出不同值** ⇒
+ *        `opts->structSize != sizeof(...)` 这道版本化守卫**在不同 TU 判据不同**
+ *        ⇒ 调用方把 A 结构体传给 B 入口时守卫可能「恰好通过」，随后字段在
+ *        **错误偏移**上被读写 ⇒ **静默的错误几何**。
+ *        ⇒ 处置：按 **D-23（规则撞上合法领域概念时改名而非开豁免）**，
+ *        **L1 侧改名**为 `XnEntryTrochoidOpts`，**L6 侧一字不改**
+ *        （L6 那个被 `XnHsmOpts` 类型别名、两个族实现与参数描述表广泛引用，
+ *        爆炸半径大得多）。**新名与消费它的入口族 `XnEntry_*` 对齐**，
+ *        一眼可辨其服务于哪一族入口。
+ *        ⇒ **布局零变化**：只改名、不动字段 ⇒ 各字段偏移与 `sizeof` 完全不变。
  */
-typedef struct XnTrochoidOpts {
-    int32_t structSize; ///< 必须为 `sizeof(XnTrochoidOpts)`；版本化打头
+typedef struct XnEntryTrochoidOpts {
+    int32_t structSize; ///< 必须为 `sizeof(XnEntryTrochoidOpts)`；版本化打头
     double  rcOsc;       ///< 摆动圆半径 R_c（mm，> 0；摆线族用）
     double  rBall;       ///< 刀球半径 R_ball（mm；HSM 族用；> 0）
     double  ae;          ///< 径向步距（mm，>= 0；啮合弧角判据用）
     double  v;           ///< 前进速度（mm/min，>= 0）
     double  omega;       ///< 摆动频率（rad/min，> 0）
-} XnTrochoidOpts;
+} XnEntryTrochoidOpts;
 
 /**
  * @brief 螺旋进刀判据求值（撞壁 / 自交 / 螺旋角 / 刃长 / 径向螺距）。[STABLE]
@@ -173,7 +201,7 @@ XnStatus XnEntry_HelixPoint(const XnHelixOpts* opts, double theta, XnVec3* ptOut
 
 /**
  * @brief 求摆线啮合弧角与自动径向切深。[STABLE]
- * @param[in]  opts       摆线选项（`opts->structSize` 必须为 `sizeof(XnTrochoidOpts)`）。
+ * @param[in]  opts       摆线选项（`opts->structSize` 必须为 `sizeof(XnEntryTrochoidOpts)`）。
  * @param[out] thetaRadOut 接收啮合弧角（全角，rad；`2·arctan(ae/(2·rcOsc))`；不可空）。
  * @param[out] apRadOut   接收摆线自动提供的径向切深（mm；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
@@ -191,12 +219,12 @@ XnStatus XnEntry_HelixPoint(const XnHelixOpts* opts, double theta, XnVec3* ptOut
  * @warning 并发约束：immutable，本入口可被多线程并发调用。
  * @see XnEntry_HsmEngageAngle
  */
-XnStatus XnEntry_TrochoidEngage(const XnTrochoidOpts* opts, double* thetaRadOut,
+XnStatus XnEntry_TrochoidEngage(const XnEntryTrochoidOpts* opts, double* thetaRadOut,
                                  double* apRadOut);
 
 /**
  * @brief 求 HSM 啮合弧角（球头刀族）。[STABLE]
- * @param[in]  opts       摆线选项（`opts->structSize` 必须为 `sizeof(XnTrochoidOpts)`）。
+ * @param[in]  opts       摆线选项（`opts->structSize` 必须为 `sizeof(XnEntryTrochoidOpts)`）。
  * @param[out] thetaRadOut 接收啮合弧角（全角，rad；`2·arctan(ae/(2·rBall))`；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针或 `structSize` 不符）。
@@ -213,11 +241,11 @@ XnStatus XnEntry_TrochoidEngage(const XnTrochoidOpts* opts, double* thetaRadOut,
  * @warning 并发约束：immutable，本入口可被多线程并发调用。
  * @see XnEntry_TrochoidEngage
  */
-XnStatus XnEntry_HsmEngageAngle(const XnTrochoidOpts* opts, double* thetaRadOut);
+XnStatus XnEntry_HsmEngageAngle(const XnEntryTrochoidOpts* opts, double* thetaRadOut);
 
 /**
  * @brief 求摆线循环圆的前进弧角与回退弧角。[STABLE]
- * @param[in]  opts      摆线选项（`opts->structSize` 必须为 `sizeof(XnTrochoidOpts)`）。
+ * @param[in]  opts      摆线选项（`opts->structSize` 必须为 `sizeof(XnEntryTrochoidOpts)`）。
  * @param[out] cutRadOut 接收前进弧角（rad；`2π − 2·arccos(α)`；不可空）。
  * @param[out] retRadOut 接收回退弧角（rad；`2·arccos(α)`；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
@@ -236,12 +264,12 @@ XnStatus XnEntry_HsmEngageAngle(const XnTrochoidOpts* opts, double* thetaRadOut)
  * @warning 并发约束：immutable，本入口可被多线程并发调用。
  * @see XnEntry_TrochoidEngage
  */
-XnStatus XnEntry_TrochoidArcAngles(const XnTrochoidOpts* opts, double* cutRadOut,
+XnStatus XnEntry_TrochoidArcAngles(const XnEntryTrochoidOpts* opts, double* cutRadOut,
                                     double* retRadOut);
 
 /**
  * @brief 由目标径向切深反解径向步距（精确解）。[STABLE]
- * @param[in]  opts   摆线选项（`opts->structSize` 必须为 `sizeof(XnTrochoidOpts)`）。
+ * @param[in]  opts   摆线选项（`opts->structSize` 必须为 `sizeof(XnEntryTrochoidOpts)`）。
  * @param[in]  apRad  目标径向切深（mm；>= 0；须小于 `2·rcOsc`）。
  * @param[out] aeOut  接收径向步距（mm；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
@@ -260,12 +288,12 @@ XnStatus XnEntry_TrochoidArcAngles(const XnTrochoidOpts* opts, double* cutRadOut
  * @warning 并发约束：immutable，本入口可被多线程并发调用。
  * @see XnEntry_TrochoidEngage
  */
-XnStatus XnEntry_TrochoidStepFromApRad(const XnTrochoidOpts* opts, double apRad,
+XnStatus XnEntry_TrochoidStepFromApRad(const XnEntryTrochoidOpts* opts, double apRad,
                                        double* aeOut);
 
 /**
  * @brief 求摆线刀心轨迹上的点。[STABLE]
- * @param[in]  opts   摆线选项（`opts->structSize` 必须为 `sizeof(XnTrochoidOpts)`）。
+ * @param[in]  opts   摆线选项（`opts->structSize` 必须为 `sizeof(XnEntryTrochoidOpts)`）。
  * @param[in]  t      时间参数（min；自 0 起算）。
  * @param[out] ptOut  接收刀心点（mm；不可空）。
  * @return XnStatus 成功返回 `XN_OK`。
@@ -279,7 +307,7 @@ XnStatus XnEntry_TrochoidStepFromApRad(const XnTrochoidOpts* opts, double apRad,
  * @warning 并发约束：immutable，本入口可被多线程并发调用。
  * @see XnEntry_TrochoidArcAngles
  */
-XnStatus XnEntry_TrochoidPoint(const XnTrochoidOpts* opts, double t, XnVec3* ptOut);
+XnStatus XnEntry_TrochoidPoint(const XnEntryTrochoidOpts* opts, double t, XnVec3* ptOut);
 
 #ifdef __cplusplus
 } /* extern "C" */

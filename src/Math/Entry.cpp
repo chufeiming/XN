@@ -40,6 +40,8 @@
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W64：`XnTrochoidOpts` 改名 `XnEntryTrochoidOpts`
+ *                    （**布局零变化**；消除与 L6 同名类型的 ODR 违规，D-109）
  *      2026-10-20  rev2  W56：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）
  *      2026-10-19  rev1  初版（L1 数学契约补齐组：由 CAM 原型迁入）
  *============================================================================*/
@@ -86,7 +88,7 @@ bool helixOptsFinite(const XnHelixOpts* o)
 /// @note 同 `helixOptsFinite`：**逐字段**审计该结构体携带的全部浮点字段——
 ///       未被本入口公式用到的字段同样不得携带非有限值（调用方会把同一份选项
 ///       结构体复用于多个入口，字段里的 NaN 会在别的入口静默失效）。
-bool trochoidOptsFinite(const XnTrochoidOpts* o)
+bool trochoidOptsFinite(const XnEntryTrochoidOpts* o)
 {
     return isfinite(o->rcOsc) && isfinite(o->rBall) && isfinite(o->ae) &&
            isfinite(o->v) && isfinite(o->omega);
@@ -224,13 +226,13 @@ extern "C" XnStatus XnEntry_HelixPoint(const XnHelixOpts* opts, double theta,
 }
 
 // ── 摆线啮合弧角与自动径向切深 ────────────────────────────────────────────────
-extern "C" XnStatus XnEntry_TrochoidEngage(const XnTrochoidOpts* opts,
+extern "C" XnStatus XnEntry_TrochoidEngage(const XnEntryTrochoidOpts* opts,
                                             double* thetaRadOut, double* apRadOut)
 {
     if (opts == nullptr || thetaRadOut == nullptr || apRadOut == nullptr) {
         return XN_BAD_PARAM;
     }
-    if (opts->structSize != static_cast<int32_t>(sizeof(XnTrochoidOpts))) {
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnEntryTrochoidOpts))) {
         return XN_BAD_PARAM;
     }
     const double rc = opts->rcOsc;
@@ -259,13 +261,13 @@ extern "C" XnStatus XnEntry_TrochoidEngage(const XnTrochoidOpts* opts,
 }
 
 // ── HSM 啮合弧角（球头刀族） ──────────────────────────────────────────────────
-extern "C" XnStatus XnEntry_HsmEngageAngle(const XnTrochoidOpts* opts,
+extern "C" XnStatus XnEntry_HsmEngageAngle(const XnEntryTrochoidOpts* opts,
                                            double* thetaRadOut)
 {
     if (opts == nullptr || thetaRadOut == nullptr) {
         return XN_BAD_PARAM;
     }
-    if (opts->structSize != static_cast<int32_t>(sizeof(XnTrochoidOpts))) {
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnEntryTrochoidOpts))) {
         return XN_BAD_PARAM;
     }
     const double rBall = opts->rBall;
@@ -287,13 +289,13 @@ extern "C" XnStatus XnEntry_HsmEngageAngle(const XnTrochoidOpts* opts,
 }
 
 // ── 摆线循环圆的前进/回退弧角 ─────────────────────────────────────────────────
-extern "C" XnStatus XnEntry_TrochoidArcAngles(const XnTrochoidOpts* opts,
+extern "C" XnStatus XnEntry_TrochoidArcAngles(const XnEntryTrochoidOpts* opts,
                                                double* cutRadOut, double* retRadOut)
 {
     if (opts == nullptr || cutRadOut == nullptr || retRadOut == nullptr) {
         return XN_BAD_PARAM;
     }
-    if (opts->structSize != static_cast<int32_t>(sizeof(XnTrochoidOpts))) {
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnEntryTrochoidOpts))) {
         return XN_BAD_PARAM;
     }
     const double rc = opts->rcOsc;
@@ -324,13 +326,13 @@ extern "C" XnStatus XnEntry_TrochoidArcAngles(const XnTrochoidOpts* opts,
 }
 
 // ── 由目标径向切深反解径向步距（精确解） ─────────────────────────────────────
-extern "C" XnStatus XnEntry_TrochoidStepFromApRad(const XnTrochoidOpts* opts,
+extern "C" XnStatus XnEntry_TrochoidStepFromApRad(const XnEntryTrochoidOpts* opts,
                                                   double apRad, double* aeOut)
 {
     if (opts == nullptr || aeOut == nullptr) {
         return XN_BAD_PARAM;
     }
-    if (opts->structSize != static_cast<int32_t>(sizeof(XnTrochoidOpts))) {
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnEntryTrochoidOpts))) {
         return XN_BAD_PARAM;
     }
     const double rc = opts->rcOsc;
@@ -361,13 +363,13 @@ extern "C" XnStatus XnEntry_TrochoidStepFromApRad(const XnTrochoidOpts* opts,
 }
 
 // ── 摆线刀心轨迹求点 ──────────────────────────────────────────────────────────
-extern "C" XnStatus XnEntry_TrochoidPoint(const XnTrochoidOpts* opts, double t,
+extern "C" XnStatus XnEntry_TrochoidPoint(const XnEntryTrochoidOpts* opts, double t,
                                           XnVec3* ptOut)
 {
     if (opts == nullptr || ptOut == nullptr) {
         return XN_BAD_PARAM;
     }
-    if (opts->structSize != static_cast<int32_t>(sizeof(XnTrochoidOpts))) {
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnEntryTrochoidOpts))) {
         return XN_BAD_PARAM;
     }
     const double rc = opts->rcOsc;

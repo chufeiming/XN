@@ -15,13 +15,16 @@
  *      直到旧版本工艺存档在新引擎上打不开才暴露。本脚本补的就是这一段：
  *      把"头里有什么"与"测试断言了什么"两个集合**机械求差**。
  *
- *      **查两样东西**：
+ *      **查三样东西**：
  *        ① **枚举**（`typedef enum X { ... } X;`）：枚举名 + 每一个枚举项 + 数值。
  *           与 `tests/Contract/EnumRegistry.h` 的登记表逐项比对。
  *        ② **带布局的结构体**（`typedef struct X { ... } X;`）：与
  *           `tests/Contract/TestLayout.cpp` 的布局快照（`XN_CHECK_SIZE` 行）比对。
  *           **不透明类型**（`typedef struct XnArena XnArena;`）按契约本就无布局，
  *           不参与（它们由"名字"承载 ABI，已在 docs/ABI 基线里单列）。
+ *        ③ **同名结构体**（两个公共头在全局命名空间定义**同名**结构体）：
+ *           定义**不同**即判红（**ODR 违规**，D-109）——与"同名枚举在两处定义
+ *           且取值不同"**同形**。
  *
  *      **与 G5（tools/abi.py）的关系与分工**：abi.py 锁的是"头里写了什么"
  *      （与 docs/ABI 基线逐字节 diff）；本脚本锁的是"**测试断言了头里的什么**"。
@@ -57,10 +60,16 @@
  *                     [--quiet]
  *  不变量: 头里的每个枚举、每个枚举项都必须在登记表中出现且数值一致；
  *          登记表里的每个枚举都必须在头里出现；头里每个带布局的结构体都必须在
- *          布局快照里建快照
+ *          布局快照里建快照；**公共头里不得有两个同名且定义不同的结构体**
+ *          （ODR 违规）
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W64：增查**同名结构体**（两个公共头定义同名结构体且
+ *                    定义不同 ⇒ **ODR 违规** ⇒ 判红；与"同名枚举"同形）。
+ *                    起因：L1 `Math/Entry.h` 与 L6 `Strategy/Trochoid.h` 曾各
+ *                    定义一个 `XnTrochoidOpts`（字段完全不同）⇒ 同名不同布局的
+ *                    类型同处一个程序（D-109，已由 L1 侧改名消除）。
  *      2026-10-19  rev1  初版（契约冻结期：枚举覆盖自动发现，漏登记即判红）
  *      2026-10-19  rev2  增查**带布局的结构体**（头 vs TestLayout.cpp 的快照）；
  *                    增查**域分组与总登记的一致性**（分组漏一个枚举 ⇒ 它的逐值
@@ -340,6 +349,59 @@ def scan_structs(paths: List[Tuple[str, str]]) -> List[str]:
     return names
 
 
+def struct_field_list(body: str) -> List[Tuple[str, str]]:
+    """结构体成员清单：按**声明序**返回 [(成员名, 基名类型), …]。
+
+    **有序**（不是集合）：成员**次序**本身就是布局契约的一部分（次序变了，
+    偏移就变了）⇒ 判"定义是否相同"必须看次序。
+
+    指针/引用/数组后缀不参与比对（`double* p` 与 `double p` 的**布局**不同，
+    但那属于类型层面的差异，不在本判据的职责内；本判据只管"是不是同一个
+    结构体"）。
+    """
+    out: List[Tuple[str, str]] = []
+    for chunk in body.split(";"):
+        c = chunk.replace("*", " ").replace("&", " ")
+        c = re.sub(r"\[[^\]]*\]", "", c)
+        c = " ".join(c.split())
+        if not c:
+            continue
+        parts = c.split(" ")
+        if len(parts) < 2:
+            continue
+        out.append((parts[-1], parts[0]))
+    return out
+
+
+def scan_struct_defs(paths: List[Tuple[str, str]]) -> Tuple[Dict[str, List[Tuple[str, str]]],
+                                                            Dict[str, str],
+                                                            List[str]]:
+    """扫描头文件里**带布局**的结构体定义，返回 (名 → 成员清单, 名 → 首个定义处, 缺口)。
+
+    **同名结构体判据（ODR 违规检出，D-109）**：公共头在**全局命名空间**里
+    出现**两个同名**结构体 ⇒ 同一 TU 一旦同时包含这两个头就是**重定义**，
+    不同 TU 各自包含则是**ODR 违规**（同名不同布局的类型同处一个程序）⇒
+    `sizeof` 在不同 TU 算出不同值 ⇒ 版本化守卫（`structSize`）判据不一致
+    ⇒ 字段可能在**错误偏移**上被读写 ⇒ **静默的错误几何**。
+    ⇒ 本判据与上面"同名枚举在两处定义且取值不同"**同形**：定义不同即判红。
+    """
+    structs: Dict[str, List[Tuple[str, str]]] = {}
+    owners: Dict[str, str] = {}
+    problems: List[str] = []
+    for rel, raw in paths:
+        src = strip_comments(raw)
+        for tag, body, alias in RE_STRUCT_BLOCK.findall(src):
+            name = alias if alias == tag else tag
+            fields = struct_field_list(body)
+            if name in structs and structs[name] != fields:
+                problems.append(f"{rel}:{name}: 同名结构体在两处定义且字段不同"
+                                f"（ODR 违规：{owners.get(name, '?')} 与 {rel}）")
+            if name not in owners:
+                owners[name] = rel
+            structs[name] = fields
+    return structs, owners, problems
+
+
 def scan_layout_covered(path: str) -> List[str]:
     """扫描契约测试的布局快照，返回"已建快照"的结构体名集合。
 
@@ -408,6 +470,8 @@ def main(argv: List[str]) -> int:
     missing_layout: List[str] = []
     extra_layout: List[str] = []
     n_layout = 0
+    # 同名结构体（ODR 违规）：与"同名枚举"同形 —— 定义不同即判红（D-109）。
+    _struct_defs, _struct_owners, struct_odr_problems = scan_struct_defs(paths)
     if os.path.isfile(layout):
         hdr_structs = set(scan_structs(paths))
         covered = set(scan_layout_covered(layout))
@@ -424,7 +488,8 @@ def main(argv: List[str]) -> int:
     problems = hdr_problems + reg_problems
     n_gap = (len(missing_enums) + len(extra_enums) + len(missing_members)
              + len(value_mismatch) + len(problems)
-             + len(missing_layout) + len(extra_layout))
+             + len(missing_layout) + len(extra_layout)
+             + len(struct_odr_problems))
 
     if not args.quiet:
         print(f"公共头目录: {headers_dir}")
@@ -443,6 +508,8 @@ def main(argv: List[str]) -> int:
             print(f"  [漏登记-结构体] {name}（头里有布局，契约测试未建快照）")
         for name in extra_layout:
             print(f"  [快照多出] {name}（头里没有这个带布局的结构体）")
+        for p in struct_odr_problems:
+            print(f"  [同名结构体-ODR] {p}")
         for p in problems:
             print(f"  [解析缺口] {p}")
 

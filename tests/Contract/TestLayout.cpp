@@ -52,6 +52,17 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W64：纳入 `XN/Math/Entry.h`（此前**未包含**）⇒
+ *                    新增 `XnEntryTrochoidOpts`（L1 摆线/HSM 选项，改名前为
+ *                    `XnTrochoidOpts`）与 `XnHelixOpts` 两个布局快照。
+ *                    ⚠️ **本 TU 同时包含 `Strategy/Trochoid.h` 与
+ *                    `Strategy/HSM.h`** ⇒ 纳入 Math/Entry.h 后，**任何"两个公共头
+ *                    定义同名结构体"的复发都在本 TU 直接编译失败**（重定义）
+ *                    ⇒ 编译期护栏，不依赖任何脚本。
+ *                    起因：L1 `Math/Entry.h` 与 L6 `Strategy/Trochoid.h` 曾各
+ *                    定义一个 `XnTrochoidOpts`（字段完全不同）⇒ **ODR 违规**
+ *                    （D-109；已由 L1 侧改名 `XnEntryTrochoidOpts` 消除，
+ *                    **布局零变化** ⇒ 本快照数字与改名前逐字节相同）。
  *      2026-10-13  rev1  初版（骨架期：14 个结构体的布局快照 + 跨 ABI 不变量）
  *      2026-10-19  rev2  **全量覆盖**：14 个结构体 → 全部公共头的 196 个带布局结构体
  *                    （1577 个成员逐个断言偏移）；新增 alignof 快照与"零空洞"判据；
@@ -91,6 +102,7 @@
 #include "XN/IO/Project.h"
 #include "XN/IO/XNFormat.h"
 #include "XN/Machine/Machine.h"
+#include "XN/Math/Entry.h"
 #include "XN/Math/Pos.h"
 #include "XN/Motion/Corner.h"
 #include "XN/Motion/Entry.h"
@@ -253,6 +265,7 @@ XN_TEST(Layout, AbiPortable)
     XN_CHECK_STRUCT_SIZE_HEAD(XnEmitterOpts);
     XN_CHECK_STRUCT_SIZE_HEAD(XnEmitterStats);
     XN_CHECK_STRUCT_SIZE_HEAD(XnEntryOpts);
+    XN_CHECK_STRUCT_SIZE_HEAD(XnEntryTrochoidOpts);
     XN_CHECK_STRUCT_SIZE_HEAD(XnFlowlineOpts);
     XN_CHECK_STRUCT_SIZE_HEAD(XnFormatChunk);
     XN_CHECK_STRUCT_SIZE_HEAD(XnFormatHeader);
@@ -261,6 +274,7 @@ XN_TEST(Layout, AbiPortable)
     XN_CHECK_STRUCT_SIZE_HEAD(XnFormatSegment);
     XN_CHECK_STRUCT_SIZE_HEAD(XnFormatView);
     XN_CHECK_STRUCT_SIZE_HEAD(XnGeomSet);
+    XN_CHECK_STRUCT_SIZE_HEAD(XnHelixOpts);
     XN_CHECK_STRUCT_SIZE_HEAD(XnHostCallbacks);
     XN_CHECK_STRUCT_SIZE_HEAD(XnHostCaps);
     XN_CHECK_STRUCT_SIZE_HEAD(XnHostProgress);
@@ -531,6 +545,48 @@ XN_TEST(Layout, Math)
     XN_CHECK_OFFSET(XnVec3, y, 8);
     XN_CHECK_OFFSET(XnVec3, z, 16);
     XN_CHECK_ALIGN(XnVec3, 8);
+
+    /* XnEntryTrochoidOpts（Math/Entry.h）——L1 数学族的摆线/HSM 选项。
+     * ⚠️ **本类型原名 `XnTrochoidOpts`**，与 L6 `Strategy/Trochoid.h` 的同名
+     *    结构体**字段完全不同** ⇒ 同名不同布局的类型同处一个程序 ⇒ **ODR
+     *    违规** ⇒ `sizeof` 在不同 TU 算出不同值 ⇒ 版本化守卫判据不一致 ⇒
+     *    字段可能在错误偏移上被读写 ⇒ **静默的错误几何**。
+     *    ⇒ 已按 D-23 改名 `XnEntryTrochoidOpts`（**布局零变化**），L6 侧不改。
+     *    ⇒ 本快照同时是"布局零变化"的**回归护栏**：改名前后数字必须完全相同。 */
+    XN_CHECK_SIZE(XnEntryTrochoidOpts, 48);
+    XN_CHECK_OFFSET(XnEntryTrochoidOpts, structSize, 0);
+    XN_CHECK_OFFSET(XnEntryTrochoidOpts, rcOsc, 8);
+    XN_CHECK_OFFSET(XnEntryTrochoidOpts, rBall, 16);
+    XN_CHECK_OFFSET(XnEntryTrochoidOpts, ae, 24);
+    XN_CHECK_OFFSET(XnEntryTrochoidOpts, v, 32);
+    XN_CHECK_OFFSET(XnEntryTrochoidOpts, omega, 40);
+    XN_CHECK_ALIGN(XnEntryTrochoidOpts, 8);
+    XN_CHECK_NO_RESERVED_HOLE(XnEntryTrochoidOpts, structSize, rcOsc);
+    XN_CHECK_NO_TAIL_HOLE(XnEntryTrochoidOpts, omega);
+
+    /* XnHelixOpts（Math/Entry.h）——螺旋进刀判据的选项。 */
+    XN_CHECK_SIZE(XnHelixOpts, 120);
+    XN_CHECK_OFFSET(XnHelixOpts, structSize, 0);
+    XN_CHECK_OFFSET(XnHelixOpts, cx, 8);
+    XN_CHECK_OFFSET(XnHelixOpts, cy, 16);
+    XN_CHECK_OFFSET(XnHelixOpts, z0, 24);
+    XN_CHECK_OFFSET(XnHelixOpts, radius, 32);
+    XN_CHECK_OFFSET(XnHelixOpts, pitch, 40);
+    XN_CHECK_OFFSET(XnHelixOpts, turns, 48);
+    XN_CHECK_OFFSET(XnHelixOpts, sense, 56);
+    XN_CHECK_OFFSET(XnHelixOpts, rEff, 64);
+    XN_CHECK_OFFSET(XnHelixOpts, wallRadius, 72);
+    XN_CHECK_OFFSET(XnHelixOpts, clearance, 80);
+    XN_CHECK_OFFSET(XnHelixOpts, teeth, 88);
+    XN_CHECK_OFFSET(XnHelixOpts, fz, 96);
+    XN_CHECK_OFFSET(XnHelixOpts, fluteLen, 104);
+    XN_CHECK_OFFSET(XnHelixOpts, radialPitch, 112);
+    XN_CHECK_ALIGN(XnHelixOpts, 8);
+    XN_CHECK_NO_RESERVED_HOLE(XnHelixOpts, structSize, cx);
+    XN_CHECK_NO_RESERVED_HOLE(XnHelixOpts, turns, sense);
+    XN_CHECK_NO_RESERVED_HOLE(XnHelixOpts, sense, rEff);
+    XN_CHECK_NO_RESERVED_HOLE(XnHelixOpts, teeth, fz);
+    XN_CHECK_NO_TAIL_HOLE(XnHelixOpts, radialPitch);
 
 }
 

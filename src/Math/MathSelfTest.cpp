@@ -268,8 +268,8 @@ extern "C" int32_t XnMathSelfTest(int32_t* firstFail)
 
     // ⑤ 摆线与 HSM 啮合弧角（15 条）
     {
-        XnTrochoidOpts opts = {};
-        opts.structSize = static_cast<int32_t>(sizeof(XnTrochoidOpts));
+        XnEntryTrochoidOpts opts = {};
+        opts.structSize = static_cast<int32_t>(sizeof(XnEntryTrochoidOpts));
         opts.rcOsc = 2.0;
         opts.ae    = 0.5;
         double theta = 0.0;

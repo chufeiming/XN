@@ -56,13 +56,15 @@
  *           ⇒ 本文件改用**逐点入口 `XnIk_Solve`** 循环（工作量同阶）。
  *           建议：`SolvePathCore` 的非 MIN_TURN 分支应固定块长为
  *           `kMinTurnBlock`（块界固定 ⇒ 结果不变）。
- *        ② **`XnTrochoidOpts` 重名**：`XN/Math/Entry.h` 与
- *           `XN/Strategy/Trochoid.h` 在**全局命名空间**各自定义了同名结构体
- *           （`Strategy/HSM.h` 还间接包含后者）⇒ 同一 TU 不可同时包含这两个头。
- *           本文件因此**不包含** `Strategy/Trochoid.h` 与 `Strategy/HSM.h`
- *           （T-05 / T-07 走 `Math/Entry.h` 的公开内核）。
- *           建议：策略族侧改名（如 `XnTrochoidStratOpts`）或把数学侧并入
- *           策略侧，两侧只能留一份。
+ *        ② ~~**`XnTrochoidOpts` 重名**~~ —— **已解决（D-109 / W64）**：
+ *           `XN/Math/Entry.h` 与 `XN/Strategy/Trochoid.h` 曾**各自定义同名
+ *           结构体**（`Strategy/HSM.h` 还间接包含后者）⇒ 同一 TU 不可同时
+ *           包含这两个头 ⇒ **ODR 违规**（同名不同布局的类型同处一个程序）。
+ *           ⇒ 已把 **L1 侧改名**为 `XnEntryTrochoidOpts`（**布局零变化**），
+ *           L6 侧一字不改 ⇒ 两个头**现在可以同时包含**。
+ *           本文件**仍不包含** `Strategy/Trochoid.h` 与 `Strategy/HSM.h`
+ *           （T-05 / T-07 走 `Math/Entry.h` 的公开内核；不因此处改动作扩大
+ *           基准覆盖面）。
  *        ③ **CL 上限的"默认值"未落地**：`IO/CL.h` 写 `maxMoves` / `maxBytes`
  *           "<= 0 = 引擎默认"，但 `src/IO/CL.cpp` 的导出/导入路径**直接拿原值
  *           比较**（0 ⇒ "上限 0"）⇒ 传 0 的非空刀路一律 `XN_IO_LIMIT`。
@@ -466,8 +468,9 @@ bool SetupFixture(Fixture& fx, int32_t pathMoves)
 
     /* 只登记**本文件会调用规范路径**的族。
      * @note `Strategy/Trochoid.h` 与 `Strategy/HSM.h` **不登记**：这两个头与
-     *       `Math/Entry.h` 在全局命名空间**重名定义了 `XnTrochoidOpts`**
-     *       （契约缺口，见文件头"待裁"），同一 TU 不可同时包含。 */
+     *       `Math/Entry.h` 曾**重名定义 `XnTrochoidOpts`**（契约缺口，已由
+     *       D-109 解决——L1 侧改名 `XnEntryTrochoidOpts`）⇒ 本文件仍按
+     *       **只走 `Math/Entry.h` 的公开内核**的既定范围，不扩大覆盖面。 */
     static const char* kKeys[4] = {
         XN_STRAT_KEY_ZLEVEL, XN_STRAT_KEY_PARALLEL, XN_STRAT_KEY_FLOWLINE, XN_STRAT_KEY_REST
     };
@@ -785,9 +788,9 @@ int SuiteT05(void* vctx)
 {
     xnb::BenchCtx* c = static_cast<xnb::BenchCtx*>(vctx);
     const int32_t n = Scale(*c, 100000, 500000, 2500000);
-    XnTrochoidOpts to;
+    XnEntryTrochoidOpts to;
     std::memset(&to, 0, sizeof(to));
-    to.structSize = static_cast<int32_t>(sizeof(XnTrochoidOpts));
+    to.structSize = static_cast<int32_t>(sizeof(XnEntryTrochoidOpts));
     to.rcOsc      = 3.3333333333333335;   ///< Rc = D/3（D = 10）
     to.rBall      = 5.0;
     to.ae         = 0.5;                  ///< 步距 0.5 mm
@@ -829,9 +832,9 @@ int SuiteT07(void* vctx)
 {
     xnb::BenchCtx* c = static_cast<xnb::BenchCtx*>(vctx);
     const int32_t n = Scale(*c, 100000, 500000, 2500000);
-    XnTrochoidOpts to;
+    XnEntryTrochoidOpts to;
     std::memset(&to, 0, sizeof(to));
-    to.structSize = static_cast<int32_t>(sizeof(XnTrochoidOpts));
+    to.structSize = static_cast<int32_t>(sizeof(XnEntryTrochoidOpts));
     to.rcOsc      = 3.0;
     to.rBall      = 3.0;
     to.ae         = 0.5;

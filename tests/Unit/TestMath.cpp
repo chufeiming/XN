@@ -28,7 +28,7 @@
  *
  *      **第三类浮点入参（D-94）**：入参是**结构体指针** ⇒ 浮点字段藏在签名之外
  *      ⇒ 只按入口签名枚举必然漏掉这一类。本文件对 `XnSpeedIn` 与
- *      `XnHelixOpts` / `XnTrochoidOpts` 的**每个浮点字段**喂 `NaN` / `±Inf`，
+ *      `XnHelixOpts` / `XnEntryTrochoidOpts` 的**每个浮点字段**喂 `NaN` / `±Inf`，
  *      断言**新增守卫的字段**返回 `XN_BAD_PARAM`、**既有守卫的字段**仍返回
  *      `XN_MATH_DEGENERATE`（既有守卫的判据与错误码原样保留），且两种失败都
  *      **不改写调用方出参**（哨兵实测）。
@@ -44,7 +44,7 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev2  W56：并入第三类浮点入参（D-94）的非有限值矩阵
- *                    （`XnSpeedIn` / `XnHelixOpts` / `XnTrochoidOpts` 逐字段）
+ *                    （`XnSpeedIn` / `XnHelixOpts` / `XnEntryTrochoidOpts` 逐字段）
  *      2026-10-20  rev1  初版（W27 测试组：把 `Unit.MathPending` 占位用例
  *                    改写为对 src/Math/ 的解析对照断言）
  *============================================================================*/
@@ -647,17 +647,17 @@ XN_TEST(Unit, MathSpeedResolve)
         }
 
         /* 摆线 / HSM 选项：字段序 rcOsc rBall ae v omega；同上两分类。 */
-        XnTrochoidOpts t = {};
-        t.structSize = static_cast<int32_t>(sizeof(XnTrochoidOpts));
+        XnEntryTrochoidOpts t = {};
+        t.structSize = static_cast<int32_t>(sizeof(XnEntryTrochoidOpts));
         t.rcOsc = 2.0;
         t.rBall = 1.5;
         t.ae = 0.5;
         t.v = 1000.0;
         t.omega = 300.0;
 
-        double XnTrochoidOpts::* kTrochFields[] = {
-            &XnTrochoidOpts::rcOsc, &XnTrochoidOpts::rBall, &XnTrochoidOpts::ae,
-            &XnTrochoidOpts::v, &XnTrochoidOpts::omega,
+        double XnEntryTrochoidOpts::* kTrochFields[] = {
+            &XnEntryTrochoidOpts::rcOsc, &XnEntryTrochoidOpts::rBall, &XnEntryTrochoidOpts::ae,
+            &XnEntryTrochoidOpts::v, &XnEntryTrochoidOpts::omega,
         };
         const int kOldEngage[5] = { 1, 0, 1, 0, 0 };
         const int kOldHsm[5]    = { 0, 1, 1, 0, 0 };
@@ -666,7 +666,7 @@ XN_TEST(Unit, MathSpeedResolve)
         const int kOldPoint[5]  = { 1, 0, 0, 1, 1 };
         for (int f = 0; f < 5; ++f) {
             for (int b = 0; b < 3; ++b) {
-                XnTrochoidOpts bad = t;
+                XnEntryTrochoidOpts bad = t;
                 bad.*(kTrochFields[f]) = kBadFloats[b].value;
 
                 double theta = kSentinel;
