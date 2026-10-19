@@ -159,7 +159,7 @@ typedef struct XnSetup {
  *        **三态为什么必需**：清根（`Strategy/Rest.h`）必须区分
  *        "预测残料"（**没有**已加工面标记 ⇒ 不具备清根资格）与
  *        "仿真权威残料"（有标记 ⇒ 可清）。二值标志只能表达"不是权威"，
- *        无法表达"权威但来自实测"——那会��实测残料误判为不可信而白白放弃清根。
+ *        无法表达"权威但来自实测"——那会把实测残料误判为不可信而白白放弃清根。
  *        详见 `Setup/StockQuery.h` 的 `XnStockSource` 与 `XnMachinedState`。
  */
 typedef struct XnStockModel {
