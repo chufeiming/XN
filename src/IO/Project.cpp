@@ -77,6 +77,12 @@
  *         失败细分（`RdFault`）⇒ "串超长"报 **`XN_IO_LIMIT`**，**其余解析
  *         失败仍逐字保持 `XN_IO_MALFORMED`**。记录层读函数是**内部**函数
  *         （`static`）⇒ **不涉及任何公共 ABI**。
+ *      ⑧ **校验入口也施加 `maxStringBytes` ⇒ 串超长可定位**（rev6；D-122 ② 的
+ *         "能做的部分"）：`XnProject_Validate` **读**字符串 ⇒ 施加**同一份**归一
+ *         化上限（与写端/读端同源）⇒ 报得出**是哪一条**（表 + 字段在消息里、记
+ *         录下标在 `diag.index`、记录 id 在 `diag.objectId`），错误码
+ *         **`XN_IO_LIMIT`**（与 ⑨ 同口径：超限不是格式错）。⚠️ **读端仍拿不到**
+ *         该定位（解码阶段就拒了超长串 ⇒ **解码先于校验**）⇒ 读端粒度不变。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、math/pos、tool/tool、machine/machine、
  *           setup/setup、io/xnformat、io/cl
@@ -87,6 +93,8 @@
  *  线程:   immutable（纯编解码与校验，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W77（D-122 ② 的"能做的部分"）：`XnProject_Validate`
+ *                    施加 `maxStringBytes` ⇒ 串超长**可定位**；码 **`XN_IO_LIMIT`**。
  *      2026-10-20  rev5  W74 裁决①②：① **写端施加 `maxStringBytes`**（往返
  *                    不变式：`BinBuf` 新增 `maxStringBytes` 字段；`BinInit`
  *                    新增一个参数；`BinStr` 在**写任何字节之前**判上限 ⇒
@@ -1105,6 +1113,41 @@ void SetDiag(XnProjectDiag* diag, XnIoFault fault, int64_t objectId, int32_t ind
     diag->message = message;
 }
 
+/// 判"单个字符串是否超出字节上限"（**与写端/读端同源**的口径）。
+///
+/// @param[in] s              待检字符串（**可空** ⇒ 长度 0 ⇒ 恒通过）。
+/// @param[in] maxStringBytes 归一化后的单字符串字节上限（`lim.maxStringBytes`）。
+/// @return 非 0 = 超长。
+///
+/// @note 口径与写端 `BinStr` **逐字一致**：`strlen` 的**字节数**（UTF-8 字节）⇒
+///       同一个串在写端与校验端的长度度量**同一个** ⇒ 不会出现"校验放行、写端
+///       拒绝"的分裂（那会让宿主拿到一个**自相矛盾**的状态）。
+bool StrOverLimit(const char* s, int32_t maxStringBytes) {
+    if (s == nullptr) {
+        return false;   // 无串（可空字段）⇒ 长度 0 ⇒ 与 `BinStr` 同口径
+    }
+    return strlen(s) > static_cast<size_t>(maxStringBytes);
+}
+
+/// 报"某条记录的某个字符串字段超长"并**定位**到表 / 字段 / 记录。
+///
+/// @param[in] diag     诊断出参（可空 ⇒ 不取诊断）。
+/// @param[in] objectId 出错记录的文件内 id（-1 = 不适用）。
+/// @param[in] index    出错记录在表内的下标（-1 = 不适用）。
+/// @param[in] what     字面量：**表名 + 字段名**（借用视图；**须为静态串**）。
+/// @return `XN_IO_LIMIT`（**超限不是格式错**——与写端/读端同口径）。
+///
+/// @note **为什么不用静态缓冲把字节数拼进消息**：诊断的 `message` 是**借用视图**
+///       ⇒ 指向静态缓冲会引入**状态**（本入口声明为"无状态"）⇒ 两次诊断互相
+///       覆盖，并发调用下不可复现（P6：并行结果与串行逐位一致）⇒ 故**表/字段**
+///       用字面量承载，**记录下标**与**记录 id** 由诊断的数值字段承载 ⇒ 定位
+///       信息**不丢**（字节数宿主自己量得到：它持有该串）。
+XnStatus ReportStrTooLong(XnProjectDiag* diag, int64_t objectId, int32_t index,
+                          const char* what) {
+    SetDiag(diag, XN_IOFAULT_LIMIT, objectId, index, what);
+    return XN_IO_LIMIT;
+}
+
 /// 取一个段（缺失即容器结构非法）。
 XnStatus GetSection(const XnFormatView* view, uint32_t tag, const uint8_t** data,
                     int64_t* bytes) {
@@ -1284,6 +1327,71 @@ XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
         proj->nPaths > lim.maxRecords) {
         SetDiag(diag, XN_IOFAULT_LIMIT, -1, -1, "记录数超出安全上限");
         return XN_IO_LIMIT;
+    }
+    // ⑩ 单字符串字节上限（`maxStringBytes`；与**写端/读端同一份**归一化上限）
+    //
+    // **定位**（D-122 ② 的"能做的部分"）：本入口**读**字符串 ⇒ 在这里施加同一
+    // 上限，并**指出是哪一条**——**表 + 字段**在诊断消息里，**记录下标**在
+    // `diag.index`，**记录 id** 在 `diag.objectId`。
+    //
+    // ⚠️ **写端行为不变**：写端此前在 `BinStr` 处报**同一个** `XN_IO_LIMIT` ⇒
+    //     宿主看到的错误码**逐字不变**，只是失败点提前到本入口（本入口在写盘
+    //     之前跑 ⇒ 宿主**先**拿到定位，再拿到编码器的兜底）。
+    // ⚠️ **读端仍然拿不到这个定位**（**待办**）：读端在**解码**阶段就以
+    //     `XN_IO_LIMIT` 拒了超长串（`RdStr`）⇒ **解码先于本入口** ⇒ 本入口
+    //     **看不到**超长串 ⇒ 读端的定位粒度仍停在"某条记录里有串超长"。
+    {
+        for (int32_t i = 0; i < proj->nResources; ++i) {
+            const XnProjectResource& r = proj->resources[i];
+            if (StrOverLimit(r.relPath, lim.maxStringBytes)) {
+                return ReportStrTooLong(diag, r.id, i, "资源表：相对路径超出单字符串字节上限");
+            }
+            if (StrOverLimit(r.uri, lim.maxStringBytes)) {
+                return ReportStrTooLong(diag, r.id, i, "资源表：内容标识超出单字符串字节上限");
+            }
+        }
+        for (int32_t i = 0; i < proj->nMachines; ++i) {
+            const XnProjectMachine& m = proj->machines[i];
+            if (StrOverLimit(m.name, lim.maxStringBytes)) {
+                return ReportStrTooLong(diag, m.id, i, "机床表：机床名超出单字符串字节上限");
+            }
+        }
+        for (int32_t i = 0; i < proj->nTools; ++i) {
+            const XnProjectTool& t = proj->tools[i];
+            if (StrOverLimit(t.name, lim.maxStringBytes)) {
+                return ReportStrTooLong(diag, t.id, i, "刀具表：刀具名超出单字符串字节上限");
+            }
+        }
+        for (int32_t i = 0; i < proj->nSetups; ++i) {
+            const XnProjectSetup& s = proj->setups[i];
+            if (StrOverLimit(s.name, lim.maxStringBytes)) {
+                return ReportStrTooLong(diag, s.id, i, "装夹表：装夹名超出单字符串字节上限");
+            }
+        }
+        for (int32_t i = 0; i < proj->nGroups; ++i) {
+            const XnProjectGroup& g = proj->groups[i];
+            if (StrOverLimit(g.name, lim.maxStringBytes)) {
+                return ReportStrTooLong(diag, g.id, i, "工序组表：组名超出单字符串字节上限");
+            }
+        }
+        for (int32_t i = 0; i < proj->nOperations; ++i) {
+            const XnProjectOperation& o = proj->operations[i];
+            if (StrOverLimit(o.strategy, lim.maxStringBytes)) {
+                return ReportStrTooLong(diag, o.id, i, "工序表：策略键超出单字符串字节上限");
+            }
+            if (StrOverLimit(o.comment, lim.maxStringBytes)) {
+                return ReportStrTooLong(diag, o.id, i, "工序表：工序注释超出单字符串字节上限");
+            }
+            for (int32_t k = 0; k < o.nParams; ++k) {
+                const XnProjectParam& p = o.params[k];
+                if (StrOverLimit(p.key, lim.maxStringBytes)) {
+                    return ReportStrTooLong(diag, o.id, k, "工序参数表：参数键超出单字符串字节上限");
+                }
+                if (StrOverLimit(p.text, lim.maxStringBytes)) {
+                    return ReportStrTooLong(diag, o.id, k, "工序参数表：参数文本超出单字符串字节上限");
+                }
+            }
+        }
     }
     return XN_OK;
 }

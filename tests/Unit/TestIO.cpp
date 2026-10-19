@@ -1025,6 +1025,47 @@ XN_TEST(Unit, IoFormatFailurePaths)
             XN_CHECK_EQ(longBytes.bytes, 777);       // 失败不改写调用方出参
         }
 
+        /* ⑪-b-7 **校验入口的串超长定位**（W77；D-122 ② 的"能做的部分"）：
+         *   `XnProject_Validate` **读**字符串 ⇒ 在那里施加**同一份**归一化上限
+         *   ⇒ 报得出**是哪一条**：**表 + 字段**在诊断消息里、**记录下标**在
+         *   `diag.index`、**记录 id** 在 `diag.objectId`。
+         *   ⚠️ **判别性**：pristine 树**不校验字符串长度** ⇒ 此处返回 `XN_OK`
+         *   ⇒ 本断言**红**。 */
+        {
+            static char vLongPath[4098];
+            memset(vLongPath, 'c', 4097);
+            vLongPath[4097] = '\0';                 // 4097 字节 > 默认 4096
+            XnProjectResource vRes = res;           // 复用其余合法字段
+            vRes.relPath = vLongPath;
+            XnProject vProj = proj;
+            vProj.resources = &vRes;
+            XnProjectDiag vDiag;
+            memset(&vDiag, 0, sizeof(vDiag));
+            vDiag.structSize = static_cast<int32_t>(sizeof(XnProjectDiag));
+            XN_CHECK_STATUS_EQ(XnProject_Validate(&vProj, nullptr, &vDiag), XN_IO_LIMIT);
+            XN_CHECK_EQ(vDiag.fault, XN_IOFAULT_LIMIT);   // 超限，不是损坏
+            XN_CHECK_EQ(vDiag.objectId, 1);               // 资源 id
+            XN_CHECK_EQ(vDiag.index, 0);                  // 表内第 0 条资源
+            XN_REQUIRE_TRUE(vDiag.message != nullptr);
+            XN_CHECK_TRUE(strstr(vDiag.message, "资源表") != nullptr);
+            XN_CHECK_TRUE(strstr(vDiag.message, "相对路径") != nullptr);
+        }
+
+        /* ⑪-b-8 **宿主的收紧同样生效**（上限取**归一化后**的那一份）：收紧到 8
+         *   ⇒ 13 字节的相对路径超限 ⇒ 定位到**同一条**（资源表 / 第 0 条 /
+         *   id=1）⇒ 判据不吃**本地常量**（那会让宿主的收紧被静默忽略）。 */
+        {
+            XnProjectDiag tDiag;
+            memset(&tDiag, 0, sizeof(tDiag));
+            tDiag.structSize = static_cast<int32_t>(sizeof(XnProjectDiag));
+            XN_CHECK_STATUS_EQ(XnProject_Validate(&proj, &projLim, &tDiag), XN_IO_LIMIT);
+            XN_CHECK_EQ(tDiag.fault, XN_IOFAULT_LIMIT);
+            XN_CHECK_EQ(tDiag.objectId, 1);
+            XN_CHECK_EQ(tDiag.index, 0);
+            XN_REQUIRE_TRUE(tDiag.message != nullptr);
+            XN_CHECK_TRUE(strstr(tDiag.message, "资源表") != nullptr);
+        }
+
         /* ⑪-c CL 文本导入：宿主收紧 `maxBytes = 16` ⇒ 必须被拒。 */
         XnToolpath* clTp = nullptr;
         XN_CHECK_STATUS(XnToolpath_Create(arena, &clTp));
