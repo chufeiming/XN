@@ -969,7 +969,7 @@ XnTimeSummary { int32_t structSize ; int32_t nOps ; double cutTimeSec ; double r
 XnTool { int32_t number ; XnToolKind kind ; XnToolGeom geom ; double dia ; double cornerR ; double fluteLen ; double fluteZ ; double shankDia ; double fluteToHolder ; double fluteRake ; double fluteHelix ; double wearR ; double maxVc ; double maxFz ; double maxAe ; double maxAp ; double balance ; int32_t gauge ; const char* name }
 XnToolChangePlan { int32_t structSize ; int32_t nChanges ; int32_t minChanges ; int32_t nAtcMoves ; int32_t nStations ; double travelMm ; double changeTimeSec ; const int32_t* stations }
 XnToolLib { int32_t structSize ; const char* name ; int32_t nEntries ; const XnToolLibEntry* entries ; int32_t nPresets ; const XnToolOpts* presets }
-XnToolLibEntry { int32_t station ; int32_t toolNumber ; int32_t tool ; double offX ; double offY ; double offZ ; int32_t prefer }
+XnToolLibEntry { int32_t station ; int32_t toolNumber ; XnHandle tool ; double offX ; double offY ; double offZ ; int32_t prefer }
 XnToolLife { int32_t structSize ; double consumedPct ; double remainingPct ; int32_t changeDue ; XnToolKind toolKind ; const char* reason }
 XnToolOpts { int32_t structSize ; int32_t number ; XnToolKind kind ; XnToolGeom geom ; double dia ; double cornerR ; int32_t fluteLen ; int32_t fluteZ ; double shankDia ; double fluteToHolder ; double maxVc ; double maxFz ; const char* name }
 XnToolpath { <opaque> }
