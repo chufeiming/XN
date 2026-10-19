@@ -20,10 +20,29 @@
  *      **磨损模型**：刀具不是理想刚体。磨损改变有效刃口半径，进而改变残料与
  *      表面质量估算。本引擎把磨损建成**一等属性**而非事后修正量——因为它是
  *      多工序排程的输入（何时换刀）。
+ *      **rev2（2026-10-13，负责人裁定 D-19）——修一处"导出承诺了不存在的符号"**：
+ *      初版的"导出"字段列了 XnToolType 与 `XnToolLib_*`，但**全仓无任何对应声明**
+ *      （由 L11 工艺规划组在审读时发现并报出）。这是"头注释承诺了实现侧不存在的
+ *      东西"这一类缺陷的又一实例——与 `Status.h` 的 `XnPrepFault`、
+ *      `Toolpath.h` 的 `cycleCount` 同源，**只有交叉审读能发现**（编译器与
+ *      lint 都看不见"导出列表"与"实际声明"是否一致）。
+ *      处置：
+ *        ① XnToolType —— **删除**。它与已冻结的 `XnToolKind`（用途分类）
+ *           职责重复，且从未有过定义；补一个空壳类型不如删。
+ *        ② `XnToolLib_*` —— **补上真实声明**（刀具库 = ATC 刀位表）。
+ *           它是**真实需求**而非想象：换刀时间估算（L9 `Sim/Time.h`）与
+ *           换刀路径优化（L11 `Plan/Schedule.h`）都需要"刀位 ↔ 刀具"的绑定。
+ *           与其删掉一个将来必然要用的概念，不如现在把契约定清楚。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos
- *  导出:   XnToolGeom、XnToolKind、XnToolType、XnTool、XnToolOpts、
- *          XnTool_Create、XnTool_Ask、XnToolLib_* 系列
+ *  导出:   XnToolGeom、XnToolKind、XnTool、XnToolOpts、
+ *          XnTool_Create、XnTool_Ask、XnTool_AskLimits、XnTool_CheckFeature、
+ *          XnToolLibEntry、XnToolLib、XnToolLib_Create / _Ask /
+ *          _FindByStation / _Delete
+ *          （**rev2**：删除了初版导出字段里的 XnToolType 与 XnToolLib_* 系列——
+ *           前者全仓无声明且与 `XnToolKind` 职责重复；后者当时**同样无声明**，
+ *           属"头注释承诺了不存在的符号"这类缺陷，本 rev 补上**真实声明**。
+ *           详见文件头 rev2 勘误）
  *  不变量: 直径 > 0；ball 时 cornerR == dia/2；cornerR <= dia/2；
  *          刀柄直径 >= 刀刃直径；刃长 > 0
  *  线程:   partition-confined
@@ -106,6 +125,74 @@ typedef struct XnToolOpts {
     double      maxFz;      ///< 单齿最大进给（mm/z；<= 0 表示不限）
     const char* name;       ///< 刀具名（可空）
 } XnToolOpts;
+
+/** 刀具库条目（一个 ATC 刀位 ↔ 一把刀的绑定）[EVOLVING] */
+typedef struct XnToolLibEntry {
+    int32_t station;    ///< ATC 刀位号（>= 1；1 起）
+    int32_t toolNumber; ///< 刀号（T 号，> 0；NC 里的 T 字）
+    int32_t tool;       ///< 刀具实体句柄（`XnTool_Create` 的产出）
+    double  offX;       ///< 刀长补偿 X 偏置（mm；0 = 用刀具实体值）
+    double  offY;       ///< 刀长补偿 Y 偏置（mm；0 = 用刀具实体值）
+    double  offZ;       ///< 刀长补偿 Z 偏置（mm；0 = 用刀具实体值）
+    int32_t prefer;     ///< 非 0 = 优先选用（同规格有多个刀位时）
+} XnToolLibEntry;
+
+/** 刀具库（命名的一组刀位绑定）[EVOLVING] */
+typedef struct XnToolLib {
+    int32_t             structSize; ///< 必须为 `sizeof(XnToolLib)`
+    const char*         name;       ///< 库名（借用视图；ASCII，<= 64）
+    int32_t             nEntries;   ///< 条目数（>= 0）
+    const XnToolLibEntry* entries;  ///< 条目数组（**借用视图**，随实体表）
+    int32_t             nPresets;   ///< 预设刀规格数（>= 0）
+    const XnToolOpts*   presets;    ///< 预设刀规格数组（**借用视图**）
+} XnToolLib;
+
+/**
+ * @brief 创建刀具库。[STABLE]
+ * @param[in]  part 所属分区号。
+ * @param[in]  opts 刀具库属性（`opts->structSize` 必须为 `sizeof(XnToolLib)`）。
+ * @param[out] out  接收刀具库句柄。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_TOOL_FAULT  条目自相矛盾（如刀位号 <= 0、刀号 <= 0、刀具句柄悬空）。
+ * @note **刀具库 = ATC 刀位表**：它把"机床刀位"与"刀具实体"绑定，
+ *       是换刀时间估算（W10 组）与换刀路径优化（L11 `Plan/Schedule.h`）的共同输入。
+ * @note `entries` / `presets` 数组是**借用视图**，生命周期随实体表；
+ *       库实体只持有引用，不拷贝内容。
+ */
+XnStatus XnToolLib_Create(int32_t part, const XnToolLib* opts, XnHandle* out);
+
+/**
+ * @brief 读取刀具库属性。[STABLE]
+ * @param[in]  h   刀具库句柄。
+ * @param[out] out 接收属性拷贝（含借用视图指针）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ */
+XnStatus XnToolLib_Ask(XnHandle h, XnToolLib* out);
+
+/**
+ * @brief 按刀位号查刀具库条目。[STABLE]
+ * @param[in]  h       刀具库句柄。
+ * @param[in]  station 刀位号（>= 1）。
+ * @param[out] out     接收条目拷贝（借用视图字段按值拷贝）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @retval XN_TOOL_FAULT 该刀位号在库中不存在（**不静默返回"无刀"**——
+ *         调用方必须能区分"没有这把刀"与"查错了库"）。
+ */
+XnStatus XnToolLib_FindByStation(XnHandle h, int32_t station, XnToolLibEntry* out);
+
+/**
+ * @brief 删除刀具库。[STABLE]
+ * @param[in] h 刀具库句柄。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @note 删除**不级联**删除其中的刀具实体（刀具可能被多个库引用）。
+ */
+XnStatus XnToolLib_Delete(XnHandle h);
 
 /**
  * @brief 创建刀具实体。[STABLE]

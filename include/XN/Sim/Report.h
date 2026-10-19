@@ -3,7 +3,7 @@
  *------------------------------------------------------------------------------
  *  文件:   Report.h
  *  模块:   sim（L9 仿真与验证） / report（仿真报告聚合与序列化）
- *  职责:   碰撞 / 工时 / 材料四路结果的聚合、可定位问题清单与可序列化报告
+ *  职责:   碰撞 / 工时 / 材料（含残料推进）结果的聚合、可定位问题清单与可序列化报告
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -94,9 +94,13 @@ typedef enum XnSimMeasure {
 
 /** 单条可定位的问题 [EVOLVING]
  *
- *  @note 本记录是 `XnSimHit` 的**超集**：命中部位沿用 `XnSimHitKind`，但增补了
- *        **量值单位**（冻结的 `XnSimHit.depth` 把语义钉死成"深度/侵入量"，
+ *  @note 本记录是 `XnSimHit` 的**超集**：几何类问题的分类（`XnSimIssueKind`）
+ *        与命中部位（`XnSimHitKind`）一一对应，但本记录另补了两样冻结结构装不
+ *        下的东西——**量值单位**（`XnSimHit.depth` 把语义钉死成"深度/侵入量"，
  *        而报告还要承载时间与比例两类量值）与**处置等级**。
+ *  @note 非几何类问题（空切等）的 `target` 取 `XN_SIM_WORKPIECE` 占位，
+ *        `moveIndex` 指向问题发生的 Move；无对应 Move 时 `moveIndex` 为 -1，
+ *        不得用 0 冒充（0 是一个合法的 Move 序号）。
  */
 typedef struct XnSimIssue {
     int32_t        structSize;  ///< 必须为 `sizeof(XnSimIssue)`

@@ -101,6 +101,21 @@ typedef struct XnSimReport {
     double    removedVol; ///< 去除材料体积（mm³）
     double    stockLeft;  ///< 剩余材料体积（mm³）
     double    toolLifePct;///< 刀具寿命消耗估计（0..1；> 1 表示过载）
+    /* ── rev2 追加（2026-10-13，负责人裁定 D-18）────────────────────────────
+     * **覆盖披露必须上到门面**，不能只藏在 `XnSimReportDetail` 里。
+     * 理由：门面是上层最常用的读取口；若披露只在深层结构里，上层用门面
+     * 读报告就会**漏掉"某些检查根本没做"**——而那正是最危险的情形
+     * （把"没检查"误读成"检查过且干净"）。
+     *
+     * **不变式（与 Sim/Clash.h 的覆盖位同源）**：
+     *   **覆盖位被置位 ⟺ 该检查确实执行过**。
+     *   未置位 = **没检查**，绝不 = "检查了且没问题"。
+     */
+    uint32_t  coverage;   ///< 覆盖位（`XN_CLASHCOV_*` 系列；0 = 什么都没查）
+    int32_t   nSkipped;   ///< 因能力缺失而**未执行**的检查项数（>0 ⇒ 报告不完整）
+    int32_t   nAirMoves;  ///< 空切 Move 数（空切不浪费材料但浪费工时）
+    double    airTimeSec; ///< 空切工时（s；已从 totalTimeSec 中区分）
+    int32_t   nSpeedCapped;///< 因主轴转速封顶导致进给被下调的 Move 数
 } XnSimReport;
 
 /// 仿真选项（版本化）[EVOLVING]

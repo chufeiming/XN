@@ -176,6 +176,23 @@ XnStatus XnStrategy_Run(int32_t part, XnHandle strat, XnHandle op,
 XnStatus XnStrategy_AskParams(XnHandle strat, const XnParamDesc** params,
                               int32_t* n, int32_t* optsSize);
 
+/**
+ * @brief 读取策略的**描述符**（键 / 族 / 版本 / 前置条件 / 选项大小）。[STABLE]
+ * @param[in]  strat 策略句柄。
+ * @param[out] desc  接收描述符拷贝（`params` 字段为借用视图，指向注册时的表）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @note **rev2 增补（2026-10-13，负责人裁定 D-21）**：此前只有
+ *       `XnStrategy_AskParams` 能取到**参数表**，而 `key` / `family` / `version` /
+ *       `optsSize` / `requires` **取不到**——L11 模板要绑策略版本、
+ *       机床能力检查要读 `family`、存档要记 `version`，全都无从下手。
+ * @note `version` 是**模板绑定的一部分**：模板记录的策略版本必须与实现当前
+ *       登记的版本一致，否则模板解析结果不可复现（`XnTemplate` 的覆盖链依赖
+ *       参数表的**具体形状**，参数表变了、覆盖链的语义就变了）。
+ */
+XnStatus XnStrategy_AskDesc(XnHandle strat, XnStrategyDesc* desc);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

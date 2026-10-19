@@ -223,6 +223,67 @@ XnStatus XnGroup_Ask(XnHandle h, XnGroup* out);
 XnStatus XnOperation_Ask(XnHandle h, XnOperation* out);
 
 /**
+ * @brief 设置工序的**抑制状态**（启用 / 停用）。[STABLE]
+ * @param[in] h       工序句柄。
+ * @param[in] enabled 非 0 = 启用；0 = 抑制（保留全部参数，仅跳过生成）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @note **rev3 增补（2026-10-13，负责人裁定 D-20）**：此前工序属性**只写不读也不改**
+ *       （`Create` 写、`Ask` 读），L11 工序编排要**抑制**某道工序却**无处下手**——
+ *       `XnOperation.enabled` 只能建时定，建完改不了。⇒ 补可变属性更新入口。
+ * @note **抑制保留全部参数**：抑制 ≠ 删除。参数是**工艺资产**，
+ *       恢复工序时必须还能拿回原来的刀与参数（`Plan/Template.h` 的模板同理）。
+ */
+XnStatus XnOperation_SetEnabled(XnHandle h, int32_t enabled);
+
+/**
+ * @brief 设置工序顺序（工序树内的排序位）。[STABLE]
+ * @param[in] h   工序句柄。
+ * @param[in] seq 新顺序号（>= 0；同组内唯一性由实现保证）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @note **rev3 增补**：L11 `Plan/Workflow.h` 的排序与换刀优化需要能改工序顺序。
+ */
+XnStatus XnOperation_SetSeq(XnHandle h, int32_t seq);
+
+/**
+ * @brief 列出某个 Setup 下的全部 Group。[STABLE]
+ * @param[in]  part 所属分区号。
+ * @param[in]  h    Setup 句柄。
+ * @param[out] buf  接收 Group 句柄数组（**调用方预分配**）。
+ * @param[in]  cap  `buf` 容量。
+ * @param[out] n    接收实际数量。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 空指针或 `cap < 0`。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @retval XN_OVERFLOW 容量不足（`n` 写入**需求数**）。
+ * @note **rev3 增补**：L11 编排需要遍历工艺树；此前只有"建"与"读单个"，
+ *       **没有列举**入口。
+ * @note **两段式失败契约**（17 篇 §3.1）：`XN_OVERFLOW` **必须**写需求数；
+ *       其余失败**不得**写出参（写 0 与"结果为空"不可区分）。
+ */
+XnStatus XnSetup_EnumerateGroups(int32_t part, XnHandle h, XnHandle* buf,
+                                 int32_t cap, int32_t* n);
+
+/**
+ * @brief 列出某个 Group 下的全部 Operation。[STABLE]
+ * @param[in]  part 所属分区号。
+ * @param[in]  h    Group 句柄。
+ * @param[out] buf  接收 Operation 句柄数组（**调用方预分配**）。
+ * @param[in]  cap  `buf` 容量。
+ * @param[out] n    接收实际数量。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 空指针或 `cap < 0`。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @retval XN_OVERFLOW 容量不足（`n` 写入**需求数**）。
+ * @note **rev3 增补**：同 `XnSetup_EnumerateGroups`。
+ */
+XnStatus XnGroup_EnumerateOperations(int32_t part, XnHandle h, XnHandle* buf,
+                                     int32_t cap, int32_t* n);
+
+/**
  * @brief 创建 Operation 并挂到 Group 下。[STABLE]
  * @param[in]  part  所属分区号。
  * @param[in]  group 父 Group 句柄。
