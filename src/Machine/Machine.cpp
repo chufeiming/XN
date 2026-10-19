@@ -74,6 +74,8 @@
  *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-19  rev1  初版（L2 刀具 + L3 机床实现组：机床实体 / 链校验 /
  *                        关节空间校核）
  *      2026-10-20  rev2  增补**工件坐标系**的创建期校验与归一（`sNormalizeWcs`）：
@@ -102,6 +104,21 @@
 #include <string.h>
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 // ── 载荷判别标签 ──────────────────────────────────────────────────────────
 constexpr int32_t kPayloadKindMachine = 1;  ///< 载荷类别：机床
@@ -389,7 +406,7 @@ XnRotaryLayout sRotaryLayout(const XnKinChain& chain)
 // ── 构型—链一致性：旋转关节的数量与位置必须与 `kin` 声明相符 ─────────────
 XnStatus sCheckKinConsistency(const XnKinChain& chain, int32_t nRotary, int32_t nLinear)
 {
-    switch (chain.kin) {
+    switch (sEnumRaw(chain.kin)) {                   // **按位取值**（不读枚举值）
     case XN_KIN_3AXIS:
         // 三轴：无旋转关节，且关节数恰为 3
         if (nRotary != 0 || nLinear != 3) {
@@ -466,7 +483,7 @@ XnStatus sValidateMachine(const XnMachineOpts* opts)
             return XN_MACH_TOPO_BAD;               // 轴向必须有限
         }
         const double len = sVecLength(joint.dir);
-        if (joint.type == XN_JOINT_LINEAR) {
+        if (sEnumRaw(joint.type) == XN_JOINT_LINEAR) {   // **按位取值**（不读枚举值）
             // 平移轴的方向不必单位化（允许斜置轴），但不得为零向量
             if (!(len > 0.0)) {
                 return XN_MACH_TOPO_BAD;
@@ -480,7 +497,8 @@ XnStatus sValidateMachine(const XnMachineOpts* opts)
     for (int32_t i = 1; i < chain.nJoints; ++i) {
         const XnJoint& prev = chain.joints[i - 1];
         const XnJoint& curr = chain.joints[i];
-        if (prev.type == XN_JOINT_LINEAR || curr.type == XN_JOINT_LINEAR) {
+        if (sEnumRaw(prev.type) == XN_JOINT_LINEAR ||
+            sEnumRaw(curr.type) == XN_JOINT_LINEAR) {    // **按位取值**（不读枚举值）
             continue;
         }
         if (!(sVecLength(prev.dir) > 0.0) || !(sVecLength(curr.dir) > 0.0)) {

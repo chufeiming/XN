@@ -89,6 +89,8 @@
  *  线程:   ctx-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（W23a 实现组：门面编排 + WCS 变换 + 方言登记）
  *      2026-10-20  rev2  **`macroPath` / `wcsIndex` 兑现**（D-61 死选项组 W43）：
  *                    `macroPath` 真被消费（建宏管理器 → `XnMacro_Load` → 挂接
@@ -124,6 +126,43 @@
 #include <string.h>
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
+/// 方言标识是否落在 `XnDialect` 的值域内（**按整数值判**）。
+///
+/// @note 域外标识的处置与 `XnDialect_Builtin` 内部的 `default` 分支**同一条**
+///       失败路径（`XN_POST_DIALECT_UNKNOWN`）⇒ 错误码与判据**一律不动**
+///       （D-102 ①）。
+bool sDialectInDomain(int32_t dialectRaw)
+{
+    switch (dialectRaw) {
+    case XN_DIALECT_GENERIC:
+    case XN_DIALECT_FANUC:
+    case XN_DIALECT_HEIDENHAIN:
+    case XN_DIALECT_SINUMERIK:
+    case XN_DIALECT_MAZAK:
+    case XN_DIALECT_HAAS:
+    case XN_DIALECT_OKUMA:
+    case XN_DIALECT_CUSTOM:
+        return true;
+    default:
+        return false;
+    }
+}
 
 constexpr double kDeg2Rad = 3.14159265358979323846 / 180.0;  ///< 度→弧度
 
@@ -237,8 +276,19 @@ extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
         return XN_BAD_PARAM;
     }
     // 方言表（自定义方言按名登记，公开选项只带标识 ⇒ 无从解析）
+    //
+    // **按位取值**（D-109 ③）：枚举的值域只含它列出的那几个值 ⇒ **读取**越界
+    // 枚举对象本身即 UB ⇒ "先读再判"的守卫自身成了缺陷。`memcpy` 只拷对象表示
+    // （字节），不做枚举转换 ⇒ 对越界值安全。
+    // **域外不进按值形参**：`XnDialect_Builtin` 的形参按值传（公共头 ABI 冻结
+    // ⇒ 签名不可改）⇒ 越界值若按值传下去，转换发生在**调用点** ⇒ 域外一律
+    // 走与 `XnDialect_Builtin` 内部 `default` **同一条**失败路径（错误码不变）。
+    const int32_t dialectRaw = sEnumRaw(opts->dialect);
     const XnDialectTable* table = nullptr;
-    XnStatus st = XnDialect_Builtin(opts->dialect, &table);
+    XnStatus st = XN_POST_DIALECT_UNKNOWN;
+    if (sDialectInDomain(dialectRaw)) {
+        st = XnDialect_Builtin(static_cast<XnDialect>(dialectRaw), &table);
+    }
     if (!XN_SUCCEEDED(st)) {
         res->fault = XN_POST_DIALECT;
         return XN_POST_DIALECT_UNKNOWN;

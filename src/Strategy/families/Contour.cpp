@@ -66,6 +66,8 @@
  *  线程:   ctx-confined（纯数据 + 纯函数；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev2  W60：族入口的**通用参数非有限拒绝**（D-94 第三类浮点
  *                      入参）——`XnStratCommon` 的 `chordTol` / `stepover` /
  *                      `safeZ` 非有限 ⇒ `XN_BAD_PARAM`（原先只查 `> 0`，NaN 穿过
@@ -85,6 +87,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 // ── 参数表（借用视图；与 XnContourOpts 的字段一一对应） ────────────────────────
 // **键名带族前缀 ct_**：参数键会出现在模板、存档与批处理变量的同一作用域里，不加
@@ -134,13 +137,26 @@ extern "C" XnStatus XnContour_AskParams(const XnParamDesc** params, int32_t* n)
     return XN_OK;
 }
 
-// ── 补偿归属：Move 的补偿模式（与 L6 侧的几何偏置互斥） ───────────────────────
-extern "C" XnStatus XnContour_CompMode(XnContourComp comp, XnCompMode* modeOut)
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷（UBSan：`load of value
+// 99, which is not a valid value for type 'XnContourComp'`）。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
 {
-    if (modeOut == nullptr) {
-        return XN_BAD_PARAM;
-    }
-    switch (comp) {
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
+// ── 补偿归属（**按整数值实现**；哨兵值与越界值一律拒绝）──────────────────────
+static XnStatus sCompModeRaw(int32_t compRaw, XnCompMode* modeOut)
+{
+    switch (compRaw) {
     case XN_CONTOUR_COMP_GEOM:
         *modeOut = XN_COMP_OFF;           // L6 侧已偏成刀心 ⇒ 控制器不再补偿
         return XN_OK;
@@ -156,6 +172,15 @@ extern "C" XnStatus XnContour_CompMode(XnContourComp comp, XnCompMode* modeOut)
     }
 }
 
+// ── 补偿归属：Move 的补偿模式（与 L6 侧的几何偏置互斥） ───────────────────────
+extern "C" XnStatus XnContour_CompMode(XnContourComp comp, XnCompMode* modeOut)
+{
+    if (modeOut == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    return sCompModeRaw(sEnumRaw(comp), modeOut);
+}
+
 extern "C" XnStatus XnContour_OffsetAmount(XnContourComp comp, double rToolEff,
                                            double* offsetOut)
 {
@@ -165,11 +190,12 @@ extern "C" XnStatus XnContour_OffsetAmount(XnContourComp comp, double rToolEff,
     if (!isfinite(rToolEff) || rToolEff < 0.0) {
         return XN_BAD_PARAM;
     }
-    if (comp == XN_CONTOUR_COMP_GEOM) {
+    const int32_t compRaw = sEnumRaw(comp);        // **按位取值**（不读枚举值）
+    if (compRaw == XN_CONTOUR_COMP_GEOM) {
         *offsetOut = rToolEff;            // 几何偏置量恒等于刀具有效半径
         return XN_OK;
     }
-    if (comp == XN_CONTOUR_COMP_CTRL_LEFT || comp == XN_CONTOUR_COMP_CTRL_RIGHT) {
+    if (compRaw == XN_CONTOUR_COMP_CTRL_LEFT || compRaw == XN_CONTOUR_COMP_CTRL_RIGHT) {
         *offsetOut = 0.0;                 // 控制器补偿 ⇒ L6 侧一律不做几何偏置
         return XN_OK;
     }
@@ -266,26 +292,28 @@ extern "C" XnStatus XnContour_ClassifyOffsetSelfInt(int32_t selfIntersected)
 extern "C" XnStatus XnContour_ClassifyGouge(XnContourComp comp, int32_t climbMill,
                                             XnContourCorner corner, double cornerStock)
 {
-    if (comp != XN_CONTOUR_COMP_GEOM && comp != XN_CONTOUR_COMP_CTRL_LEFT &&
-        comp != XN_CONTOUR_COMP_CTRL_RIGHT) {
+    const int32_t compRaw = sEnumRaw(comp);        // **按位取值**（不读枚举值）
+    const int32_t cornerRaw = sEnumRaw(corner);
+    if (compRaw != XN_CONTOUR_COMP_GEOM && compRaw != XN_CONTOUR_COMP_CTRL_LEFT &&
+        compRaw != XN_CONTOUR_COMP_CTRL_RIGHT) {
         return XN_BAD_PARAM;
     }
-    if (corner != XN_CONTOUR_CORNER_NONE && corner != XN_CONTOUR_CORNER_THEORY &&
-        corner != XN_CONTOUR_CORNER_OVERCUT && corner != XN_CONTOUR_CORNER_RESIDUAL) {
+    if (cornerRaw != XN_CONTOUR_CORNER_NONE && cornerRaw != XN_CONTOUR_CORNER_THEORY &&
+        cornerRaw != XN_CONTOUR_CORNER_OVERCUT && cornerRaw != XN_CONTOUR_CORNER_RESIDUAL) {
         return XN_BAD_PARAM;
     }
     if (!isfinite(cornerStock)) {
         return XN_BAD_PARAM;
     }
     /* 补偿侧与切削方向不匹配 ⇒ 双倍偏置（方向相反）：顺铣配左、逆铣配右。 */
-    if (comp == XN_CONTOUR_COMP_CTRL_LEFT && climbMill == 0) {
+    if (compRaw == XN_CONTOUR_COMP_CTRL_LEFT && climbMill == 0) {
         return XN_STRAT_GOUGE_PREDICT;
     }
-    if (comp == XN_CONTOUR_COMP_CTRL_RIGHT && climbMill != 0) {
+    if (compRaw == XN_CONTOUR_COMP_CTRL_RIGHT && climbMill != 0) {
         return XN_STRAT_GOUGE_PREDICT;
     }
     /* 凸角过补偿切进成品面：角部余量已为负仍要按刀尖圆角切掉。 */
-    if (corner == XN_CONTOUR_CORNER_OVERCUT && cornerStock < 0.0) {
+    if (cornerRaw == XN_CONTOUR_CORNER_OVERCUT && cornerStock < 0.0) {
         return XN_STRAT_GOUGE_PREDICT;
     }
     return XN_OK;
@@ -313,7 +341,7 @@ extern "C" XnStatus XnContour_PlanMoves(int32_t nLayers, XnContourComp comp,
         return XN_STRAT_EMPTY_REGION;     // 无层 ⇒ 无材料可去
     }
     XnCompMode mode = XN_COMP_OFF;
-    const XnStatus st = XnContour_CompMode(comp, &mode);
+    const XnStatus st = sCompModeRaw(sEnumRaw(comp), &mode);
     if (st != XN_OK) {
         return st;                        // 哨兵/越界的补偿取值一律拒绝
     }
@@ -373,19 +401,23 @@ static XnStatus sValidateOpts(const XnContourOpts* o, const XnStratCommon* c)
     if (!isfinite(o->leadLen) || o->leadLen < 0.0) {
         return XN_BAD_PARAM;
     }
-    if (o->side != XN_CONTOUR_SIDE_IN && o->side != XN_CONTOUR_SIDE_OUT) {
+    const int32_t sideRaw = sEnumRaw(o->side);          // **按位取值**（不读枚举值）
+    const int32_t compRaw = sEnumRaw(o->comp);
+    const int32_t targetRaw = sEnumRaw(o->target);
+    const int32_t cornerRaw = sEnumRaw(o->corner);
+    if (sideRaw != XN_CONTOUR_SIDE_IN && sideRaw != XN_CONTOUR_SIDE_OUT) {
         return XN_BAD_PARAM;              // 哨兵值与越界值一律拒绝
     }
-    if (o->comp != XN_CONTOUR_COMP_GEOM && o->comp != XN_CONTOUR_COMP_CTRL_LEFT &&
-        o->comp != XN_CONTOUR_COMP_CTRL_RIGHT) {
+    if (compRaw != XN_CONTOUR_COMP_GEOM && compRaw != XN_CONTOUR_COMP_CTRL_LEFT &&
+        compRaw != XN_CONTOUR_COMP_CTRL_RIGHT) {
         return XN_BAD_PARAM;
     }
-    if (o->target != XN_CONTOUR_TARGET_WALL && o->target != XN_CONTOUR_TARGET_BASE &&
-        o->target != XN_CONTOUR_TARGET_AUTO) {
+    if (targetRaw != XN_CONTOUR_TARGET_WALL && targetRaw != XN_CONTOUR_TARGET_BASE &&
+        targetRaw != XN_CONTOUR_TARGET_AUTO) {
         return XN_BAD_PARAM;
     }
-    if (o->corner != XN_CONTOUR_CORNER_THEORY && o->corner != XN_CONTOUR_CORNER_OVERCUT &&
-        o->corner != XN_CONTOUR_CORNER_RESIDUAL) {
+    if (cornerRaw != XN_CONTOUR_CORNER_THEORY && cornerRaw != XN_CONTOUR_CORNER_OVERCUT &&
+        cornerRaw != XN_CONTOUR_CORNER_RESIDUAL) {
         return XN_BAD_PARAM;
     }
     return XN_OK;

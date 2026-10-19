@@ -125,8 +125,24 @@
 #include "XN/Motion/Entry.h"
 
 #include <math.h>
+#include <string.h>
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 // ── 常量 ──────────────────────────────────────────────────────────────────
 constexpr double kPi        = 3.14159265358979323846;  ///< 圆周率
@@ -477,7 +493,7 @@ bool sDeriveDepth(const XnEntryOpts* o, double radius, XnEntryDerived* d)
     d->depth = 0.0;
     d->sinA  = 0.0;
     d->cosA  = 0.0;
-    switch (o->kind) {
+    switch (sEnumRaw(o->kind)) {                     // **按位取值**（不读枚举值）
     case XN_ENTRY_RAMP: {
         const double alpha = o->rampAngleDeg;
         d->sinA  = sin(alpha / kDegPerRad);
@@ -563,7 +579,7 @@ extern "C" XnStatus XnEntry_LeadLength(const XnEntryOpts* opts, const XnTool* to
     const double radius = sToolRadius(*tool);
     double result = 0.0;
     XnEntryFault local = XN_ENTRY_FAULT_NONE;
-    switch (opts->kind) {
+    switch (sEnumRaw(opts->kind)) {                  // **按位取值**（不读枚举值）
     case XN_ENTRY_NONE:
         result = 0.0;                              // 不构造进退刀
         break;
@@ -679,7 +695,7 @@ extern "C" XnStatus XnEntry_DeriveDepth(const XnEntryOpts* opts, const XnTool* t
     const double radius = sToolRadius(*tool);
     XnEntryDerived dv;
     const bool ok = sDeriveDepth(opts, radius, &dv);
-    if (opts->kind == XN_ENTRY_NONE) {
+    if (sEnumRaw(opts->kind) == XN_ENTRY_NONE) {     // **按位取值**（不读枚举值）
         *outDepth = 0.0;                            // 不构造进退刀 ⇒ 无深度
         return XN_OK;
     }
@@ -747,7 +763,7 @@ bool sPlanEntry(const XnEntryOpts* o, const XnTool* tool, double radius,
     mv.center = XnVec3{0.0, 0.0, 0.0};
     mv.radius = 0.0;
 
-    switch (o->kind) {
+    switch (sEnumRaw(o->kind)) {                     // **按位取值**（不读枚举值）
     case XN_ENTRY_PLUNGE: {
         if (!sHasCenterEdge(*tool)) {
             plan->fault = XN_ENTRY_FAULT_TOOL;       // 无中心刃刀具不可插入进刀
@@ -942,7 +958,7 @@ extern "C" XnStatus XnEntry_Build(const XnEntryOpts* opts, const XnTool* tool,
     const double radius = sToolRadius(*tool);
 
     // ── 不构造进退刀：逐位复制输入流 ─────────────────────────────────────
-    if (o->kind == XN_ENTRY_NONE) {
+    if (sEnumRaw(o->kind) == XN_ENTRY_NONE) {         // **按位取值**（不读枚举值）
         for (int32_t i = 0; i < n; ++i) {
             XnMove mv = {};
             if (!sGet(in, i, &mv)) {

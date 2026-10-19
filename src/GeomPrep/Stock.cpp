@@ -100,6 +100,8 @@
  *  线程:   partition-confined（`XnStock_Validate` 为 immutable 纯函数）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev2  XK 接入阶段 2：四个几何依赖入口真实实现（毛坯体构造 /
  *                    逐面余量分配 / 棒料装夹判定 / 夹持段建模），未链接 XK 时
  *                    仍按诚实桩降级；新增 XnGpMakeStockBody（跨 TU 共享）
@@ -123,6 +125,7 @@
 #include "XN/Setup/Setup.h"
 
 #include <math.h>
+#include <string.h>
 
 #ifdef XN_HAVE_XK
 #include "XK/Core/Handle.h"
@@ -139,6 +142,22 @@ namespace {
 
 /// 圆周率（毛坯棒料标称体积用；不引 `<math.h>` 的 `M_PI`，其可移植性无保证）
 constexpr double kPi = 3.14159265358979323846;
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举对象的**有效值域**只含它列出的那几个值；调用方塞进来的越界值使该对象的
+// 值落在值域之外 ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷
+// （UBSan：`load of value 99, which is not a valid value for type 'XnStockType'`）。
+// `memcpy` 只拷**对象表示**（字节），不做枚举转换 ⇒ 对越界值安全。形参取
+// **const 引用** ⇒ 不在调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 /// 诚实桩的**唯一**返回码（未接几何内核时"能力缺失"的标准表达）。
 constexpr XnStatus kHonestStub = XN_NOT_IMPLEMENTED;
@@ -159,10 +178,11 @@ constexpr double kDefaultApMin = 0.5;
 /// @note 实体/网格毛坯没有解析体积（须网格化 ⇒ XK），故返回 0。
 double stockNominalVolume(const XnStock* def)
 {
-    if (def->type == XN_STOCK_BLOCK) {
+    const int32_t typeRaw = sEnumRaw(def->type);      // **按位取值**（不读枚举值）
+    if (typeRaw == XN_STOCK_BLOCK) {
         return def->size.x * def->size.y * def->size.z;
     }
-    if (def->type == XN_STOCK_CYLINDER) {
+    if (typeRaw == XN_STOCK_CYLINDER) {
         const double radius = def->size.x * 0.5;
         return kPi * radius * radius * def->size.z;
     }
@@ -293,7 +313,8 @@ XnStatus XnGpMakeStockBody(XnPartition* part, const XnStock* def, XkBody* out,
     if (chk != XN_OK) {
         return chk;                             // 毛坯不自洽：原因见校验入口
     }
-    if (def->type == XN_STOCK_BLOCK) {
+    const int32_t typeRaw = sEnumRaw(def->type);      // **按位取值**（不读枚举值）
+    if (typeRaw == XN_STOCK_BLOCK) {
         const XkAxis3 frame = makeAxis3(def->frame);
         XkBody body = 0u;
         const XkStatus st = XkModel_MakeBox(&frame, def->size.x, def->size.y,
@@ -305,7 +326,7 @@ XnStatus XnGpMakeStockBody(XnPartition* part, const XnStock* def, XkBody* out,
         *owned = true;
         return XN_OK;
     }
-    if (def->type == XN_STOCK_CYLINDER) {
+    if (typeRaw == XN_STOCK_CYLINDER) {
         const XkAxis3 frame = makeAxis3(def->frame);
         XkBody body = 0u;
         const XkStatus st = XkModel_MakeCylinder(&frame, def->size.x * 0.5,
@@ -317,7 +338,7 @@ XnStatus XnGpMakeStockBody(XnPartition* part, const XnStock* def, XkBody* out,
         *owned = true;
         return XN_OK;
     }
-    if (def->type == XN_STOCK_SOLID || def->type == XN_STOCK_MESH) {
+    if (typeRaw == XN_STOCK_SOLID || typeRaw == XN_STOCK_MESH) {
         XnXRef sref;
         XkBody body = 0u;
         const XnStatus st = XnGpResolveBody(part, def->solid, &sref, &body);
@@ -354,7 +375,7 @@ XnStatus XnStock_Validate(const XnStock* def, XnPrepFault* fault)
     if (def == nullptr) {
         return XN_BAD_PARAM;                    // 空指针：无原因可写，不动出参
     }
-    switch (def->type) {
+    switch (sEnumRaw(def->type)) {                   // **按位取值**（不读枚举值）
     case XN_STOCK_NONE:
         // 无毛坯（钣金/增材/线切割）：没有包围盒可校验，恒通过。
         break;
@@ -410,7 +431,8 @@ XnStatus XnStock_Build(int32_t part, const XnStock* def, XnArena* arena,
     if (check != XN_OK) {
         return check;                           // 毛坯不自洽：原因见校验入口
     }
-    if (def->type == XN_STOCK_MESH || def->type == XN_STOCK_SOLID) {
+    const int32_t typeRaw = sEnumRaw(def->type);      // **按位取值**（不读枚举值）
+    if (typeRaw == XN_STOCK_MESH || typeRaw == XN_STOCK_SOLID) {
         // 句柄在位性（世代号非零）与分区归属是**纯值**判据，不依赖几何。
         if (!XnHandle_Valid(def->solid)) {
             return XN_STALE_HANDLE;
@@ -445,7 +467,7 @@ XnStatus XnStock_Build(int32_t part, const XnStock* def, XnArena* arena,
     // ④ 登记为外部引用（携带 XK 会话/分区 ⇒ 容差可解回）
     XnXRef ref;
     ref.structSize  = static_cast<int32_t>(sizeof(XnXRef));
-    ref.kind        = (def->type == XN_STOCK_MESH) ? XN_XREF_MESH : XN_XREF_BODY;
+    ref.kind        = (typeRaw == XN_STOCK_MESH) ? XN_XREF_MESH : XN_XREF_BODY;
     ref.xkHandle    = static_cast<uint64_t>(body);
     ref.xkSession   = static_cast<uint32_t>(session);
     ref.xkPartition = static_cast<uint32_t>(xkPart);
@@ -809,7 +831,8 @@ XnStatus XnStock_BuildClamp(int32_t part, const XnStock* stock,
     if (clamp->structSize != static_cast<int32_t>(sizeof(XnBarClamp))) {
         return XN_BAD_PARAM;
     }
-    if (clamp->mode == XN_CLAMP_NONE) {
+    const int32_t modeRaw = sEnumRaw(clamp->mode);    // **按位取值**（不读枚举值）
+    if (modeRaw == XN_CLAMP_NONE) {
         return XN_PREP_FAULT;                   // 不建模夹持（缺口 ②）
     }
 #ifndef XN_HAVE_XK
@@ -836,7 +859,7 @@ XnStatus XnStock_BuildClamp(int32_t part, const XnStock* stock,
     XkAxis3 frame = makeAxis3(stock->frame);
     const double over0 = clamp->overhang[0];
     const double over1 = clamp->overhang[1];
-    if (clamp->mode == XN_CLAMP_TAILSTOCK) {
+    if (modeRaw == XN_CLAMP_TAILSTOCK) {
         const double len = stock->size.z;
         frame.origin.x += frame.z.x * (len + over1);
         frame.origin.y += frame.z.y * (len + over1);
@@ -847,7 +870,7 @@ XnStatus XnStock_BuildClamp(int32_t part, const XnStock* stock,
         frame.origin.z -= frame.z.z * over0;
     }
     XkBody body = 0u;
-    if (clamp->mode == XN_CLAMP_SOFT) {
+    if (modeRaw == XN_CLAMP_SOFT) {
         // 软爪块：**卡爪宽度**即软爪块的横向尺寸（软爪是矩形块，宽度由
         // jawWidth 给定；夹持直径由 chuckDia 给定，轴向长度由 chuckLen 给定）
         const XkStatus stBox = XkModel_MakeBox(&frame, clamp->chuckDia,

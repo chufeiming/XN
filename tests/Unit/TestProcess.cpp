@@ -44,6 +44,7 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W66：并入越界枚举值的**判别性断言**（D-109 ③）——按位注入越界值 ⇒ 期望 `XN_BAD_PARAM`、**不崩**、出参未被改写。
  *      2026-10-20  rev5  W62：并入 D-94 第三类浮点入参的 **L11 排程族**矩阵
  *                    （`XnChangeCost` / `XnTimeRecord` / `XnLifeModel` 按各入口
  *                    实际读取的字段判；`XnTool` 的 14 个 double **不读 ⇒ 不拒**）
@@ -1272,8 +1273,15 @@ XN_TEST(Unit, ProcessStockModelRuntime)
         XN_CHECK_EQ(memcmp(&p, &snap, sizeof(p)), 0);
     }
     {
-        XnMachinedState st0 = static_cast<XnMachinedState>(77);
-        const XnMachinedState snap = st0;
+        /* 越界枚举哨兵：**按位**写入（把 77 转成枚举类型**同样**越出
+         * `XnMachinedState` 的值域 ⇒ 那是第二处 UB）；比对亦**按位**读
+         * （直接读枚举对象本身即 UB：UBSan `load of value 77, which is not a
+         * valid value for type 'XnMachinedState'`）。W66 / D-109 ③。 */
+        const int32_t kOutOfRange = 77;         // 不在 XnMachinedState 值域内
+        XnMachinedState st0 = XN_MACHINED_NO;
+        memcpy(&st0, &kOutOfRange, sizeof(kOutOfRange));
+        XnMachinedState snap = XN_MACHINED_NO;
+        memcpy(&snap, &kOutOfRange, sizeof(kOutOfRange));
         XN_CHECK_STATUS_EQ(XnStockQuery_Machined(modelLegal, nanVal, 0.0, &st0),
                             XN_BAD_PARAM);
         XN_CHECK_EQ(memcmp(&st0, &snap, sizeof(st0)), 0);

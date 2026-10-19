@@ -29,12 +29,15 @@
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-19  rev1  初版（L1 CAM 数学实现组）
  *============================================================================*/
 
 #include "XN/Math/Pos.h"
 
 #include <math.h>
+#include <string.h>
 
 namespace {
 
@@ -51,8 +54,26 @@ enum XnUnitFamily {
     XN_UF_INVALID   ///< 未登记的单位值
 };
 
-/// 取单位所属族；未登记的单位值返回 XN_UF_INVALID。
-XnUnitFamily FamilyOf(XnUnit u)
+/// 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+//
+// ⚠️ **公共头的按值枚举形参改不动**（ABI 冻结）⇒ 调用点上的 lvalue-to-rvalue
+// 转换无法在引擎内消除；本辅助把**被调方**的读取改成按位读取。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
+/// 取单位所属族；未登记的单位值返回 XN_UF_INVALID。**按整数值判**（不读枚举值）。
+XnUnitFamily FamilyOf(int32_t u)
 {
     switch (u) {
     case XN_UNIT_MM:      return XN_UF_LENGTH;
@@ -66,8 +87,8 @@ XnUnitFamily FamilyOf(XnUnit u)
     }
 }
 
-/// 长度 → 毫米基点。
-double ToMillimetres(double v, XnUnit u)
+/// 长度 → 毫米基点。**按整数值判**（不读枚举值）。
+double ToMillimetres(double v, int32_t u)
 {
     if (u == XN_UNIT_INCH) {
         return v * kMmPerInch;
@@ -78,8 +99,8 @@ double ToMillimetres(double v, XnUnit u)
     return v;   // XN_UNIT_MM
 }
 
-/// 毫米基点 → 目标长度单位。
-double FromMillimetres(double mm, XnUnit u)
+/// 毫米基点 → 目标长度单位。**按整数值判**（不读枚举值）。
+double FromMillimetres(double mm, int32_t u)
 {
     if (u == XN_UNIT_INCH) {
         return mm / kMmPerInch;
@@ -132,12 +153,14 @@ extern "C" XnStatus XnUnit_Convert(double value, XnUnit from, XnUnit to,
         return XN_BAD_PARAM;
     }
 
-    const XnUnitFamily fromFam = FamilyOf(from);
-    const XnUnitFamily toFam   = FamilyOf(to);
+    const int32_t fromRaw = sEnumRaw(from);           // **按位取值**（不读枚举值）
+    const int32_t toRaw   = sEnumRaw(to);
+    const XnUnitFamily fromFam = FamilyOf(fromRaw);
+    const XnUnitFamily toFam   = FamilyOf(toRaw);
     if (fromFam == XN_UF_INVALID || toFam == XN_UF_INVALID) {
         return XN_BAD_PARAM;   // 未登记的单位值
     }
-    if (from == to) {
+    if (fromRaw == toRaw) {
         *converted = value;    // 恒等：含 rpm→rpm、sec→sec
         return XN_OK;
     }
@@ -147,12 +170,12 @@ extern "C" XnStatus XnUnit_Convert(double value, XnUnit from, XnUnit to,
     }
 
     if (fromFam == XN_UF_LENGTH) {
-        *converted = FromMillimetres(ToMillimetres(value, from), to);
+        *converted = FromMillimetres(ToMillimetres(value, fromRaw), toRaw);
         return XN_OK;
     }
     if (fromFam == XN_UF_FEED) {
-        const double mmPerMin = (from == XN_UNIT_M_MIN) ? (value * kMmPerMeter) : value;
-        *converted = (to == XN_UNIT_M_MIN) ? (mmPerMin / kMmPerMeter) : mmPerMin;
+        const double mmPerMin = (fromRaw == XN_UNIT_M_MIN) ? (value * kMmPerMeter) : value;
+        *converted = (toRaw == XN_UNIT_M_MIN) ? (mmPerMin / kMmPerMeter) : mmPerMin;
         return XN_OK;
     }
 

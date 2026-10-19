@@ -91,6 +91,8 @@
  *  线程:   ctx-confined（宏管理器实例由调用方独占；脚本执行不跨线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（W26 实现组：能力沙箱 + 处理器名契约 + 优雅降级）
  *      2026-10-20  rev2  **三项资源上限实装**（D-50 派工）：`maxScriptBytes` 在
  *                      加载路径实测并拒绝超限脚本；`maxInstructions` 与
@@ -311,12 +313,27 @@ extern "C" XnStatus XnMacro_Caps(const XnMacro* m, uint32_t* out) {
     return XN_OK;
 }
 
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
 extern "C" XnStatus XnMacro_HandlerName(XnPostEvent ev, const char** name) {
     if (name == nullptr) {
         return XN_BAD_PARAM;
     }
     const char* h = nullptr;
-    switch (ev) {
+    switch (sEnumRaw(ev)) {                          // **按位取值**（不读枚举值）
         case XN_EV_PROGRAM_BEGIN: h = "on_program_begin"; break;
         case XN_EV_PROGRAM_END:   h = "on_program_end";   break;
         case XN_EV_TOOL_CHANGE:   h = "on_tool_change";   break;

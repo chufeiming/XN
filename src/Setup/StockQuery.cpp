@@ -128,8 +128,24 @@
 #include "XN/Setup/StockQuery.h"
 
 #include <cmath>
+#include <string.h>
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 /// 残料模型的 XY 网格边长（mm）——《06 篇》§4.4 的工程下限（0.25mm，防细特征丢失）
 constexpr double kCellXY = 0.25;
@@ -301,7 +317,7 @@ XnStatus stockGlobalBox(const XnStock* stock, XnVec3* bbMin, XnVec3* bbMax)
     double lx1 = 0.0;
     double ly0 = 0.0;
     double ly1 = 0.0;
-    if (stock->type == XN_STOCK_BLOCK) {
+    if (sEnumRaw(stock->type) == XN_STOCK_BLOCK) {   // **按位取值**（不读枚举值）
         lx0 = -stock->size.x * 0.5;
         lx1 = stock->size.x * 0.5;
         ly0 = -stock->size.y * 0.5;
@@ -448,18 +464,19 @@ double initialVolume(const XnStockModelInternal* m)
 ///       （`XN_STOCKSRC_NONE`）这一态上不一致：本实现取后者（**未声明来源
 ///       不等于权威**），否则一个还没声明来源的模型会被判成"权威残料"。
 ///       见文件头缺口 ②。
-bool sourceIsAuthoritative(XnStockSource src)
+bool sourceIsAuthoritative(int32_t srcRaw)
 {
-    return src == XN_STOCKSRC_SIMULATED || src == XN_STOCKSRC_MEASURED;
+    return srcRaw == XN_STOCKSRC_SIMULATED || srcRaw == XN_STOCKSRC_MEASURED;
 }
 
-/// 取模型的来源字段
+/// 取模型的来源字段（**按整数值取**；公共头里 `XnStockModel.source` 的类型是
+/// `int32_t`，取值域见 `XnStockSource` —— **以整数为准**，故不构成枚举字段）。
 ///
 /// @note 公共头里 `XnStockModel.source` 的**类型是 `int32_t`**（取值域见
 ///       `XnStockSource`），不是枚举本身 ⇒ 此处做一次显式转换。
-XnStockSource sourceOf(const XnStockModel* model)
+int32_t sourceOf(const XnStockModel* model)
 {
-    return static_cast<XnStockSource>(model->source);
+    return model->source;
 }
 
 /// 判定来源是否**携带"已加工面标记"这一信息**
@@ -471,9 +488,9 @@ XnStockSource sourceOf(const XnStockModel* model)
 ///       读出侧报 `XN_MACHINED_NA`，**不是**假断言"未加工"（见文件头说明 ⑦）。
 /// @note 写入口**不受**本判据约束（`MarkMachined*` 只拒预测来源）：数据先存下，
 ///       调用方声明来源后即可读出——读面收紧、写面不收紧。
-bool sourceCarriesMachined(XnStockSource src)
+bool sourceCarriesMachined(int32_t srcRaw)
 {
-    return src == XN_STOCKSRC_SIMULATED || src == XN_STOCKSRC_MEASURED;
+    return srcRaw == XN_STOCKSRC_SIMULATED || srcRaw == XN_STOCKSRC_MEASURED;
 }
 
 }  // namespace
@@ -499,7 +516,8 @@ XnStatus XnStockModel_Create(int32_t part, const XnStock* stock, XnArena* arena,
     if (stStock != XN_OK) {
         return stStock;                           // XN_PREP_FAULT
     }
-    if (stock->type != XN_STOCK_BLOCK && stock->type != XN_STOCK_CYLINDER) {
+    const int32_t stockTypeRaw = sEnumRaw(stock->type);   // **按位取值**（不读枚举值）
+    if (stockTypeRaw != XN_STOCK_BLOCK && stockTypeRaw != XN_STOCK_CYLINDER) {
         return XN_NOT_IMPLEMENTED;               // 缺 XK 的包围盒查询
     }
     XnVec3 bbMin;
@@ -604,7 +622,7 @@ XnStatus XnStockQuery_Source(const XnStockModel* model, XnStockSource* out)
     if (model == nullptr || out == nullptr) {
         return XN_BAD_PARAM;
     }
-    *out = sourceOf(model);
+    *out = static_cast<XnStockSource>(sourceOf(model));   // **出参方向**：结果字段
     return XN_OK;
 }
 
@@ -644,7 +662,7 @@ XnStatus XnStockQuery_Info(const XnStockModel* model, XnStockModelInfo* out)
     out->nLayer = 0;                              // 逐列模型无分层量化
     out->cellXY = internal->cellXY;
     out->layerDZ = 0.0;                          // Z 向连续 ⇒ 无下限
-    out->source = sourceOf(model);
+    out->source = static_cast<XnStockSource>(sourceOf(model));   // **出参方向**：结果字段
     out->bbMin = model->bbMin;
     out->bbMax = model->bbMax;
     return XN_OK;
@@ -1104,20 +1122,21 @@ XnStatus XnStockModel_SetSource(XnStockModel* model, XnStockSource src)
     if (model == nullptr) {
         return XN_BAD_PARAM;
     }
-    if (src == XN_STOCKSRC_NONE) {
+    const int32_t srcRaw = sEnumRaw(src);           // **按位取值**（不读枚举值）
+    if (srcRaw == XN_STOCKSRC_NONE) {
         return XN_BAD_PARAM;                      // 哨兵值非法
     }
-    if (sourceOf(model) == src) {
+    if (sourceOf(model) == srcRaw) {
         return XN_OK;                             // 幂等
     }
-    if (sourceOf(model) == XN_STOCKSRC_PREDICTED && sourceIsAuthoritative(src)) {
+    if (sourceOf(model) == XN_STOCKSRC_PREDICTED && sourceIsAuthoritative(srcRaw)) {
         return XN_BAD_PARAM;                      // 不得把预测残料贴权威标签
     }
-    if (sourceIsAuthoritative(sourceOf(model)) && src == XN_STOCKSRC_PREDICTED) {
+    if (sourceIsAuthoritative(sourceOf(model)) && srcRaw == XN_STOCKSRC_PREDICTED) {
         return XN_BAD_PARAM;                      // 反向切换同样被拒绝
     }
-    model->source = static_cast<int32_t>(src);
-    model->predicted = (src == XN_STOCKSRC_PREDICTED) ? 1 : 0;
+    model->source = srcRaw;
+    model->predicted = (srcRaw == XN_STOCKSRC_PREDICTED) ? 1 : 0;
     return XN_OK;
 }
 

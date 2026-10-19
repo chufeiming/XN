@@ -59,6 +59,8 @@
  *  线程:   ctx-confined（纯数据 + 纯函数；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev2  W58：族入口的**通用参数非有限拒绝**（D-94 第三类浮点
  *                    入参）——`XnStratCommon` 的 `chordTol` / `stepover` / `safeZ`
  *                    非有限 ⇒ `XN_BAD_PARAM`（原先只查 `> 0`，NaN 穿过 ⇒ 离散步长
@@ -77,6 +79,22 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 // ── 参数表（借用视图；与 XnSwarfOpts 的字段一一对应） ──────────────────────────
 // **键名带族前缀 sw_**：参数键会出现在模板、存档与批处理变量的同一作用域里，不加
@@ -133,7 +151,7 @@ extern "C" XnStatus XnSwarf_OffsetMm(const XnSwarfOpts* o, double* offsetOut)
     if (o->structSize != static_cast<int32_t>(sizeof(XnSwarfOpts))) {
         return XN_BAD_PARAM;
     }
-    if (o->mode != XN_SWARF_MODE_OFFSET) {
+    if (sEnumRaw(o->mode) != XN_SWARF_MODE_OFFSET) {
         return XN_BAD_PARAM;              // 恒定刀轴角模式下偏置量不参与任何计算
     }
     if (!isfinite(o->offset)) {
@@ -151,7 +169,7 @@ extern "C" XnStatus XnSwarf_AxisTiltDeg(const XnSwarfOpts* o, double* tiltOut)
     if (o->structSize != static_cast<int32_t>(sizeof(XnSwarfOpts))) {
         return XN_BAD_PARAM;
     }
-    if (o->mode != XN_SWARF_MODE_AXIS) {
+    if (sEnumRaw(o->mode) != XN_SWARF_MODE_AXIS) {
         return XN_BAD_PARAM;              // 恒定偏置模式下刀轴角不参与任何计算
     }
     if (!isfinite(o->leadAngle) || !isfinite(o->trailAngle)) {
@@ -326,14 +344,16 @@ static XnStatus sValidateOpts(const XnSwarfOpts* o, const XnStratCommon* c)
     if (!isfinite(o->resThk) || !(o->resThk > 0.0)) {
         return XN_BAD_PARAM;
     }
-    if (o->mode != XN_SWARF_MODE_OFFSET && o->mode != XN_SWARF_MODE_AXIS) {
+    const int32_t modeRaw = sEnumRaw(o->mode);        // **按位取值**（不读枚举值）
+    const int32_t sweepRaw = sEnumRaw(o->sweep);
+    if (modeRaw != XN_SWARF_MODE_OFFSET && modeRaw != XN_SWARF_MODE_AXIS) {
         return XN_BAD_PARAM;              // 哨兵值与越界值一律拒绝
     }
-    if (o->sweep != XN_SWARF_SWEEP_SPAN && o->sweep != XN_SWARF_SWEEP_CHORD &&
-        o->sweep != XN_SWARF_SWEEP_ISO) {
+    if (sweepRaw != XN_SWARF_SWEEP_SPAN && sweepRaw != XN_SWARF_SWEEP_CHORD &&
+        sweepRaw != XN_SWARF_SWEEP_ISO) {
         return XN_BAD_PARAM;
     }
-    if (o->mode == XN_SWARF_MODE_AXIS) {
+    if (modeRaw == XN_SWARF_MODE_AXIS) {
         const double tilt = o->leadAngle - o->trailAngle;
         if (tilt <= -90.0 || tilt >= 90.0) {
             return XN_STRAT_UNREACHABLE;  // 刀轴总倾角超出刀具刚性允许范围

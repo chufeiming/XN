@@ -74,6 +74,8 @@
  *           引擎级共享，初始化期写、运行期只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（L11 工艺规划实现组：批处理实体 / 角色白名单 /
  *                         变量替换 / 额定校核）
  *      2026-10-20  rev2  变量替换后**重跑继承链累积区间校验**（负责人裁决 D-43）：
@@ -309,10 +311,23 @@ XnStatus sLookupRole(const char* stratKey, const char* paramKey, XnParamRoleEntr
 }
 
 /// 角色是否允许被变量替换（只三类允许：切削用量 / 额定比例 / 留量）。
-bool sRoleReplaceable(XnParamRole role)
+///
+/// **按整数值判**（不读枚举值）：枚举的值域只含它列出的那几个值 ⇒ 读取越界枚举
+/// 对象本身即 UB（D-109 ③）⇒ "先读再判"的守卫自身成了缺陷。`memcpy` 只拷对象
+/// 表示（字节），不做枚举转换 ⇒ 对越界值安全。
+template <typename E>
+int32_t sEnumRaw(const E& e)
 {
-    return (role == XN_PROLE_CUTCOND) || (role == XN_PROLE_RATIO) ||
-           (role == XN_PROLE_STOCK);
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
+bool sRoleReplaceableRaw(int32_t roleRaw)
+{
+    return (roleRaw == XN_PROLE_CUTCOND) || (roleRaw == XN_PROLE_RATIO) ||
+           (roleRaw == XN_PROLE_STOCK);
 }
 
 /// 查变量（同名即命中；未命中 ⇒ 未定义）。
@@ -705,7 +720,7 @@ extern "C" XnStatus XnBatch_LookupRole(const char* stratKey, const char* paramKe
 // ── 判定某工艺角色是否允许被变量替换（只三类允许）─────────────────────────
 extern "C" int32_t XnBatch_RoleReplaceable(XnParamRole role)
 {
-    return sRoleReplaceable(role) ? 1 : 0;
+    return sRoleReplaceableRaw(sEnumRaw(role)) ? 1 : 0;   // **按位取值**
 }
 
 // ── 按批处理变量替换模板中的变量引用（只替换被显式标记的参数）────────────
@@ -771,7 +786,7 @@ extern "C" XnStatus XnBatch_Substitute(XnHandle h, XnHandle tmpl, const XnResolv
         if (sLookupRole(stratKey, resolved->items[i].paramKey, &role) != XN_OK) {
             return XN_PLAN_FAULT;           // 未登记 ⇒ 默认拒绝
         }
-        if (!sRoleReplaceable(role.role)) {
+        if (!sRoleReplaceableRaw(sEnumRaw(role.role))) {
             return XN_PLAN_FAULT;           // 角色不允许替换
         }
         const int32_t pi = sFindParamIdx(params, nParams, resolved->items[i].paramKey);

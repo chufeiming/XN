@@ -62,6 +62,8 @@
  *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev2  XK 接入阶段 2：`sFetchGeomData` 真实实现（法向聚类 →
  *                    面积过滤 → 拓扑邻接连通域 → 语义分类），未链接 XK 时仍按
  *                    诚实桩降级；分类基准轴取世界 Z 轴（契约缺口已登记）
@@ -78,6 +80,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef XN_HAVE_XK
 #include "XK/Core/Handle.h"
@@ -165,9 +168,22 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr XnStatus kHonestStub = XN_NOT_IMPLEMENTED;
 
 // ── 语义分组的合法取值（`XN_FACEGRP_NONE` 不落在任何分组视图里）──────────
-bool sValidGroup(XnFaceGroup group)
+//
+// **按整数值判**（不读枚举值）：枚举的值域只含它列出的那几个值 ⇒ 读取越界枚举
+// 对象本身即 UB（D-109 ③）⇒ "先读再判"的守卫自身成了缺陷。`memcpy` 只拷对象
+// 表示（字节），不做枚举转换 ⇒ 对越界值安全。
+template <typename E>
+int32_t sEnumRaw(const E& e)
 {
-    switch (group) {
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
+bool sValidGroupRaw(int32_t groupRaw)
+{
+    switch (groupRaw) {
     case XN_FACEGRP_BASE:
     case XN_FACEGRP_TOP:
     case XN_FACEGRP_WALL:
@@ -992,15 +1008,16 @@ extern "C" XnStatus XnGeomSet_AskGroupFaces(XnHandle h, XnFaceGroup group,
     if (st != XN_OK) {
         return st;                                 // 失败不写 *n（17 篇 §3.1 主表）
     }
-    if (group == XN_FACEGRP_NONE) {
+    const int32_t groupRaw = sEnumRaw(group);        // **按位取值**（不读枚举值）
+    if (groupRaw == XN_FACEGRP_NONE) {
         *n = 0;                                    // 未分组面不落在任何分组视图里
         return XN_OK;
     }
-    if (!sValidGroup(group)) {
+    if (!sValidGroupRaw(groupRaw)) {
         return XN_BAD_PARAM;                       // 分组枚举越界
     }
     int32_t count = 0;
-    const int32_t* src = sGroupFaces(payload, group, &count);
+    const int32_t* src = sGroupFaces(payload, static_cast<XnFaceGroup>(groupRaw), &count);
     if (count == 0) {
         *n = 0;
         return XN_OK;

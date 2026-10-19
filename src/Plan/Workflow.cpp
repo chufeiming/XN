@@ -96,6 +96,8 @@
  *  线程:   ctx-confined（数据；说明文本侧表在引擎级共享，初始化期写、运行期读写）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（L11 工艺规划实现组：工序排序 / 约束检查 /
  *                         抑制与跳过）
  *      2026-10-20  rev2  装夹属性改走 L5 读入口（负责人裁决 D-41，删存储层后门）；
@@ -119,8 +121,24 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 // ── 容量常量（固定容量 ⇒ 运行期零分配）────────────────────────────────────
 constexpr int32_t kWfMaxGroups   = 256;  ///< 单装夹的组数上限
@@ -165,9 +183,9 @@ XnStatus sAllocArray(XnArena* arena, int64_t count, T** out)
 /// @note 用于"自动落库只升不降"：已记录的**更强**原因不被后来的弱原因覆盖。
 ///       排序依据是"离'这一步没跑'更近"：用户抑制最直接，条件不成立次之，
 ///       工具不可用 / 硬约束冲突是物理阻塞，"判据不可得"最弱（只是不知道）。
-int32_t sSkipRank(XnSkipReason r)
+int32_t sSkipRankRaw(int32_t rRaw)
 {
-    switch (r) {
+    switch (rRaw) {
         case XN_SKIP_NONE:       return 0;
         case XN_SKIP_UNRESOLVED: return 1;
         case XN_SKIP_CONSTRAINT: return 2;
@@ -337,7 +355,7 @@ namespace {
 XnStatus sRecordSkip(XnHandle op, XnSkipReason reason)
 {
     const XnSkipReason cur = sSkipReasonOf(op);
-    if (sSkipRank(cur) >= sSkipRank(reason)) {
+    if (sSkipRankRaw(sEnumRaw(cur)) >= sSkipRankRaw(sEnumRaw(reason))) {
         return XN_OK;                           // 已有更强或同等的原因
     }
     return XnWorkflow_SetSkip(op, reason, nullptr);
@@ -658,7 +676,11 @@ extern "C" XnStatus XnWorkflow_SetSkip(XnHandle op, XnSkipReason reason,
     if (op == XN_HANDLE_NULL) {
         return XN_BAD_PARAM;
     }
-    if (reason < XN_SKIP_NONE || reason > XN_SKIP_UNRESOLVED) {
+    /* **按位取值**（D-109 ③）：枚举的值域只含它列出的那几个值 ⇒ **读取**越界
+       枚举对象本身即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷对象
+       表示（字节），不做枚举转换 ⇒ 对越界值安全。判据与错误码**一律不动**。 */
+    const int32_t reasonRaw = sEnumRaw(reason);
+    if (reasonRaw < XN_SKIP_NONE || reasonRaw > XN_SKIP_UNRESOLVED) {
         return XN_BAD_PARAM;                     // 非法枚举值
     }
     XnOperation o;
@@ -669,8 +691,7 @@ extern "C" XnStatus XnWorkflow_SetSkip(XnHandle op, XnSkipReason reason,
     /* ① **持久载体**：回写工序属性上的跳过原因（L5 的层内写入口）。
      *    回写失败 ⇒ **不得报成功**（"落库失败却返回成功"= 假绿）；此时侧表
      *    也**不动**（两处载体不允许一个成一、一个不成）。*/
-    const XnStatus stWrite = XnSetup_SetOperationSkipReason(op,
-                                                             static_cast<int32_t>(reason));
+    const XnStatus stWrite = XnSetup_SetOperationSkipReason(op, reasonRaw);
     if (stWrite != XN_OK) {
         return stWrite;                      // XN_STALE_HANDLE / XN_BAD_PARAM
     }
@@ -678,11 +699,11 @@ extern "C" XnStatus XnWorkflow_SetSkip(XnHandle op, XnSkipReason reason,
      *    一并清掉说明，免得留下与现状矛盾的旧文字。*/
     for (int32_t i = 0; i < s_skipCount; ++i) {
         if (s_skips[i].used != 0 && s_skips[i].op == op) {
-            s_skips[i].detail = (reason == XN_SKIP_NONE) ? nullptr : detail;
+            s_skips[i].detail = (reasonRaw == XN_SKIP_NONE) ? nullptr : detail;
             return XN_OK;
         }
     }
-    if (reason == XN_SKIP_NONE) {
+    if (reasonRaw == XN_SKIP_NONE) {
         return XN_OK;                        // 无需登记说明
     }
     if (s_skipCount >= kWfMaxSkipRows) {

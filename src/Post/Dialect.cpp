@@ -68,6 +68,8 @@
  *  线程:   ctx-confined（注册只在引擎初始化期；运行期只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（W26 实现组：七张内置方言表 + 注册表 + 自洽性校验）
  *      2026-10-20  rev2  **G54 族字面量载体**（D-89 ④）：七张内置表补
  *                    `wcsWords`（G54…G59）并置位 `XN_DIALECT_CAP_WCS_SELECT`；
@@ -678,12 +680,27 @@ extern "C" XnStatus XnDialect_Find(const char* name, const XnDialectTable** out)
     return XN_POST_DIALECT_UNKNOWN;
 }
 
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
 extern "C" XnStatus XnDialect_Builtin(XnDialect id, const XnDialectTable** out) {
     if (out == nullptr) {
         return XN_BAD_PARAM;
     }
     const XnDialectTable* t = nullptr;
-    switch (id) {
+    switch (sEnumRaw(id)) {                          // **按位取值**（不读枚举值）
         case XN_DIALECT_GENERIC:    t = &kTableGeneric;    break;
         case XN_DIALECT_FANUC:      t = &kTableFanuc;      break;
         case XN_DIALECT_HEIDENHAIN: t = &kTableHeidenhain; break;

@@ -217,12 +217,27 @@ extern "C" XnStatus XnModal_InitState(XnModalState* st) {
     return XN_OK;
 }
 
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
 extern "C" XnStatus XnModal_FullBoundary(XnPostEvent ev, uint32_t* mask) {
     if (mask == nullptr) {
         return XN_BAD_PARAM;
     }
     uint32_t m = 0;
-    switch (ev) {
+    switch (sEnumRaw(ev)) {                           // **按位取值**（不读枚举值）
         case XN_EV_PROGRAM_BEGIN:
             m = static_cast<uint32_t>(XN_MODAL_FULL_PROG_BEGIN);
             break;

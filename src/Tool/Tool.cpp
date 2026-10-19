@@ -74,6 +74,12 @@
  *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——枚举对象的
+ *                    值域只含它列出的那几个值，**读取**越界枚举即 UB ⇒ "先读再判"
+ *                    的守卫本身成了缺陷。`sEnumRaw` 以 `memcpy` 按位取整数值（不做
+ *                    枚举转换），`sValidGeomRaw` / `sValidKindRaw` 按整数值判；
+ *                    形参取 const 引用 ⇒ 消除"按值传枚举"在调用点的 UB 读。
+ *                    判据与错误码**一律不动**（D-102 ①：仍报 `XN_BAD_PARAM`）。
  *      2026-10-20  rev2  W57：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）——
  *                    `XnToolOpts`（6 个 double）与 `XnToolLibEntry`（3 个 double）
  *                    逐字段 `isfinite`；非有限 ⇒ `XN_BAD_PARAM`（置于任何落笔之前）。
@@ -217,10 +223,32 @@ XnStatus sLookupToolLib(XnPartition* partition, XnHandle h, XnToolLibPayload** o
     return XN_OK;
 }
 
-// ── 判定几何族枚举是否合法（未登记值按参数非法处理）──────────────────────
-bool sValidGeom(XnToolGeom geom)
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举对象的**有效值域**只含它列出的那几个值。调用方塞进来的越界值使该对象的
+// 值落在值域之外 ⇒ **读取它**（lvalue-to-rvalue 转换）即 UB ⇒ "读出来再判越界"
+// 这个**动作本身就是 UB**（UBSan：`load of value 99, which is not a valid value
+// for type 'XnToolGeom'`）⇒ 守卫写成"先读再判"时，守卫本身成了缺陷。
+//
+// `memcpy` 只拷**对象表示**（字节），**不做**枚举转换 ⇒ 对越界值安全。形参取
+// **const 引用**：按值传参会在**调用点**就完成 lvalue-to-rvalue 转换 ⇒ 那里
+// 已经 UB 了 ⇒ "按值传枚举"本身就是这一类缺陷的形态之一。
+//
+// 宽度：枚举底层宽度在 GCC / Clang 下为 4 字节（`unsigned int`）⇒ 静态断言把
+// 宽度假设钉死；一旦底层宽度变了，编译期即报错，而不是静默读错。
+template <typename E>
+int32_t sEnumRaw(const E& e)
 {
-    switch (geom) {
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
+// ── 判定几何族枚举是否合法（**按整数值判**；未登记值按参数非法处理）────────
+bool sValidGeomRaw(int32_t raw)
+{
+    switch (raw) {
     case XN_GEOM_FLAT:
     case XN_GEOM_BALL:
     case XN_GEOM_BULL:
@@ -233,10 +261,10 @@ bool sValidGeom(XnToolGeom geom)
     }
 }
 
-// ── 判定用途分类枚举是否合法（未登记值按参数非法处理）────────────────────
-bool sValidKind(XnToolKind kind)
+// ── 判定用途分类枚举是否合法（**按整数值判**；未登记值按参数非法处理）──────
+bool sValidKindRaw(int32_t raw)
 {
-    switch (kind) {
+    switch (raw) {
     case XN_TOOL_MILL:
     case XN_TOOL_DRILL:
     case XN_TOOL_TAP:
@@ -297,7 +325,7 @@ XnStatus sValidateToolGeom(const XnToolOpts* opts)
     if (opts->cornerR > half) {
         return XN_TOOL_FAULT;                      // 不变量：圆角半径 <= 半径
     }
-    switch (opts->geom) {
+    switch (sEnumRaw(opts->geom)) {                    // **按位取值**（不读枚举值）
     case XN_GEOM_BALL:
     case XN_GEOM_SPHERE:
         // 球头 / 球形：圆角半径必须恰为直径的一半（05 篇 §2.1 的几何族表）
@@ -437,7 +465,7 @@ XnStatus sValidatePresets(const XnToolOpts* presets, int32_t nPresets)
 {
     for (int32_t i = 0; i < nPresets; ++i) {
         const XnToolOpts& p = presets[i];
-        if (!sValidGeom(p.geom) || !sValidKind(p.kind)) {
+        if (!sValidGeomRaw(sEnumRaw(p.geom)) || !sValidKindRaw(sEnumRaw(p.kind))) {
             return XN_BAD_PARAM;                    // 枚举越界
         }
         const XnStatus st = sValidateToolGeom(&p);
@@ -462,7 +490,9 @@ extern "C" XnStatus XnTool_Create(int32_t part, const XnToolOpts* opts, XnHandle
     if (opts->number <= 0) {
         return XN_BAD_PARAM;                        // 刀号（T 号）从 1 起
     }
-    if (!sValidGeom(opts->geom) || !sValidKind(opts->kind)) {
+    const int32_t geomRaw = sEnumRaw(opts->geom);     // **按位取值**（不读枚举值）
+    const int32_t kindRaw = sEnumRaw(opts->kind);
+    if (!sValidGeomRaw(geomRaw) || !sValidKindRaw(kindRaw)) {
         return XN_BAD_PARAM;                        // 枚举越界
     }
     const XnStatus valid = sValidateToolGeom(opts);
@@ -498,8 +528,8 @@ extern "C" XnStatus XnTool_Create(int32_t part, const XnToolOpts* opts, XnHandle
     XnTool& tool = payload->tool;
     tool = XnTool{};
     tool.number        = opts->number;
-    tool.kind          = opts->kind;
-    tool.geom          = opts->geom;
+    tool.kind          = static_cast<XnToolKind>(kindRaw);   // 已校验 ⇒ 落在值域内
+    tool.geom          = static_cast<XnToolGeom>(geomRaw);
     tool.dia           = opts->dia;
     tool.cornerR       = opts->cornerR;
     tool.fluteLen      = static_cast<double>(opts->fluteLen);

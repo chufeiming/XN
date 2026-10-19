@@ -89,6 +89,8 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-19  rev1  初版（L8 运动学实现组：Step 1 旋转闭式 / Step 2
  *                    平移线性 / 分支选择 / FK 往返校核 / 增量预览解）
  *      2026-10-20  rev2  P0 内存安全：修 `XnIk_SolvePath` 批量解算的**栈
@@ -110,6 +112,22 @@
 #include "XN/IK/PostXf.h"
 
 #include <cmath>
+#include <string.h>
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 namespace xn_ik {
 
@@ -283,7 +301,7 @@ void FkChain(const XnKinChain& chain, const double* joints,
         const XnJoint& jt = chain.joints[j];
         const double q = joints[j];
         p = Add(p, MatApply(r, jt.origin));       // 关节偏置
-        if (jt.type == XN_JOINT_LINEAR) {
+        if (sEnumRaw(jt.type) == XN_JOINT_LINEAR) {   // **按位取值**（不读枚举值）
             p = Add(p, MatApply(r, Scale(jt.dir, q)));
         } else {
             double rr[9];
@@ -628,7 +646,7 @@ void EffectiveAxis(const XnKinChain& chain, const double* joints, int32_t j, XnA
     MatIdentity(r);
     for (int32_t k = 0; k < j && k < chain.nJoints; ++k) {
         const XnJoint& jt = chain.joints[k];
-        if (jt.type == XN_JOINT_LINEAR) {
+        if (sEnumRaw(jt.type) == XN_JOINT_LINEAR) {   // **按位取值**（不读枚举值）
             continue;
         }
         double rr[9];
@@ -711,7 +729,7 @@ double BranchMetric(const XnIkRotCtx& ctx, const double* rotAngle, int32_t lockA
             continue;                              // 被锁轴不计距离
         }
         const double d = Wrap180(rotAngle[i] - ctx.prev[i]);
-        m += (ctx.mode == XN_IK_MIN_TURN) ? std::fabs(d) : d * d;
+        m += (sEnumRaw(ctx.mode) == XN_IK_MIN_TURN) ? std::fabs(d) : d * d;
     }
     return m;
 }
@@ -773,7 +791,12 @@ void MakeSolveCtx(XnHandle mach, const XnKinChain& chain, const XnAxis& targetAx
     sc->nLin = LinJointIdx(chain, sc->lidx);
     sc->rot.structSize = static_cast<int32_t>(sizeof(XnIkRotCtx));
     sc->rot.nRot = sc->nRot;
-    sc->rot.mode = (opts != nullptr) ? opts->mode : XN_IK_NEAREST;
+    /* **按位写入**（D-109 ③）：`opts->mode` 是**调用方给的**枚举字段 ⇒ 直接
+       读它就是读取一个可能越界的枚举对象（UB）⇒ 先按位取整数值，再**按位**写进
+       目标字段（不经过枚举转换）⇒ 整条链路上**没有任何枚举值的读取**。
+       判据与行为**一律不动**：合法取值逐位不变。 */
+    const int32_t modeRaw = (opts != nullptr) ? sEnumRaw(opts->mode) : XN_IK_NEAREST;
+    memcpy(&sc->rot.mode, &modeRaw, sizeof(modeRaw));
     sc->rot.lockAxis = sc->lockAxis;
     sc->rot.idx[0] = sc->ridx[0];
     sc->rot.idx[1] = sc->ridx[1];
@@ -816,7 +839,7 @@ int32_t CollectCandidates(const SolveCtx& sc, const XnAxis& targetAxis,
     }
 
     XnStatus st = XN_BAD_PARAM;
-    switch (chain.kin) {
+    switch (sEnumRaw(chain.kin)) {                   // **按位取值**（不读枚举值）
         case XN_KIN_TABLE_TABLE: st = XnIk_RotTableTable(&sc.rot, &br); break;
         case XN_KIN_TABLE_HEAD:  st = XnIk_RotTableHead(&sc.rot, &br);  break;
         case XN_KIN_HEAD_TABLE:  st = XnIk_RotHeadTable(&sc.rot, &br);  break;
@@ -1146,7 +1169,10 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
 
     XnIkOpts eff;
     eff.structSize = static_cast<int32_t>(sizeof(XnIkOpts));
-    eff.mode = (opts != nullptr) ? opts->mode : XN_IK_NEAREST;
+    /* **按位写入**（D-109 ③）：同 `sc->rot.mode`——`opts->mode` 是调用方给的
+       枚举字段 ⇒ 按位取整数值后按位写入 ⇒ 整条链路上没有枚举值的读取。 */
+    const int32_t modeRaw = (opts != nullptr) ? sEnumRaw(opts->mode) : XN_IK_NEAREST;
+    memcpy(&eff.mode, &modeRaw, sizeof(modeRaw));
     eff.lockAxis = (opts != nullptr) ? opts->lockAxis : -1;
     eff.work = (opts != nullptr) ? opts->work : XnFrame{};
     eff.tolDeg = (opts != nullptr) ? opts->tolDeg : 0.0;
@@ -1162,7 +1188,7 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
     XnIkLockedMask lockedUnion = 0;
     double turnTotal = 0.0;
 
-    const bool minTurn = (eff.mode == XN_IK_MIN_TURN);
+    const bool minTurn = (sEnumRaw(eff.mode) == XN_IK_MIN_TURN);
 
     // 块长**恒等于**块缓冲容量 `kMinTurnBlock`（两者同一常量 ⇒ 结构上不可能越界）。
     //
@@ -1699,7 +1725,8 @@ extern "C" XnStatus XnIk_LinSolve(XnIkLinCtx* ctx)
     int32_t rotOrder = 0;
     for (int32_t j = 0; j < chain.nJoints; ++j) {
         const XnJoint& jt = chain.joints[j];
-        if (jt.type == XN_JOINT_ROTARY || jt.type == XN_JOINT_MILLAR) {
+        if (sEnumRaw(jt.type) == XN_JOINT_ROTARY ||
+            sEnumRaw(jt.type) == XN_JOINT_MILLAR) {   // **按位取值**（不读枚举值）
             if (rotOrder < 3) {
                 joints[j] = ctx->rotAngle[rotOrder];
             }
@@ -1717,7 +1744,7 @@ extern "C" XnStatus XnIk_LinSolve(XnIkLinCtx* ctx)
     for (int32_t j = 0; j < chain.nJoints; ++j) {
         const XnJoint& jt = chain.joints[j];
         p0 = xn_ik::Add(p0, xn_ik::MatApply(r, jt.origin));
-        if (jt.type == XN_JOINT_LINEAR) {
+        if (sEnumRaw(jt.type) == XN_JOINT_LINEAR) {   // **按位取值**（不读枚举值）
             if (nLin < 3) {
                 for (int32_t i = 0; i < 9; ++i) {
                     before[nLin][i] = r[i];
@@ -1758,7 +1785,7 @@ extern "C" XnStatus XnIk_LinSolve(XnIkLinCtx* ctx)
                     after[li][i] = acc[i];
                 }
             }
-            if (jt.type != XN_JOINT_LINEAR) {
+            if (sEnumRaw(jt.type) != XN_JOINT_LINEAR) {   // **按位取值**（不读枚举值）
                 double rr[9];
                 xn_ik::MatRotAxis(rr, jt.dir, xn_ik::DegToRad(joints[j]));
                 double tmp[9];
@@ -1861,7 +1888,7 @@ extern "C" XnStatus XnIk_SolveDetail(XnHandle mach, const XnVec3* tip, const XnA
     xn_ik::ApplyAxis(xf, *axis, &aMach);
 
     // 三轴机的刀轴是**机床属性**不是刀路属性：不匹配即无解（ADR-5 的直接体现）
-    if (chain.kin == XN_KIN_3AXIS) {
+    if (sEnumRaw(chain.kin) == XN_KIN_3AXIS) {   // **按位取值**（不读枚举值）
         double zero[6] = { 0, 0, 0, 0, 0, 0 };
         XnAxis chainAxis;
         xn_ik::FkChain(chain, zero, nullptr, &chainAxis);

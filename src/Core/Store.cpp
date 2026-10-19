@@ -58,6 +58,8 @@
  *  线程:   partition-confined（分区即锁域，实体表内部不加锁；调用线程须已绑定该分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-19  rev1  初版（L0 并发与实体实现组：句柄 / 实体表 / 并发 / 宿主边界）
  *============================================================================*/
 #include "XN/Core/Store.h"
@@ -65,12 +67,33 @@
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
 
+#include <string.h>
+
 // ── 内部访问器：当前线程的并行域深度（由 `Thread.cpp` 提供）────────────────
 //
 // 声明前置：本文件的写操作重入拦截要用它。跨 TU 访问器不在公共头导出、不属 ABI。
 extern "C" int32_t xn_core_thread_parallel_depth(void);
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+//
+// ⚠️ **公共头的按值枚举形参改不动**（ABI 冻结 ⇒ 签名不可改）⇒ 调用点上的
+// lvalue-to-rvalue 转换**无法在引擎内消除**；本辅助把**被调方**的读取改成
+// 按位读取（引擎内调用点一律传已登记的枚举常量 ⇒ 那侧本就不 UB）。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 // ── 槽表分段参数（实现细节）─────────────────────────────────────────────────
 //
@@ -438,7 +461,8 @@ XnStatus XnStore_Create(XnPartition* part, XnStoreClass cls, int64_t bytes,
     if (part == nullptr || out == nullptr) {
         return XN_BAD_PARAM;
     }
-    if (cls == XN_STORE_NONE || bytes <= 0) {
+    const int32_t clsRaw = sEnumRaw(cls);              // **按位取值**（不读枚举值）
+    if (clsRaw == XN_STORE_NONE || bytes <= 0) {
         return XN_BAD_PARAM;
     }
     if (part->ctx == nullptr) {
@@ -477,7 +501,7 @@ XnStatus XnStore_Create(XnPartition* part, XnStoreClass cls, int64_t bytes,
     }
 
     XnStoreSlot* slot = sSlot(part, index);
-    slot->cls     = static_cast<int32_t>(cls);
+    slot->cls     = clsRaw;
     slot->payload = payload;
     slot->bytes   = bytes;
     part->liveCount++;
@@ -558,7 +582,7 @@ XnStatus XnStore_ClassOf(const XnPartition* part, XnHandle h, XnStoreClass* outC
 XnStatus XnStore_Enumerate(const XnPartition* part, XnStoreClass cls, XnHandle* buf,
                            int32_t cap, int32_t* n)
 {
-    if (cls == XN_STORE_NONE) {
+    if (sEnumRaw(cls) == XN_STORE_NONE) {
         return XN_BAD_PARAM;                        // 哨兵不是一类实体
     }
     if (part == nullptr) {
@@ -570,7 +594,7 @@ XnStatus XnStore_Enumerate(const XnPartition* part, XnStoreClass cls, XnHandle* 
     if (part->ctx == nullptr) {
         return XN_WRONG_PARTITION;                 // 分区已销毁
     }
-    const int32_t want = static_cast<int32_t>(cls);
+    const int32_t want = sEnumRaw(cls);              // **按位取值**（不读枚举值）
 
     // 第一遍：计数（**顺序即契约**：按槽位号严格升序，不因创建/销毁历史而变化）
     int32_t needed = 0;
@@ -613,7 +637,7 @@ XnStatus XnStore_Count(const XnPartition* part, XnStoreClass cls, int32_t* n)
     if (part->ctx == nullptr) {
         return XN_WRONG_PARTITION;                 // 分区已销毁
     }
-    const int32_t want = static_cast<int32_t>(cls);
+    const int32_t want = sEnumRaw(cls);              // **按位取值**（不读枚举值）
     int32_t count = 0;
     for (int64_t i = 0; i < part->nextSlot; ++i) {
         if (sSlot(part, i)->cls == want) {

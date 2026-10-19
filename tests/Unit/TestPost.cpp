@@ -76,6 +76,7 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W66：并入越界枚举值的**判别性断言**（D-109 ③）——按位注入越界值 ⇒ 期望 `XN_BAD_PARAM`、**不崩**、出参未被改写。
  *      2026-10-20  rev1  初版（W31 测试组：L10 后处理覆盖）
  *      2026-10-20  rev2  **WCS（G54 族）选择命令的写出口判据**（D-89 ④）：在
  *                    `Unit.PostNcOutput` 内补 ⑧ 段（族内序号 / G 代码号两种写法、
@@ -1105,7 +1106,11 @@ XN_TEST(Unit, PostNcOutput)
             XnPostResult r;
             memset(&r, 0, sizeof(r));
             r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
-            r.fault = static_cast<XnPostFault>(0x5A5A5A5A);   // 哨兵
+            /* 哨兵按**位**写入：把 0x5A5A5A5A 转成枚举类型**同样**越出
+             * `XnPostFault` 的值域（那是第二处 UB）⇒ 只有按位写入才造得出
+             * "货真价实的越界枚举对象"。W66 / D-109 ③。 */
+            const int32_t kFaultSentinel = 0x5A5A5A5A;
+            memcpy(&r.fault, &kFaultSentinel, sizeof(kFaultSentinel));
             r.nBlocks = 0x5A5A5A5A;
             r.nLines = 0x5A5A5A5A;
             r.nModalSaved = 0x5A5A5A5A;
@@ -1113,7 +1118,12 @@ XN_TEST(Unit, PostNcOutput)
             r.text = res.text;                          // 哨兵（借用视图）
             XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r),
                                XN_BAD_PARAM);
-            XN_CHECK_EQ(static_cast<int32_t>(r.fault), 0x5A5A5A5A);
+            /* 哨兵**按位**读回：直接读 `r.fault` 是读取一个越界枚举对象 ⇒
+             * 本身就是 UB（UBSan：`load of value 1515870810, which is not a
+             * valid value for type 'XnPostFault'`）。 */
+            int32_t faultRaw = 0;
+            memcpy(&faultRaw, &r.fault, sizeof(faultRaw));
+            XN_CHECK_EQ(faultRaw, kFaultSentinel);
             XN_CHECK_EQ(r.nBlocks, 0x5A5A5A5A);
             XN_CHECK_EQ(r.nLines, 0x5A5A5A5A);
             XN_CHECK_EQ(r.nModalSaved, 0x5A5A5A5A);
@@ -1154,7 +1164,11 @@ XN_TEST(Unit, PostNcOutput)
                     XnPostResult r;
                     memset(&r, 0, sizeof(r));
                     r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
-                    r.fault = static_cast<XnPostFault>(0x5A5A5A5A);   // 哨兵
+                    /* 哨兵按**位**写入：把 0x5A5A5A5A 转成枚举类型**同样**越出
+                     * `XnPostFault` 的值域（那是第二处 UB）⇒ 只有按位写入才
+                     * 造得出"货真价实的越界枚举对象"。W66 / D-109 ③。 */
+                    const int32_t kFaultSentinel = 0x5A5A5A5A;
+                    memcpy(&r.fault, &kFaultSentinel, sizeof(kFaultSentinel));
                     r.nBlocks = 0x5A5A5A5A;
                     r.nLines = 0x5A5A5A5A;
                     r.nModalSaved = 0x5A5A5A5A;
@@ -1162,7 +1176,12 @@ XN_TEST(Unit, PostNcOutput)
                     r.text = res.text;                              // 哨兵（借用视图）
                     XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r),
                                        XN_BAD_PARAM);
-                    XN_CHECK_EQ(static_cast<int32_t>(r.fault), 0x5A5A5A5A);
+                    /* 哨兵**按位**读回：直接读 `r.fault` 是读取一个越界枚举对象
+                     * ⇒ 本身就是 UB（UBSan：`load of value 1515870810, which is
+                     * not a valid value for type 'XnPostFault'`）。 */
+                    int32_t faultRaw = 0;
+                    memcpy(&faultRaw, &r.fault, sizeof(faultRaw));
+                    XN_CHECK_EQ(faultRaw, kFaultSentinel);
                     XN_CHECK_EQ(r.nBlocks, 0x5A5A5A5A);
                     XN_CHECK_EQ(r.nLines, 0x5A5A5A5A);
                     XN_CHECK_EQ(r.nModalSaved, 0x5A5A5A5A);

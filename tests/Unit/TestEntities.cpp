@@ -36,6 +36,7 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W66：并入越界枚举值的**判别性断言**（D-109 ③）——按位注入越界值 ⇒ 期望 `XN_BAD_PARAM`、**不崩**、出参未被改写。
  *      2026-10-20  rev1  初版（W27 测试组：L2 刀具 + L3 机床实体的行为断言）
  *      2026-10-20  rev2  W57：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）——
  *                    `XnToolOpts` 6 个 double 与 `XnMachineOpts` 携带的 double
@@ -280,15 +281,27 @@ XN_TEST(Unit, ToolGeometrySelfConsistency)
     XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, &h), XN_BAD_PARAM);
     XN_CHECK_EQ(h, kHandleSentinel);
 
-    bad = BaseToolOpts();
-    bad.geom = static_cast<XnToolGeom>(99);
-    h = kHandleSentinel;
-    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, &h), XN_BAD_PARAM);
+    /* ── W66（D-109 ③）：越界枚举值 ⇒ `XN_BAD_PARAM`、**不崩**、出参未改写 ────
+     * 防的回归：**读取**一个取值超出枚举有效值域的枚举对象**本身就是 UB**——
+     * 枚举的值域只含它列出的那几个值 ⇒ 旧实现"先读再判"的守卫**自身**触发了
+     * UB（UBSan：`load of value 99, which is not a valid value for type
+     * 'XnToolGeom'`）⇒ 越界入参不是"被拒"，而是"先炸再被拒"。
+     * 构造用 `memcpy` **按位**写入：把 99 转成枚举类型**同样**越出值域（那是
+     * 第二处 UB）⇒ 只有按位写入才造得出货真价实的"越界枚举对象"。 */
+    {
+        const int32_t kOutOfRange = 99;         // 不在 XnToolGeom / XnToolKind 值域内
+        XnToolOpts o = BaseToolOpts();
+        memcpy(&o.geom, &kOutOfRange, sizeof(kOutOfRange));
+        h = kHandleSentinel;
+        XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &o, &h), XN_BAD_PARAM);
+        XN_CHECK_EQ(h, kHandleSentinel);        // 出参未被改写
 
-    bad = BaseToolOpts();
-    bad.kind = static_cast<XnToolKind>(99);
-    h = kHandleSentinel;
-    XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &bad, &h), XN_BAD_PARAM);
+        o = BaseToolOpts();
+        memcpy(&o.kind, &kOutOfRange, sizeof(kOutOfRange));
+        h = kHandleSentinel;
+        XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &o, &h), XN_BAD_PARAM);
+        XN_CHECK_EQ(h, kHandleSentinel);        // 出参未被改写
+    }
 
     /* 版本自证：structSize 不符即参数非法（绝不按旧布局解释）。 */
     bad = BaseToolOpts();

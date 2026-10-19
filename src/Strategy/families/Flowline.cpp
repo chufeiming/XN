@@ -67,6 +67,8 @@
  *  线程:   ctx-confined（纯数据 + 纯函数；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev2  W60：族入口的**通用参数非有限拒绝**（D-94 第三类浮点
  *                      入参）——`XnStratCommon` 的 `chordTol` / `stepover` /
  *                      `safeZ` 非有限 ⇒ `XN_BAD_PARAM`（原先只查 `> 0`，NaN 穿过
@@ -108,6 +110,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 // ── 族内常量 ────────────────────────────────────────────────────────────────
 
@@ -125,6 +128,21 @@ constexpr double kFlowlineTiltMaxDeg = 60.0;
 
 /// 刀路骨架的 Move 条数上限（固定容量；刀轨条数由目标面集决定）。
 constexpr int32_t kFlowlineMovesMax = 64;
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 // ── 参数表（借用视图；与 XnFlowlineOpts 的字段一一对应） ────────────────────────
 // **键名带族前缀 fl_**：参数键会出现在模板、存档与批处理变量的同一作用域里，
@@ -446,14 +464,17 @@ static XnStatus sValidateOpts(const XnFlowlineOpts* o, const XnStratCommon* c)
         o->tiltAngle > kFlowlineTiltMaxDeg) {
         return XN_BAD_PARAM;
     }
-    if (o->dir != XN_FLOWLINE_DIR_U && o->dir != XN_FLOWLINE_DIR_V &&
-        o->dir != XN_FLOWLINE_DIR_MIXED) {
+    const int32_t dirRaw = sEnumRaw(o->dir);            // **按位取值**（不读枚举值）
+    const int32_t spacingRaw = sEnumRaw(o->spacing);
+    const int32_t curvRaw = sEnumRaw(o->curv);
+    if (dirRaw != XN_FLOWLINE_DIR_U && dirRaw != XN_FLOWLINE_DIR_V &&
+        dirRaw != XN_FLOWLINE_DIR_MIXED) {
         return XN_BAD_PARAM;              // 哨兵值与越界值一律拒绝
     }
-    if (o->spacing != XN_FLOWLINE_SPACING_PARAM && o->spacing != XN_FLOWLINE_SPACING_REAL) {
+    if (spacingRaw != XN_FLOWLINE_SPACING_PARAM && spacingRaw != XN_FLOWLINE_SPACING_REAL) {
         return XN_BAD_PARAM;
     }
-    if (o->curv != XN_FLOWLINE_CURV_SCALLOW && o->curv != XN_FLOWLINE_CURV_FIXED) {
+    if (curvRaw != XN_FLOWLINE_CURV_SCALLOW && curvRaw != XN_FLOWLINE_CURV_FIXED) {
         return XN_BAD_PARAM;
     }
     return XN_OK;

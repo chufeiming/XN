@@ -64,6 +64,8 @@
  *  线程:   ctx-confined（写出器实例由调用方独占；方言表只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（W23a 实现组：渲染器 + G8 三层自检 + 归一化 + 比对）
  *      2026-10-20  rev2  `XnNcWriter_DefaultOpts` 改为**写入** `structSize`（D-53）：
  *                     与同层其余四个 `*_DefaultOpts` 的出参口径统一
@@ -957,6 +959,21 @@ extern "C" XnStatus XnNcWriter_Finish(XnNcWriter* w, XnNcText* out) {
 
 // ── G8 三层自检 ─────────────────────────────────────────────────────────
 
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
 extern "C" XnStatus XnNcCheck_Parse(const char* text, int64_t bytes,
                                     const XnDialectTable* dialect,
                                     XnNcCheckLevel depth,
@@ -1049,7 +1066,7 @@ extern "C" XnStatus XnNcCheck_Parse(const char* text, int64_t bytes,
             }
         }
     }
-    if (depth < XN_NC_CHECK_SYNTAX) {
+    if (sEnumRaw(depth) < XN_NC_CHECK_SYNTAX) {     // **按位取值**（不读枚举值）
         return XN_OK;
     }
 
@@ -1160,7 +1177,7 @@ extern "C" XnStatus XnNcCheck_Parse(const char* text, int64_t bytes,
         rep->message = "子程序未闭合：子程序入口数与返回数不等";
         return XN_POST_FAULT;
     }
-    if (depth < XN_NC_CHECK_SEMANTIC) {
+    if (sEnumRaw(depth) < XN_NC_CHECK_SEMANTIC) {   // **按位取值**（不读枚举值）
         return XN_OK;
     }
 

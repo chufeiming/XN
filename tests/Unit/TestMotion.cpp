@@ -93,6 +93,7 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev10  W66：释放本用例自建的 Arena（ASan/LSan 泄漏判红掩盖真实判据）。
  *      2026-10-20  rev9  W61：并入 `XN_CORNER_ROUND` 的**几何回归断言**（度→弧度因子修好
  *                     前该模式产不出任何圆弧 ⇒ 几何从未被端到端验证过）：圆弧半径 / 切点 /
  *                     圆心 / 张角 / Move 链 / 写端 D-56 逐条；另加 `feedMinRatio = 0` 语义
@@ -1160,6 +1161,11 @@ XN_TEST(Unit, MotionEntryLeadLength)
                 XN_CHECK_STATUS_EQ(XnSmooth_MergeShort(&bad, empty, out, nullptr), XN_OK);
             }
         }
+
+        /* W66：释放本块自建的 Arena。**此前本块结束时未释放** ⇒ ASan / LSan
+         * 报出 65624 字节泄漏（2 处分配）⇒ UBSan+ASan 构型的退出码被泄漏
+         * 判红（非测试失败），掩盖真实判据。 */
+        XnArena_Destroy(arena);
     }
 }
 

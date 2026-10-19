@@ -68,6 +68,8 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
+ *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（L9 仿真实现组：碰撞检测编排 / 覆盖披露 / 漏检边界）
  *============================================================================*/
 #include "XN/Core/Handle.h"
@@ -80,8 +82,24 @@
 #include "XN/Sim/Clash.h"
 
 #include <math.h>
+#include <string.h>
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 // ── 常量 ────────────────────────────────────────────────────────────────────
 constexpr double kSemiInfiniteLenMm = 1000.0;  ///< "半无限"组件的约定长度上限（mm）
@@ -465,7 +483,7 @@ XnStatus XnSimClash_Check(int32_t part, const XnSimClashOpts* opts,
         // ── 段范围取舍：刀柄 / 主轴头默认只参与非切削段 ───────────────────
         bool holderThis = plan.holder;
         bool headThis = plan.head;
-        if (o.segScope == XN_CLASHSEG_NONCUT && sIsCutSegment(mv->kind)) {
+        if (sEnumRaw(o.segScope) == XN_CLASHSEG_NONCUT && sIsCutSegment(mv->kind)) {
             if (plan.holder) {
                 nHolderSkipMoves += 1;  // 漏检边界规模
             }
@@ -607,7 +625,7 @@ XnStatus XnSimClash_Check(int32_t part, const XnSimClashOpts* opts,
     if (fiveAxis && allJointsValid && nQueries > 0) {
         coverage |= XN_CLASHCOV_JOINT;
     }
-    if (o.segScope == XN_CLASHSEG_NONCUT) {
+    if (sEnumRaw(o.segScope) == XN_CLASHSEG_NONCUT) {   // **按位取值**（不读枚举值）
         coverage |= XN_CLASHCOV_HOLDER_NONCUT;  // 漏检边界生效
     } else {
         coverage |= XN_CLASHCOV_HOLDER_ALLSEG;  // 全程检测，无漏检边界
