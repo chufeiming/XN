@@ -60,6 +60,12 @@
  *      返回非 `XN_OK` 状态并通过可空的 `XnCornerFault` 出参给出分类；输出流
  *      可能已含部分 Move，调用方按 Arena 整体回滚纪律丢弃该流。
  *
+ *      **第三类浮点入参**（D-94）：`XnCornerOpts` 与 `XnTool` 里的 `double`
+ *      字段藏在**结构体指针**里 ⇒ 按入口签名枚举必然漏掉 ⇒ 本层对**各入口实际
+ *      读取**的浮点字段做非有限拒绝（非有限 ⇒ `XN_BAD_PARAM`），且**不自动
+ *      修正**（不夹值、不换缺省、不静默忽略）。校验置于**任何落笔之前** ⇒
+ *      失败时输出流仍为空流、调用方原值未改写。
+ *
  *      **本层不提供参数描述表**：`XnParamDesc` 属 L6 的 `Strategy/Strategy.h`，
  *      而 L6 依赖 L7，L7 反向 include L6 会形成层环。⇒ L7 的参数由 L6 策略
  *      头在**组合**时统一描述，本层只提供版本化选项结构体与默认构造。
@@ -72,6 +78,9 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  **D-94 第三类浮点入参 / D-102 A 批**：补 `XnCorner_Apply`
+ *                     与 `XnCorner_LimitSpeed` 的非有限浮点入参 `@retval` 与
+ *                     说明（**纯注释，零 ABI**）
  *      2026-10-19  rev1  初版（阶段二：L7 运动合成契约冻结）
  *============================================================================*/
 #ifndef XN_MOTION_CORNER_H
@@ -144,7 +153,10 @@ XnStatus XnCorner_Default(XnCornerOpts* opts);
  * @param[out] fault 接收失败或降级分类（可空；本入口**总是**写入它）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针、`structSize` 不符、`out` 非空流或
- *         `out == in`、输入流含 `jointValid` 非 0 的 Move）。
+ *         `out == in`、输入流含 `jointValid` 非 0 的 Move）；**或本入口**读取**的
+ *         任一浮点字段为 NaN / ±Inf**——`opts` 的 `radius` / `radiusFactor` /
+ *         `maxTurnDeg` / `minSegRatio` / `maxGrowFactor`，`tool` 的 `dia` /
+ *         `cornerR` / `wearR`（**第三类浮点入参**，D-94）。
  * @retval XN_MOTION_CORNER_DEGENERATE 圆角过渡退化（原因见 `fault`）。
  * @retval XN_OVERFLOW 产出膨胀超出 `opts->maxGrowFactor` 预算。
  * @retval XN_OOM 输出流的 Arena 配额不足。
@@ -170,6 +182,10 @@ XnStatus XnCorner_Default(XnCornerOpts* opts);
  *       `XN_CORNER_CUT`（保尖角）或原样保留角点，**降级事实写入 `fault`**
  *       （不静默）。`allowFallback` 为 0 时任何退化都返回
  *       `XN_MOTION_CORNER_DEGENERATE`。
+ * @note **第三类浮点入参一律拒绝**（D-94）：浮点藏在结构体指针里 ⇒ 按入口签名
+ *       枚举必然漏掉 ⇒ 本入口**读取**的浮点字段为 NaN / ±Inf 时显式报
+ *       `XN_BAD_PARAM`（**不夹值、不换缺省、不静默忽略**）；校验置于**任何落笔
+ *       之前** ⇒ 失败时输出流仍为空流、调用方原值未改写。
  * @note **只读输入、只写输出**：输入流不被改写，失败不会留下半改的 IR。
  */
 XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
@@ -184,7 +200,10 @@ XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
  * @param[out] fault 接收失败分类（可空；本入口**总是**写入它）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针、`structSize` 不符、`out` 非空流或
- *         `out == in`、输入流含 `jointValid` 非 0 的 Move）。
+ *         `out == in`、输入流含 `jointValid` 非 0 的 Move）；**或本入口**读取**的
+ *         任一浮点字段为 NaN / ±Inf**——`opts` 的 `accelMax` / `jerkMax` /
+ *         `feedMinRatio` / `maxTurnDeg`，`tool` 的 `dia` / `cornerR` / `wearR`
+ *         （**第三类浮点入参**，D-94）。
  * @retval XN_MOTION_CORNER_DEGENERATE 限速求解退化（原因见 `fault`）。
  * @retval XN_OOM 输出流的 Arena 配额不足。
  * @note **限速口径**：有圆弧处取该圆弧半径为等效曲率半径，无圆角处取刀具
@@ -197,6 +216,9 @@ XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
  *       逐位一致（P6），且可按段并行。
  * @note **顺序纪律**：限速必须排在光顺与合并**之后**——限速需要知道最终的
  *       转角与等效曲率半径。
+ * @note **第三类浮点入参一律拒绝**（D-94）：本入口**读取**的浮点字段为
+ *       NaN / ±Inf 时显式报 `XN_BAD_PARAM`（**不夹值、不换缺省、不静默忽略**）；
+ *       校验置于**任何落笔之前** ⇒ 失败时输出流仍为空流、调用方原值未改写。
  * @note 本入口**只改 `feed`**，不改 `pt`、不改 `axis`、不改 Move 的条数。
  */
 XnStatus XnCorner_LimitSpeed(const XnCornerOpts* opts, const XnTool* tool,

@@ -12,37 +12,33 @@
  *      一个好用的数组"。本用例把三条最容易被悄悄破坏的不变量钉死：
  *
  *      ① **圆弧字段的适用范围是 kind 集合，不是数值比较**（D-39 修正）：
- *         `XN_MOVE_ARC`(2) / `XN_MOVE_HELIX`(3) / `XN_MOVE_TROCHOID`(4) 三者带
- *         圆弧字段；而 `XN_MOVE_LEAD_IN`(5) / `LEAD_OUT`(6) / `DRILL`(7) /
- *         `DWELL`(8) / `ARC_MORPH`(9) 的**数值也都 ≥ 2**，却**语义上无圆弧**。
- *         冻结头的旧措辞「`kind >= XN_MOVE_ARC` 时圆弧字段有效」正是范围比较写错；
- *         若按它实现，LEAD_IN 等会被强加"半径必须 > 0"的荒谬约束。
+ *         `XN_MOVE_ARC`(2) / `XN_MOVE_HELIX`(3) / `XN_MOVE_TROCHOID`(4) 带圆弧
+ *         字段；`XN_MOVE_LEAD_IN`(5) / `LEAD_OUT`(6) / `DRILL`(7) / `DWELL`(8) /
+ *         `ARC_MORPH`(9) 数值也都 ≥ 2 却**语义上无圆弧** ⇒ 旧措辞「`kind >=
+ *         XN_MOVE_ARC`」是范围比较写错（会强加"半径必须 > 0"）。
  *      ② **写入端只校验、不修正**：不替调用方归一化 `axis`、不替它补圆心。
  *         静默修正会把策略层的 bug 藏到五轴阶段才以"角度突变"暴露。
  *      ③ **失败不污染**：一条 Move 校验不过时，它**不得**进入流里（流长不变），
  *         否则调用方会拿到一条"半截"的 IR。
- *      ④ **写入端拒绝畸形圆弧**（D-56）：平面圆弧（`XN_MOVE_ARC`）的**起点**
- *         （前一个 Move 的 `pt`）与**终点**到 `center` 的距离必须等于 `radius`；
- *         首条即圆弧（无前点）⇒ 弧没有起点 ⇒ 一并拒绝。判据**通用**（不特判
- *         "起点落在圆心"一种形态）⇒ 垃圾进就报错，而不是产出一条"看起来正常"
- *         的刀路。
+ *      ④ **写入端拒绝畸形圆弧**（D-56）：平面圆弧（`XN_MOVE_ARC`）的**起点**（前
+ *         一个 Move 的 `pt`）与**终点**到 `center` 的距离必须等于 `radius`；首条即
+ *         圆弧（无前点）⇒ 一并拒绝。判据**通用**（不特判"起点落在圆心"）⇒ 垃圾
+ *         进就报错，不产出"看起来正常"的刀路。
  *
  *      **确定性优先于速度**（P6）：同一输入两次生成的 IR 必须**逐字节相同**。
  *      本用例对进退刀构造与统计汇总各做一次"两次生成、逐字节比对"。
  *
  *      **契约缺口（现象 → 依据 → 处置 → 待裁）**：
  *      ① 现象——**弧长口径**：旧口径按《08 篇》§8 的"起止点对圆心的**带符号小角差**"
- *         求得，该口径**无法表达 > 180° 的圆弧**（270° 弧按 90° 计，弧长被低估 2/3）⇒
- *         低估会进入**工时估算**与**碰撞检测的路径长度 / 进退刀量**，是**安全相关**的
- *         错误方向。
- *         依据——负责人裁决 **D-55**（登记于 `23 篇`）：弧长改按该段圆弧的**真实扫角**
- *         计（`arcSense` 参与补全、整圆恒 2π）；实现见 `src/Motion/Toolpath.cpp` 的
- *         `sArcSweepAngle`。
- *         处置——本用例按 **D-55 的真实扫角口径**断言：同一对端点、**只换旋向** ⇒
- *         弧长**必须不同**（90°/270° 对照组，比值 3:1），并另立一条断言钉住**畸形输入
- *         的降级路径**（见下 ③）。不在测试里"改口径求绿"，也不动实现。
- *         待裁——《08 篇》§8 的统计表原文尚未同步为真实扫角口径（已在实现侧登记），
- *         §8 与 §3.1 的长度口径需一并统一。
+ *         求得，**无法表达 > 180° 的圆弧**（270° 弧按 90° 计 ⇒ 弧长低估 2/3）⇒ 低估
+ *         进入**工时估算**与**碰撞路径长度 / 进退刀量** ⇒ **安全相关**的错误方向。
+ *         依据——**D-55**（登记于 `23 篇`）：弧长改按**真实扫角**计（`arcSense` 参与
+ *         补全、整圆恒 2π）；实现见 `src/Motion/Toolpath.cpp` 的 `sArcSweepAngle`。
+ *         处置——本用例按真实扫角口径断言：同一对端点**只换旋向** ⇒ 弧长**必须不同**
+ *         （90°/270° 对照组，比值 3:1），并钉住**畸形输入的降级路径**（见下 ③）；
+ *         不在测试里"改口径求绿"，也不动实现。
+ *         待裁——《08 篇》§8 统计表原文尚未同步为真实扫角口径，§8 与 §3.1 的长度
+ *         口径需一并统一。
  *      ② 现象——`XnToolpath_Stats` 无机床参数，`rapidTime` 恒为 0。
  *         依据——`src/Motion/Toolpath.cpp` 文件头缺口 ②（已登记）。
  *         处置——遵契约（不假造快移速度），本用例不断言 `rapidTime` 的数值。
@@ -84,7 +80,8 @@
  *         == `Build` **实际产出**的进刀段深度（**测量不依赖实现内部**），并断言其
  *         合法值与**失败不改写调用方出参**（哨兵）。
  *         待裁——无（D-92 已裁决；D-84 ②"取消 `depth` 入参"为下一版候选）。
- *      ⑥ **第三类浮点入参（结构体指针承载）**（D-94）——四段全文见用例内的断言段注释。
+ *      ⑥ **第三类浮点入参（结构体指针承载）**（D-94）——四段全文见用例内的断言段注释
+ *         （`XnEntryOpts` / `XnSmoothOpts` / **`XnCornerOpts` + `XnTool`**）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/{Entry,Toolpath}.h
@@ -96,6 +93,8 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev7  W59：并入 D-94 第三类浮点入参的**角点族**矩阵
+ *                     （`XnCornerOpts` 按圆角域/限速域分开判、`XnTool` 按是否读判）
  *      2026-10-20  rev6  W56：并入第三类浮点入参（D-94）的非有限值矩阵
  *                     （`XnEntryOpts` / `XnSmoothOpts` 逐字段 + 标量 `depth`）
  *      2026-10-20  rev5  **D-92 缺口⑥**：`XnEntry_DeriveDepth` 断言并入已登记用例
@@ -124,6 +123,7 @@
 #include "XN/Tool/Tool.h"
 #include "XN/Motion/Entry.h"
 #include "XN/Motion/Smooth.h"
+#include "XN/Motion/Corner.h"
 #include "XN/Motion/Toolpath.h"
 
 #include <math.h>
@@ -1504,6 +1504,186 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
                 XN_CHECK_EQ(XnToolpath_Count(out), 0);
             }
         }
+    }
+
+    /* ── D-94 第三类浮点入参 · 角点族（圆角域 / 限速域**分开**）─────────────
+     * `XnCornerOpts` 的 8 个 double 分属**两个域**：`XnCorner_Apply` 只读**圆角域**
+     * （`radius` / `radiusFactor` / `maxTurnDeg` / `minSegRatio` /
+     * `maxGrowFactor`），`XnCorner_LimitSpeed` 只读**限速域**（`accelMax` /
+     * `jerkMax` / `feedMinRatio` / `maxTurnDeg`）⇒ 两域互不引用 ⇒ 校验**按入口
+     * 实际读取的子集**做（跨域校验就是**过度校验** ⇒ 误拒合法调用）。
+     * `XnTool` 侧只读 `sToolRadius` 读的三个（`dia` / `cornerR` / `wearR`）⇒
+     * 其余 11 个 double 本层**不读** ⇒ 不拒。
+     * 修复前实测（pristine 树探针）：`maxTurnDeg` 非有限 ⇒ 拐角**永不被识别**
+     * ⇒ 圆角过渡**静默不发生**（产出 = 输入的逐位副本，仍返回 `XN_OK`）；
+     * `accelMax` 非有限 ⇒ **尖角向心加速度限速整条消失** ⇒ 尖角按名义进给
+     * 100 mm/min 走（安全值 77.4597 mm/min）仍返回 `XN_OK` ⇒ **尖角超速**。
+     * **守卫与模式无关**：守卫在模式分支**之前** ⇒ `XN_CORNER_NONE` 与
+     * `XN_CORNER_ROUND` 两种模式的拒绝行为一致（故本段用默认的 `NONE` 模式
+     * 断言**合法路径**——该路径是输入流的逐位副本，与 `Corner.cpp` 文件头缺口
+     * ⑨ 登记的"度→弧度因子笔误"无关 ⇒ 本断言不依赖该缺陷是否已修）。 */
+    {
+        XnCornerOpts co;
+        memset(&co, 0, sizeof(co));
+        XN_CHECK_STATUS(XnCorner_Default(&co));
+        co.radius = 3.0;                            // 显式圆角半径（> 0 ⇒ ρ = 3）
+        co.accelMax = 2000.0;                       // 限速域：使能向心加速度约束
+        co.feedMinRatio = 0.2;                      // 无圆角处的最小进给占比
+
+        XnArena* carena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&carena, nullptr));
+        XN_REQUIRE_TRUE(carena != nullptr);
+        XnToolpath* cin = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(carena, &cin));
+        XN_REQUIRE_TRUE(cin != nullptr);
+        /* 一个 90° 拐角（XY 平面内 ⇒ 可由 `XN_ARC_XY` 表达）*/
+        XnMove k0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0);
+        XnMove k1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 100.0);
+        XnMove k2 = MakeMove(XN_MOVE_FEED, 10.0, 10.0, 0.0, 100.0);
+        XN_CHECK_STATUS(XnToolpath_Push(cin, &k0));
+        XN_CHECK_STATUS(XnToolpath_Push(cin, &k1));
+        XN_CHECK_STATUS(XnToolpath_Push(cin, &k2));
+        XN_CHECK_EQ(XnToolpath_Count(cin), 3);
+
+        const XnTool ctool = MakeFlatTool(6.0);     // R = 3mm
+
+        /* 基准（合法入参）：`XN_CORNER_NONE` ⇒ 输入流的**逐位副本**（3 条）*/
+        XnToolpath* cref = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(carena, &cref));
+        XN_REQUIRE_TRUE(cref != nullptr);
+        XnCornerFault cfault = XN_CORNER_FAULT_BUDGET;
+        XN_CHECK_STATUS_EQ(XnCorner_Apply(&co, &ctool, cin, cref, &cfault), XN_OK);
+        XN_CHECK_EQ(cfault, XN_CORNER_FAULT_NONE);
+        XN_CHECK_EQ(XnToolpath_Count(cref), 3);
+        XN_CHECK_EQ(MoveAt(cref, 0).kind, XN_MOVE_RAPID);
+        XN_CHECK_EQ(MoveAt(cref, 1).kind, XN_MOVE_FEED);
+        XN_CHECK_EQ(MoveAt(cref, 2).kind, XN_MOVE_FEED);
+        XN_CHECK_TRUE(SameStream(cin, cref));       // 合法入参 ⇒ 产出逐字节相同
+
+        /* 基准（合法入参）：限速把尖角进给从 100 限到 20（0.2 × 名义进给）*/
+        XnToolpath* lref = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(carena, &lref));
+        XN_REQUIRE_TRUE(lref != nullptr);
+        cfault = XN_CORNER_FAULT_BUDGET;
+        XN_CHECK_STATUS_EQ(XnCorner_LimitSpeed(&co, &ctool, cin, lref, &cfault), XN_OK);
+        XN_CHECK_EQ(cfault, XN_CORNER_FAULT_NONE);
+        XN_CHECK_EQ(XnToolpath_Count(lref), 3);
+        XN_CHECK_NEAR(MoveAt(lref, 1).feed, 20.0, 0.0, "尖角进给被限速");
+        XN_CHECK_NEAR(MoveAt(lref, 2).feed, 20.0, 0.0, "尖角进给被限速");
+
+        /* 确定性：同一输入两次圆角过渡 ⇒ 产出**逐字节相同** */
+        XnToolpath* cref2 = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(carena, &cref2));
+        XN_REQUIRE_TRUE(cref2 != nullptr);
+        XN_CHECK_STATUS_EQ(XnCorner_Apply(&co, &ctool, cin, cref2, nullptr), XN_OK);
+        XN_CHECK_TRUE(SameStream(cref, cref2));
+
+        /* `XnCornerOpts` 的 8 个 double：按**入口实际读取的子集**判 */
+        double XnCornerOpts::* kOptFields[] = {
+            &XnCornerOpts::radius, &XnCornerOpts::radiusFactor,
+            &XnCornerOpts::maxTurnDeg, &XnCornerOpts::minSegRatio,
+            &XnCornerOpts::maxGrowFactor, &XnCornerOpts::accelMax,
+            &XnCornerOpts::jerkMax, &XnCornerOpts::feedMinRatio,
+        };
+        const int kOptCount = static_cast<int>(sizeof(kOptFields) / sizeof(kOptFields[0]));
+        for (int f = 0; f < kOptCount; ++f) {
+            /* 该字段属**圆角域**（`Apply` 读）？*/
+            const bool applyReads = (f < 5);
+            /* 该字段属**限速域**（`LimitSpeed` 读）？*/
+            const bool limitReads = (f == 2 || f >= 5);
+            for (int b = 0; b < 3; ++b) {
+                XnCornerOpts bad = co;
+                bad.*(kOptFields[f]) = kBadFloats[b].value;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(carena, &out));
+                XN_REQUIRE_TRUE(out != nullptr);
+                cfault = XN_CORNER_FAULT_BUDGET;
+                if (applyReads) {
+                    XN_CHECK_STATUS_EQ(XnCorner_Apply(&bad, &ctool, cin, out, &cfault),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_EQ(XnToolpath_Count(out), 0);   // 任何落笔之前拒绝
+                    XN_CHECK_EQ(cfault, XN_CORNER_FAULT_NONE);
+                } else {
+                    XN_CHECK_STATUS_EQ(XnCorner_Apply(&bad, &ctool, cin, out, &cfault),
+                                       XN_OK);
+                }
+                XnToolpath* out2 = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(carena, &out2));
+                XN_REQUIRE_TRUE(out2 != nullptr);
+                cfault = XN_CORNER_FAULT_BUDGET;
+                if (limitReads) {
+                    XN_CHECK_STATUS_EQ(XnCorner_LimitSpeed(&bad, &ctool, cin, out2,
+                                                            &cfault), XN_BAD_PARAM);
+                    XN_CHECK_EQ(XnToolpath_Count(out2), 0);  // 任何落笔之前拒绝
+                    XN_CHECK_EQ(cfault, XN_CORNER_FAULT_NONE);
+                } else {
+                    XN_CHECK_STATUS_EQ(XnCorner_LimitSpeed(&bad, &ctool, cin, out2,
+                                                            &cfault), XN_OK);
+                }
+                XN_CHECK_EQ(XnToolpath_Count(cin), 3);       // 输入流未被改写
+            }
+        }
+
+        /* `XnTool` 的 14 个 double：只校验 `sToolRadius` 读的三个
+         * （`dia` / `cornerR` / `wearR`）⇒ 其余 11 个本层不读 ⇒ 不拒。 */
+        double XnTool::* kToolFields[] = {
+            &XnTool::dia, &XnTool::cornerR, &XnTool::wearR,        // 读 ⇒ 拒
+            &XnTool::fluteLen, &XnTool::fluteZ, &XnTool::shankDia,
+            &XnTool::fluteToHolder, &XnTool::fluteRake, &XnTool::fluteHelix,
+            &XnTool::maxVc, &XnTool::maxFz, &XnTool::maxAe,
+            &XnTool::maxAp, &XnTool::balance,                       // 不读 ⇒ 不拒
+        };
+        const int kToolCount = static_cast<int>(sizeof(kToolFields) / sizeof(kToolFields[0]));
+        for (int f = 0; f < kToolCount; ++f) {
+            const bool toolReads = (f < 3);
+            for (int b = 0; b < 3; ++b) {
+                XnTool badTool = ctool;
+                badTool.*(kToolFields[f]) = kBadFloats[b].value;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(carena, &out));
+                XN_REQUIRE_TRUE(out != nullptr);
+                cfault = XN_CORNER_FAULT_BUDGET;
+                if (toolReads) {
+                    XN_CHECK_STATUS_EQ(XnCorner_Apply(&co, &badTool, cin, out, &cfault),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_EQ(XnToolpath_Count(out), 0);
+                } else {
+                    XN_CHECK_STATUS_EQ(XnCorner_Apply(&co, &badTool, cin, out, &cfault),
+                                       XN_OK);
+                }
+                XnToolpath* out2 = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(carena, &out2));
+                XN_REQUIRE_TRUE(out2 != nullptr);
+                cfault = XN_CORNER_FAULT_BUDGET;
+                if (toolReads) {
+                    XN_CHECK_STATUS_EQ(XnCorner_LimitSpeed(&co, &badTool, cin, out2,
+                                                            &cfault), XN_BAD_PARAM);
+                    XN_CHECK_EQ(XnToolpath_Count(out2), 0);
+                } else {
+                    XN_CHECK_STATUS_EQ(XnCorner_LimitSpeed(&co, &badTool, cin, out2,
+                                                            &cfault), XN_OK);
+                }
+            }
+        }
+        /* 守卫**与模式无关**：在 `XN_CORNER_ROUND` 模式下同样拒（守卫位于模式
+         * 分支**之前**）⇒ 本段只钉"拒绝"，**不**钉 ROUND 模式的**合法**产出
+         * （那属 `Corner.cpp` 文件头缺口 ⑨ 登记的"度→弧度因子笔误"，另行修）。 */
+        {
+            XnCornerOpts round = co;
+            round.mode = XN_CORNER_ROUND;
+            for (int b = 0; b < 3; ++b) {
+                XnCornerOpts bad = round;
+                bad.radius = kBadFloats[b].value;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(carena, &out));
+                XN_REQUIRE_TRUE(out != nullptr);
+                cfault = XN_CORNER_FAULT_BUDGET;
+                XN_CHECK_STATUS_EQ(XnCorner_Apply(&bad, &ctool, cin, out, &cfault),
+                                   XN_BAD_PARAM);
+                XN_CHECK_EQ(XnToolpath_Count(out), 0);
+            }
+        }
+        XnArena_Destroy(carena);
     }
 
     XnArena_Destroy(arena);

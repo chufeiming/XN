@@ -54,6 +54,54 @@
  *         圆弧曲率限值）**压过**加加速度约束，冲突时以限值为准（宁可违限也
  *         不可在尖角上超速）；加加速度约束在无尖角限值处照常生效。待裁：明确
  *         二者的优先级，或改由后处理层按控制器能力降速（§4.4 的分工）。
+ *      ⑧ **第三类浮点入参（结构体指针承载）**（D-94 / D-102 A 批）——四段：
+ *         **现象**——`XnCornerOpts` 的 8 个 `double` 与 `XnTool` 的 14 个 `double`
+ *         **全部**无有限性校验；非有限时比较判据恒为假 ⇒ 判据**静默失效**：
+ *         `maxTurnDeg` = NaN ⇒ `o->maxTurnDeg >= 0.0` 恒假 ⇒ **拐角永不被
+ *         识别** ⇒ 圆角过渡整条不发生（静默无操作）；`accelMax` = NaN ⇒
+ *         `o->accelMax > 0.0` 恒假 ⇒ **尖角向心加速度限速整条消失** ⇒ 尖角
+ *         超速；`minSegRatio` = NaN ⇒ 切距超段长的判据恒假 ⇒ 切距可超段长
+ *         （几何不自洽）；`maxGrowFactor` = +Inf ⇒ 预算恒判不超限 ⇒ 膨胀预算
+ *         失效；`radius` = NaN ⇒ `!(rho > 0.0)` 恒真 ⇒ **静默换用**
+ *         `radiusFactor·R`（调用方给的半径被丢弃）。
+ *         **依据**——《23 篇》**D-94**（按入口签名枚举 ⇒ 必然漏掉这一类）、
+ *         **D-88**（`NaN` 让比较判据恒为 false ⇒ 判据静默失效）、**D-102 §2**。
+ *         **处置**——逐字段 `isfinite` 校验，置于**任何落笔之前**（失败时输出
+ *         流逐字节未改写；`fault` 按本层契约"总是写入"⇒ `XN_CORNER_FAULT_NONE`）；
+ *         **不自动修正**：不夹值、不换缺省、不静默忽略。
+ *         **待裁**——校验范围按**该入口实际读取的字段**划分（圆角域与限速域
+ *         互不引用 ⇒ 跨域校验即过度校验）；`XnTool` 的其余 11 个 `double` 本层
+ *         **不读** ⇒ 台账记 `NA`；刀具实体侧（`src/Tool/Tool.cpp`）属 Tool 层，
+ *         **不在本批**。
+ *      ⑨ **度→弧度的换算因子写错 ⇒ 圆角过渡（`XN_CORNER_ROUND`）整体失效**：
+ *         **现象**——`half = alphaDeg * 0.5 * (kPi / kDegPerRad)`，而 `kDegPerRad`
+ *         是**弧度转度**（57.2958 = 180/π）⇒ `kPi / kDegPerRad` = 0.05483，比正确
+ *         的 π/180 = 0.017453 **大了整整 π 倍** ⇒ 90° 拐角的半角算成
+ *         `half = 2.4674`（应为 0.7854）⇒ `tanT = ρ·tan(half)` **为负**（-2.397）
+ *         ⇒ 切点 T1/T2 落在拐角的**错误一侧**、圆心 `k = ρ/cos(half)` 取到
+ *         **负值** ⇒ 所得圆弧**不在以 `center` 为心、`radius` 为 ρ 的圆上**
+ *         ⇒ 写入端（D-56）以 `XN_MATH_DEGENERATE` 拒绝 ⇒ **`XN_CORNER_ROUND`
+ *         模式下任何真实拐角都无法产出圆弧**（实测：Apply 返回 65540 =
+ *         `XN_MATH_DEGENERATE`，产出流只到第 2 条）。
+ *         **依据**——**全树唯一**：其余 9 处同类换算（`Entry.cpp:452/453/825`、
+ *         `Post.cpp:176`、`MultiAxis.cpp:126`、`HSM.cpp:135`、`Parallel.cpp:174`、
+ *         `GeomSet.cpp:576`、`Math/Entry.cpp:144`）一律用 `deg / kDegPerRad` 或
+ *         `deg * (π/180)` ⇒ 本处是**孤例笔误**，不是口径分歧。
+ *         **处置**——**本批不修**：修它会改变**合法入参**的产出（pristine 返回
+ *         `XN_MATH_DEGENERATE`、修后返回带圆弧的 `XN_OK`）⇒ 与本批"合法入参逐位
+ *         不变"的验收口径**直接冲突**（那是本批的判据，不是本缺陷的判据）⇒ 本批
+ *         只**如实登记**，修缺陷另开一批（连带要补 `XN_CORNER_ROUND` 的几何回归
+ *         断言：切点落在圆上、圆弧与两段直线相切、`arcPlane` 与刀轴自洽）。
+ *         **待裁**——① 因子改为 `kPi / 180.0`（或 `alphaDeg / kDegPerRad`）；
+ *         ② 修后 `XN_CORNER_ROUND` 才第一次真正可用 ⇒ 其几何口径（切距、圆心、
+ *         预算）从未被端到端验证过 ⇒ 建议随修复一并做《08 篇》§4.1 的几何回归；
+ *         ③ 本批的浮点守卫**不受**该缺陷影响（守卫在模式分支之前 ⇒ 两种模式
+ *         一致生效）。
+ *      ⑩ **`feedMinRatio = 0` ⇒ 尖角进给塌到 IR 下限**（实测 9.9999999999999995e-07
+ *         mm/min，而向心限值 77.459666924148337 ⇒ 塌 7.746e7 倍 ⇒ 工时/报价爆炸）：
+ *         下限取 `min(a, feedMinRatio·feed)`，而 `0` 是**合法取值**（"不设下限"）。
+ *         **处置**——本批**不修**（修它会改合法入参的产出 ⇒ 撞"逐位不变"判据）；
+ *         **待裁**——下限判据改为"`feedMinRatio > 0` 才生效"，并写清其合法域。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、tool/tool、motion/toolpath、motion/corner
  *  导出:   XnCorner_Default / _Apply / _LimitSpeed
@@ -63,6 +111,9 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  **D-94 第三类浮点入参 / D-102 A 批**：补 `XnCornerOpts`
+ *                     与 `XnTool` 的**非有限入参**守卫（非有限 ⇒ `XN_BAD_PARAM`，
+ *                     失败时输出流逐字节未改写；不自动修正）
  *      2026-10-19  rev1  初版（L7 运动合成实现组：圆角过渡与尖角限速）
  *============================================================================*/
 #include "XN/Core/Status.h"
@@ -303,6 +354,46 @@ bool sWithinBudget(const XnCornerOpts* opts, int32_t inCount, int32_t outCount)
     return static_cast<double>(outCount) <= limit;
 }
 
+// ── 第三类浮点入参守卫（D-94 / D-102 A 批）────────────────────────────────
+///
+/// @note **口径**——浮点藏在**结构体指针**里 ⇒ 按入口签名枚举必然漏掉（D-94）。
+///       守卫范围 = **该入口实际读取的 double 字段**：不读的字段**不拒**（跨域
+///       校验就是过度校验）⇒ 台账 `tools/structfloat-audit.txt` 记 `NA`。
+///       非有限 ⇒ `XN_BAD_PARAM`；**置于任何落笔之前** ⇒ 失败时输出流逐字节
+///       未改写；**不自动修正**：不夹值、不换缺省、不静默忽略。
+
+/// 刀具侧守卫：只校验 `sToolRadius` **真的读**的三个 double 字段
+///
+/// @note `XnTool` 的其余 11 个 `double`（刃长 / 刃数 / 刀柄 / 螺旋角 / 切削
+///       限值等）本层**不读** ⇒ 不拒（台账记 `NA`）。
+bool sToolFinite(const XnTool* t)
+{
+    return isfinite(t->dia) && isfinite(t->cornerR) && isfinite(t->wearR);
+}
+
+/// 圆角过渡入口（`XnCorner_Apply`）的选项守卫
+///
+/// @note 该入口只读**圆角域**的五个 `double`：`radius` / `radiusFactor` /
+///       `maxTurnDeg` / `minSegRatio` / `maxGrowFactor`；`accelMax` / `jerkMax` /
+///       `feedMinRatio` 属**限速域**，本入口**不读** ⇒ 不拒。
+bool sApplyOptsFinite(const XnCornerOpts* o)
+{
+    return isfinite(o->radius) && isfinite(o->radiusFactor) &&
+           isfinite(o->maxTurnDeg) && isfinite(o->minSegRatio) &&
+           isfinite(o->maxGrowFactor);
+}
+
+/// 尖角限速入口（`XnCorner_LimitSpeed`）的选项守卫
+///
+/// @note 该入口只读**限速域**的四个 `double`：`accelMax` / `jerkMax` /
+///       `feedMinRatio` / `maxTurnDeg`；`radius` / `radiusFactor` /
+///       `minSegRatio` / `maxGrowFactor` 属**圆角域**，本入口**不读** ⇒ 不拒。
+bool sLimitOptsFinite(const XnCornerOpts* o)
+{
+    return isfinite(o->accelMax) && isfinite(o->jerkMax) &&
+           isfinite(o->feedMinRatio) && isfinite(o->maxTurnDeg);
+}
+
 }  // namespace
 
 // ── 填入角点处理选项的默认值 ─────────────────────────────────────────────
@@ -339,6 +430,11 @@ extern "C" XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
     XnStatus st = sValidateCommon(opts, tool, in, out);
     if (st != XN_OK) {
         return st;
+    }
+    /* **第三类浮点入参（D-94）**：校验置于**任何落笔之前**（本入口会往输出流里
+       推 Move）⇒ 失败时输出流仍为空流、调用方原值未改写。 */
+    if (!sApplyOptsFinite(opts) || !sToolFinite(tool)) {
+        return XN_BAD_PARAM;
     }
     const XnCornerOpts* o = opts;
     const int32_t n = XnToolpath_Count(in);
@@ -608,6 +704,11 @@ extern "C" XnStatus XnCorner_LimitSpeed(const XnCornerOpts* opts, const XnTool* 
     XnStatus st = sValidateCommon(opts, tool, in, out);
     if (st != XN_OK) {
         return st;
+    }
+    /* **第三类浮点入参（D-94）**：校验置于**任何落笔之前**（本入口会往输出流里
+       推 Move）⇒ 失败时输出流仍为空流、调用方原值未改写。 */
+    if (!sLimitOptsFinite(opts) || !sToolFinite(tool)) {
+        return XN_BAD_PARAM;
     }
     const XnCornerOpts* o = opts;
     const double toolR = sToolRadius(*tool);
