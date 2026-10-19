@@ -104,7 +104,8 @@ typedef struct XnStrategyDesc {
 
 /**
  * @brief 向策略注册表登记一个策略。[STABLE]
- * @param[in] part 所属分区号（注册表在引擎级共享，part 仅用于诊断路由）。
+ * @param[in] part 所属分区号（**该策略实体将被物化到该分区的实体表**；
+ *                   键表仍是描述符的唯一权威，见下方 rev2 注记）。
  * @param[in] desc 策略描述符（`desc->params` 生命周期须覆盖运行期）。
  * @param[out] out 接收策略句柄。
  * @return XnStatus 成功返回 `XN_OK`。
@@ -124,6 +125,14 @@ XnStatus XnStrategy_Register(int32_t part, const XnStrategyDesc* desc,
  * @return XnStatus 成功返回 `XN_OK`；未登记返回 `XN_STRAT_FAULT`。
  * @note 提供此入口是为了让**存档/工艺模板**在加载时能校验所引用的策略仍然
  *       存在，而不是等到生成刀路时才失败。
+ * @note **rev2（2026-10-20，负责人裁决 D-49）——本入口返回的句柄有两种形态**：
+ *       ① **当前线程已绑定分区** ⇒ 在该分区**惰性物化**出策略实体（11 内建族
+ *          在该分区首次被需要时登记），返回**分区实体句柄**（可在该分区的
+ *          `XN_STORE_STRATEGY` 类里解析）⇒ **L5 工序可直接引用它**；
+ *       ② **未绑定分区** ⇒ 返回**引擎级句柄**（供存档/工艺模板校验存在性用）。
+ *       两种形态**位域不相交**（引擎级形态保留分区号 65535 ＋ 槽位基址 2^20，
+ *       真实实体槽位上限 2^18）⇒ **句柄自描述其形态**，不依赖"线程是否绑定"
+ *       这类环境状态。
  */
 XnStatus XnStrategy_Find(const char* key, XnHandle* out);
 

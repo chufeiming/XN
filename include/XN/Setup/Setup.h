@@ -114,7 +114,9 @@ typedef enum XnSkipReason {
 /// 工序属性 [EVOLVING]
 typedef struct XnOperation {
     int32_t    number;     ///< 工序号（1 起；NC 中的 O 号）
-    XnHandle   strategy;   ///< 刀路策略标识（注册表键，见 Strategy/Strategy.h）
+    XnHandle   strategy;   ///< 刀路策略标识（**分区实体表内的策略实体句柄**；
+                           ///< 键表是描述符的唯一权威，句柄是它在分区的投影；
+                           ///< 见 Strategy/Strategy.h。rev3 订正 D-49）
     XnHandle   tool;       ///< 刀具句柄
     XnHandle   group;      ///< 所属 Group 句柄
     int32_t    seq;        ///< 工序顺序（可重排；由 Plan 层维护）

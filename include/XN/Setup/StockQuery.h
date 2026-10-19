@@ -225,7 +225,15 @@ typedef struct XnStockModelInfo {
 /**
  * @brief 查残料模型的来源三态（权威性判据）。[STABLE]
  * @param[in]  model 残料模型（只读）。
- * @param[out] out   接收来源（`XN_STOCKSRC_NONE` 为非法值，不会被写出）。
+ * @param[out] out   接收来源。
+ * @note **rev2 订正（2026-10-20，负责人裁决 D-48）**：原文写"`XN_STOCKSRC_NONE`
+ *       为非法值，不会被写出"——那是把**输入约束**写成了**输出约束**。本入口的
+ *       语义是「**读出模型当前来源**」，而"来源未指定"是一个**合法的可观测
+ *       状态**（`XnStockModel_Create` 产出的模型正处于此状态）⇒ 本入口
+ *       **如实读出 `XN_STOCKSRC_NONE` 并返回 `XN_OK`**。
+ * @note **"拒绝 NONE"的纪律在写入面**：`XN_STOCKSRC_NONE` 作为**输入声明**仍被
+ *       拒绝（`XnStockModel_SetSource` 明写"不得为 `XN_STOCKSRC_NONE`"）——
+ *       **不接受 NONE 作为声明**与**读不出 NONE 状态**是两件事。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 空指针。
  * @note **判读纪律**：清根要求仿真权威残料时，本入口返回
@@ -377,6 +385,11 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
  * @note **失败契约**：除 `XN_OVERFLOW` 外的一切失败**必须不**写 `*n` 与 `buf`
  *       ——写 0 与"没有角区"不可区分。
  * @note **"没有角区"是正常结果**：返回 `XN_OK` 且 `*n == 0`，表示该刀路
+ * @note **⚠ 本期实现为诚实桩（2026-10-20，负责人登记）**：该查询依赖几何内核
+ *       （XK 未接入），当前返回 `XN_NOT_IMPLEMENTED` ⇒ **冻结头承诺的
+ *       "XN_OK 且 *n == 0"（无角区/无不可达项是正常结果）尚未兑现**。
+ *       接入 XK 后必须实现为"无结果即空结果"，而不是"永远失败"。
+ *       此为**如实登记**，不是把桩改成假实现。
  *       已把角区清干净，或该区域本就没有落在窗口内的残料。
  * @note 角区判据是三者同时成立：残料帽厚度落在 `[tMin, tMax]`、
  *       最小口袋半径小于 `minPocketR`、且口袋半径小于 `prevToolR`
@@ -389,6 +402,11 @@ XnStatus XnStockQuery_Corner(const XnStockModel* model,
 
 /**
  * @brief 角区可达性判定（按刀具半径重算，联动不可达报告）（两段式）。[STABLE]
+ * @note **⚠ 本期实现为诚实桩（2026-10-20，负责人登记）**：该查询依赖几何内核
+ *       （XK 未接入），当前返回 `XN_NOT_IMPLEMENTED` ⇒ **冻结头承诺的
+ *       "XN_OK 且 *n == 0"（无角区/无不可达项是正常结果）尚未兑现**。
+ *       接入 XK 后必须实现为"无结果即空结果"，而不是"永远失败"。
+ *       此为**如实登记**，不是把桩改成假实现。
  * @param[in]  model 残料模型（只读）。
  * @param[in]  query 判定请求（不可达报告 + 刀具等效半径 + 厚度窗口）。
  * @param[out] buf   接收判定结果（**调用方提供**的缓冲，容量 `cap`）。
