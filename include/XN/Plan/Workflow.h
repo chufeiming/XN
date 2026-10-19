@@ -1,0 +1,252 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Workflow.h
+ *  模块:   plan（L11 工艺规划） / workflow（工序编排）
+ *  职责:   工序的排序键、约束检查、抑制与条件跳过
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **L11 属 Component，不进 `xn_core`**（21 篇 §3.2）：工序编排携带工艺
+ *      语义（先粗后精、留量、顺序），是**可变的业务资产**；进核心会被模板
+ *      与编排规则的演化绑架 ABI 冻结。
+ *
+ *      **排序键是三级且第一级是硬约束**（12 篇 §3.1）：装夹序 `Setup.seq` →
+ *      组序 `Group.seq` → 工序序 `Operation.seq`。**不同装夹不能混排**——
+ *      这不是偏好，是物理事实：一次装夹是一次坐标与夹具的绑定，把两个装夹
+ *      的工序交错排在一起，生成的 NC 在机床上根本装不上。
+ *
+ *      **约束检查是"有限能力"，不是通用 CSP**（12 篇 §3.1 的表）：残料依赖、
+ *      刀具冲突、机床能力、毛坯余量四类。**刻意不做通用排程优化**
+ *      （遗传算法 / 模拟退火）：本领域的收益低、可解释性差——工艺人员不会
+ *      采纳一个"最优解"却说不出理由的顺序，而**规则 + 人工微调**是工业界
+ *      的实际做法（12 篇 §3.1 末段）。XN 尊重这一点：引擎负责保证"这样排
+ *      不会撞刀、不会超刀具额定"，**不负责替人思考**（12 篇 §7）。
+ *
+ *      **抑制与跳过必须保留参数**（12 篇 §3.2）：`enabled = 0` 只是"这次
+ *      不生成刀路"，**不是**"删掉工序"。参数正是工艺资产（12 篇 §1 第 2 条），
+ *      恢复时丢参数等于让几个月调出来的工艺归零。本层的抑制入口因此
+ *      **只动标志位，不触碰任何参数**——这是本头最硬的一条纪律。
+ *
+ *      **检查结果必须能区分"没查"与"查过没问题"**：残料依赖一类判据需要
+ *      残料模型的**区域级**余量查询，而 L5 当前只提供统计量（见"待新增
+ *      契约"注记）。故报告里单列**未判定计数**——把"查不出"报成"没问题"
+ *      是本仓明令禁止的假绿（01 篇 §2.3 纪律三）。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、core/mem、tool/tool、machine/machine、
+ *           setup/setup、plan/template
+ *  导出:   XnSkipReason、XnWfConstraint、XnWfSeverity、XnOpCondition、
+ *          XnOpSkip、XnSkipSet、XnOpRequirement、XnOpOrderItem、XnOpOrder、
+ *          XnWfViolation、XnWfReport、XnWorkflow_Order / _Check / _SetEnabled /
+ *          _SetSkip / _Evaluate
+ *  不变量: 排序结果中**同一装夹的工序连续**（不同装夹不混排）；
+ *          抑制/跳过**不改变任何工艺参数**（只改标志与跳过原因）；
+ *          报告中每条违反都带定位下标与严重级；未判定的约束**单列计数**，
+ *          不计入"无违反"
+ *  线程:   ctx-confined（纯数据头；无状态、无锁、无全局量）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-19  rev1  初版（阶段一：L11 工艺规划契约冻结；工艺规划组）
+ *============================================================================*/
+#ifndef XN_PLAN_WORKFLOW_H
+#define XN_PLAN_WORKFLOW_H
+
+#include <stdint.h>
+
+#include "XN/Core/Handle.h"
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Tool/Tool.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Setup/Setup.h"
+#include "XN/Plan/Template.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 工序跳过原因（12 篇 §3.2）[EVOLVING]
+typedef enum XnSkipReason {
+    XN_SKIP_NONE      = 0,  ///< 未跳过
+    XN_SKIP_DISABLED  = 1,  ///< 人工抑制（`enabled = 0`；**参数保留**）
+    XN_SKIP_CONDITION = 2   ///< 条件不成立（如"仅当毛坯为棒料时才执行"）
+} XnSkipReason;
+
+/// 约束类别（12 篇 §3.1 的四类）[EVOLVING]
+typedef enum XnWfConstraint {
+    XN_WFC_NONE       = 0,  ///< 哨兵：未分类（非有效记录）
+    XN_WFC_RESIDUAL   = 1,  ///< 残料依赖：后序工序的加工区域须已被前序清除
+    XN_WFC_TOOL       = 2,  ///< 刀具冲突：同一装夹内连续工序的换刀次数
+    XN_WFC_MACHINE    = 3,  ///< 机床能力：策略所需能力（5 轴 / 测头）机床须支持
+    XN_WFC_STOCKALLOW = 4   ///< 毛坯余量：工序留量须单调收敛
+} XnWfConstraint;
+
+/// 约束违反的严重级 [EVOLVING]
+typedef enum XnWfSeverity {
+    XN_WFSEV_INFO  = 0,  ///< 提示：工艺人员自行判断（不阻断）
+    XN_WFSEV_WARN  = 1,  ///< 警告：偏离惯例，建议复核（不阻断）
+    XN_WFSEV_ERROR = 2   ///< 错误：违反硬约束（会撞刀 / 会超额定），须人工处置
+} XnWfSeverity;
+
+/// 工序级条件（由模板的工序规格派生；条件不成立则跳过该工序）[EVOLVING]
+typedef struct XnOpCondition {
+    XnHandle op;   ///< 工序句柄
+    XnCond   cond; ///< 判据（`dim` 为 `XN_COND_NONE` 表示无条件 ⇒ 恒执行）
+} XnOpCondition;
+
+/// 单条跳过判定 [EVOLVING]
+typedef struct XnOpSkip {
+    XnHandle     op;     ///< 工序句柄
+    XnSkipReason reason; ///< 跳过原因
+    const char*  detail; ///< 说明（借用视图；可空）
+} XnOpSkip;
+
+/// 跳过判定集合 [EVOLVING]
+typedef struct XnSkipSet {
+    int32_t         structSize; ///< 必须为 `sizeof(XnSkipSet)`；版本化打头
+    int32_t         nItems;     ///< 条目数
+    const XnOpSkip* items;      ///< 条目数组（借用视图，随 Arena）
+} XnSkipSet;
+
+/// 工序的机床能力需求（**由模板或宿主声明**，不由 `XnOperation` 携带）[EVOLVING]
+typedef struct XnOpRequirement {
+    XnHandle op;        ///< 工序句柄
+    int32_t  need5Axis;  ///< 非 0 = 需五轴联动能力
+    int32_t  needProbe;  ///< 非 0 = 需在机测头
+    int32_t  needOrient; ///< 非 0 = 需主轴定向（M19；换刀前置位必需）
+} XnOpRequirement;
+
+/// 排序结果中的单个工序 [EVOLVING]
+typedef struct XnOpOrderItem {
+    XnHandle     op;         ///< 工序句柄
+    XnHandle     tool;       ///< 刀具句柄
+    int32_t      setupSeq;   ///< 所属装夹顺序（`XnSetup.seq`）
+    int32_t      groupSeq;   ///< 所属组顺序（`XnGroup.seq`）
+    int32_t      opSeq;      ///< 工序顺序（`XnOperation.seq`）
+    int32_t      enabled;    ///< 0 = 被抑制（**参数仍保留**）
+    XnSkipReason skipReason; ///< 跳过原因
+} XnOpOrderItem;
+
+/// 排序结果 [EVOLVING]
+typedef struct XnOpOrder {
+    int32_t             structSize; ///< 必须为 `sizeof(XnOpOrder)`；版本化打头
+    int32_t             nItems;     ///< 条目数
+    const XnOpOrderItem* items;     ///< 条目数组（借用视图，随 Arena）
+} XnOpOrder;
+
+/// 单条约束违反 [EVOLVING]
+typedef struct XnWfViolation {
+    XnWfConstraint kind;   ///< 约束类别
+    XnWfSeverity  sev;     ///< 严重级
+    int32_t       opIndex; ///< 涉及工序在排序结果中的下标（-1 = 全体）
+    const char*   detail;  ///< 说明（借用视图）
+} XnWfViolation;
+
+/// 约束检查报告 [EVOLVING]
+typedef struct XnWfReport {
+    int32_t            structSize;  ///< 必须为 `sizeof(XnWfReport)`；版本化打头
+    int32_t            nViolations; ///< 违反条数
+    int32_t            nUndetermined;///< **未判定**的约束项数（不等于"无违反"）
+    const XnWfViolation* violations; ///< 违反数组（借用视图，随 Arena）
+} XnWfReport;
+
+/**
+ * @brief 按三级排序键排出一装夹的工序次序。[STABLE]
+ * @param[in]  setup 装夹句柄。
+ * @param[in]  arena Arena（结果数组在其中分配；由调用方持有并释放）。
+ * @param[out] out   接收排序结果（**借用视图**，随 Arena 生命周期）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @note **排序键**：`Setup.seq` → `Group.seq` → `Operation.seq`（12 篇 §3.1）。
+ *       键值相等时**按工序号升序**兜底——同一 `seq` 的两个工序若序值也相同，
+ *       排序结果就依赖遍历顺序，那会让存档不可复现（违反 P6）。
+ * @note **被抑制的工序仍出现在结果里**（`enabled = 0`），只是不参与生成。
+ *       把它从排序里抹掉会让人看不出"这里原本有一道被跳过的工序"，
+ *       而恢复时参数必须还在（12 篇 §3.2）。
+ * @note **实现依赖 L5 的子节点枚举入口**（Setup→Group、Group→Operation 的
+ *       列表查询当前**未提供**）；该缺口已列入待新增契约清单。
+ */
+XnStatus XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder** out);
+
+/**
+ * @brief 按四类约束检查一道工序次序。[STABLE]
+ * @param[in]  setup 装夹句柄（提供机床与毛坯上下文）。
+ * @param[in]  order 排序结果（可空 = 先按默认键排再检查）。
+ * @param[in]  reqs  能力需求表（可空；给出各工序所需的机床能力）。
+ * @param[in]  nReqs 能力需求表长度。
+ * @param[in]  arena Arena（报告数组在其中分配；由调用方持有并释放）。
+ * @param[out] out   接收检查报告（**借用视图**，随 Arena 生命周期）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @note **四类约束**（12 篇 §3.1）：残料依赖、刀具冲突、机床能力、毛坯余量。
+ *       其中**残料依赖**当前**判不了**——它需要残料模型的区域级余量查询，
+ *       而 L5 只提供统计量；此类判据计入报告的 `nUndetermined`，
+ *       **不得**计入"无违反"（把"查不出"报成"没问题"是假绿）。
+ * @note **留量单调收敛**判据读 `XnOperation.stockAllow`：同一装夹内沿排序
+ *       方向，留量应不增（粗→半精→精）。偏离判**警告**不判错误——留量分配
+ *       是工艺决策，引擎只提示不代决（12 篇 §7）。
+ * @note **不做通用排程优化**：本入口不搜索"更优顺序"，只报告当前顺序的
+ *       问题。理由见文件头——工艺人员不会采纳一个说不出理由的最优解。
+ */
+XnStatus XnWorkflow_Check(XnHandle setup, const XnOpOrder* order,
+                           const XnOpRequirement* reqs, int32_t nReqs,
+                           XnArena* arena, XnWfReport** out);
+
+/**
+ * @brief 抑制或恢复一道工序（**只改标志，保留全部参数**）。[STABLE]
+ * @param[in] op      工序句柄。
+ * @param[in] enabled 非 0 = 启用；0 = 抑制（不生成刀路，参数原样保留）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 句柄非法。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @note **本入口不得触碰任何工艺参数**：抑制 ≠ 删除。参数即工艺资产
+ *       （12 篇 §1 第 2 条），恢复时丢参数等于让几个月调出来的工艺归零。
+ *       12 篇 §3.2 的原文即"保留全部参数，跳过生成"。
+ * @note 实现依赖 L5 的 Operation **写入口**（`enabled` 的回写当前**未提供**）；
+ *       该缺口已列入待新增契约清单。
+ */
+XnStatus XnWorkflow_SetEnabled(XnHandle op, int32_t enabled);
+
+/**
+ * @brief 记录一道工序的跳过原因（**保留全部参数**）。[STABLE]
+ * @param[in] op     工序句柄。
+ * @param[in] reason 跳过原因（`XN_SKIP_NONE` = 取消跳过）。
+ * @param[in] detail 说明文本（可空；借用视图；须为常量或长期存活）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 句柄非法。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @note 与抑制的区别：抑制是**人工**决定的（`enabled = 0`），跳过是**条件**
+ *       判定出来的（12 篇 §3.2）。两者都**不改变参数**，恢复路径相同。
+ * @note 跳过原因**必须留痕**：工序树上"这一道为什么没跑"是复盘与交班
+ *       的高频问题；不留痕的结果是几个月后没人说得清。
+ */
+XnStatus XnWorkflow_SetSkip(XnHandle op, XnSkipReason reason, const char* detail);
+
+/**
+ * @brief 按上下文求值工序条件，得出逐工序的跳过判定。[STABLE]
+ * @param[in]  setup 装夹句柄。
+ * @param[in]  conds 工序条件表（可空 = 无条件可判）。
+ * @param[in]  nConds 条件表长度。
+ * @param[in]  ctx   求值上下文（可空 = 只判无条件项）。
+ * @param[in]  arena Arena（结果数组在其中分配；由调用方持有并释放）。
+ * @param[out] out   接收跳过集合（**借用视图**，随 Arena 生命周期）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @note **条件只取上下文属性**（材料 / 机床 / 毛坯类型 / 毛坯尺寸）：
+ *       12 篇 §3.2 的例子是"仅当毛坯为棒料时才执行"。条件**不引入参数间
+ *       耦合规则**——那会把模板变成一个求值顺序不可复现的规则引擎。
+ * @note **求值只读**：本入口不改变任何工序状态；判定结果交由上层决定
+ *       是否调用 `XnWorkflow_SetSkip` 落库（机制与决策分离，12 篇 §7）。
+ */
+XnStatus XnWorkflow_Evaluate(XnHandle setup, const XnOpCondition* conds,
+                              int32_t nConds, const XnResolveCtx* ctx,
+                              XnArena* arena, XnSkipSet** out);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XN_PLAN_WORKFLOW_H */

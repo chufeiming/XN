@@ -60,9 +60,21 @@
  *      ④ `XN_STRAT_GOUGE_PREDICT`（**MILD，带告警，可继续**）：自检预判清根
  *         轨迹切入已加工面——**刀路仍然产出并写入出参**。
  *      另有两类**非策略段**失败：残料来源不满足 `trust` 要求或残料模型缺失
- *      ⇒ `XN_STRAT_FAULT`；残料查询契约缺口未清偿（06 篇 §4.5 的七个查询
- *      尚未冻结）⇒ `XN_NOT_IMPLEMENTED`（MILD，诚实桩，**不得**用预测残料
- *      伪造清根结果）。
+ *      ⇒ `XN_STRAT_FAULT`。
+ *
+ *      **rev2（2026-10-13，负责人裁定 D-16）——残料查询契约缺口已关闭**：
+ *      `XN/Setup/StockQuery.h` 已冻结 06 篇 §4.5 的七个查询
+ *      （`TopZ`/`Thickness`/`Machined`+`FaceMachined`/`Probe.minPocketR`/
+ *      `LayerContour`/`WallDist`/`Boundary`），外加角区提取与刀具可达性重算。
+ *      ⇒ 本族**不再因"契约未冻结"而缺桩**；但**实现尚未落地**，
+ *      生成路径仍返回 `XN_NOT_IMPLEMENTED`（MILD，**诚实桩**）。
+ *      **诚实桩 ≠ 契约缺口**：桩表示"实现未写"，契约缺口表示"没法定"。
+ *      两者混为一谈会让后来者以为"只要实现了就行"——实际还差一整层实现。
+ *
+ *      **已加工面标记是本族的过切防线**（`StockQuery.h` 的 `XnMachinedState` 三态）：
+ *      预测来源的残料**没有**该标记（`XN_MACHINED_NA`）⇒ 本族必须**拒绝**
+ *      在其上清根，而不是把 NA 当成"未加工"去全盘清、或当成"已加工"去过切。
+ *      资格判据 = `machined == YES` ∧ 厚度落在窗口内，**两者缺一即过切**。
  *------------------------------------------------------------------------------
  *  依赖:   tool/tool、geomprep/geomset、motion/toolpath、setup/setup、
  *           strategy/strategy（仅允许向下依赖）

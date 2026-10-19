@@ -75,7 +75,7 @@ typedef enum XnKinType {
     XN_KIN_TABLE_HEAD = 1,   ///< 台头（T-H）：工作台转 + 主轴头摆，模具五轴主流
     XN_KIN_HEAD_TABLE = 2,   ///< 头台（H-T）：主轴头转 + 工作台摆
     XN_KIN_HEAD_HEAD = 3,    ///< 头头（H-H）：双摆动主轴头
-    XN_KIN_MIXED     = 4,   ///< 混合（头+台+附加轴）
+    XN_KIN_MIXED     = 4,   ///< 混合（头+台+附加轴）。**旋转关节上限 3**（见 `XnMove` rev3 勘误：IR 的 a/b/c 只容 3 个旋转关节）
     XN_KIN_3AXIS     = 5,   ///< 三轴（无旋转关节；IK 退化为恒等映射）
     XN_KIN_MILLTURN  = 6    ///< 车铣复合（主轴索引轴参与）
 } XnKinType;
@@ -92,7 +92,12 @@ typedef struct XnJoint {
 /// 运动链 [STABLE]
 typedef struct XnKinChain {
     int32_t     nJoints;          ///< 关节数（3..6）
-    XnJoint     joints[6];        ///< 关节序列（线性在前，旋转在后）
+    XnJoint     joints[6];        ///< 关节序列（**物理串联序**；旋转轴可位于平移轴之前/之后）
+                                  ///< ⚠️ **不是"线性在前、旋转在后"**——T-T 双摆台的物理序是
+                                  ///< `[B][C][X][Y][Z]`（旋转轴在平移轴**之下**）。
+                                  ///< 见本文件 rev2 勘误；写"线性在前"会与该勘误矛盾，
+                                  ///< 且导致 IK 把平移 mm 值写进 A/B/C（09 篇 §10.1 的
+                                  ///< 旧回填规则就是这么错的，已同步修正）。
     XnKinType   kin;              ///< 构型标识（供求解器选策略）
     XnFrame     toolFrame;        ///< 刀尖参考系（刀轴零点）
     XnFrame     partFrame;        ///< 工件安装参考系

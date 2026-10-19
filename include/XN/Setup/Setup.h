@@ -119,15 +119,28 @@ typedef struct XnSetup {
  *
  *  @note `predicted` 非 0 表示该模型由刀路**预测**更新而非仿真**权威**更新。
  *        上层据此决定是否显示"未经仿真验证"标记（见文件头更新纪律）。
+ *
+ *  @note **rev2（2026-10-13，负责人裁定 D-15）**：残料来源实为**三态**
+ *        （预测 / 仿真权威 / 实测回写），二值 `predicted` 表达不了第三态。
+ *        尾部追加 `source` 字段承载三态；`predicted` 降级为 `source` 的**派生量**
+ *        （`source == 预测` 时为 1），保持既有调用方源码兼容。
+ *        **三态为什么必需**：清根（`Strategy/Rest.h`）必须区分
+ *        "预测残料"（**没有**已加工面标记 ⇒ 不具备清根资格）与
+ *        "仿真权威残料"（有标记 ⇒ 可清）。二值标志只能表达"不是权威"，
+ *        无法表达"权威但来自实测"——那会��实测残料误判为不可信而白白放弃清根。
+ *        详见 `Setup/StockQuery.h` 的 `XnStockSource` 与 `XnMachinedState`。
  */
 typedef struct XnStockModel {
     int32_t  structSize;  ///< 必须为 `sizeof(XnStockModel)`
-    int32_t  predicted;   ///< 非 0 = 预测更新（非仿真权威）
+    int32_t  predicted;   ///< 非 0 = 预测更新（**派生量**：`source` 为预测时为 1）
     int32_t  nOps;        ///< 已计入的工序数
     XnVec3   bbMin;       ///< 覆盖包围盒最小角
     XnVec3   bbMax;       ///< 覆盖包围盒最大角
     double   residualVol; ///< 剩余材料体积（mm³）
     double   removedVol;  ///< 已去除材料体积（mm³）
+    int32_t  source;      ///< 残料来源（`XnStockSource` 三态：0=预测 1=仿真权威 2=实测）
+                           ///< **rev2 追加**；`XnStockSource` 定义在
+                           ///< `Setup/StockQuery.h`（L5 同目录）
 } XnStockModel;
 
 /**

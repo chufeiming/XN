@@ -1,0 +1,412 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Inverse.h
+ *  模块:   ik（L8 机床运动学） / ik（逆运动学求解器）
+ *  职责:   七种构型的旋转闭式解、平移线性解、分支选择与逐位/增量解的边界
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **两步法是本层的骨架**：① 旋转先行——由目标刀轴解出全部旋转角；
+ *      ② 平移随后——把旋转结果代入，解一个 3×3 线性方程组出 XYZ。
+ *      理由是**刀轴只由旋转关节决定**（平移不改变方向），于是旋转求解是
+ *      与位置无关的二维闭式问题，位置则退化为线性系统。这个分解把一般
+ *      6-DOF 非线性 IK 变成"闭式 + 三角解"，是本层性能与精度的主要来源。
+ *
+ *      **七种构型分派在 Step 1 内部，不在 Step 2**：T-H / H-T / T-T / H-H
+ *      四族是**两轴反三角闭式**（各带 ≤2 个分支），MIXED 因三个旋转轴约束
+ *      两维而**冗余一维、无闭式解**，改用固定 3 次迭代分解；3AXIS 无旋转轴，
+ *      退化为恒等映射（刀轴是**机床属性**不是刀路属性，不匹配即无解）；
+ *      MILLTURN 先把车削主轴的索引角折叠进工件系，再退化为两旋转闭式。
+ *      ② 的 3×3 线性解对七族**共享**——变的只是旋转连乘与基点偏置，而那
+ *      两者都从链本身算出，不从构型公式算出。
+ *
+ *      **确定性是硬指标，不是"尽量"**：同一输入必须给出**逐位一致**的解。
+ *      手段有三，且都写进了本头：① 三角函数**调用次序固定**且禁用
+ *      `sincos`（融合与舍入行为随平台与优化级别而变）；② 分支**枚举顺序
+ *      固定**（主支在前、补支在后）；③ 分支**选择规则固定**且**禁用
+ *      epsilon 判等**——并列时取下标最小者，判据是严格小于，不容许"差不多
+ *      就算相等"。用浮点容差判并列，会让判据随噪声漂移，逐位一致随之失效。
+ *
+ *      **增量解与逐位解不是一回事**：伪逆投影是**近似**的，增量解只配做
+ *      交互预览；G6 黄金快照门禁**必须**走逐位直接解。把增量结果拿去做
+ *      基线，等于让"确定性"名存实亡——这是 P6 不可让步的部分。
+ *
+ *      **超限不裁剪**：超限必须报错。把超限解裁到边界会让刀尖偏离目标
+ *      位置，刀具扫过的材料集合与设计不符，是**实际过切**；且裁剪后刀路
+ *      文件"看起来正确"，错误只在上机时暴露。正确处置是让上层改刀路。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、math/pos、machine/machine、
+ *           motion/toolpath、ik/ik、ik/singular
+ *  导出:   XN_IK_MAX_BRANCHES、XnIkRotCtx、XnIkRotBranches、XnIkLinCtx、
+ *          XnIkSolveDetail、XnIkPathStat、XnIkVerify、XnIk_RotTableTable、
+ *          XnIk_RotTableHead、XnIk_RotHeadTable、XnIk_RotHeadHead、
+ *          XnIk_RotMixed、XnIk_RotMillTurn、XnIk_Rot3Axis、XnIk_LinSolve、
+ *          XnIk_SolveDetail、XnIk_SolvePathDetail、XnIk_SolveIncremental、
+ *          XnIk_VerifyFk
+ *  不变量: 输出的关节向量长度恒 == 链内关节数且**按物理串联序**（旋转轴在
+ *          链中的位置由构型决定，不得假设"线性在前"）；非 `AXIS_LOCKED` 时
+ *          刀轴与目标刀轴的夹角 <= 容差；每个解都过 FK 往返校核；超限解
+ *          一律报错而不裁剪；掩码的位号是**链内关节号**
+ *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-19  rev1  初版（阶段一：L8 逆运动学子契约冻结）
+ *============================================================================*/
+#ifndef XN_IK_INVERSE_H
+#define XN_IK_INVERSE_H
+
+#include <stdint.h>
+
+#include "XN/Core/Status.h"
+#include "XN/Core/Handle.h"
+#include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/IK/IK.h"
+#include "XN/IK/Singular.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 分支候选数上界（两轴 × 两支 = 4；见 09 篇 §6.1）[STABLE]
+#define XN_IK_MAX_BRANCHES          4
+
+/// 旋转闭式求解上下文（版本化；Step 1 的输入）[INTERNAL]
+typedef struct XnIkRotCtx {
+    int32_t       structSize; ///< 必须为 `sizeof(XnIkRotCtx)`
+    int32_t       nRot;       ///< 旋转关节数（0..3；由构型决定）
+    XnIkSolveMode mode;       ///< 多解选择策略（决定分支筛选与选择规则）
+    int32_t       lockAxis;   ///< 被锁定的**链内关节号**（>=0 有效；-1 = 无）
+    int32_t       idx[3];     ///< 各旋转关节的**链内关节号**（与 `rot` 同序）
+    int32_t       pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    XnAxis        target;     ///< 目标刀轴（机床系；单位向量）
+    double        prev[3];    ///< 上一刀位的旋转角（度；与 `rot` 同序）
+    double        tolDeg;     ///< 刀轴角容差（度；<=0 取默认 0.01）
+    XnJoint       rot[3];     ///< 旋转关节定义（物理串联序；`dir` = 零位轴向）
+} XnIkRotCtx;
+
+/// 旋转分支候选集（版本化；Step 1 的输出）[INTERNAL]
+typedef struct XnIkRotBranches {
+    int32_t        structSize; ///< 必须为 `sizeof(XnIkRotBranches)`
+    int32_t        n;          ///< 有效候选数（0..`XN_IK_MAX_BRANCHES`）
+    XnIkLockedMask lockedMask; ///< 候选共享的锁死轴位掩码（bit j = 链内关节 j）
+    XnIkStatus     status;     ///< 旋转步的分类（OK / AXIS_LOCKED / NO_SOLUTION）
+    double         angle[XN_IK_MAX_BRANCHES][3]; ///< 各候选的旋转角（度；与 `rot` 同序）
+} XnIkRotBranches;
+
+/// 平移关节线性求解上下文（版本化；Step 2）[INTERNAL]
+typedef struct XnIkLinCtx {
+    int32_t           structSize; ///< 必须为 `sizeof(XnIkLinCtx)`
+    int32_t           nLin;       ///< 平移关节数（0..3）
+    int32_t           nRot;       ///< 旋转关节数（0..3；与 `rotAngle` 同序）
+    int32_t           pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    const XnKinChain* chain;      ///< 运动链（只读借用；提供关节序与偏置）
+    double            rotAngle[3];///< 已解出的旋转角（度；与链中旋转关节同序）
+    XnVec3            target;     ///< 目标刀尖（机床系；mm）
+    double            value[3];   ///< 输出：平移关节位移（mm；与链中平移关节同序）
+} XnIkLinCtx;
+
+/// 逆解明细结果（版本化；`XnIkResult` 的超集）[INTERNAL]
+typedef struct XnIkSolveDetail {
+    int32_t        structSize;  ///< 必须为 `sizeof(XnIkSolveDetail)`
+    XnIkStatus     status;      ///< 求解分类（与 `XnIkResult.status` 同义）
+    XnSingularCause cause;      ///< 奇异成因（无奇异时为 `XN_SING_NONE`）
+    int32_t        nJoints;     ///< 有效关节数（== 链内关节数）
+    int32_t        nCandidates; ///< 枚举出的候选分支数（0..`XN_IK_MAX_BRANCHES`）
+    int32_t        branchSel;   ///< 选中的候选下标（-1 = 无有效分支）
+    XnIkLockedMask lockedMask;  ///< 锁死轴位掩码（bit j = 链内关节 j 锁死）
+    int32_t        pad0;        ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    double         joints[6];   ///< 关节角（平移 mm、旋转 度；按物理串联序）
+    double         axisErr;     ///< 刀轴夹角误差（度）
+    double         singDist;    ///< 奇异距离（度；`XN_IK_SINGULAR_DIST_NA` = 不适用）
+    double         turnCost;    ///< 选中分支相对 `opts->prev` 的距离度量（度²）
+    double         swapRot;     ///< 等效替换的预旋转角（度；0 = 未发生替换）
+} XnIkSolveDetail;
+
+/// 批量解算统计（版本化）[INTERNAL]
+typedef struct XnIkPathStat {
+    int32_t        structSize; ///< 必须为 `sizeof(XnIkPathStat)`
+    int32_t        nOk;        ///< 解出（含轴锁死保持）的 Move 数
+    int32_t        nBad;       ///< 无解 / 超限的 Move 数
+    int32_t        nLocked;    ///< 发生轴锁死（保持上一刀位值）的 Move 数
+    XnIkLockedMask lockedMask; ///< 全部 Move 的锁死掩码之**并**（bit j = 链内关节 j）
+    int32_t        nSwapped;   ///< 发生等效替换（swapped）的 Move 数
+    int32_t        pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    int32_t        pad1;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    double         turnTotal;  ///< 全程总转角（度；`XN_IK_MIN_TURN` 的优化目标）
+} XnIkPathStat;
+
+/// FK 往返校核的输入/输出（版本化）[INTERNAL]
+typedef struct XnIkVerify {
+    int32_t structSize; ///< 必须为 `sizeof(XnIkVerify)`
+    int32_t nJoints;    ///< 关节数（== 链内关节数）
+    int32_t pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    int32_t pad1;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    XnVec3  tip;        ///< 目标刀尖（机床系；mm）
+    XnAxis  axis;       ///< 目标刀轴（机床系；单位向量）
+    double  joints[6];  ///< 待校核的关节角（平移 mm、旋转 度；物理串联序）
+    double  axisErr;    ///< 输出：刀轴夹角误差（度）
+    double  posErr;     ///< 输出：刀尖位置误差（mm）
+} XnIkVerify;
+
+/* ───────────────────────────────────────────────────────────────────────────
+ *  七种 `XnKinType` 的 Step 1（旋转闭式）内核
+ *
+ *  **共同的确定性契约**（对下列七个内核一律适用，不逐个重复）：
+ *
+ *  ① **三角函数调用纪律**：每个角度按**固定次序**求值，**禁用 `sincos`**
+ *     及任何把正余弦合并计算的扩展。理由：`sincos` 的融合与舍入行为随平台
+ *     与优化级别而变，会让"同一输入逐位一致"失效。
+ *  ② **分支枚举顺序固定**：反三角函数的**主支在下标 0、补支在下标 1**
+ *     （`asin` 补支 = `180° − θ`；`acos` 补支 = `−θ`；`atan2` 唯一解）。
+ *     下标含义在所有调用中不变。
+ *  ③ **不逐轴环绕**：环绕（把角度挪到离上一刀位最近的等价表示）**只用于
+ *     比较**，绝不用于改写输出值。逐轴环绕会破坏闭式约束——改动了一个轴
+ *     而没改动另一个，得到的角度组**不满足目标刀轴**。
+ *  ④ **输出恒取原始分支值**：不加减 360°。多数控制器的轴行程表按
+ *     `[minT, maxT]` 记，写 360 会撞软限位报警。
+ *  ⑤ **只报告不修正**：闭式解越界（`asin` 定义域外）⇒ 该分支不存在，
+ *     而不是"夹到边界"。
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/**
+ * @brief T-T（双摆台）旋转闭式解：候选分支枚举。[INTERNAL]
+ * @param[in]  ctx 旋转求解上下文（`ctx->structSize` 须为 `sizeof(XnIkRotCtx)`）。
+ * @param[out] out 接收候选分支集（`out->structSize` 须为 `sizeof(XnIkRotBranches)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_MACH_AXIS_LOCK ≥2 根轴同时锁死（该构型禁止运动）。
+ * @note 闭式：`V = Ry(C)·Rx(B)·V0` ⇒ `B = −asin(Vy)`、`C = atan2(Vx, Vz)`。
+ * @note **奇异**：`|Vy| → 1`（`B → ±90°`）时 `Vx, Vz → 0` 同时为零，
+ *       `atan2(0, 0)` 未定义 ⇒ `C` 轴锁死（`XN_IK_AXIS_LOCKED`），角由上游固定。
+ * @note 分支顺序：`B` 主支为下标 0、补支为下标 1；`C` 唯一。
+ */
+XnStatus XnIk_RotTableTable(const XnIkRotCtx* ctx, XnIkRotBranches* out);
+
+/**
+ * @brief T-H（台转 + 头摆）旋转闭式解：候选分支枚举。[INTERNAL]
+ * @param[in]  ctx 旋转求解上下文（`ctx->structSize` 须为 `sizeof(XnIkRotCtx)`）。
+ * @param[out] out 接收候选分支集（`out->structSize` 须为 `sizeof(XnIkRotBranches)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_MACH_AXIS_LOCK ≥2 根轴同时锁死（该构型禁止运动）。
+ * @note 闭式：`V = Rx(C)·Ry(A)·V0` ⇒ `A = asin(Vx)`、`C = atan2(−Vy, Vz)`。
+ * @note **两个关键性质**：① `A = asin(Vx)` 把台摆限死在 ±90°——**台摆超
+ *       90° 无解**，这是 T-H 的硬约束，也正是需要 H-T / 混合 / 等效替换的
+ *       根本原因；② 判别式 `cos A` 在 `|Vx| → 1` 时使 `Vy, Vz → 0`，
+ *       `C` 未定义 ⇒ `C` 锁死。
+ * @note 分支顺序：`A` 主支为下标 0、补支（`180° − A`）为下标 1；`C` 唯一。
+ *       补支是否可行由**关节空间限位校核**裁定，不由本函数裁定。
+ */
+XnStatus XnIk_RotTableHead(const XnIkRotCtx* ctx, XnIkRotBranches* out);
+
+/**
+ * @brief H-T（头摆 + 台转）旋转闭式解：候选分支枚举。[INTERNAL]
+ * @param[in]  ctx 旋转求解上下文（`ctx->structSize` 须为 `sizeof(XnIkRotCtx)`）。
+ * @param[out] out 接收候选分支集（`out->structSize` 须为 `sizeof(XnIkRotBranches)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_MACH_AXIS_LOCK ≥2 根轴同时锁死（该构型禁止运动）。
+ * @note 闭式：`V = Ry(B)·Rx(C)·V0` ⇒ `B = atan2(Vx, Vz)`、`C = −asin(Vy)`。
+ * @note **奇异**：`|Vy| → 1`（`B → ±90°`）时 `Vx, Vz → 0` 同时为零，
+ *       `atan2(0, 0)` 未定义 ⇒ `B` 轴锁死，角由上游固定。
+ * @note 分支顺序：`C` 主支为下标 0、补支为下标 1；`B` 唯一。
+ */
+XnStatus XnIk_RotHeadTable(const XnIkRotCtx* ctx, XnIkRotBranches* out);
+
+/**
+ * @brief H-H（双摆动主轴头）旋转闭式解：候选分支枚举。[INTERNAL]
+ * @param[in]  ctx 旋转求解上下文（`ctx->structSize` 须为 `sizeof(XnIkRotCtx)`）。
+ * @param[out] out 接收候选分支集（`out->structSize` 须为 `sizeof(XnIkRotBranches)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_MACH_AXIS_LOCK ≥2 根轴同时锁死（该构型禁止运动）。
+ * @note 闭式：`V = Rz(D)·Rx(E)·V0` ⇒ `E = ±acos(Vz)`、`D = atan2(Vx, −Vy)`。
+ * @note **H-H 独有的两件事**：① `E` 有**两个合法分支**（抬头 / 低头），
+ *       工业惯例是锁 `E` 只摆 `D`（对应 `XN_IK_FIXED`）；② `sin E → 0`
+ *       （`E → 0`，刀轴回到主轴轴线）时 `D` 未定义 ⇒ **`D` 锁死**，
+ *       这是最典型的万向节死锁，**必须**报 `AXIS_LOCKED` 而不是报错。
+ * @note 分支顺序：`E` 的正支为下标 0、负支为下标 1；`D` 唯一。
+ */
+XnStatus XnIk_RotHeadHead(const XnIkRotCtx* ctx, XnIkRotBranches* out);
+
+/**
+ * @brief MIXED（头 + 台 + 附加轴）旋转解：固定 3 次迭代分解。[INTERNAL]
+ * @param[in]  ctx 旋转求解上下文（`ctx->structSize` 须为 `sizeof(XnIkRotCtx)`）。
+ * @param[out] out 接收候选分支集（`out->structSize` 须为 `sizeof(XnIkRotBranches)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_MACH_AXIS_LOCK ≥2 根轴同时锁死（该构型禁止运动）。
+ * @note **无闭式解**：三个旋转轴约束两维 ⇒ 冗余一维，故用**确定性迭代分解**：
+ *       由 `n = cross(V0, V)` 定残余旋转轴与转角，固定迭代 3 次，每次把转角
+ *       分配给"与残余轴最平行"的那根关节（并列时取**索引最小**者），残余轴
+ *       随之旋转；残余无法吸收 ⇒ `XN_IK_NO_SOLUTION`（该姿态不可达）。
+ * @note **固定 3 次、不早退、无随机初值**（残差归零时退出）：迭代次数恒定
+ *       ⇒ 耗时可预测（并行分段的前提），且结果与输入严格对应。
+ * @note **否决通用非线性 IK**（牛顿 / 莱文伯格）：收敛依赖初值（跳加工时
+ *       "上一刀位"不是好初值）、不收敛路径的返回码不稳定、迭代次数不可控。
+ * @note 本族只产出**一个**候选（`out->n` 恒为 1）：冗余维已被迭代规则吃掉。
+ */
+XnStatus XnIk_RotMixed(const XnIkRotCtx* ctx, XnIkRotBranches* out);
+
+/**
+ * @brief MILLTURN（车铣复合）旋转解：折叠索引角后的两旋转闭式。[INTERNAL]
+ * @param[in]  ctx 旋转求解上下文（`ctx->structSize` 须为 `sizeof(XnIkRotCtx)`）。
+ * @param[out] out 接收候选分支集（`out->structSize` 须为 `sizeof(XnIkRotBranches)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_MACH_AXIS_LOCK ≥2 根轴同时锁死（该构型禁止运动）。
+ * @note **折叠前提**：车削主轴锁死在索引角 `C_lock`，该角**必须**先折叠进
+ *       工件系（成为 `XnWcs.rotary` 的一部分），折叠后的坐标系才当作零件系
+ *       参与求解。**未折叠就求解是错的**——等价于把主轴的转角凭空丢掉。
+ * @note 折叠后铣削侧只剩两轴（台摆 + 头摆），闭式形式与 T-H / H-T 同族。
+ *       本核心里 `ctx->rot[0]` 为台摆轴、`ctx->rot[1]` 为主轴摆轴。
+ * @note **换面处工件系重定向不可见**：C 轴只在换刀 / 换面时动作，而现有
+ *       刀路链接标记无法表达"此处工件系变了"。故换面必须由上层显式标记
+ *       （见 09 篇 D-02），否则仿真与后处理都会把坐标跳变当成连续运动。
+ */
+XnStatus XnIk_RotMillTurn(const XnIkRotCtx* ctx, XnIkRotBranches* out);
+
+/**
+ * @brief 3AXIS 旋转步：恒等退化与刀轴一致性前置检查。[INTERNAL]
+ * @param[in]  ctx 旋转求解上下文（`ctx->structSize` 须为 `sizeof(XnIkRotCtx)`）。
+ * @param[out] out 接收候选分支集（`out->structSize` 须为 `sizeof(XnIkRotBranches)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @note **三轴机的刀轴是机床属性，不是刀路属性**。本核函数校验目标刀轴与
+ *       链上刀轴的夹角是否 <= 容差：不满足即 `XN_IK_NO_SOLUTION`。
+ *       **不能"求解"出一个不存在的姿态**——这是 ADR-5 的直接体现（刀轴存
+ *       IJK，但机床解不出就是解不出）。
+ * @note 候选集恒为空（`out->n` 恒为 0）：三轴机没有旋转关节，也就没有分支。
+ *       位置由 `XnIk_LinSolve` 恒等映射给出。
+ */
+XnStatus XnIk_Rot3Axis(const XnIkRotCtx* ctx, XnIkRotBranches* out);
+
+/**
+ * @brief 平移关节线性求解（Step 2；旋转解已知时的 3×3 线性系统）。[INTERNAL]
+ * @param[in,out] ctx 线性求解上下文（就地写回 `ctx->value`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_MACH_TOPO_BAD 平移方向矩阵退化（`|det| <= 1e-9`；建机期应已拦截）。
+ * @note 已知旋转后，链的 FK 对平移关节是**线性**的：
+ *       `p_tip = R_rot·q_lin + t_base` ⇒ `q_lin = R_rot⁻¹·(p_tip − t_base)`。
+ *       旋转矩阵正交，故 `R_rot⁻¹ = R_rotᵀ`，无需求逆。
+ * @note `dir` 非正交（罕见但合法）时解 3×3 方程 `[d_x d_y d_z]·q = r`，
+ *       **固定使用带部分主元的高斯消元**（固定主元策略 + 固定扫描次序）
+ *       ⇒ 同一输入逐位一致。
+ * @note 关节方向两两正交（标准机床）时直接取解的第 `i` 分量。
+ */
+XnStatus XnIk_LinSolve(XnIkLinCtx* ctx);
+
+/**
+ * @brief 逆运动学求解（含明细：锁死掩码、奇异距离、分支与等效替换）。[INTERNAL]
+ * @param[in]  mach 机床句柄。
+ * @param[in]  tip  刀尖位置（工件坐标系，mm）。
+ * @param[in]  axis 刀轴单位向量（工件坐标系）。
+ * @param[in]  opts IK 选项（可空 ⇒ 取默认 `XN_IK_NEAREST` + 机床默认坐标系）。
+ * @param[out] res  接收明细结果（`res->structSize` 必须为 `sizeof(XnIkSolveDetail)`）。
+ * @return XnStatus 成功返回 `XN_OK`（**含 `AXIS_LOCKED`**：奇异是可解的）。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_MACH_AXIS_LOCK ≥2 根轴同时锁死（该构型禁止运动）。
+ * @retval XN_MACH_LIMIT 解超出全部行程（须由上层改策略，本层**不裁剪**）。
+ * @note **求解流程**（与 09 篇 §6.1 一致）：① 枚举候选分支（≤4 个）；
+ *       ② 逐候选解平移；③ 逐候选做**关节空间**限位校核（越界者剔除）；
+ *       ④ 逐候选做 **FK 往返校核**（误差 > 容差者剔除）；⑤ 按度量选一个。
+ * @note **分支选择度量**：`Σ_k wrap180(θ_k − prev_k)²`，**只对旋转关节求和**。
+ *       取**严格最小**者；**并列时取下标最小者**。**禁用 epsilon 容差判
+ *       "相等"**——那会让判据随浮点噪声漂移，逐位一致随之失效。
+ * @note **度量为何只对旋转关节求和**（对 09 篇 §6.2 的 `Σ_j` 的口径细化）：
+ *       ① 平移关节的位移是**毫米**、旋转角是**度**，同权相加是量纲错误；
+ *       ② 平移值随分支变化，把它计入会让"最近"偏向某根轴的行程末端，
+ *       而不是姿态连续——而姿态连续才是 `NEAREST` 的工业目的。
+ * @note `XN_IK_FIXED` 锁定指定轴（该轴不计距离、其值由上游给定）；候选集
+ *       受锁定约束筛选后为空 ⇒ `XN_IK_NO_SOLUTION`。`XN_IK_FIXED_AXIS` 与
+ *       `XN_IK_FIXED` 的差别是：前者被锁轴**不参与求解**、其余就近。
+ * @note **契约缺口（已登记待裁决）**：冻结的 `XnIkOpts.lockAxis` 注释写的是
+ *       "**FIXED_AXIS 模式**下要锁定的轴号"，故 `XN_IK_FIXED` 模式**没有**
+ *       指定锁哪根轴的字段——按现有契约它不可用。本层按"被锁轴取
+ *       `opts->lockAxis`（-1 表示无锁定）"实现，待上层补齐字段或明确
+ *       `XN_IK_FIXED` 的锁轴来源。
+ * @note **等效替换（swapped）**：`res->status` 为 `XN_IK_SWAPPED` 时
+ *       `res->swapRot` 给出预旋转角（度）。调用方**必须**把它落到工件系
+ *       旋转上（否则后处理写出的 G54 轴向是错的，表现为"工件转了但程序
+ *       没转"——极难排查）。
+ * @warning **不裁剪超限解**：把超限解裁到边界会让刀尖偏离目标位置，产生
+ *          **实际过切**；且刀路文件"看起来正确"，错误只在上机时暴露。
+ * @warning 本函数是**逐位解**，与 `XnIk_SolveIncremental` 不同源、不可混用。
+ */
+XnStatus XnIk_SolveDetail(XnHandle mach, const XnVec3* tip, const XnAxis* axis,
+                          const XnIkOpts* opts, XnIkSolveDetail* res);
+
+/**
+ * @brief 批量求解整条刀路（含明细统计；就地回填 Move 的 A/B/C）。[INTERNAL]
+ * @param[in]     mach 机床句柄。
+ * @param[in,out] tp   刀路（**可写**；就地修改 `jointValid` 与 A/B/C 字段）。
+ * @param[in]     opts IK 选项（可空）。
+ * @param[out]    stat 接收统计（`stat->structSize` 须为 `sizeof(XnIkPathStat)`；可空）。
+ * @return XnStatus 成功返回 `XN_OK`；`stat` 非空且 `stat->nBad > 0` 时返回
+ *         `XN_MACH_LIMIT`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @note **`XnMove` 的 A/B/C 映射规则**：A/B/C 依次对应**链中按物理串联序
+ *       排列的旋转关节**（最多 3 个），**不是**链的末三个槽位。T-T 双摆台
+ *       的物理序是 `[B][C][X][Y][Z]`——旋转轴在链首，若按"末三槽"取就会把
+ *       平移轴的值写进 A/B/C。旋转关节超过 3 个的构型**无法**由 `XnMove`
+ *       表达（契约缺口，已登记待裁决）。
+ * @note `jointValid = 0` 的 Move 表示该刀位未解出：下游**不得**沿用上一组
+ *       角度（那会造成旋转轴瞬时跳变，正是机床事故的成因）。
+ * @note `XN_IK_MIN_TURN` 走**两遍算法**：第一遍算出每个刀位的全部候选，
+ *       第二遍在（刀位, 分支）上做动态规划求全局最小总转角。**逐点贪心
+ *       不作数**——它只得到局部最优，且与 `NEAREST` 在多数路径上结果相同
+ *       （无收益却多一个模式）。
+ * @note **并行边界**：`NEAREST` 的 `prev` 依赖前一刀的**选定分支** ⇒ 选解
+ *       严格串行；但"枚举候选"与"逐候选求解 + 校核"是纯函数、可并行，
+ *       且**块内并行的结果与串行逐位一致**。块划分固定 ⇒ 与逐位解一致。
+ */
+XnStatus XnIk_SolvePathDetail(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
+                              XnIkPathStat* stat);
+
+/**
+ * @brief 增量求解（伪逆投影）：**仅供交互预览**，不得用于门禁基线。[INTERNAL]
+ * @param[in]  mach 机床句柄。
+ * @param[in]  tip  刀尖位置（工件坐标系，mm）。
+ * @param[in]  axis 刀轴单位向量（工件坐标系）。
+ * @param[in]  opts IK 选项（**其 `prev` 字段承载上一刀位的关节角**）。
+ * @param[out] res  接收解（`res->structSize` 必须为 `sizeof(XnIkSolveDetail)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_MATH_NO_CONVERGE 增量残差超差且直接解兜底失败。
+ * @warning **增量解与逐位解不会逐位一致**：伪逆是**近似投影**，它的结果
+ *          与 `XnIk_SolveDetail` 的直接闭式解在末位及更低位上不同。因此：
+ *          · **G6 黄金快照 / 回归门禁必须走 `XnIk_SolveDetail`（逐位解）**；
+ *          · 本函数只配用于交互式预览与参数扫描。
+ *          把增量结果拿去做基线，等于让"确定性"名存实亡——这是 P6 不可
+ *          让步的部分。
+ * @note 增量步：取残余旋转 `R_rem = R_prevᵀ·R_target`，用 LogMap 得旋转向量，
+ *       再由伪逆 `A⁺`（旋转轴矩阵的伪逆，**建机时算一次并缓存**）投影成
+ *       关节增量。残差超差时**回退到直接解**兜底。
+ * @note 本函数**不修改** `opts`：连续调用时由调用方把 `res->joints` 写回
+ *       `opts->prev`（并令 `opts->nPrev` 等于链内关节数）。
+ */
+XnStatus XnIk_SolveIncremental(XnHandle mach, const XnVec3* tip, const XnAxis* axis,
+                               const XnIkOpts* opts, XnIkSolveDetail* res);
+
+/**
+ * @brief FK 往返校核：把关节角正解回刀尖 + 刀轴并与目标比对。[INTERNAL]
+ * @param[in]     mach 机床句柄。
+ * @param[in,out] vf   校核上下文（`vf->joints` 为输入；`axisErr`/`posErr` 为输出）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @note **这是本层唯一的自检**：每个 IK 解都必须过它
+ *       （`|FK(IK(tip, axis)) − (tip, axis)| <= opts.tolDeg`）。不满足 ⇒
+ *       不得把结果写进刀路——静默输出未校核的解会产生上机才暴露的错位。
+ * @note 校核不通过**不是**"误差可接受"：它就是求解失败。
+ */
+XnStatus XnIk_VerifyFk(XnHandle mach, XnIkVerify* vf);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XN_IK_INVERSE_H */

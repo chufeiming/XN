@@ -115,6 +115,17 @@ typedef struct XnPostOpts {
     const char* headerTpl;  ///< 程序头模板（可空）
     const char* footerTpl;  ///< 程序尾模板（可空）
     const char* macroPath;  ///< 用户宏脚本路径（可空；无 Lua 时降级为忽略）
+    /* ── rev2 追加（2026-10-13，负责人裁定 D-11）──────────────────────────── */
+    /* **WCS / 工位 / 预旋转角通道**——W11 组报出的缺口：
+     * 五轴的 `XN_IK_SWAPPED`（头/台等效替换）会让**工件坐标系**发生变化
+     * （如 C 轴转 90° 后，XY 平面在机床系里换了向）。若后处理不知道这个预旋转角，
+     * 就会在错误的平面上解释 XY 刀位 ⇒ **程序与刀路不一致** ⇒ 实际过切。
+     * ⇒ 这三个通道是**安全性必需**，不是"锦上添花"。 */
+    int32_t    wcsIndex;    ///< 工件坐标系号（G54 族；<= 0 = 用机床默认）
+    int32_t    station;     ///< 工位号（多工位/多装夹；<= 0 = 单工位）
+    double     preRotDeg;   ///< **预旋转角**（度）：swapped 解带来的工件系绕 Z 旋转
+                            ///< （0 = 无）。后处理据此修正 XY 平面的解释。
+    double     wcsShift[3]; ///< 工件坐标系偏置（mm；用于二次装夹的坐标换算）
 } XnPostOpts;
 
 /// 后处理结果 [STABLE]
@@ -143,6 +154,13 @@ typedef struct XnPostResult {
  * @warning **不过滤超限运动**：`XN_POST_UNREPRESENTABLE` 是**报告**而非修正。
  *          自动裁剪会让程序与刀路不一致，而程序不一致的过切责任在软件侧。
  *          本引擎把裁量权交给人——这是与"自动修正"路线的显式分歧（见 ADR 决议）。
+ * @note **机床句柄的权威性（D-12 裁定，2026-10-13）**：`mach` 形参与
+ *       `opts->machine` 语义重复。**裁定：`opts->machine` 为准**——
+ *       它与方言、WCS、工位等其余后处理参数同源，自洽性由调用方一次配齐。
+ *       `mach` 形参保留为**便捷入口**（不想填 opts 时的简写），但：
+ *       ① `opts->machine == 0` 时以 `mach` 为准；
+ *       ② 两者**都非 0 且不相等** ⇒ 返回 `XN_BAD_PARAM`（静默取其一会掩盖
+ *          "机床配错了"这种真实错误）。
  */
 XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp, const XnPostOpts* opts,
                     XnArena* arena, XnPostResult* res);

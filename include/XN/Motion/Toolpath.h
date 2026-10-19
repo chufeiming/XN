@@ -43,6 +43,24 @@
  *         回滚粒度由 **Arena 整体重置**承担（见 `Mem.h`），不需要刀路级 Mark。
  *         真要细粒度回滚，应在阶段二随 Session/Delta 层一并落地（见 20 篇），
  *         而不是现在占一个名字。
+ *
+ *      **rev3 勘误（2026-10-13，负责人裁定 D-07）——`a/b/c` 最多承载 3 个旋转关节**：
+ *      `a`/`b`/`c` 是 IR 里**唯一**能带关节角的字段，而五轴/六轴构型（MIXED）
+ *      可能有 **4 个以上**旋转关节 ⇒ 现有 IR **表达不了**。
+ *      两个选项：
+ *        (a) 给 `XnMove` 加 `d`/`e` 字段 ⇒ 每条 Move 多 16 字节，
+ *            千万级刀路 = **160 MB** 额外内存，且**绝大多数刀路（三轴/五轴）
+ *            一个字节都用不上**；
+ *        (b) **裁剪 MIXED 构型的旋转轴上限为 3**。
+ *      ⇒ **裁剪 (b)**。理由：`XnKinType` 已把 MIXED 定义为"混合（头+台+附加轴）"，
+ *      而工业界真正的混合五轴机型旋转轴普遍 ≤3（T+A+B+C / A+B+C）；
+ *      为一个罕见场景给**每一条**刀路加 160 MB 内存，是把少数派的需求
+ *      摊给全体用户。⇒ `Machine.h` 的 `XnKinType` 注释已同步写明该上限。
+ *
+ *      **同时明确 `a/b/c` 的语义**：它们是"**链中按物理串联序排列的旋转关节角**"，
+ *      **不是** `joints[3..5]`。后者在 T-T（物理序 `[B][C][X][Y][Z]`）上会把
+ *      **平移的毫米值**写进 A 角——极隐蔽，因为数值范围看着"像角度"，
+ *      直到上机才炸。详见 `Machine.h` 的 rev2 勘误与《09 篇》§10.1 的 2026-10-19 修正。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、math/pos
  *  导出:   XnMoveKind、XnArcPlane、XnArcSense、XnCompMode、XnSpeedMode、
@@ -50,7 +68,8 @@
  *          XnToolpath_Create / _Reserve / _Push / _Count / _At / _Stats
  *  不变量: XnMove.structSize == sizeof(XnMove)；axis 为单位向量；
  *          kind >= ARC 时 center/radius/arcPlane/arcSense 有效；
- *          feed > 0 当且仅当该 Move 参与切削（kind != RAPID/DWELL）
+ *          feed > 0 当且仅当该 Move 参与切削（kind != RAPID/DWELL）；
+ *          **a/b/c 最多承载 3 个旋转关节**（见下方 rev3 勘误）
  *  线程:   ctx-confined（Toolpath 归属创建它的 Arena 与 Context）
  *------------------------------------------------------------------------------
  *  变更:

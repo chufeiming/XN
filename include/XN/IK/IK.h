@@ -61,7 +61,7 @@ typedef enum XnIkStatus {
 /// 多解选择策略 [STABLE]
 typedef enum XnIkSolveMode {
     XN_IK_NEAREST = 0,  ///< 就近连续（工业默认；机床抖动最小）
-    XN_IK_FIXED   = 1,  ///< 锁定指定轴（如叶盘锁 A 只摆 C）
+    XN_IK_FIXED   = 1,  ///< 锁定 `opts.lockAxis` 指定的那根轴（如叶盘锁 A 只摆 C）
     XN_IK_MIN_TURN= 2,  ///< 总转角最小（跳加工/换面用）[EVOLVING]
     XN_IK_FIXED_AXIS= 3 ///< 指定轴固定，其余就近（需 opts.lockAxis 有效）[EVOLVING]
 } XnIkSolveMode;
@@ -70,7 +70,11 @@ typedef enum XnIkSolveMode {
 typedef struct XnIkOpts {
     int32_t        structSize; ///< 必须为 `sizeof(XnIkOpts)`
     XnIkSolveMode  mode;       ///< 多解选择策略
-    int32_t        lockAxis;   ///< FIXED_AXIS 模式下要锁定的轴号（>=0）
+    int32_t        lockAxis;   ///< **FIXED 与 FIXED_AXIS 两种模式**下要锁定的轴号（>=0）
+                                ///< ⚠️ **链内关节号**（不是"第几根旋转轴"）——T-T 上二者差别很大。
+                                ///< 2026-10-19 rev2：初版注释只对 FIXED_AXIS 有效，
+                                ///< 导致 `XN_IK_FIXED` **无字段指定锁哪根轴**（形同不可用）。
+                                ///< 现两种模式共用本字段。
     XnFrame        work;       ///< 工件坐标系（刀轨点所在系；NULL 用机床默认）
     double         prev[6];    ///< 上一刀位的关节角（NEAREST 用；首刀位填 0）
     int32_t        nPrev;      ///< `prev` 有效长度（须 == chain.nJoints）
@@ -84,6 +88,17 @@ typedef struct XnIkResult {
     double    joints[6];///< 关节角（平移 mm、旋转 度）
     int32_t   nJoints;  ///< 有效关节数（== 机床链关节数）
     double    axisErr;  ///< 实际刀轴与目标刀轴的夹角误差（度）
+    /* ── rev2 追加（2026-10-13，负责人裁定 D-01）────────────────────────────
+     * **只追加到末尾**，符合 17 篇 §2.4 的版本化结构体规则 2。
+     * ABI 基线 0.1.0 **尚未发布**，此刻追加零成本。 */
+    int32_t   lockedAxis;///< **锁死轴位掩码**：bit j = 链内关节 j 被锁死（0 = 无锁死）
+                           ///< ⚠️ 多轴同时锁死时，单值 `XnIkStatus` 表达不了"该固定哪几根"；
+                           ///< 本字段给出确切轴集，上游据此**沿用上一刀位**的这些轴值。
+                           ///< 编号空间与 `XnIkOpts.lockAxis` 相同（链内关节号）。
+    double    singDist;  ///< **奇异距离**（度）：`min_j acos(|dot(V, dir_j)|)`
+                           ///< 0 = 恰在奇异；90° = 离奇异最远；无旋转关节时为 NaN 约定值。
+                           ///< 用途：不仅"避奇"，还可**离奇优化**（主动把刀路推离奇异面）——
+                           ///< 外部调研 arXiv:1910.04810 的结论。
 } XnIkResult;
 
 /**
@@ -124,13 +139,21 @@ XnStatus XnIk_Forward(XnHandle mach, const double* joints, int32_t n,
  * @param[in]  opts IK 选项（可空）。
  * @param[out] nOk  接收求解成功（含 AXIS_LOCKED）的 Move 数（可空）。
  * @param[out] nBad 接收无解/超限的 Move 数（可空）。
+ * @param[out] nLocked 接收**发生锁死**（AXIS_LOCKED）的 Move 数（可空）。
+ *                      **rev2 追加（2026-10-13，负责人裁定 D-03）**。
  * @return XnStatus 成功返回 `XN_OK`；`nBad > 0` 时返回 `XN_MACH_LIMIT`。
  * @note **就地回填而非另出数组**（ADR-5）：角度与刀位一一对应，内嵌可避免
  *       两者失步。`jointValid = 0` 的 Move 表示该刀位未解出，下游必须回退到
  *       固定姿态而**不得**沿用上一组角度（那会造成跳变）。
+ * @note **A/B/C 取"链中按物理串联序排列的旋转关节"**（≤3 个），**不是**
+ *       `joints[3..5]`——后者在 T-T 上会把**平移的毫米值**写进 A/B/C。
+ *       详见《09 篇》§10.1 的 2026-10-19 修正。
+ * @note `nLocked` 为什么必须单独回报：后处理需要区分"**解出**"与"**锁定保持**"——
+ *       前者角度是新解出的，后者是沿用上一刀位的值。两者在 NC 上的处理不同
+ *       （后者不应产生新的定位指令）。
  */
 XnStatus XnIk_SolvePath(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
-                        int32_t* nOk, int32_t* nBad);
+                        int32_t* nOk, int32_t* nBad, int32_t* nLocked);
 
 #ifdef __cplusplus
 } /* extern "C" */

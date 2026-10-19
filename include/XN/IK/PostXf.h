@@ -1,0 +1,224 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   PostXf.h
+ *  模块:   ik（L8 机床运动学） / ik（机床坐标变换与后处理映射）
+ *  职责:   工件系到机床系的复合变换、换面/换装夹的工位变换、IK 解到 NC 的映射
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **刀轨存工件系，机床系由变换得出**（ADR-5）。换机床时只换 `partFrame`
+ *      与运动链，刀轨本身不动——这是"一条刀轨多机复用"的技术前提。因此本层
+ *      的职责不是"再算一遍坐标"，而是把**已解出的刀轨**与**选定的机床**之间
+ *      的那层变换显式化：谁在哪个坐标系里、换面后往哪转、NC 该写什么。
+ *
+ *      **复合变换的次序不可交换**：`p_machine = T_part · T_wcs · p_work`。
+ *      先 `T_wcs`（工件系内部：绕 z 转 `rotary`、平移 `shift`、按 `frame`
+ *      定位），再 `T_part`（工件安装到机床）。次序写反会得到"位置对、方向
+ *      错"或反之的结果——这类错误在五轴上表现为刀轴始终差一个固定角，
+ *      极难排查。
+ *
+ *      **换面/换装夹是多工位问题，不是多坐标系问题**：换面后**刀轨不变**，
+ *      变的是"这个刀轨相对哪个工位"。故本层用工位（`XnIkStation`）承载
+ *      每次装夹的工件系，换面即换工位。**换面处工件系的重定向在刀路 IR
+ *      里不可见**——现有链接标记无法表达"此处工件系变了"，仿真与后处理会
+ *      把坐标跳变当成连续运动，上机表现是工件突然转到另一个方位。该缺口
+ *      已登记（09 篇 D-02），本层不私改已冻结的 IR 头。
+ *
+ *      **后处理要的不是角度而是"这段运动是什么"**：`XnMove` 的 A/B/C 与
+ *      `jointValid` 是 L8 就地回填给 L10 的（ADR-5：角度与刀位一一对应，
+ *      内嵌可避免两者失步）。而"哪些姿态是解出的、哪些是锁定保持的、是否
+ *      发生过等效替换"这三件事**不能**靠 A/B/C 看出来——它们在状态与计数
+ *      里。故本层额外给出逐刀位的机床系记录，供 L9 仿真与 L10 写 G54 用。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、math/pos、machine/machine、
+ *           motion/toolpath、ik/ik、ik/inverse
+ *  导出:   XnIkXf、XnIkStation、XnIkMoveSolve、XnIkPathReq、XnIkXf_Compose、
+ *          XnIkXf_ApplyPoint、XnIkXf_ApplyAxis、XnIkXf_SwappedWcs、
+ *          XnIkXf_SelectStation、XnIkXf_SolveMove、XnIkXf_SolvePath
+ *  不变量: 变换恒为**刚体变换**（旋转保长度、平移不改变方向）；`XnIkXf`
+ *          的 `part` 恒取自 `chain.partFrame`；`XnIkMoveSolve.joints` 恒按
+ *          物理串联序、长度 == 链内关节数；`XnIkMoveSolve.tip`/`axis` 恒在
+ *          **机床系**
+ *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-19  rev1  初版（阶段一：L8 坐标变换子契约冻结）
+ *============================================================================*/
+#ifndef XN_IK_POSTXF_H
+#define XN_IK_POSTXF_H
+
+#include <stdint.h>
+
+#include "XN/Core/Status.h"
+#include "XN/Core/Handle.h"
+#include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/IK/IK.h"
+#include "XN/IK/Inverse.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 工件系到机床系的复合变换描述（版本化）[INTERNAL]
+typedef struct XnIkXf {
+    int32_t structSize; ///< 必须为 `sizeof(XnIkXf)`
+    int32_t station;    ///< 工位号（0 起；换面时递增；-1 = 不适用）
+    int32_t pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    int32_t pad1;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    XnFrame part;       ///< 工件安装参考系（机床系；取自 `chain.partFrame`）
+    XnWcs   wcs;        ///< 工件坐标系（偏置 + 旋转；取自 `chain.wcs` 或工位定义）
+} XnIkXf;
+
+/// 加工工位（一次装夹 / 一次换面）[INTERNAL]
+typedef struct XnIkStation {
+    int32_t structSize; ///< 必须为 `sizeof(XnIkStation)`
+    int32_t seq;        ///< 工位序号（0 起）
+    int32_t flags;      ///< 位标志：bit0 = 主工位；bit1 = 换面工位
+    int32_t pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    XnWcs   wcs;        ///< 该工位的工件坐标系（偏置 + 旋转）
+    XnFrame part;       ///< 该工位的工件安装参考系（机床系）
+} XnIkStation;
+
+/// 单刀位的机床系解算记录（版本化；L9 仿真与 L10 后处理的直接输入）[INTERNAL]
+typedef struct XnIkMoveSolve {
+    int32_t        structSize;  ///< 必须为 `sizeof(XnIkMoveSolve)`
+    XnIkStatus     status;      ///< 该刀位的求解分类
+    XnIkLockedMask lockedMask;  ///< 锁死轴位掩码（bit j = 链内关节 j 锁死）
+    int32_t        nJoints;     ///< 有效关节数（== 链内关节数）
+    XnVec3         tip;         ///< 刀尖位置（机床系；mm）
+    XnAxis         axis;        ///< 刀轴（机床系；单位向量）
+    double         joints[6];   ///< 关节角（平移 mm、旋转 度；物理串联序）
+} XnIkMoveSolve;
+
+/// 批量解算请求（版本化；承载明细数组与统计出参）[INTERNAL]
+typedef struct XnIkPathReq {
+    int32_t        structSize; ///< 必须为 `sizeof(XnIkPathReq)`
+    int32_t        cap;        ///< `out` 数组容量（0 = 只要统计，不取逐点明细）
+    int32_t        nOut;       ///< 输出：实际写入 `out` 的条数
+    int32_t        pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    XnIkMoveSolve* out;        ///< 逐刀位明细输出数组（可空；容量须 >= `cap`）
+    XnIkPathStat*  stat;       ///< 统计输出（可空）
+} XnIkPathReq;
+
+/**
+ * @brief 由运动链与工件坐标系合成"工件系 → 机床系"的复合变换。[INTERNAL]
+ * @param[in]  chain 运动链（只读借用；提供 `partFrame`）。
+ * @param[in]  wcs   工件坐标系（可空 ⇒ 取 `chain.wcs`）。
+ * @param[out] out   接收复合变换（`out->structSize` 必须为 `sizeof(XnIkXf)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @note 复合次序**不可交换**：`p_machine = T_part · T_wcs · p_work`。
+ *       `T_wcs` = 绕工件系 z 轴转 `wcs.rotary` 度 → 平移 `wcs.shift`
+ *       → 按 `wcs.frame` 的原点与轴向定位；`T_part` = 按 `chain.partFrame`
+ *       的原点与轴向定位。
+ * @note `out->part` 恒取自 `chain.partFrame`——本层**不**另设工件安装系，
+ *       否则"换机床只换 `partFrame`"的复用前提（ADR-5）就被破坏了。
+ */
+XnStatus XnIkXf_Compose(const XnKinChain* chain, const XnWcs* wcs, XnIkXf* out);
+
+/**
+ * @brief 把工件系的点变换到机床系。[INTERNAL]
+ * @param[in]  xf       复合变换（只读借用）。
+ * @param[in]  pWork    工件系点（mm）。
+ * @param[out] pMachine 接收机床系点（mm）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法。
+ * @note 刚体变换：距离与角度在两系间保持不变，故本函数**不做**任何缩放。
+ */
+XnStatus XnIkXf_ApplyPoint(const XnIkXf* xf, const XnVec3* pWork, XnVec3* pMachine);
+
+/**
+ * @brief 把工件系的方向（刀轴）变换到机床系。[INTERNAL]
+ * @param[in]  xf       复合变换（只读借用）。
+ * @param[in]  aWork    工件系单位向量。
+ * @param[out] aMachine 接收机床系单位向量。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法。
+ * @note **方向只受旋转影响**：`V_machine = R_part · R_wcs · V_work`，
+ *       平移项对方向无贡献。实现时**不得**把点变换整套套到方向上再归一化
+ *       ——那会让"零向量"变成"非零向量"，从而丢掉"此处无有效刀轴"的信息。
+ */
+XnStatus XnIkXf_ApplyAxis(const XnIkXf* xf, const XnAxis* aWork, XnAxis* aMachine);
+
+/**
+ * @brief 把等效替换（swapped）的预旋转角落到工件坐标系上。[INTERNAL]
+ * @param[in]  base     基准工件坐标系（只读借用）。
+ * @param[in]  rotaryDeg 预旋转角（度；来自 `XnIkSolveDetail.swapRot`）。
+ * @param[in]  shift    附加平移（可空 ⇒ 不附加；mm）。
+ * @param[out] out      接收结果（`out->structSize` 必须为 `sizeof(XnWcs)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @note **为什么必须落到 WCS 上**：等效替换把台角拆成"台角 − 预旋转"与
+ *       "头角"，此时**工件系的 X/Y 轴方向随预旋转转了**。后处理写 G54 时
+ *       必须用转后的轴向，否则程序里的工件坐标系与实际不符——表现是
+ *       "工件转了但程序没转"，这类错误极难排查。
+ * @note 预旋转**只改方向不改位置**：工件的安装原点在换解前后不变。
+ */
+XnStatus XnIkXf_SwappedWcs(const XnWcs* base, double rotaryDeg, const XnVec3* shift,
+                            XnWcs* out);
+
+/**
+ * @brief 按序号取加工工位（换面 / 换装夹）。[INTERNAL]
+ * @param[in]  list 工位数组（只读借用）。
+ * @param[in]  n    工位数。
+ * @param[in]  seq  工位序号（0 起；须 < `n`）。
+ * @param[out] out  接收工位指针（**借用视图**，生命周期随 `list`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `seq` 越界。
+ * @note **换面即换工位**：刀轨（工件系）不变，换的是"这个刀轨相对哪个
+ *       工位"。故换面后的重解算走的是**同一条刀轨 + 另一个工位**，
+ *       而不是重新生成刀路。
+ * @warning **换面处的坐标跳变在刀路 IR 里不可见**：仿真与后处理若不显式
+ *          知道换面点，会把"工件突然转到另一个方位"当成连续运动。
+ *          该标记能力属刀路 IR（09 篇 D-02），本层不私改已冻结的 IR 头。
+ */
+XnStatus XnIkXf_SelectStation(const XnIkStation* list, int32_t n, int32_t seq,
+                              const XnIkStation** out);
+
+/**
+ * @brief 求解单个刀位并给出机床系结果（IK + 坐标变换）。[INTERNAL]
+ * @param[in]  mach 机床句柄。
+ * @param[in]  mv   刀位（只读；`mv->pt` 与 `mv->axis` 在工件系）。
+ * @param[in]  opts IK 选项（可空）。
+ * @param[out] out  接收解算记录（`out->structSize` 必须为 `sizeof(XnIkMoveSolve)`）。
+ * @return XnStatus 成功返回 `XN_OK`（**含 `AXIS_LOCKED`**）。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_MACH_AXIS_LOCK ≥2 根轴同时锁死（该构型禁止运动）。
+ * @retval XN_MACH_LIMIT 解超出全部行程（**不裁剪**）。
+ * @note `out->tip` 与 `out->axis` 是**机床系**量：它们已含工件系到机床系的
+ *       复合变换，是后处理写 G54 / 写 IJK 的直接依据。
+ * @note `out->status` 为 `XN_IK_SWAPPED` 时，调用方**必须**用
+ *       `XnIkXf_SwappedWcs` 把预旋转落到工件系上，否则 G54 轴向会写错。
+ */
+XnStatus XnIkXf_SolveMove(XnHandle mach, const XnMove* mv, const XnIkOpts* opts,
+                           XnIkMoveSolve* out);
+
+/**
+ * @brief 批量求解整条刀路：就地回填 A/B/C，并可选输出逐刀位明细。[INTERNAL]
+ * @param[in]     mach 机床句柄。
+ * @param[in,out] tp   刀路（**可写**；就地修改 `jointValid` 与 A/B/C 字段）。
+ * @param[in]     opts IK 选项（可空）。
+ * @param[in,out] req  批量请求（`req->structSize` 须为 `sizeof(XnIkPathReq)`）。
+ * @return XnStatus 成功返回 `XN_OK`；`req->stat` 非空且 `req->stat->nBad > 0`
+ *         时返回 `XN_MACH_LIMIT`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @note **回填规则**：`XnMove` 的 A/B/C 依次对应**链中按物理串联序排列的
+ *       旋转关节**（最多 3 个），**不是**链的末三个槽位——T-T 双摆台的
+ *       物理序是 `[B][C][X][Y][Z]`，按"末三槽"取会把平移轴的值写进 A/B/C。
+ * @note `jointValid = 0` 的刀位表示未解出：下游**不得**沿用上一组角度
+ *       （那会造成旋转轴瞬时跳变，是机床事故的成因），也不得据此出 NC。
+ * @note 逐点明细数组的**长度等于刀路 Move 数**（不是只含解出的点），
+ *       使调用方可以用下标直接对应；未解出的点其 `status` 为
+ *       `XN_IK_NO_SOLUTION` 或 `XN_IK_OUT_LIMIT`。
+ */
+XnStatus XnIkXf_SolvePath(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
+                           XnIkPathReq* req);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XN_IK_POSTXF_H */

@@ -1,0 +1,176 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Material.h
+ *  模块:   sim（L9 仿真与验证） / material（材料模型与去除量核算）
+ *  职责:   去除/剩余体积核算、材料利用率、空切与切削分列统计、刀具寿命估算
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **本头回答报价与排程要问的三个问题**：切掉了多少料、还剩多少料、
+ *      刀还能用多久。三个答案的精度要求不同，故分列而非合并成一个"汇总数"。
+ *
+ *      **空切与切削是两类问题，绝不可合并成一个数字。** 空切不浪费材料
+ *      （根本没切掉东西），但**浪费工时**——刀具在空气中走完全程。两者混报
+ *      时，材料利用率看起来正常而工时成本被低估，报价就错了。故本头把切削
+ *      与空切的 Move 数、长度、工时**分列**统计，并单独给出连续空切段清单
+ *      （`XnMaterial_AskAirRuns`）——空切段是**可改**的（抬刀高度、区域
+ *      选择、切入方式），报出它的位置才有诊断价值。
+ *
+ *      **材料利用率的定义必须写死**（10 篇 §6）：`cutVolume / stockTotal`，
+ *      即**去除占比**。若上层需要"零件体积 / 毛坯体积"意义上的坯料利用率，
+ *      须另立字段，**不得复用本项**——两者的极值方向相反，复用会让上层
+ *      静默地把一个数当成另一个。
+ *
+ *      **刀具寿命消耗是估算，不是测量**：`toolLifePct` 由实际材料去除率与
+ *      刀具额定去除率之比，乘刀具磨损系数与材料加工性系数得到。两个系数
+ *      由调用方给定——**工艺知识库属 L11，本层只消费不裁决**。
+ *      刀具未登记额定上限时本项**不可估算**，此时 `toolLifeValid` 为 0，
+ *      调用方**不得**把 `toolLifePct` 读成"刀具未磨损"。
+ *
+ *      **与残料推进同源**：本层的去除量来自 L9 残料推进的判读结果，
+ *      空切判定即"该 Move 的扫掠体在推进时是否遇到材料"。故本层与残料
+ *      推进引擎给出的数字**必须一致**——同一个数出现在两份报告里而对不上，
+ *      会让用户无法判断该信哪一份。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、tool/tool、motion/toolpath、setup/setup、
+ *           sim/remove
+ *  导出:   XnMaterialOpts、XnMaterialStat、XnMaterialAirRun、XnMaterialRequest、
+ *          XnMaterial_DefaultOpts、XnMaterial_Account、XnMaterial_AskAirRuns
+ *  不变量: 切削与空切的 Move 数之和等于参与判读的 Move 总数；
+ *          `cutVolume` 只统计切削（空切恒不贡献材料去除）；
+ *          `utilization` = `cutVolume` / `stockTotal`
+ *  线程:   partition-confined
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-19  rev1  初版（阶段一：L9 材料核算契约冻结；残料模型组）
+ *============================================================================*/
+#ifndef XN_SIM_MATERIAL_H
+#define XN_SIM_MATERIAL_H
+
+#include <stdint.h>
+
+#include "XN/Core/Status.h"
+#include "XN/Tool/Tool.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/Setup/Setup.h"
+#include "XN/Sim/Remove.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// 材料核算选项（版本化）[EVOLVING]
+typedef struct XnMaterialOpts {
+    int32_t structSize;  ///< 必须为 `sizeof(XnMaterialOpts)`；版本化打头
+    int32_t  airDetect;  ///< 非 0 = 启用空切判定（逐 Move 比对材料存在性）
+    int32_t  toolLife;   ///< 非 0 = 估算刀具寿命消耗
+    int32_t  pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    int32_t  pad1;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    double   wearFactor; ///< 刀具磨损系数（1.0 = 基准；越大越快磨损）
+    double   matFactor;  ///< 材料加工性系数（1.0 = 基准；越大越难加工）
+    double   stockTotal; ///< 毛坯原始体积（mm³；<= 0 = 由残料模型推导）
+} XnMaterialOpts;
+
+/// 材料与工时统计（版本化）[EVOLVING]
+typedef struct XnMaterialStat {
+    int32_t structSize;    ///< 必须为 `sizeof(XnMaterialStat)`；版本化打头
+    int32_t  nCutMoves;    ///< 切到材料的 Move 数（**有效切削**）
+    int32_t  nAirMoves;    ///< 空切的 Move 数（**未切到材料**）
+    int32_t  nAirRuns;     ///< 连续空切段数
+    int32_t  toolLifeValid;///< 非 0 = `toolLifePct` 有意义（否则该项不可估算）
+    int32_t  pad0;         ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    double   cutVolume;    ///< 去除材料体积（mm³；**只统计切削**）
+    double   stockVolume;  ///< 剩余材料体积（mm³）
+    double   stockTotal;   ///< 毛坯原始体积（mm³）
+    double   utilization;  ///< 材料利用率 = `cutVolume` / `stockTotal`
+    double   cutLength;    ///< 有效切削长度（mm）
+    double   airLength;    ///< 空切长度（mm）
+    double   cutTimeSec;   ///< 切削工时（s）
+    double   airTimeSec;   ///< 空切工时（s）
+    double   mrr;          ///< 材料去除率（mm³/min；切削段平均）
+    double   toolLifePct;  ///< 刀具寿命消耗估计（0..1；> 1 = 过载）
+} XnMaterialStat;
+
+/// 连续空切段记录 [STABLE]
+typedef struct XnMaterialAirRun {
+    int32_t firstMove; ///< 段首 Move 序号（含）
+    int32_t lastMove;  ///< 段尾 Move 序号（含）
+    int32_t pad0;      ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    int32_t pad1;      ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    double  length;    ///< 该段长度（mm）
+    double  timeSec;   ///< 该段工时（s）
+} XnMaterialAirRun;
+
+/// 材料核算请求（版本化；打包以守住"参数 ≤ 5"的纪律）[EVOLVING]
+typedef struct XnMaterialRequest {
+    int32_t              structSize; ///< 必须为 `sizeof(XnMaterialRequest)`
+    int32_t              pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    const XnToolpath*    tp;         ///< 刀路（只读）
+    const XnTool*        tool;       ///< 刀具（只读；提供直径/刃数/额定参数）
+    const XnStockModel*  stock;      ///< 残料模型（只读；提供剩余体积）
+    const XnMaterialOpts* opts;      ///< 核算选项（可空 = 默认）
+} XnMaterialRequest;
+
+/**
+ * @brief 写入材料核算的默认选项。[STABLE]
+ * @param[out] opts 接收默认选项（`opts->structSize` **由本入口写入**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `opts` 为 NULL。
+ * @note 默认**开启**空切判定与刀具寿命估算：两者都是工业报价与排程的必需
+ *       输入，默认关闭等于让上层拿到一份"看起来干净"的错账。
+ * @note 默认两个系数取 1.0（基准材料 + 基准磨损）；真实值属工艺知识库，
+ *       由 L11 给出。
+ */
+XnStatus XnMaterial_DefaultOpts(XnMaterialOpts* opts);
+
+/**
+ * @brief 核算一条刀路的材料去除与工时（切削与空切分列）。[STABLE]
+ * @param[in]  part 所属分区号（残料模型须与本分区同属）。
+ * @param[in]  req  核算请求（刀路 / 刀具 / 残料模型 / 选项）。
+ * @param[out] out  接收统计（`out->structSize` 必须为 `sizeof(XnMaterialStat)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_WRONG_PARTITION 残料模型不属本分区。
+ * @note **切削与空切必须分列读**：`cutVolume` 只统计切削；空切不贡献任何
+ *       材料去除量，但它的长度与工时计入 `airLength` / `airTimeSec`。
+ *       两者不可相加成一个"总工作量"——那正是把两类问题混为一谈。
+ * @note `utilization` 的口径是 **去除占比**（`cutVolume / ` `stockTotal`），
+ *       见 10 篇 §6。坯料利用率（零件体积 / 毛坯体积）**不是**本项。
+ * @note `stockTotal` 取 `opts->stockTotal`；该值 <= 0 时由残料模型的剩余量
+ *       与已去除量之和推导。
+ * @note `toolLifePct` > 1 表示**刀具过载**，调用方应据此触发换刀或报警
+ *       （与刀具段的过载告警联动）。
+ * @see XnMaterial_AskAirRuns
+ */
+XnStatus XnMaterial_Account(int32_t part, const XnMaterialRequest* req,
+                             XnMaterialStat* out);
+
+/**
+ * @brief 取连续空切段清单（两段式）。[STABLE]
+ * @param[in]  part 所属分区号（残料模型须与本分区同属）。
+ * @param[in]  req  核算请求（与核算入口同一组输入）。
+ * @param[out] buf  接收空切段（**调用方提供**的缓冲，容量 `cap`）。
+ * @param[in]  cap  `buf` 的容量（元素数）。
+ * @param[out] n    接收段数（成功时为已写入数；溢出时为**需求数**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容**不得依赖**。
+ * @retval XN_BAD_PARAM 参数非法或 `cap < 0`。
+ * @retval XN_WRONG_PARTITION 残料模型不属本分区。
+ * @note **失败契约**：除 `XN_OVERFLOW` 外的一切失败**必须不**写 `*n` 与
+ *       `buf`——写 0 与"没有空切段"不可区分。
+ * @note **"没有空切段"是正常结果**：返回 `XN_OK` 且 `*n == 0`。
+ * @note 本入口与核算入口复用同一套判读，**同输入必给同输出**；实现层
+ *       应当缓存判读结果以避免重复计算，但该优化**不得**改变输出。
+ * @note 空切段是**可改**的诊断项：报出它的 Move 区间与工时占比，用户才
+ *       能判断是抬刀过高还是区域选择有误。
+ * @see XnMaterial_Account
+ */
+XnStatus XnMaterial_AskAirRuns(int32_t part, const XnMaterialRequest* req,
+                                XnMaterialAirRun* buf, int32_t cap, int32_t* n);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XN_SIM_MATERIAL_H */
