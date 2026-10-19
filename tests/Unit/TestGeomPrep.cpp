@@ -14,6 +14,14 @@
  *      若哪天这些入口在无 XK 构型下"成功"了，本用例反而判红：那说明有人在没有
  *      几何的情况下臆造了几何。
  *
+ *      **构型感知（D-72）**：接上 XK（`-DXN_WITH_XK=ON` ⇒ `XN_HAVE_XK=1` PUBLIC
+ *      传播到本目标）后，"几何缺席"这个前提**不再成立**，容差入口也不再降级；
+ *      此时本用例改为断言"**非引用句柄按垃圾进报错**"（`XN_BAD_PARAM`，即
+ *      `XnBody_Resolve` 的载荷标记校验生效）且同样**不改写调用方出参**。
+ *      **引用路径的正确性**（`tolEff` 与 `XkTol_Effective` **逐位相同**）由 XK
+ *      接入阶段 1 的离屏探针覆盖，**不在本用例内**——本用例的 `body` 是裸实体，
+ *      不是经引用桥登记的引用。
+ *
  *      **不依赖 XK 的簿记与判据必须真实实现**（AGENTS.md §3.4 后半句）：毛坯定义
  *      的几何自洽性校验（`XnStock_Validate`）是纯值判据，本层已完整实现，故本用例
  *      对它做**逐条**断言——含 NaN 拦截（判据写成 `!(x > 0)` 而非 `x <= 0`，
@@ -293,8 +301,14 @@ XN_TEST(Unit, GeomPrepHonestStub)
     memset(&tol, 0, sizeof(tol));
     tol.structSize = static_cast<int32_t>(sizeof(XnPrepTol));
     tol.tolEff = 12345.0;                            // 哨兵
+#ifdef XN_HAVE_XK
+    /* 构型 B（已接 XK）：容差入口**不再降级**；但本用例的 `body` 是裸实体
+     * （非经引用桥登记）⇒ 属"垃圾进" ⇒ 必须报错且不改写出参（D-72）。 */
+    XN_CHECK_STATUS_EQ(XnPrep_AskTol(fx.id, body, &prepOpts, &tol), XN_BAD_PARAM);
+#else
     XN_CHECK_STATUS_EQ(XnPrep_AskTol(fx.id, body, &prepOpts, &tol), XN_NOT_IMPLEMENTED);
-    XN_CHECK_NEAR(tol.tolEff, 12345.0, 0.0, "诚实桩：降级不得改写调用方出参");
+#endif
+    XN_CHECK_NEAR(tol.tolEff, 12345.0, 0.0, "降级或拒识：都不得改写调用方出参");
 
     /* ── 毛坯干涉快检：缺零件包围盒 ⇒ 整体降级，**不写快检结果** ─────── */
     XnPrepStockCheck check;

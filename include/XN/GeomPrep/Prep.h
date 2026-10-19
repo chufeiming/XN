@@ -190,7 +190,9 @@ XnStatus XnPrep_AskDefaults(XnPrepOpts* opts);
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 空指针或 `structSize` 不符。
  * @retval XN_STALE_HANDLE 句柄悬空。
- * @retval XN_PREPFAULT_TOL_BAD 容差非法（<= 0，或缝合容差与最小壁厚下限冲突）。
+ * @retval XN_PREP_FAULT 容差非法（<= 0，或缝合容差与最小壁厚下限冲突）；**具体分类
+ *                   见 `XnPrepFault`（`XN_PREPFAULT_TOL_BAD`）——分类枚举值不是
+ *                   状态码，不单独作为 @retval**（D-73）。
  * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**（有效容差来自 XK）。
  * @note **换精度设置后诊断必须仍可复现**：报告里带的是本入口输出的实际生效值，
  *       不是用户输入的期望值。L6 离散与 L9 仿真应读同一个值，否则二者对
