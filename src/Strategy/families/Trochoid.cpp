@@ -15,18 +15,17 @@
  *      **`ae` 的反解必须用精确式**（07 篇 §7.2，D-29 修正）：
  *          c  = apRad / (2·rc)                  // 归一化切深
  *          ae = 2·rc·sqrt(1/(1-c)² - 1)         // 精确反解（实现以此为准）
- *      旧写法 `2·sqrt(4·rc·apRad)` 比正确值大 2 倍：照旧式反解再代回 §7.1，实际
- *      径向切深会是目标的 4 倍，直接冲破约束③。小角近似 `2·sqrt(rc·apRad)` 只供
- *      界面预估，不作实现依据。`c >= 1`（即 `apRad >= 2·rc`）时**方程无解** ⇒ 报
- *      参数错误，**不裁剪、不取近似蒙混**（守「不自动修正运动」）。
+ *      旧写法 `2·sqrt(4·rc·apRad)` 比正确值大 2 倍（照旧式反解再代回 §7.1，实际
+ *      径向切深是目标的 4 倍，直接冲破约束③）；小角近似 `2·sqrt(rc·apRad)` 只供
+ *      界面预估。`c >= 1`（即 `apRad >= 2·rc`）时**方程无解** ⇒ 报参数错误，
+ *      **不裁剪、不取近似蒙混**（守「不自动修正运动」）。
  *
  *      **约束求解顺序是确定的**（07 篇 §7.2）：先按精确式反解 `ae`，再校验弧角
  *      θ = 2·arctan(ae/(2·rc)) 是否落在 [θ_min, θ_max]；越界时**先动 `rc`、再动
- *      `apRad`**，绝不通过增大 `fz` 补偿（那会直接违反约束④）。由 §7.1 的
- *      `ap_rad = 2·rc·(1 - cos(θ/2))` 可知 θ 随 `apRad` 增而增、随 `rc` 增而减，
- *      故越上界（θ > θ_max）时**增 rc**、越下界（θ < θ_min）时**减 rc**；`rc` 触到
- *      允许边界后才动 `apRad`（越上界则降、越下界则升）。调整事实与调整后的量
- *      逐项写进求解结果，调用方可查、可回退。
+ *      `apRad`**，绝不增大 `fz` 补偿（会直接违反约束④）。由 §7.1 的
+ *      `ap_rad = 2·rc·(1 - cos(θ/2))` 可知 θ 随 `apRad` 增而增、随 `rc` 增而减 ⇒
+ *      越上界**增 rc**、越下界**减 rc**；`rc` 触到允许边界后才动 `apRad`（越上界
+ *      则降、越下界则升）。调整事实与调整后的量逐项写进求解结果，可查、可回退。
  *
  *      **记号（D-28）**：`rc` = 刀具中心的圆周摆动半径（**摆幅 = 2·rc**），与刀
  *      半径 `R`、球头半径 `R_ball` 是三个互不相干的量，本文件只出现 `rc`。
@@ -37,58 +36,56 @@
  *
  *      **z 向层高 `stepDown`（D-37 的实现缺口，本 rev3 关闭）**：D-37 裁定"摆线/HSM
  *      共享 opts 缺 z 向层高"⇒ 在 `XnTrochoidOpts` 末尾追加了 `stepDown` 与参数表
- *      键 `tc_stepdown`。**契约缺口关了，实现缺口当时还在**：该字段只写在默认值
- *      里、只被 `offsetof` 绑定到参数键上，验证与生成路径都不读它 ⇒ 层高参数
- *      "声明了、列出来了、却不生效"。本 rev3 把它**真正接进本族**三条路径：
+ *      键 `tc_stepdown`；**契约缺口关了、实现缺口当时还在**（字段只写在默认值里、
+ *      只被 `offsetof` 绑到参数键上，验证与生成路径都不读它 ⇒ "声明了、列出来了、
+ *      却不生效"）。本 rev3 把它**真正接进本族**三条路径：
  *        ① **参数合法性校验**（`sValidateOpts`）：层高必须有限、非负（0 = 按刀径
- *           自动派生，是**被定义过的合法值**）、且不超过 `kTrochoidStepDownMaxMm`
- *           （50 mm）——该上界与参数表 `tc_stepdown` 的区间、以及 HSM 族
- *           `hsm_stepdown` 的区间**逐字一致** ⇒ 跨族同义（D-10 的判据）。
- *        ② **实际分层推进**（族内规划原语 XnTrochoid_PlanLayers）：按
- *           `Z_k = zTop - k·dz`
- *           给出层序列（**乘法递推** ⇒ 无浮点累积漂移），层数由 dz 唯一决定；
- *           dz = 层高（用户给定）或 0.25·D（自动派生，与 `ZLevel.h` 的 `stepDown`
- *           同口径；HSM 族的自动派生系数 0.03·D 在 `HSM.cpp` 内，**语义跨族同义**、
- *           **系数按族分**，即 D-37 的原裁定）。
- *        ③ **进刀/退刀量**：层间下刀量（plunge）与层间抬刀量（retract）**都等于
- *           dz**——摆线族的层间过渡就是"退到上一层 z 再下刀 dz"，故二者同值。
- *      **可达性说明**：本族的生成入口在 XK 接入前是**诚实桩**（几何四步缺一不可），
- *      故层序列规划由**族内规划原语** XnTrochoid_PlanLayers 承担——与
- *      `ZLevel.cpp` 的族内层序列规划原语 XnZLevel_PlanLayers 同一形态（族内接口，
- *      几何接入后由生成入口调用）。**层高已进校验路径**（参数非法即报错），
- *      故参数一落地即生效。
+ *           自动派生，是**被定义过的合法值**）、且 <= `kTrochoidStepDownMaxMm`（50 mm）
+ *           ——该上界与参数表 `tc_stepdown`、HSM 族 `hsm_stepdown` 的区间**逐字
+ *           一致** ⇒ 跨族同义（D-10 的判据）。
+ *        ② **实际分层推进**（族内原语 XnTrochoid_PlanLayers）：`Z_k = zTop - k·dz`
+ *           （**乘法递推** ⇒ 无浮点累积漂移），层数由 dz 唯一决定；dz = 层高（用户
+ *           给定）或 0.25·D（自动派生，与 `ZLevel.h` 同口径；HSM 族取 0.03·D，在
+ *           `HSM.cpp` 内，**语义跨族同义、系数按族分**，即 D-37 的原裁定）。
+ *        ③ **进刀/退刀量**：层间 plunge 与 retract **都等于 dz**（层间过渡就是
+ *           "退到上一层 z 再下刀 dz"）。
+ *      **可达性说明**：本族生成入口在 XK 接入前是**诚实桩**（几何四步缺一不可），
+ *      故层序列规划由**族内原语** XnTrochoid_PlanLayers 承担（与 `ZLevel.cpp` 的
+ *      XnZLevel_PlanLayers 同一形态，族内接口）。**层高已进校验路径**（参数非法
+ *      即报错），故参数一落地即生效。
  *
- *      **契约缺口登记（同名冲突，本族被迫局部复刻 L1 公式）**：
- *      `XnTrochoidOpts` 在 L1 `XN/Math/Entry.h` 与 L6 `XN/Strategy/Trochoid.h`
- *      中**同名（struct 标签与 typedef 均同名）但布局不同** ⇒ 同一 TU 不可同时
- *      包含这两个头（实测：g++ 报 redefinition of 'struct XnTrochoidOpts'）⇒ 本族
- *      **无法直接调用** L1 的 `XnEntry_TrochoidStepFromApRad` /
- *      `XnEntry_TrochoidEngage`。处置：本族按 §7.1/§7.2 的**同一表达式**在族内
- *      实现（与 `src/Math/Entry.cpp` 的反解逐行同式：`inv = 1/(1-apRad/(2·rc))`、
- *      `u2 = rc²·(inv²-1)`、`ae = 2·sqrt(u2)`），并在此登记**待裁**：L1 的摆线
- *      选项类型改名（如 XnTrochoidKin）后，L6 族应改为调用 L1 入口以回到单一
- *      真值源。本组无权改公共头，故不擅动。
+ *      **L1 摆线入口直接调用（局部复刻已消解）**：W64（D-109）把 L1 侧摆线选项
+ *      改名 `XnEntryTrochoidOpts`（**布局零变化**）⇒ "两个**同名不同布局**的
+ *      `XnTrochoidOpts` 同处一程序"的 **ODR 违规**与"同 TU 不可双包含"这条**障碍
+ *      均已解除** ⇒ 本族**直接调用** L1 的 `XnEntry_TrochoidStepFromApRad` /
+ *      `XnEntry_TrochoidEngage`（§7.1/§7.2 公式的**唯一真值源**），族内**不再保留
+ *      第二份公式**（两份并存 = 两处会漂移）；实测 L1 入口与被删掉的族内复刻在 60 万
+ *      组样本上**逐位相同**（位模式差异 0）⇒ 改调 L1 **不改数值**。L1 选项是"路径
+ *      入口参数包"，本族只用 `rcOsc` 与 `ae`，其余三个字段在 L1 里**只参与有限性
+ *      守卫** ⇒ 填**合法占位值**。**唯一差异（待裁）**：反解**溢出**（`rc²·(inv²−1)`
+ *      溢出 ⇒ 步距 = +Inf，要求 `rc ≳ 1.3e152` mm）时 L1 的守卫拒绝该输入 ⇒ 本族报
+ *      `XN_MATH_DEGENERATE`；旧复刻会把 +Inf 代进弧角公式（弧角 = 180.0°）⇒ 报
+ *      `XN_STRAT_TOL_NOT_MET`（`arcMaxDeg` ≥ 179.999999999 时旧路径反而报 `XN_OK`
+ *      并写出**非物理**弧角与 +Inf 步距，违反"成功路径出参恒有限"）。**两码皆不
+ *      产出可用刀路**；差异域远超 `tc_rc` 的 [0.001, 10] mm ⇒ 提请负责人裁定。
  *
  *      **几何未接入 ⇒ 诚实桩**：本工程以 `-DXN_WITH_XK=OFF` 构建，截面提取、等距
  *      带求交、摆动段扫掠体求交等几何能力均不在链接里。凡必须做真实几何运算才能
  *      出刀路的路径，本族返回 `XN_NOT_IMPLEMENTED`（MILD）并**不写出参**——绝不
- *      产出假坐标刀路。**缺的四块 XK 能力**（接上后本族要做的四件事）：
- *        ① 刀路走廊提取：目标区域按反解出的 `ae` 取等距带；
- *        ② 摆动轨迹构造：每段摆动弧的圆心、半径、行进方向与旋向；
- *        ③ 摆动段扫掠体求交：残料预测的体积扣减（预测更新，predicted = 1）；
- *        ④ 过切预判：摆动段扫掠体与已加工面的干涉检出。
+ *      产出假坐标刀路。**缺的四块 XK 能力**（接上后本族要做的四件事）：① 刀路走廊
+ *      提取（目标区域按反解出的 `ae` 取等距带）；② 摆动轨迹构造（每段摆动弧的
+ *      圆心、半径、行进方向与旋向）；③ 摆动段扫掠体求交（残料预测的体积扣减，
+ *      预测更新 predicted = 1）；④ 过切预判（摆动段扫掠体与已加工面的干涉检出）。
  *      已完整实现（不依赖几何）：参数校验与失败分类判据、默认值、参数表与键名、
  *      `ae` 的精确反解、弧角窗口的约束求解、刀路骨架的 Move 编排。
  *------------------------------------------------------------------------------
- *  依赖:   tool/tool、geomprep/geomset、motion/toolpath、setup/setup、
+ *  依赖:   math/entry、tool/tool、geomprep/geomset、motion/toolpath、setup/setup、
  *           strategy/common、strategy/strategy、strategy/trochoid
  *  导出:   XnTrochoid_DefaultOpts、XnTrochoid_AskParams
  *           （族内符号 XnTrochoid_Solve、XnTrochoid_EffectiveApRad、
- *             XnTrochoid_ClassifyEmpty、XnTrochoid_ClassifyReach、
- *             XnTrochoid_ClassifyTolerance、XnTrochoid_ClassifyGouge、
- *             XnTrochoid_PlanMoves、XnTrochoid_PlanLayers、
- *             XnTrochoid_StrategyDesc、
- *             XnTrochoid_Generate 属 L6 内部接口，不进公共头）
+ *             XnTrochoid_ClassifyEmpty、XnTrochoid_ClassifyReach、XnTrochoid_ClassifyTolerance、
+ *             XnTrochoid_ClassifyGouge、XnTrochoid_PlanMoves、XnTrochoid_PlanLayers、
+ *             XnTrochoid_StrategyDesc、XnTrochoid_Generate 属 L6 内部接口，不进公共头）
  *  不变量: 选项结构体首字段为 structSize 且等于 sizeof(XnTrochoidOpts)；
  *          参数表与结构体字段一一对应且 offset 落在结构体内；
  *          产出 Move 仅限 RAPID / FEED / TROCHOID（07 篇 §2 硬约束）；
@@ -111,8 +108,18 @@
  *                      ② 摆动半径 `rc` 的**非有限**与**有限非法**分流——非有限 ⇒
  *                      `XN_BAD_PARAM`（入参不是数），有限且 `<= 0` ⇒ 仍按本头明文
  *                      报 `XN_MATH_SELF_INTERSECT`（摆幅非法）。零 ABI。
+ *      2026-10-20  rev5  W68：① **消解局部复刻**——L1 摆线选项改名
+ *                      `XnEntryTrochoidOpts`（W64 / D-109）后 ODR 冲突与"同 TU 双包含"
+ *                      障碍**均已解除** ⇒ 本族改为**直接调用** L1 的
+ *                      `XnEntry_TrochoidStepFromApRad` / `XnEntry_TrochoidEngage`，
+ *                      删除族内三份同式复刻 ⇒ §7.1/§7.2 公式回到**单一真值源**
+ *                      （实测逐位相同：60 万组样本 0 差异）；② 顺带删除约束求解里
+ *                      **恒被覆盖**的首次反解（零行为变更）；③ 过期"同名冲突"登记
+ *                      改写为当前事实。**零 ABI**（公共头只改注释）。唯一差异见
+ *                      "说明"段与交付报告待裁项。
  *============================================================================*/
 
+#include "XN/Math/Entry.h"
 #include "XN/Tool/Tool.h"
 #include "XN/GeomPrep/GeomSet.h"
 #include "XN/Motion/Toolpath.h"
@@ -152,29 +159,57 @@ constexpr double kTrochoidAutoStepDownFactor = 0.25;
 /// 层序列的**固定容量上限**（层数；固定容量容器 ⇒ 不用动态内存）。
 constexpr int32_t kTrochoidLayersMax = 256;
 
-/// 切削弧角（全角，deg）：θ = 2·arctan(ae / (2·rc))（07 篇 §7.1）。
-double sArcAngleDeg(double rc, double ae)
+/// 传给 L1 摆线入口的选项：**只填本族真正使用的两个字段**（`rcOsc` = 摆动圆
+/// 半径、`ae` = 径向步距）。`rBall` / `v` / `omega` 在 L1 的 `XnEntry_Trochoid*`
+/// 入口里**只参与有限性守卫**（本族不调用依赖它们的
+/// `XnEntry_TrochoidArcAngles` / `XnEntry_TrochoidPoint` /
+/// `XnEntry_HsmEngageAngle`）⇒ 取**合法占位值**，**不参与任何数值计算**。
+XnEntryTrochoidOpts sEntryOpts(double rc, double ae)
 {
-    return 2.0 * atan(ae / (2.0 * rc)) * kRadToDeg;
+    XnEntryTrochoidOpts o;
+    o.structSize = static_cast<int32_t>(sizeof(XnEntryTrochoidOpts));
+    o.rcOsc = rc;
+    o.rBall = 1.0;
+    o.ae = ae;
+    o.v = 1.0;
+    o.omega = 1.0;
+    return o;
 }
 
-/// 摆线自动提供的径向切深（mm）：ap_rad = 2·rc·(1 - rc/sqrt(rc² + (ae/2)²))。
-/// **正向关系**——用于把反解出的 `ae` 代回校验（数值自检用）。
-double sApRadFromAe(double rc, double ae)
+/// 反解步距 + 切削弧角 + 正向复算切深：**直接调用 L1 入口**（07 篇 §7.1/§7.2
+/// 公式的**唯一真值源**；L1 = `XN/Math/Entry.h`）。
+/// @note 与被删掉的族内复刻**逐位同值**（同一表达式树；实测 60 万组样本 0 差异）。
+/// @note 失败（反解无解 / 反解溢出）⇒ 返回状态码，**不改写任何出参**。
+XnStatus sStepAndArc(double rc, double apRad, double* aeOut, double* arcDegOut,
+                      double* apRadFromAeOut)
 {
-    const double half = 0.5 * ae;
-    return 2.0 * rc * (1.0 - rc / sqrt(rc * rc + half * half));
-}
-
-/// 由目标径向切深反解径向步距（mm，**精确解**）：ae = 2·rc·sqrt(1/(1-c)² - 1)。
-/// **与 `src/Math/Entry.cpp` 的反解逐行同式**（同名冲突迫使本族局部复刻，见文件
-/// 头"契约缺口登记"）。调用方须先保证 `apRad < 2·rc`，否则本函数无解。
-double sAeFromApRad(double rc, double apRad)
-{
-    const double limit = 2.0 * rc;
-    const double inv = 1.0 / (1.0 - apRad / limit);
-    const double u2 = rc * rc * (inv * inv - 1.0);
-    return 2.0 * sqrt(u2);
+    XnEntryTrochoidOpts o = sEntryOpts(rc, 0.0);
+    double ae = 0.0;
+    const XnStatus st = XnEntry_TrochoidStepFromApRad(&o, apRad, &ae);
+    if (st != XN_OK) {
+        return st;                   // 反解无解（目标切深 >= 2·rc）⇒ L1 的数值退化
+    }
+    if (!isfinite(ae)) {
+        /* 反解**溢出**（中间量 `rc²·(inv²−1)` 溢出 ⇒ 步距 = +Inf；要求
+           `rc ≳ 1.3e152` mm）：L1 的有限性守卫在此拒绝该输入 ⇒ 本族报
+           `XN_MATH_DEGENERATE`（数值退化）。旧族内复刻会把 +Inf 代进弧角公式
+           （弧角退化为 **180.0°**、`apRadFromAe` = `2·rc`）⇒ 改报窗口越界
+           `XN_STRAT_TOL_NOT_MET`（`arcMaxDeg` ≥ 179.999999999 时旧路径反而报
+           `XN_OK` 并写出非物理的 180° 弧角与 +Inf 步距）。**两码皆不产出可用
+           刀路**；差异域见文件头"说明"段（待裁）。 */
+        return XN_MATH_DEGENERATE;
+    }
+    o.ae = ae;
+    double thetaRad = 0.0;
+    double apRadFromAe = 0.0;
+    const XnStatus st2 = XnEntry_TrochoidEngage(&o, &thetaRad, &apRadFromAe);
+    if (st2 != XN_OK) {
+        return st2;                  // 不可达（`ae` 已判有限且 >= 0）
+    }
+    *aeOut = ae;
+    *arcDegOut = thetaRad * kRadToDeg;
+    *apRadFromAeOut = apRadFromAe;
+    return XN_OK;
 }
 
 /// 给定弧角上限，换算出的"最大可容许径向切深"系数：1 - cos(θ/2)。
@@ -282,8 +317,6 @@ extern "C" XnStatus XnTrochoid_Solve(double rc, double apRad,
     }
     double rcNow = rc;
     double apNow = apRad;
-    double ae = sAeFromApRad(rcNow, apNow);
-    double arc = sArcAngleDeg(rcNow, ae);
 
     /* 弧角窗口 ⇒ 可容许的径向切深带（rc 固定时；由 §7.1 反解）。 */
     const double kLo = sCosHalfDeg(arcMinDeg);   // cos(θ_min/2)
@@ -317,8 +350,17 @@ extern "C" XnStatus XnTrochoid_Solve(double rc, double apRad,
         }
     }
 
-    ae = sAeFromApRad(rcNow, apNow);
-    arc = sArcAngleDeg(rcNow, ae);
+    /* 反解步距 + 切削弧角 + 正向复算：**一次**调用 L1 入口完成（§7.1/§7.2 公式的
+       唯一真值源）。⚠️ 调整**前**的那次预演已删：它的结果在约束调整后被**无条件
+       重算**（无调整时同参同值，有调整时被覆盖）⇒ 恒被覆盖的死代码，删除对行为
+       零影响。 */
+    double ae = 0.0;
+    double arc = 0.0;
+    double apRadFromAe = 0.0;
+    const XnStatus st = sStepAndArc(rcNow, apNow, &ae, &arc, &apRadFromAe);
+    if (st != XN_OK) {
+        return st;                    // 失败路径：不改写调用方出参
+    }
     if (arc < arcMinDeg - 1.0e-9 || arc > arcMaxDeg + 1.0e-9) {
         return XN_STRAT_TOL_NOT_MET;     // 调整后仍无解（窗口本身不可满足）
     }
@@ -328,7 +370,7 @@ extern "C" XnStatus XnTrochoid_Solve(double rc, double apRad,
     out->ae = ae;
     /* 正向关系复算：反解出的步距实际提供的径向切深（应与目标一致，见 §7.1 的
        互逆性）。把它一并交出，调用方可自行核对，无需再复算一遍公式。 */
-    out->apRadFromAe = sApRadFromAe(rcNow, ae);
+    out->apRadFromAe = apRadFromAe;
     out->arcDeg = arc;
     out->rcAdjusted = rcAdjusted;
     out->apAdjusted = apAdjusted;

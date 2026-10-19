@@ -76,6 +76,10 @@
  *                      `XnStrategyDesc.version` 随之递增（布局变更必须递增）。
  *      2026-10-20  rev3  W58：补**非有限浮点入参的拒绝契约**与"`rc` 非有限 vs
  *                      摆幅非法"的分流说明（纯注释，零 ABI；D-94 第三类浮点入参）。
+ *      2026-10-20  rev4  W68：补 @note 登记与 L1 的"同名不同义"**已由 W64
+ *                      （D-109）解除**（L1 侧改名 `XnEntryTrochoidOpts`，布局零
+ *                      变化），并说明本族公式**直接调用 L1 的 `XnEntry_Trochoid*`
+ *                      入口**。**纯注释，零 ABI**（字段、类型、签名一字未动）。
  *============================================================================*/
 #ifndef XN_STRATEGY_TROCHOID_H
 #define XN_STRATEGY_TROCHOID_H
@@ -121,6 +125,16 @@ extern "C" {
  *        `XN_MATH_SELF_INTERSECT`（那是工艺/几何问题）；**非有限**才报
  *        `XN_BAD_PARAM`（入参不是数）。两者混用会让调用方把垃圾输入误读成
  *        "这把刀摆不动"。
+ *  @note **与 L1 的"同名不同义"历史（已解除）**：本类型曾与 L1
+ *        `XN/Math/Entry.h` 的摆线选项**同名（struct 标签与 typedef 均同名）但
+ *        布局不同**（L1 那个 5 个 double，本类型 8 个）⇒ 同一程序内同时存在即
+ *        违反 **ODR**（W64 实测：Release+LTO 报 2 条 `-Wodr`）。
+ *        **W64（D-109）已把 L1 侧改名 `XnEntryTrochoidOpts`**（**布局零变化**：
+ *        字段、偏移、`sizeof` 一字未动）⇒ 冲突解除；**本类型保持原名与布局
+ *        不变**（它被 `XnHsmOpts` 类型别名、两个族实现与参数描述表广泛引用）。
+ *        本族的摆线公式（步距反解 / 弧角 / 正向复算）**直接调用 L1 的
+ *        `XnEntry_TrochoidStepFromApRad` / `XnEntry_TrochoidEngage` 入口**
+ *        ⇒ §7.1/§7.2 的公式在库内**只有一份**（单一真值源）。
  */
 typedef struct XnTrochoidOpts {
     int32_t structSize;  ///< 必须为 `sizeof(XnTrochoidOpts)`；版本化打头
