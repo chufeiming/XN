@@ -26,29 +26,44 @@
  *      本用例对进退刀构造与统计汇总各做一次"两次生成、逐字节比对"。
  *
  *      **契约缺口（现象 → 依据 → 处置 → 待裁）**：
- *      ① 现象——弧长统计按《08 篇》§8 的"起止点对圆心的**带符号小角差**"求得，
- *         该口径**无法表达 > 180° 的圆弧**：270° 弧的端点角差被归一到 90°，
- *         弧长因此被低估（270° 弧按 90° 计）。
- *         依据——`src/Motion/Toolpath.cpp` 的 `sSignedArcTheta`（归一到 (-π, π]）
- *         与《08 篇》§8 的统计表口径。
- *         处置——**遵口径**：本用例按现行口径断言并在断言处如实披露该限制；
- *         不在测试里"改口径求绿"，也不动实现。
- *         待裁——弧长是否改由 `arcSense` + `arcFull` 表达整段扫角（则统计表口径
- *         与 §3.1 的长度口径需一并统一）。
+ *      ① 现象——**弧长口径**：旧口径按《08 篇》§8 的"起止点对圆心的**带符号小角差**"
+ *         求得，该口径**无法表达 > 180° 的圆弧**（270° 弧按 90° 计，弧长被低估 2/3）⇒
+ *         低估会进入**工时估算**与**碰撞检测的路径长度 / 进退刀量**，是**安全相关**的
+ *         错误方向。
+ *         依据——负责人裁决 **D-55**（登记于 `23 篇`）：弧长改按该段圆弧的**真实扫角**
+ *         计（`arcSense` 参与补全、整圆恒 2π）；实现见 `src/Motion/Toolpath.cpp` 的
+ *         `sArcSweepAngle`。
+ *         处置——本用例按 **D-55 的真实扫角口径**断言：同一对端点、**只换旋向** ⇒
+ *         弧长**必须不同**（90°/270° 对照组，比值 3:1），并另立一条断言钉住**畸形输入
+ *         的降级路径**（见下 ③）。不在测试里"改口径求绿"，也不动实现。
+ *         待裁——《08 篇》§8 的统计表原文尚未同步为真实扫角口径（已在实现侧登记），
+ *         §8 与 §3.1 的长度口径需一并统一。
  *      ② 现象——`XnToolpath_Stats` 无机床参数，`rapidTime` 恒为 0。
  *         依据——`src/Motion/Toolpath.cpp` 文件头缺口 ②（已登记）。
  *         处置——遵契约（不假造快移速度），本用例不断言 `rapidTime` 的数值。
  *         待裁——`XnToolpathStats` 末尾追加机床引用，或另开带机床参数的统计入口。
+ *      ③ 现象——弧的**起点或终点落在圆心**（半径向量退化）时，真实扫角**不可定**
+ *         （该 Move 本身畸形）。
+ *         依据——`src/Motion/Toolpath.cpp` 的 `sArcSweepAngle` 退化分支（文件头缺口 ⑥）：
+ *         退回旧的"端点极角小角差"口径，**不**静默报 0 长度（0 长度在低估方向不安全）。
+ *         处置——本用例**显式断言**该降级路径产出**非零长度**（并钉住其具体取值与
+ *         "退化路径不区分旋向"这一事实），以 `XN_NOTE` 标注"这是畸形输入的既定降级
+ *         路径，不是正常口径"。
+ *         待裁——是否在**写入端**（`XnToolpath_Push`）直接拒绝该畸形输入（起 / 终点
+ *         落在圆心）？**已由负责人登记为待裁，本用例不自行决定。**
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/{Entry,Toolpath}.h
  *  导出:   用例 Unit.MotionIrKindInvariant、Unit.MotionIrStats、
  *          Unit.MotionEntryLeadLength、Unit.MotionEntryBuildDeterminism
  *  不变量: 无圆弧的 kind 不要求有效半径；校验失败不写入流；
- *          同一输入两次产出逐字节相同
+ *          同一输入两次产出逐字节相同；弧长按**真实扫角**计（旋向参与补全）
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  弧长用例改造（D-55）：以"同一对端点、只换旋向"的 90°/270°
+ *                     对照组替代原"现行小角差口径"的固化断言；畸形弧（起点落在圆心）
+ *                     的降级路径单列一条显式断言
  *      2026-10-20  rev1  初版（W31 测试组：L7 运动合成与刀路 IR 覆盖）
  *============================================================================*/
 #include "XN/Core/Mem.h"
@@ -115,6 +130,59 @@ XnTool MakeDiscTool(double dia)
     XnTool tool = MakeFlatTool(dia);
     tool.geom = XN_GEOM_DISC;
     return tool;
+}
+
+/// 造一条"首段零长 FEED + 单条圆弧"的流，产出其**切削总长**（即该段弧长）。
+///
+/// @param arena         内存池（工具路径归属之）
+/// @param start         圆弧**起点**（首段零长 FEED 即落在此处）
+/// @param end           圆弧**终点**
+/// @param center        圆心
+/// @param radius        半径（须 > 0，否则写入端以 `XN_MATH_DEGENERATE` 拒绝）
+/// @param sense         旋向（`XN_ARC_CCW` 逆时针 / `XN_ARC_CW` 顺时针）
+/// @param full          非 0 ⇒ 整圆（扫角恒 2π）
+/// @param outCutLength  出参：**成功**时写入该流的切削总长；**失败时保持原值不改写**
+/// @return `XN_OK`；参数非法或写入端拒绝时返回相应状态码
+///
+/// @note 首段 FEED 放在弧的**起点**上：它既是流的首条（无前点 ⇒ 长度 0），又是弧的
+///       起点 ⇒ `cutLength` **恰等于**该段弧长，不含任何弦长污染。
+/// @note 失败路径**不改写** `outCutLength`（契约：失败不污染调用方出参）。
+XnStatus ArcOnlyCutLength(XnArena* arena, const XnVec3& start, const XnVec3& end,
+                          const XnVec3& center, double radius, XnArcSense sense,
+                          bool full, double* outCutLength)
+{
+    if (arena == nullptr || outCutLength == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    XnToolpath* tp = nullptr;
+    const XnStatus stCreate = XnToolpath_Create(arena, &tp);
+    if (stCreate != XN_OK) {
+        return stCreate;
+    }
+    XnMove lead = MakeMove(XN_MOVE_FEED, start.x, start.y, start.z, 100.0);
+    XnMove arc = MakeMove(XN_MOVE_ARC, end.x, end.y, end.z, 100.0);
+    arc.center = center;
+    arc.radius = radius;
+    arc.arcPlane = XN_ARC_XY;
+    arc.arcSense = sense;
+    arc.arcFull = (full ? 1 : 0);
+    const XnStatus stLead = XnToolpath_Push(tp, &lead);
+    if (stLead != XN_OK) {
+        return stLead;
+    }
+    const XnStatus stArc = XnToolpath_Push(tp, &arc);
+    if (stArc != XN_OK) {
+        return stArc;
+    }
+    XnToolpathStats stats;
+    memset(&stats, 0, sizeof(stats));
+    stats.structSize = static_cast<int32_t>(sizeof(XnToolpathStats));
+    const XnStatus stStats = XnToolpath_Stats(tp, &stats);
+    if (stStats != XN_OK) {
+        return stStats;
+    }
+    *outCutLength = stats.cutLength;
+    return XN_OK;
 }
 
 /// 两条刀路流是否**逐字节相同**。
@@ -296,7 +364,7 @@ XN_TEST(Unit, MotionIrStats)
     /* 切削总长 = 0（首条无前点）+ 10（弦长）+ 10·π/2（弧长） */
     const double quarter = 10.0 * kPi * 0.5;
     XN_CHECK_NEAR(stats.cutLength, 10.0 + quarter, 1e-9,
-                  "弧长按半径×Δθ 求得（08 篇 §8 的带符号小角差口径）");
+                  "弧长按半径×真实扫角求得（D-55 口径；此段扫角 90°）");
     XN_CHECK_NEAR(stats.rapidLength, 10.0, 1e-9, "快移总长按弦长计");
     /* 切削时间 = 10/200 + (10·π/2)/300（首条长度为 0 不计时间） */
     XN_CHECK_NEAR(stats.cutTime, 10.0 / 200.0 + quarter / 300.0, 1e-12,
@@ -313,7 +381,9 @@ XN_TEST(Unit, MotionIrStats)
     /* 刀轴全同 ⇒ 转角恒 0 */
     XN_CHECK_NEAR(stats.maxAxisTurn, 0.0, 0.0, "相邻刀轴夹角的最大值");
 
-    /* ── 整圆：弧长按 2πR 计（终点字可省略的场景）───────────────────────── */
+    /* ── 整圆：弧长按 2πR 计（终点字可省略的场景）─────────────────────────
+     * 注：`arcFull` 命中时扫角恒为 2π，**与起点的位置无关** ⇒ 下面这条流的
+     * 起点虽落在圆心（半径向量退化），整圆弧长仍为 62.831853072。 */
     XnToolpath* full = nullptr;
     XN_CHECK_STATUS(XnToolpath_Create(arena, &full));
     XN_REQUIRE_TRUE(full != nullptr);
@@ -331,28 +401,87 @@ XN_TEST(Unit, MotionIrStats)
     XN_CHECK_STATUS(XnToolpath_Stats(full, &fullStats));
     XN_CHECK_NEAR(fullStats.cutLength, 2.0 * kPi * 10.0, 1e-9, "整圆弧长 = 2πR");
 
-    /* ── **现行口径的限制如实披露**：> 180° 的圆弧按小角差计（长度被低估）──
-     * 端点角差归一到 (-π, π] ⇒ 270° 弧按 90° 计。此处钉住现行口径并在
-     * 交付报告的"待裁项"里单列（不改口径求绿，也不动实现）。 */
-    XnToolpath* wide = nullptr;
-    XN_CHECK_STATUS(XnToolpath_Create(arena, &wide));
-    XN_REQUIRE_TRUE(wide != nullptr);
-    XnMove w0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 100.0);
-    XnMove w1 = MakeMove(XN_MOVE_ARC, 0.0, 10.0, 0.0, 100.0);
-    w1.center = XnVec3{0.0, 0.0, 0.0};
-    w1.radius = 10.0;
-    w1.arcPlane = XN_ARC_XY;
-    w1.arcFull = 0;                                  // 端点相差 90°（四分之一圆）
-    XN_CHECK_STATUS(XnToolpath_Push(wide, &w0));
-    XN_CHECK_STATUS(XnToolpath_Push(wide, &w1));
-    XnToolpathStats wideStats;
-    memset(&wideStats, 0, sizeof(wideStats));
-    wideStats.structSize = static_cast<int32_t>(sizeof(XnToolpathStats));
-    XN_CHECK_STATUS(XnToolpath_Stats(wide, &wideStats));
-    XN_CHECK_NEAR(wideStats.cutLength, 10.0 * kPi * 0.5, 1e-9,
-                  "现行 §8 口径：弧长按带符号小角差求（四分之一圆 = 10·π/2）");
-    XN_NOTE("弧长口径限制：>180° 的圆弧按小角差计（端点角差归一到 (-π,π]），"
-            "弧长被低估；待裁：是否改由 arcSense/arcFull 表达整段扫角。");
+    /* ── **D-55：弧长按真实扫角计**——90°/270° 旋向对照组 ────────────────
+     * 构造：圆心 C=(0,0,0)、R=10、平面 XY；起点 P=(10,0,0)（极角 0°，**在圆外**、
+     * 半径向量不退化 ⇒ 扫角可定）；终点取极角 ∓90° 的两点。
+     * 同一对端点、**只换旋向** ⇒ 扫角互补（90° ↔ 270°）⇒ 弧长**必须不同**（3:1）。
+     * ⚠ 旧口径（端点极角小角差）会把 270° 弧归一到 90° ⇒ 两侧相等 ⇒ 本组断言
+     *   即"退回小角差"的回归防线。 */
+    const XnVec3 cCenter = {0.0, 0.0, 0.0};
+    const XnVec3 pStart = {10.0, 0.0, 0.0};           // 极角 0°（在圆外，**非圆心**）
+    const XnVec3 pEndNeg = {0.0, -10.0, 0.0};          // 极角 -90°
+    const XnVec3 pEndPos = {0.0, 10.0, 0.0};           // 极角 +90°
+    const double rArc = 10.0;
+    const double len90 = rArc * kPi * 0.5;             // 15.707963268
+    const double len270 = rArc * kPi * 1.5;            // 47.123889804
+
+    double lenCcwNeg = 0.0;
+    double lenCwNeg = 0.0;
+    double lenCcwPos = 0.0;
+    double lenCwPos = 0.0;
+    XN_CHECK_STATUS(ArcOnlyCutLength(arena, pStart, pEndNeg, cCenter, rArc, XN_ARC_CCW,
+                                     false, &lenCcwNeg));
+    XN_CHECK_STATUS(ArcOnlyCutLength(arena, pStart, pEndNeg, cCenter, rArc, XN_ARC_CW,
+                                     false, &lenCwNeg));
+    XN_CHECK_STATUS(ArcOnlyCutLength(arena, pStart, pEndPos, cCenter, rArc, XN_ARC_CCW,
+                                     false, &lenCcwPos));
+    XN_CHECK_STATUS(ArcOnlyCutLength(arena, pStart, pEndPos, cCenter, rArc, XN_ARC_CW,
+                                     false, &lenCwPos));
+
+    /* 组 ①：终点极角 -90°，逆时针（G03）⇒ 真实扫角 270° */
+    XN_CHECK_NEAR(lenCcwNeg, len270, 1e-9,
+                  "D-55：CCW 270° 弧长 = R×1.5π = 47.123889804（不按小角差 90° 计）");
+    /* 组 ②：同一对端点，顺时针（G02）⇒ 真实扫角 90° */
+    XN_CHECK_NEAR(lenCwNeg, len90, 1e-9,
+                  "D-55：CW 90° 弧长 = R×0.5π = 15.707963268");
+    /* 组 ③：终点极角 +90°，逆时针（G03）⇒ 真实扫角 90° */
+    XN_CHECK_NEAR(lenCcwPos, len90, 1e-9,
+                  "D-55：CCW 90° 弧长 = R×0.5π = 15.707963268");
+    /* 组 ④：同一对端点，顺时针（G02）⇒ 真实扫角 270° */
+    XN_CHECK_NEAR(lenCwPos, len270, 1e-9,
+                  "D-55：CW 270° 弧长 = R×1.5π = 47.123889804");
+    /* 组 ⑤：整圆（`arcFull`）⇒ 扫角恒 2π ⇒ 62.831853072（见上方整圆块） */
+
+    /* 四段弧长必须**非零**（为 0 时下面的比值断言无意义） */
+    XN_CHECK_TRUE(lenCcwNeg > 0.0);
+    XN_CHECK_TRUE(lenCwNeg > 0.0);
+    XN_CHECK_TRUE(lenCcwPos > 0.0);
+    XN_CHECK_TRUE(lenCwPos > 0.0);
+
+    /* ── **对照组的核心断言**：同一对端点、只换旋向 ⇒ 弧长**必须不同**（3:1）──
+     * 若实现退回"端点极角小角差"旧口径，两侧会相等 ⇒ 下面三条即回归防线。 */
+    XN_CHECK_TRUE(lenCcwNeg != lenCwNeg);
+    XN_CHECK_TRUE(lenCcwPos != lenCwPos);
+    XN_CHECK_NEAR(lenCcwNeg / lenCwNeg, 3.0, 1e-9,
+                  "同端点换旋向：270°/90° 弧长比 = 3:1（旋向参与扫角补全）");
+    XN_CHECK_NEAR(lenCwPos / lenCcwPos, 3.0, 1e-9,
+                  "同端点换旋向：270°/90° 弧长比 = 3:1（旋向参与扫角补全）");
+
+    /* ── **畸形弧的降级路径**（显式断言）：起点落在圆心 ⇒ 半径向量退化 ⇒ 真实
+     * 扫角**不可定** ⇒ 实现退回旧的"端点极角小角差"口径。
+     * ⚠ 这是**畸形输入的既定降级路径，不是正常口径**；其产出必须**非零**
+     *   （0 长度在低估方向不安全）。待裁：是否在写入端直接拒绝该畸形输入
+     *   （已由负责人登记，本用例不自行决定）。 */
+    double lenDegCcw = 0.0;
+    double lenDegCw = 0.0;
+    XN_CHECK_STATUS(ArcOnlyCutLength(arena, cCenter, pEndPos, cCenter, rArc, XN_ARC_CCW,
+                                     false, &lenDegCcw));
+    XN_CHECK_STATUS(ArcOnlyCutLength(arena, cCenter, pEndPos, cCenter, rArc, XN_ARC_CW,
+                                     false, &lenDegCw));
+    XN_CHECK_TRUE(lenDegCcw > 0.0);
+    XN_CHECK_TRUE(lenDegCw > 0.0);
+    XN_CHECK_NEAR(lenDegCcw, len90, 1e-9,
+                  "畸形弧（起点落在圆心）退回端点极角小角差口径 ⇒ 90° = 15.707963268");
+    XN_CHECK_NEAR(lenDegCw, lenDegCcw, 1e-9,
+                  "畸形弧的降级路径不区分旋向（旧口径只看端点极角差）");
+    XN_NOTE("畸形弧（起点/终点落在圆心 ⇒ 半径向量退化 ⇒ 真实扫角不可定）的既定降级"
+            "路径：退回端点极角小角差口径，产出**非零**长度但**不等于**真实扫角；"
+            "这是畸形输入的降级行为，**不是正常口径**。待裁（负责人已登记）："
+            "是否在写入端（XnToolpath_Push）直接拒绝该畸形输入？");
+    XN_NOTE("实测弧长（R=10、平面 XY、起点 (10,0,0)）：CCW 270° = %.9f；同端点 "
+            "CW 90° = %.9f；CCW 90° = %.9f；同端点 CW 270° = %.9f；整圆 2πR = %.9f；"
+            "畸形弧降级值 = %.9f。",
+            lenCcwNeg, lenCwNeg, lenCcwPos, lenCwPos, fullStats.cutLength, lenDegCcw);
 
     /* ── 确定性：同一流两次汇总，逐字段相同 ───────────────────────────── */
     XnToolpathStats again;
