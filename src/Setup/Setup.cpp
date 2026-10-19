@@ -87,6 +87,12 @@
  *         待裁——`XN/Setup/Setup.h:343` 的 `@retval` 只列了 `XN_STRAT_FAULT`，
  *         尚未列 `XN_WRONG_PARTITION`（**纯注释、零 ABI**，但属公共头改动，
  *         待负责人批准后补）。
+ *      ⑥ **刀具引用的失败病因与策略同构**（rev4，2026-10-20，W46 落实 D-69）：
+ *         现象——`op->tool` 的解析结果被折成 `XN_TOOL_FAULT`（"刀具故障"）⇒
+ *         跨区引用与"未登记"不可分。处置——跨区刀具引用改报
+ *         `XN_WRONG_PARTITION`；**未给刀具（空句柄）**与本分区内悬空 / 类别
+ *         不符仍报 `XN_TOOL_FAULT`（与 D-58 同理由）。待裁——策略侧的空句柄
+ *         仍走实体表分区判（见 `XnOperation_Create` 上方 rev4 注）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/store、core/thread、math/pos、
  *          geomprep/stock（毛坯自洽性校验）、setup/setup
@@ -101,6 +107,8 @@
  *  线程:   partition-confined（实体表不做内部加锁；调用线程须已绑定分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W46：跨区刀具引用改报 `XN_WRONG_PARTITION`（D-69），
+ *                    本分区内未登记仍报 `XN_TOOL_FAULT` ⇒ 两种病因可区分
  *      2026-10-20  rev3  W39：跨区策略引用改报 `XN_WRONG_PARTITION`（真实病因
  *                    是"属其它分区"），本分区内未登记仍报 `XN_STRAT_FAULT`
  *                    ⇒ 两种病因可区分（见说明 ⑤）
@@ -760,6 +768,21 @@ XnStatus XnGroup_EnumerateOperations(int32_t part, XnHandle h, XnHandle* buf,
 // 二者混用会让上层给出误导性诊断："策略没登记"会把排查方向引到注册表上，
 // 而实际问题在分区归属。⚠️ `XN/Setup/Setup.h:343` 的 `@retval` 尚未列出
 // `XN_WRONG_PARTITION`（**公共头改动待负责人批准**）。
+//
+// **rev4（2026-10-20，W46，落实负责人裁决 D-69）：刀具引用同构**——
+//   · `op->tool` **属其它分区** ⇒ `XN_WRONG_PARTITION`（真实病因是**调用方
+//     分区用错了**）。
+//   · 刀具在本分区但**不是活着的刀具实体**（悬空 / 类别不符）⇒ `XN_TOOL_FAULT`
+//     （真实病因是**未登记 / 已销毁**）。
+//   · **根本没给刀具**（空句柄）⇒ `XN_TOOL_FAULT`（真实病因是**配置缺失**，
+//     **不是**分区用错）——显式短路：空句柄的分区域恒为 0，交给实体表判分区
+//     会在非 0 分区上把"没给刀具"误报成"跨分区引用"。
+// 理由与 D-58 一致：错误码要能区分"**没有这个刀具**"（配置缺失，去查刀具库）
+// 与"**这个刀具在别的分区**"（调用方的分区用错了）——混用会让上层给出误导性
+// 诊断。策略与刀具**同族**（都经分区实体表解析），故两者的失败口径必须一致。
+// ✅ **策略侧同款缺口已由负责人补齐**（W46 报出、负责人落地）：空策略句柄现在**同样
+// 显式短路** ⇒ 恒报 `XN_STRAT_FAULT`（"没登记策略"），不再因分区号不同而在
+// "跨分区引用"与"未登记"之间摇摆（同一输入两种码 = 不可复现的诊断）。
 XnStatus XnOperation_Create(int32_t part, XnHandle group, const XnOperation* op,
                             XnHandle* out)
 {
@@ -776,6 +799,13 @@ XnStatus XnOperation_Create(int32_t part, XnHandle group, const XnOperation* op,
     if (stGroup != XN_OK) {
         return stGroup;
     }
+    if (op->strategy == XN_HANDLE_NULL) {
+        // **根本没给策略** ⇒ 真实病因是"**没登记策略**"（配置缺失），**不是**
+        // "这个策略在别的分区"（调用方分区用错了）——与刀具侧**同一理由**显式短路：
+        // 空句柄的分区域恒为 0，若交给实体表判分区，非 0 分区上会把"没给策略"
+        // 误报成"跨分区引用"（而 0 分区上又报"未登记"⇒ **同一输入两种码**）。
+        return XN_STRAT_FAULT;
+    }
     void* strategyPayload = nullptr;
     const XnStatus stStrategy = lookupPayload(p, op->strategy, XN_STORE_STRATEGY,
                                                &strategyPayload);
@@ -788,10 +818,24 @@ XnStatus XnOperation_Create(int32_t part, XnHandle group, const XnOperation* op,
     if (stStrategy != XN_OK) {
         return XN_STRAT_FAULT;                    // 确实未在策略注册表登记
     }
+    if (op->tool == XN_HANDLE_NULL) {
+        // **根本没给刀具** ⇒ 真实病因是"**没有这个刀具**"（配置缺失），**不是**
+        // "这个刀具在别的分区"（调用方分区用错了）——D-69 要求这两种病因**可分**。
+        // 显式短路：空句柄的分区域恒为 0，若交给实体表判分区，非 0 分区上会把
+        // "没给刀具"误报成"跨分区引用"。
+        return XN_TOOL_FAULT;
+    }
     void* toolPayload = nullptr;
     const XnStatus stTool = lookupPayload(p, op->tool, XN_STORE_TOOL, &toolPayload);
+    if (stTool == XN_WRONG_PARTITION) {
+        // **真实病因是"属其它分区"**（`XnStore_Lookup` 先校分区归属，见
+        // `src/Core/Store.cpp` 的 `sResolve`）⇒ 报"跨分区引用"，**不报**
+        // "刀具故障"——后者会把排查方向引到刀具库上，而实际是调用方分区用错了
+        // （D-69：与策略引用同改，理由与 D-58 一致）。
+        return XN_WRONG_PARTITION;
+    }
     if (stTool != XN_OK) {
-        return XN_TOOL_FAULT;                     // 刀具句柄悬空或类别不符
+        return XN_TOOL_FAULT;                     // 本分区内未登记 / 类别不符
     }
     // 组内现有工序数（取号用；见文件头缺口 ①）
     int32_t nInGroup = 0;

@@ -37,6 +37,14 @@
  *         来源置 `XN_STOCKSRC_MEASURED`、`predicted` 恒为 0（它是 `source` 的
  *         派生量）。
  *
+ *      **分区校验与 `arena`（rev3，2026-10-20，W46）**：本层两个入口的 `part`
+ *      **不是废参数**——它是"本入口属于哪个分区"的声明。实现按
+ *      `XN/Core/Thread.h` 冻结的**跨区引用唯一拦截点**（`XnThread_CheckPartition`）
+ *      把它与**当前线程绑定的分区**比对：一致 ⇒ 放行；**不一致 ⇒
+ *      `XN_WRONG_PARTITION`**（与 D-58 策略引用、D-69 刀具引用同族）。
+ *      `arena` 则按头注"模型数据在其中分配"兑现为**空指针校验**（本入口**不
+ *      分配**模型数据，只就地更新既有模型）⇒ 形参不再被忽略。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **rev1 的"暂不实现"理由已过期（已关闭）**：`Probe.h` rev1 说
  *         "`XnStockModel` 只有 `predicted` 标志，没有来源字段"——该缺口**已由
@@ -74,16 +82,34 @@
  *         情形当前**写不进去**。待裁：L5 是否需要一个显式的"回填/修正"面。
  *      ⑥ **XK 几何未接入**：本层**不依赖**几何——回写只做**列级**更新，不做
  *         区域级余量判定，故**无诚实桩**：本文件不返回 XN_NOT_IMPLEMENTED。
+ *      ⑦ **入参不带分区标识 ⇒ 只能校验"调用方声明的分区"**（rev3，2026-10-20，
+ *         W46）：现象——`XnProbeResult` 与 `XnStockModel` 均**无分区字段** ⇒
+ *         "结果集 / 残料模型属别的分区"在本层**无法**校验。处置——校验**能**校
+ *         验的那一件：调用方声明的 `part` 与**本线程绑定的分区**一致
+ *         （`sCheckPartition`）⇒ 跨区串用被拒（`XN_WRONG_PARTITION`）；**不**
+ *         伪造恒真的归属检查。待裁——`XnStockModel` 追加 `part` 字段或提供带
+ *         句柄的残料访问面（与 `src/Sim/Material.cpp` 缺口 ④ 同源）。
+ *      ⑧ **`arena` 形参对"分配"而言是契约冗余**（rev3，2026-10-20，W46）：现象
+ *         ——`Probe.h` 写"模型数据在其中分配"，但本入口**只就地更新既有模型**、
+ *         **不分配任何东西**（`XnProbe_Result_Create` 才分配，且它**已经**用
+ *         `arena` 分配）。处置——把 `arena` 兑现为**空指针校验**（头 `@retval`
+ *         已列"空指针 ⇒ `XN_BAD_PARAM`"）⇒ 形参**不再是被忽略的废参数**。待裁
+ *         ——下一版公共头宜**删除**该形参，或把角色写死为"残料模型所在 Arena；
+ *         本入口不向其分配"（公共头为负责人路权，本组只报不改）。
  *------------------------------------------------------------------------------
- *  依赖:   core/mem、core/status、math/pos、geomprep/geomset、setup/setup、
- *           setup/stockquery（残料列级查询面与写入面）、plan/probe
+ *  依赖:   core/mem、core/status、core/thread、math/pos、geomprep/geomset、
+ *           setup/setup、setup/stockquery（残料列级查询面与写入面）、plan/probe
  *  导出:   XnProbe_Result_Create、XnProbe_ApplyMeasured、XnProbe_Result_Summary
  *  不变量: 探测结果必带来源标识与设备标称精度；实测回写**只**在残料模型带来源
  *          标记后启用（预测来源的模型不得被贴权威标签——须从毛坯重建）；
  *          回写**失败不留半写状态**（先全量校验、后落笔）
- *  线程:   ctx-confined（纯数据；无状态、无锁、无全局量）
+ *  线程:   ctx-confined（纯数据；无状态、无锁、无全局量；分区校验只读线程绑定
+ *          关系，不取全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W46：`part` 兑现为**分区校验**（跨区 ⇒
+ *                    `XN_WRONG_PARTITION`）；`arena` 按头注兑现为**空指针校验**
+ *                    （本入口不分配模型数据 ⇒ 该形参对分配而言是契约冗余）
  *      2026-10-20  rev1  初版（L11 工艺规划实现组：探测结果集 / 偏差统计 /
  *                         实测回写诚实桩）
  *      2026-10-20  rev2  实测回写**改判为真实实现**（负责人裁决 D-44）：残料类
@@ -93,6 +119,7 @@
 
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
+#include "XN/Core/Thread.h"
 #include "XN/Math/Pos.h"
 #include "XN/GeomPrep/GeomSet.h"
 #include "XN/Setup/Setup.h"
@@ -122,6 +149,39 @@ XnStatus sAllocArray(XnArena* arena, int64_t count, T** out)
     return XN_OK;
 }
 
+// ── 分区校验：调用方声明的分区必须就是本线程当前所在的分区 ─────────────────
+//
+// **本层能校验的是什么**：本层的两个入口都是**纯数据**（探测结果集落进 Arena、
+// 实测回写就地更新残料模型），**入参里没有任何带分区标识的实体**（`XnProbeResult`
+// 与 `XnStockModel` 都不带分区字段）⇒ "实体属别的分区"这一句**无法**在本层直接
+// 校验（见文件头缺口 ⑦）。**能**校验的是"调用方声明的 `part`"与"**本线程绑定
+// 的分区**"是否一致——这正是 `XN/Core/Thread.h` 冻结的**跨区引用唯一拦截点**
+// （`XnThread_CheckPartition`：各层入口的 `@retval XN_WRONG_PARTITION` 均由它
+// 兑现），与 D-58 策略引用、D-69 刀具引用同族。
+//
+// **未绑定分区时不报"跨区"**：无分区上下文 ⇒ 不存在跨区串用的事实 ⇒ 报"跨分区"
+// 是**假断言**（与 D-59 同源的纪律：不可知就报不可知，不报"没有"）。**已绑定**
+// 分区时则严格比对，不符即 `XN_WRONG_PARTITION`。
+//
+// **本辅助与 `src/Sim/Material.cpp` 的同名件逐字同义**：L11 与 L9 之间无共享
+// 私有头的机制（公共头冻结，私有头不属本组归属）⇒ 两处各存一份（同 `Sim` 层
+// 内 `Time.cpp` / `Sim.cpp` 的同款做法）。
+XnStatus sCheckPartition(int32_t part)
+{
+    if (part < 0) {
+        return XN_BAD_PARAM;
+    }
+    XnPartition* bound = nullptr;
+    const XnStatus st = XnThread_Current(&bound);
+    if (st != XN_OK) {
+        return st;
+    }
+    if (bound == nullptr) {
+        return XN_OK;                          // 无分区上下文 ⇒ 无跨区声明可违反
+    }
+    return XnThread_CheckPartition(bound, part);
+}
+
 }  // namespace
 
 // ── 构造一次探测的结果集（纯数据落地，不接设备）──────────────────────────
@@ -141,7 +201,12 @@ extern "C" XnStatus XnProbe_Result_Create(int32_t part, const XnProbeSample* sam
     if (n < 0 || (samples == nullptr && n > 0)) {
         return XN_BAD_PARAM;
     }
-    (void)part;                             // 分区号仅用于诊断路由
+    /* 分区校验（**先于任何分配**）：调用方声明的分区必须就是本线程当前所在的
+     * 分区；跨区 ⇒ `XN_WRONG_PARTITION`（见 `sCheckPartition`）。*/
+    const XnStatus stPart = sCheckPartition(part);
+    if (stPart != XN_OK) {
+        return stPart;                        // 失败路径不改写调用方出参
+    }
 
     XnProbeSample* copy = nullptr;
     if (n > 0) {
@@ -212,10 +277,15 @@ extern "C" XnStatus XnProbe_Result_Create(int32_t part, const XnProbeSample* sam
 extern "C" XnStatus XnProbe_ApplyMeasured(int32_t part, XnStockModel* stock,
                                           const XnProbeResult* meas, XnArena* arena)
 {
-    (void)part;
-    (void)arena;                               // 本入口不分配模型数据
-    if (stock == nullptr || meas == nullptr) {
-        return XN_BAD_PARAM;
+    if (stock == nullptr || meas == nullptr || arena == nullptr) {
+        return XN_BAD_PARAM;                    // 空指针（含 arena：模型数据在其内）
+    }
+    /* 分区校验（**先于任何落笔**）：调用方声明的分区必须就是本线程当前所在的
+     * 分区；跨区 ⇒ `XN_WRONG_PARTITION`（见 `sCheckPartition`）。失败路径
+     * **不改写** `stock`（回写是就地更新，半写比不写更危险）。*/
+    const XnStatus stPart = sCheckPartition(part);
+    if (stPart != XN_OK) {
+        return stPart;
     }
     if (meas->structSize != static_cast<int32_t>(sizeof(XnProbeResult))) {
         return XN_BAD_PARAM;

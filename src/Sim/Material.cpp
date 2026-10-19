@@ -33,6 +33,13 @@
  *      `maxFz` / 刃数）时本项**不可估算**，此时 `toolLifeValid` 为 0，调用方
  *      **不得**把 `toolLifePct` 读成"刀具未磨损"。
  *
+ *      **分区校验（rev2，2026-10-20，W46）**：本层入口的 `part` **不是废参数**
+ *      ——它是"本入口属于哪个分区"的声明。实现按 `XN/Core/Thread.h` 冻结的**跨区
+ *      引用唯一拦截点**（`XnThread_CheckPartition`）把它与**当前线程绑定的分区**
+ *      比对：一致 ⇒ 放行；**不一致 ⇒ `XN_WRONG_PARTITION`**（真实病因是**调用方
+ *      的分区用错了**，与 D-58 策略引用、D-69 刀具引用同族）。**未绑定分区时不
+ *      报**跨区：无分区上下文 ⇒ 不存在跨区串用的事实，报"跨区"是假断言。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **额定去除率的公式未在冻结头写死**：`Material.h` 只说"由实际材料
  *         去除率与刀具额定去除率之比"，未给额定去除率怎么算。本实现取工程
@@ -49,9 +56,11 @@
  *         `stockVolume` 直取残料模型的 `residualVol`，**不**在本层就地推进
  *         残料模型（入参只读）。若调用方要"本刀路执行后"的剩余量，应在推进
  *         残料后再次调用本入口。待裁：写死口径，或给请求结构追加"残料状态"。
- *      ④ **残料模型不带分区标识**：`XnStockModel` 无 `part` 字段 ⇒
- *         `XN_WRONG_PARTITION` **在本层无法校验**。本实现**不伪造**分区检查
- *         （伪造一个恒真的检查比不检查更坏：它会让调用方以为分区已被守住）。
+ *      ④ **残料模型不带分区标识**（rev2 收窄）：`XnStockModel` 无 `part` 字段 ⇒
+ *         "**残料模型**不属本分区"这一句**仍无法校验**。本实现**不伪造**该检查
+ *         （伪造一个恒真的检查比不检查更坏：它会让调用方以为分区已被守住），
+ *         改为校验**能**校验的那一件：调用方声明的 `part` 与**本线程绑定的分区**
+ *         是否一致（`sCheckPartition`）⇒ 跨区串用被拒（`XN_WRONG_PARTITION`）。
  *         待裁：`XnStockModel` 追加 `part` 字段，或提供带句柄的残料访问面。
  *      ⑤ **扫掠体的覆盖判据是"列中心落在刀盘内"**：这是高度场的标准体素
  *         口径，误差量级为 O(周长 × 网格 / 2)（毫米量级），且**无偏**（多报与
@@ -64,8 +73,8 @@
  *         取到更低的进给时，两边的切削时间会有差（差额只允许出现在"封顶"这
  *         一项上）。待裁：给 `XnMaterialRequest` 追加机床句柄以对齐口径。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/mem、tool/tool、motion/toolpath、setup/setup、
- *           setup/stockquery、sim/material、sim/time
+ *  依赖:   core/status、core/mem、core/thread、tool/tool、motion/toolpath、
+ *           setup/setup、setup/stockquery、sim/material、sim/time
  *  导出:   XnMaterial_DefaultOpts、XnMaterial_Account、XnMaterial_AskAirRuns
  *  不变量: 切削与空切的 Move 数之和 == 参与判读的 Move 数；
  *          `cutVolume` 只统计切削（空切恒不贡献材料去除）；
@@ -74,10 +83,14 @@
  *  线程:   partition-confined（只读刀路与残料模型；本地场随调用创建与销毁）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W46：`part` 兑现为**分区校验**（调用方声明的分区必须
+ *                    就是本线程绑定的分区；跨区 ⇒ `XN_WRONG_PARTITION`），
+ *                    不再是"读了不用"的形参
  *      2026-10-20  rev1  初版（L9 仿真实现组：材料核算 / 空切分列 / 寿命估算）
  *============================================================================*/
 #include "XN/Core/Status.h"
 #include "XN/Core/Mem.h"
+#include "XN/Core/Thread.h"
 #include "XN/Tool/Tool.h"
 #include "XN/Motion/Toolpath.h"
 #include "XN/Setup/Setup.h"
@@ -98,6 +111,34 @@ constexpr double kLenEps = 1.0e-9;                    ///< 段长判零容差（
 constexpr double kTimeEps = 1.0e-12;                  ///< 时间判零容差（s）
 constexpr double kMinToSec = 60.0;                    ///< 分钟 → 秒
 constexpr double kUnprobed = 1.0e300;                 ///< "尚未探测"的哨兵（真实 Z 不会取到）
+
+// ── 分区校验：调用方声明的分区必须就是本线程当前所在的分区 ─────────────────
+//
+// **为什么不能只靠"残料模型"来判分区**：`XnStockModel` 不带分区标识（见文件头
+// 缺口 ④）⇒ 本层**能**校验的只有"调用方声明的 `part`"与"本线程绑定的分区"
+// 是否一致——这正是 `XN/Core/Thread.h` 冻结的**跨区引用唯一拦截点**
+// （`XnThread_CheckPartition`：各层入口的 `@retval XN_WRONG_PARTITION` 均由它
+// 兑现）。
+//
+// **未绑定分区时不报"跨区"**：本层是**只读核算**（不改任何实体），没有分区上下文
+// 时**不存在**"跨区串用实体"的事实 ⇒ 报"跨分区"是**假断言**（与 D-59 同源的
+// 纪律：不可知就报不可知，不报"没有"）。**已绑定**分区时则严格比对，不符即
+// `XN_WRONG_PARTITION` ⇒ 跨分区串用被拒。
+XnStatus sCheckPartition(int32_t part)
+{
+    if (part < 0) {
+        return XN_BAD_PARAM;
+    }
+    XnPartition* bound = nullptr;
+    const XnStatus st = XnThread_Current(&bound);
+    if (st != XN_OK) {
+        return st;
+    }
+    if (bound == nullptr) {
+        return XN_OK;                          // 无分区上下文 ⇒ 无跨区声明可违反
+    }
+    return XnThread_CheckPartition(bound, part);
+}
 
 // ── 该 Move 是否**参与判读**（切削类；RAPID / DWELL / ARC_MORPH 不参与）──────
 //
@@ -585,9 +626,14 @@ XnStatus XnMaterial_DefaultOpts(XnMaterialOpts* opts)
 XnStatus XnMaterial_Account(int32_t part, const XnMaterialRequest* req,
                              XnMaterialStat* out)
 {
-    (void)part;  // 残料模型不带分区标识 ⇒ 无法校验（文件头缺口 ④）
     if (req == nullptr || out == nullptr) {
         return XN_BAD_PARAM;
+    }
+    /* 分区校验（**先于任何出参写入**）：调用方声明的分区必须就是本线程当前所在
+     * 的分区；跨区 ⇒ `XN_WRONG_PARTITION`（见 `sCheckPartition`）。*/
+    const XnStatus stPart = sCheckPartition(part);
+    if (stPart != XN_OK) {
+        return stPart;                        // 失败路径不改写调用方出参
     }
     if (req->structSize != static_cast<int32_t>(sizeof(XnMaterialRequest))) {
         return XN_BAD_PARAM;
@@ -678,9 +724,14 @@ XnStatus XnMaterial_Account(int32_t part, const XnMaterialRequest* req,
 XnStatus XnMaterial_AskAirRuns(int32_t part, const XnMaterialRequest* req,
                                 XnMaterialAirRun* buf, int32_t cap, int32_t* n)
 {
-    (void)part;  // 残料模型不带分区标识 ⇒ 无法校验（文件头缺口 ④）
     if (req == nullptr || n == nullptr) {
         return XN_BAD_PARAM;
+    }
+    /* 分区校验（**先于任何出参写入**）：同 `XnMaterial_Account`，跨区 ⇒
+     * `XN_WRONG_PARTITION`；`buf` 与 `*n` 在失败路径**一律不写**。*/
+    const XnStatus stPart = sCheckPartition(part);
+    if (stPart != XN_OK) {
+        return stPart;
     }
     if (cap < 0) {
         return XN_BAD_PARAM;

@@ -131,6 +131,7 @@ typedef struct XnProbeSummary {
  * @param[out] out      接收结果集（**借用视图**，随 Arena 生命周期）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（`source` 为空、`accuracy <= 0`、`n < 0`）。
+ * @retval XN_WRONG_PARTITION `part` 与**本线程绑定的分区**不符（D-86）。
  * @retval XN_OOM Arena 配额不足。
  * @note **本入口是纯数据落地，不接设备**：设备驱动与协议属 MES / 产线层
  *       （12 篇 §6）。宿主从设备读出数据后，用本入口落成统一的结果集。
@@ -147,6 +148,7 @@ XnStatus XnProbe_Result_Create(int32_t part, const XnProbeSample* samples, int32
  * @param[in]     arena Arena（模型数据在其中分配；由调用方持有并释放）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针、采样数与数组不一致、无残料类采样）。
+ * @retval XN_WRONG_PARTITION `part` 与**本线程绑定的分区**不符（D-86）。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @note **rev2 改判（2026-10-20，负责人裁决 D-44）——本入口**不再是**诚实桩**。
  *       它的唯一阻塞（残料模型缺"来源"字段 ⇒ 实测与仿真不可区分）已由

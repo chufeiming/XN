@@ -562,10 +562,25 @@ XN_TEST(Unit, ProcessFailureContract)
                         XN_STRAT_FAULT);
     XN_CHECK_EQ(h, kHandleSentinel);
 
-    /* 刀具无效 ⇒ XN_TOOL_FAULT（刀具入口的失败口径本组未改，见交付报告待裁）。 */
+    /* ── 刀具引用的**两种病因必须可区分**（D-69 落地，W46 落实） ──────────────
+     * ① 句柄**属其它分区** ⇒ `XN_WRONG_PARTITION`（真实病因：分区用错）。
+     *    哨兵句柄 `kHandleSentinel`（全 1）的分区位 = 0xFFFF ⇒ 不属本分区
+     *    ⇒ 刀具入口也按病因分流（与 D-58 的策略侧同范式）：**"属别的分区"与
+     *    "没登记"是两件事，错误码必须能区分**。 */
     XnOperation badTool = BaseOperation(strat, kHandleSentinel);
     h = kHandleSentinel;
-    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id, chain.group, &badTool, &h), XN_TOOL_FAULT);
+    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id, chain.group, &badTool, &h),
+                        XN_WRONG_PARTITION);
+    XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* ② 句柄**在本分区、但不是活着的刀具实体** ⇒ `XN_TOOL_FAULT`
+     *    （真实病因：未登记 / 类别不符）。用同分区里活着的**策略**实体冒充刀具
+     *    ⇒ 实体类别不符 ⇒ 不能按刀具解读 ⇒ "未登记"。
+     *    （没有这一条，`XN_TOOL_FAULT` 分支就失去覆盖。） */
+    XnOperation wrongClassTool = BaseOperation(strat, strat);
+    h = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnOperation_Create(fx.id, chain.group, &wrongClassTool, &h),
+                        XN_TOOL_FAULT);
     XN_CHECK_EQ(h, kHandleSentinel);
 
     /* ── 跨区引用 ⇒ XN_WRONG_PARTITION（不是"悬空"，也不是"参数非法"） ─── */
