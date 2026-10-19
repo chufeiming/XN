@@ -114,6 +114,26 @@ int main(int argc, char** argv)
         {"Unit", "IkFailureContract"},
         /* L11 工艺模板：继承链与 D-43 累积区间约束（tests/Unit/TestTemplate.cpp） */
         {"Unit", "TemplateConstraintSemantics"},
+        /* L4 几何准备：诚实桩降级 / 纯值判据 / 失败契约（tests/Unit/TestGeomPrep.cpp） */
+        {"Unit", "GeomPrepStockValidate"},
+        {"Unit", "GeomPrepHonestStub"},
+        {"Unit", "GeomPrepFailureContract"},
+        {"Unit", "GeomPrepDefaults"},
+        /* L7 运动合成：IR 写入契约 / 统计口径 / 进退刀构造（tests/Unit/TestMotion.cpp） */
+        {"Unit", "MotionIrKindInvariant"},
+        {"Unit", "MotionIrStats"},
+        {"Unit", "MotionEntryLeadLength"},
+        {"Unit", "MotionEntryBuildDeterminism"},
+        /* L10 后处理：模态判定 / 方言能力 / NC 产出判据（tests/Unit/TestPost.cpp） */
+        {"Unit", "PostModalDecide"},
+        {"Unit", "PostModalJoin"},
+        {"Unit", "PostDialectCapability"},
+        {"Unit", "PostNcOutput"},
+        /* L12 数据交换：容器编解码 / 损坏分级 / 归档两段式（tests/Unit/TestIO.cpp） */
+        {"Unit", "IoFormatContainer"},
+        {"Unit", "IoFormatScalars"},
+        {"Unit", "IoFormatFailurePaths"},
+        {"Unit", "IoArchiveMarks"},
     };
 
     return xntest::RunAll(kDeclared,

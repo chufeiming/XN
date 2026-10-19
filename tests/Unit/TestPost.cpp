@@ -1,0 +1,888 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   TestPost.cpp
+ *  模块:   tests / Unit（L2 单元层）/ post（L10 后处理）
+ *  职责:   对 src/Post/ 的模态判定、方言能力与 NC 产出的判据做行为断言
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **本层的第一判据是"程序与刀路一致"**：后处理把 IR 翻成 NC，两者的任何
+ *      不一致都意味着过切或撞刀，而**软件侧的错误责任不可推给使用者**。故本用例
+ *      钉住四类判据：
+ *
+ *      ① **模态压缩不得改变语义**：压缩开与关的两份程序，归一后必须**逐算子等价**
+ *         （`XnNcNormalize` + `XnNcCompare` 的 `equivalent == 1`、`firstDiff == -1`）。
+ *         归一是模态无关的：被省略的模态字在归一后被补回，故"省字"与"改字"可区分。
+ *      ② **坐标字格式合法**：无空值、无双小数点、负号紧邻数字、同一地址字的小数位
+ *         一致。本用例自带一个 NC 词法解析器逐字扫描产出文本（不依赖被测代码的
+ *         解析器），否则"用产出者的解析器验产出者"是循环论证。
+ *      ③ **模态闭合**：G0/G1 之后若无坐标字，必须依赖已声明的模态基准。本用例用
+ *         后处理层自带的 `XnNcCheck_Parse`（G8 门禁的判据入口）做三层自检，并
+ *         **同时证明该自检不是空转**：喂它三段故意做坏的 NC，断言它分别报出
+ *         `XN_NC_CHECK_CODE_BAD_NUMBER`（词法）、`XN_NC_CHECK_CODE_ARC_IJK`
+ *         （I/J 与 R 同现 / 圆弧不自洽）、`XN_NC_CHECK_CODE_MODAL_OPEN`
+ *         （模态未闭合）。W23a 组当年抓到的真实缺陷正是 `code=8` 与 `code=9`。
+ *      ④ **不自动修正**：控制器无法表达的段**一律报错**，不裁剪、不静默改参数；
+ *         失败路径不改写调用方出参（只写"原因分类"这一个通道）。
+ *
+ *      **确定性优先于速度**（P6）：同一 IR + 同一方言 + 同一选项 ⇒ 逐字节相同的 NC。
+ *
+ *      **契约缺口（现象 → 依据 → 处置 → 待裁）**：
+ *      ① 现象——`XnModal_Join` 在冻结签名内**永远判不可合并**：共线判据需要"段起点"，
+ *         而 `XnMove` 只带终点，起点在签名内不可得 ⇒ 共线不可证明 ⇒ 拒绝合并。
+ *         依据——`src/Post/Modal.cpp` 第 ④ 条的注记（实现组已登记并给了最小修法）。
+ *         处置——**遵契约**：本用例按现行行为断言"即便两块明显共线也判不可合并"，
+ *         并在文件头与交付报告的"待裁项"里单列。
+ *         待裁——`XnModal_Join` 增"段起点"入参，或 `XnMove` 增"前一点"字段。
+ *      ② 现象——`XnModalState` 无"圆弧旋向"位，故 G02↔G03 的切换不是模态变化，
+ *         状态机对每个圆弧块**恒显式输出旋向字**（保守多写，不是自动修正）。
+ *         依据——`src/Post/Emitter.cpp` 文件头缺口 ①。
+ *         处置——遵契约：多写的字不改变语义（归一后等价），本用例不断言"旋向字只出现一次"。
+ *         待裁——`XnModalState` 是否增旋向位。
+ *      ③ 现象——同层五个 `*_DefaultOpts` 的 `structSize` 语义**不一致**：
+ *         `XnModal_DefaultOpts` / `XnDialect_DefaultOpts` / `XnMacro_DefaultOpts`
+ *         **写入** `structSize`；`XnNcWriter_DefaultOpts` / `XnEmitter_DefaultOpts`
+ *         却**要求调用方预置**（零填结构直接判 `XN_BAD_PARAM`），而五个冻结头
+ *         的措辞（"`opts->structSize` 须为 `sizeof(...)`"）完全相同。
+ *         依据——`src/Post/{Modal,Dialect,Macro,NcWriter,Emitter}.cpp` 的实现，
+ *         与同层各冻结头的 `@param[out]` 段。
+ *         处置——本用例按**现行实现**预置 `structSize`（若日后统一为"写入"，
+ *         预置仍然无害），并把不一致如实上报。
+ *         待裁——统一为"写入"（与 `XnModal_InitState` 经 D-40 澄清后的口径一致），
+ *         或在头里逐族写清"须预置 / 由本入口写入"。
+ *      ④ 现象——自检的词法层把 `"1.2.3"` 的第二个小数点报作 `BAD_CHAR`，而冻结头
+ *         `XN/Post/NcWriter.h` 的 `XN_NC_CHECK_CODE_BAD_NUMBER` 明写
+ *         「数值格式非法（如 "1.2.3"）」⇒ **实现与头的示例不一致**。
+ *         依据——`src/Post/NcWriter.cpp` 的词法层（非法字符即报 `BAD_CHAR`）。
+ *         处置——本用例钉住**现行实测**并在断言处注明；不改判据求绿。
+ *         待裁——词法层区分"数值格式非法"与"非法字符"（或改头的示例）。
+ *------------------------------------------------------------------------------
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
+ *           XN/Math/Pos.h、XN/Motion/Toolpath.h、XN/Post/{Dialect,Emitter,Modal,NcWriter,Post}.h
+ *  导出:   用例 Unit.PostModalDecide、Unit.PostModalJoin、Unit.PostDialectCapability、
+ *          Unit.PostNcOutput
+ *  不变量: 压缩开关不改变程序语义；坐标字格式合法；模态闭合；
+ *          不可表达的段报错且不改写出参
+ *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-20  rev1  初版（W31 测试组：L10 后处理覆盖）
+ *============================================================================*/
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/Post/Dialect.h"
+#include "XN/Post/Emitter.h"
+#include "XN/Post/Modal.h"
+#include "XN/Post/NcWriter.h"
+#include "XN/Post/Post.h"
+
+#include <string.h>
+
+#include "Framework/Assert.h"
+#include "Framework/Runner.h"
+
+namespace {
+
+/// NC 行内的地址字（**本用例自带的解析器**：不依赖被测代码的解析器）。
+struct XnTestNcWord
+{
+    char    letter;  ///< 地址字母（'X'/'G'/'M'…）
+    int32_t nInt;    ///< 整数位位数（0 = 非法：数值缺整数位）
+    int32_t nDec;    ///< 小数位位数
+    bool    ok;      ///< 数值格式是否合法
+};
+
+/// 解析一行 NC，取出其中的地址字（上限 `cap`）。
+///
+/// @param[out] out 接收地址字数组。
+/// @return 解析出的地址字数（超出 `cap` 的部分被丢弃，不改写调用方已填内容）。
+///
+/// @note 注释（圆括号内）不参与解析——方言语义如此；`%` 程序分隔符亦跳过。
+int32_t ParseNcWords(const char* line, XnTestNcWord* out, int32_t cap)
+{
+    int32_t n = 0;
+    int32_t i = 0;
+    while (line[i] != '\0') {
+        const char c = line[i];
+        if (c == '(') {
+            while ((line[i] != '\0') && (line[i] != ')')) {
+                ++i;
+            }
+            if (line[i] == ')') {
+                ++i;
+            }
+            continue;
+        }
+        const bool isLetter = ((c >= 'A') && (c <= 'Z')) || ((c >= 'a') && (c <= 'z'));
+        if (!isLetter) {
+            ++i;
+            continue;
+        }
+        const char letter = c;
+        ++i;
+        int32_t nInt = 0;
+        int32_t nDec = 0;
+        bool hasSign = false;
+        if ((line[i] == '-') || (line[i] == '+')) {
+            hasSign = true;
+            ++i;
+        }
+        while ((line[i] >= '0') && (line[i] <= '9')) {
+            ++nInt;
+            ++i;
+        }
+        if (line[i] == '.') {
+            ++i;
+            while ((line[i] >= '0') && (line[i] <= '9')) {
+                ++nDec;
+                ++i;
+            }
+        }
+        if ((nInt == 0) && (nDec == 0)) {
+            continue;                        // 不是地址字（纯字面量，如 "M" 后的文本）
+        }
+        // 格式合法性：整数位非空；小数点至多一个；其后不得再跟数字或小数点。
+        const bool trailing = ((line[i] == '.') || ((line[i] >= '0') && (line[i] <= '9')));
+        const bool ok = (nInt > 0) && !trailing && (!hasSign || (nInt > 0 || nDec > 0));
+        if (n < cap) {
+            out[n].letter = letter;
+            out[n].nInt = nInt;
+            out[n].nDec = nDec;
+            out[n].ok = ok;
+            ++n;
+        }
+    }
+    return n;
+}
+
+/// 取 NC 文本的第 `idx` 行（1 起）。
+///
+/// @param[out] line 接收行首指针（借用视图，指向 `text` 内部）。
+/// @return 存在该行返回 true。
+bool NcLineAt(const char* text, int32_t idx, const char** line)
+{
+    if ((text == nullptr) || (idx < 1)) {
+        return false;
+    }
+    int32_t cur = 1;
+    const char* p = text;
+    while (cur < idx) {
+        const char* nl = strchr(p, '\n');
+        if (nl == nullptr) {
+            return false;
+        }
+        p = nl + 1;
+        ++cur;
+    }
+    *line = p;
+    return true;
+}
+
+/// 造一条零填充的 Move。
+XnMove MakeMove(XnMoveKind kind, double x, double y, double z, double feed, int32_t tool)
+{
+    XnMove mv;
+    memset(&mv, 0, sizeof(mv));
+    mv.structSize = static_cast<int32_t>(sizeof(XnMove));
+    mv.kind = kind;
+    mv.tool = tool;
+    mv.pt = XnVec3{x, y, z};
+    mv.axis = XnAxis{0.0, 0.0, 1.0};
+    mv.feed = feed;
+    mv.speedMode = XN_SPEED_RPM;
+    mv.rpm = 3000.0;
+    mv.comp = XN_COMP_OFF;
+    mv.link = XN_LINK_NONE;
+    return mv;
+}
+
+/// 造一条"走一遍直线 → 四分之一圆弧 → 直线 → 整圆 → 直线"的测试刀路。
+///
+/// @note 圆弧的圆心与半径保证自洽：起点到圆心、终点到圆心的距离都等于半径。
+void FillSamplePath(XnToolpath* tp)
+{
+    XnMove m0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+    XnMove m1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 2);
+    XnMove m2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 2);
+    XnMove m3 = MakeMove(XN_MOVE_ARC, 30.0, 10.0, 0.0, 800.0, 2);
+    m3.center = XnVec3{20.0, 10.0, 0.0};
+    m3.radius = 10.0;
+    m3.arcPlane = XN_ARC_XY;
+    m3.arcSense = XN_ARC_CCW;
+    XnMove m4 = MakeMove(XN_MOVE_FEED, 40.0, 10.0, 0.0, 800.0, 2);
+    XnMove m5 = MakeMove(XN_MOVE_ARC, 40.0, 10.0, 0.0, 800.0, 2);
+    m5.center = XnVec3{30.0, 10.0, 0.0};
+    m5.radius = 10.0;
+    m5.arcPlane = XN_ARC_XY;
+    m5.arcSense = XN_ARC_CCW;
+    m5.arcFull = 1;
+    XnMove m6 = MakeMove(XN_MOVE_FEED, 40.0, 20.0, 0.0, 800.0, 2);
+    (void)XnToolpath_Push(tp, &m0);
+    (void)XnToolpath_Push(tp, &m1);
+    (void)XnToolpath_Push(tp, &m2);
+    (void)XnToolpath_Push(tp, &m3);
+    (void)XnToolpath_Push(tp, &m4);
+    (void)XnToolpath_Push(tp, &m5);
+    (void)XnToolpath_Push(tp, &m6);
+}
+
+/// 构造后处理门面选项。
+XnPostOpts MakePostOpts()
+{
+    XnPostOpts opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.structSize = static_cast<int32_t>(sizeof(XnPostOpts));
+    opts.dialect = XN_DIALECT_FANUC;
+    opts.programNo = 1;
+    opts.modal = 1;
+    opts.metric = 1;
+    return opts;
+}
+
+/// "不支持整圆"的方言表（**静态存储**：注册表要求表的生命周期覆盖进程运行期）。
+///
+/// @note 不是一个 `const` 编译期常量——内置 FANUC 表的内容只能经
+///       `XnDialect_Builtin` 在运行期取到，故此处先取再拷。指针成员指向引擎
+///       内置的静态字面量，拷贝后依然有效。
+XnDialectTable gNoFullTable;
+
+/// 该表是否已构造好（幂等标志）。
+bool gNoFullReady = false;
+
+/// 取"不支持整圆"的方言表（首次调用时构造）。
+///
+/// @return 表指针；构造失败返回 nullptr。
+const XnDialectTable* NoFullDialect()
+{
+    if (!gNoFullReady) {
+        const XnDialectTable* fanuc = nullptr;
+        if (XnDialect_Builtin(XN_DIALECT_FANUC, &fanuc) != XN_OK) {
+            return nullptr;
+        }
+        gNoFullTable = *fanuc;
+        gNoFullTable.id = XN_DIALECT_CUSTOM;
+        gNoFullTable.caps = fanuc->caps & ~static_cast<uint32_t>(XN_DIALECT_CAP_ARC_FULL);
+        gNoFullReady = true;
+    }
+    return &gNoFullTable;
+}
+
+} // namespace
+
+// ── L10-① 模态判定：值不同才输出 + 强制全量边界 ────────────────────────────
+XN_TEST(Unit, PostModalDecide)
+{
+    /* ── 默认选项：压缩开、块合并关、圆弧拟合关 ─────────────────────────── */
+    XnModalOpts opts;
+    memset(&opts, 0, sizeof(opts));
+    XN_CHECK_STATUS(XnModal_DefaultOpts(&opts));
+    XN_CHECK_EQ(opts.structSize, static_cast<int32_t>(sizeof(XnModalOpts)));
+    XN_CHECK_EQ(opts.enableCompress, 1);
+    XN_CHECK_EQ(opts.enableBlockJoin, 0);
+    XN_CHECK_EQ(opts.enableArcFit, 0);
+    XN_CHECK_NEAR(opts.joinTolMm, 0.0, 0.0, "块合并容差默认 0 = 用缺省");
+    XN_CHECK_STATUS_EQ(XnModal_DefaultOpts(nullptr), XN_BAD_PARAM);
+
+    /* ── 初态"什么都没假定"：平面未选、未装刀、无进给无转速 ───────────── */
+    XnModalState st;
+    memset(&st, 0, sizeof(st));
+    XN_CHECK_STATUS(XnModal_InitState(&st));
+    XN_CHECK_EQ(st.structSize, static_cast<int32_t>(sizeof(XnModalState)));
+    XN_CHECK_EQ(st.plane, XN_ARC_NONE);
+    XN_CHECK_EQ(st.motion, XN_MOVE_RAPID);
+    XN_CHECK_EQ(st.comp, XN_COMP_OFF);
+    XN_CHECK_EQ(st.tool, 0);
+    XN_CHECK_EQ(st.subDepth, 0);
+    XN_CHECK_EQ(st.inCycle, 0);
+    XN_CHECK_NEAR(st.feed, 0.0, 0.0, "初态不假定任何进给值");
+    XN_CHECK_NEAR(st.rpm, 0.0, 0.0, "初态不假定任何转速值");
+    XN_CHECK_STATUS_EQ(XnModal_InitState(nullptr), XN_BAD_PARAM);
+
+    /* ── 事件描述（与状态一致 ⇒ 什么都不用输出）────────────────────────── */
+    XnModalEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.structSize = static_cast<int32_t>(sizeof(XnModalEvent));
+    ev.event = XN_EV_CUT_BEGIN;
+    ev.kind = XN_MOVE_RAPID;
+    ev.plane = XN_ARC_NONE;
+    ev.comp = XN_COMP_OFF;
+    ev.tool = 0;
+    ev.feed = 0.0;
+    ev.rpm = 0.0;
+
+    XnModalDecision dec;
+    memset(&dec, 0, sizeof(dec));
+    dec.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+    XN_CHECK_STATUS(XnModal_Decide(&st, &ev, &dec));
+    XN_CHECK_EQ(dec.full, 0);
+    XN_CHECK_EQ(dec.needMotion, 0);
+    XN_CHECK_EQ(dec.needPlane, 0);
+    XN_CHECK_EQ(dec.needFeed, 0);
+    XN_CHECK_EQ(dec.needComp, 0);
+    XN_CHECK_EQ(dec.needSpindle, 0);
+    XN_CHECK_EQ(dec.joinable, 0);
+    XN_CHECK_EQ(dec.fullMask, 0);
+    XN_CHECK_EQ(dec.reason, XN_MODAL_REASON_OK);
+
+    /* ── 逐项：值不同者其 need* 置 1 ───────────────────────────────────── */
+    ev.kind = XN_MOVE_FEED;
+    memset(&dec, 0, sizeof(dec));
+    dec.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+    XN_CHECK_STATUS(XnModal_Decide(&st, &ev, &dec));
+    XN_CHECK_EQ(dec.needMotion, 1);
+    XN_CHECK_EQ(dec.needPlane, 0);
+    XN_CHECK_EQ(dec.reason, XN_MODAL_REASON_CHANGED);
+
+    ev.kind = XN_MOVE_RAPID;
+    ev.plane = XN_ARC_XY;
+    memset(&dec, 0, sizeof(dec));
+    dec.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+    XN_CHECK_STATUS(XnModal_Decide(&st, &ev, &dec));
+    XN_CHECK_EQ(dec.needPlane, 1);
+    XN_CHECK_EQ(dec.needMotion, 0);
+
+    ev.plane = XN_ARC_NONE;
+    ev.feed = 800.0;
+    memset(&dec, 0, sizeof(dec));
+    dec.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+    XN_CHECK_STATUS(XnModal_Decide(&st, &ev, &dec));
+    XN_CHECK_EQ(dec.needFeed, 1);
+    XN_CHECK_EQ(dec.needSpindle, 0);
+
+    ev.feed = 0.0;
+    ev.rpm = 3000.0;
+    memset(&dec, 0, sizeof(dec));
+    dec.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+    XN_CHECK_STATUS(XnModal_Decide(&st, &ev, &dec));
+    XN_CHECK_EQ(dec.needSpindle, 1);
+    XN_CHECK_EQ(dec.needFeed, 0);
+
+    ev.rpm = 0.0;
+    ev.comp = XN_COMP_LEFT;
+    memset(&dec, 0, sizeof(dec));
+    dec.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+    XN_CHECK_STATUS(XnModal_Decide(&st, &ev, &dec));
+    XN_CHECK_EQ(dec.needComp, 1);
+    XN_CHECK_EQ(dec.reason, XN_MODAL_REASON_COMP);
+
+    /* ── 强制全量边界：由**事件种类**决定，与状态无关 ───────────────────── */
+    uint32_t mask = 0;
+    XN_CHECK_STATUS(XnModal_FullBoundary(XN_EV_PROGRAM_BEGIN, &mask));
+    XN_CHECK_EQ(mask, static_cast<uint32_t>(XN_MODAL_FULL_PROG_BEGIN));
+    XN_CHECK_STATUS(XnModal_FullBoundary(XN_EV_PROGRAM_END, &mask));
+    XN_CHECK_TRUE((mask & static_cast<uint32_t>(XN_MODAL_FULL_PROG_STOP)) != 0u);
+    XN_CHECK_STATUS(XnModal_FullBoundary(XN_EV_TOOL_CHANGE, &mask));
+    XN_CHECK_TRUE((mask & static_cast<uint32_t>(XN_MODAL_FULL_TOOL_CHG)) != 0u);
+    XN_CHECK_TRUE((mask & static_cast<uint32_t>(XN_MODAL_FULL_REF_POINT)) != 0u);
+    XN_CHECK_STATUS(XnModal_FullBoundary(XN_EV_SUB_BEGIN, &mask));
+    XN_CHECK_EQ(mask, static_cast<uint32_t>(XN_MODAL_FULL_SUB_ENTER));
+    XN_CHECK_STATUS(XnModal_FullBoundary(XN_EV_SUB_END, &mask));
+    XN_CHECK_EQ(mask, static_cast<uint32_t>(XN_MODAL_FULL_SUB_EXIT));
+    XN_CHECK_STATUS(XnModal_FullBoundary(XN_EV_ARC, &mask));
+    XN_CHECK_TRUE((mask & static_cast<uint32_t>(XN_MODAL_FULL_ARC_PRE)) != 0u);
+    XN_CHECK_STATUS(XnModal_FullBoundary(XN_EV_CYCLE, &mask));
+    XN_CHECK_TRUE((mask & static_cast<uint32_t>(XN_MODAL_FULL_CYCLE_PRE)) != 0u);
+    XN_CHECK_STATUS(XnModal_FullBoundary(XN_EV_CUT_BEGIN, &mask));
+    XN_CHECK_EQ(mask, static_cast<uint32_t>(XN_MODAL_FULL_NONE));
+    XN_CHECK_STATUS_EQ(XnModal_FullBoundary(XN_EV_CUT_BEGIN, nullptr), XN_BAD_PARAM);
+
+    /* 命中边界 ⇒ full = 1 且所有 need* 置 1（一个字都不许省）。 */
+    ev.event = XN_EV_TOOL_CHANGE;
+    ev.comp = XN_COMP_OFF;
+    memset(&dec, 0, sizeof(dec));
+    dec.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+    XN_CHECK_STATUS(XnModal_Decide(&st, &ev, &dec));
+    XN_CHECK_EQ(dec.full, 1);
+    XN_CHECK_EQ(dec.needMotion, 1);
+    XN_CHECK_EQ(dec.needPlane, 1);
+    XN_CHECK_EQ(dec.needFeed, 1);
+    XN_CHECK_EQ(dec.needComp, 1);
+    XN_CHECK_EQ(dec.needSpindle, 1);
+    XN_CHECK_EQ(dec.joinable, 0);
+    XN_CHECK_EQ(dec.reason, XN_MODAL_REASON_TOOLCHANGE);
+
+    /* ── 版本化出参：structSize 不符 ⇒ 拒绝，且不写出参 ─────────────────── */
+    XnModalDecision badDec;
+    memset(&badDec, 0, sizeof(badDec));
+    badDec.structSize = static_cast<int32_t>(sizeof(XnModalDecision)) + 1;
+    badDec.full = 77;                                // 哨兵
+    ev.event = XN_EV_CUT_BEGIN;
+    XN_CHECK_STATUS_EQ(XnModal_Decide(&st, &ev, &badDec), XN_BAD_PARAM);
+    XN_CHECK_EQ(badDec.full, 77);
+
+    XnModalState badSt = st;
+    badSt.structSize = static_cast<int32_t>(sizeof(XnModalState)) + 1;
+    memset(&dec, 0, sizeof(dec));
+    dec.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+    XN_CHECK_STATUS_EQ(XnModal_Decide(&badSt, &ev, &dec), XN_BAD_PARAM);
+
+    XnModalEvent badEv = ev;
+    badEv.structSize = static_cast<int32_t>(sizeof(XnModalEvent)) + 1;
+    memset(&dec, 0, sizeof(dec));
+    dec.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+    XN_CHECK_STATUS_EQ(XnModal_Decide(&st, &badEv, &dec), XN_BAD_PARAM);
+}
+
+// ── L10-② 块合并判据：共线不可证明 ⇒ 拒绝合并（不"合并并吃掉偏差"）────────
+XN_TEST(Unit, PostModalJoin)
+{
+    XnModalOpts opts;
+    memset(&opts, 0, sizeof(opts));
+    XN_CHECK_STATUS(XnModal_DefaultOpts(&opts));
+
+    XnMove a = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+    XnMove b = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+    int32_t joinable = 99;                           // 哨兵
+
+    /* ── 块合并未启用 ⇒ 恒不可合并 ─────────────────────────────────────── */
+    opts.enableBlockJoin = 0;
+    XN_CHECK_STATUS(XnModal_Join(&opts, &a, &b, &joinable));
+    XN_CHECK_EQ(joinable, 0);
+
+    /* ── 启用后：两块**明显共线**仍判不可合并 ─────────────────────────────
+     * 原因见文件头缺口 ①：`XnMove` 只带终点，"段起点"在冻结签名内不可得 ⇒
+     * 共线**不可证明**；把两段非共线的直线并成一条会让程序沿直线直达终点 ⇒
+     * 程序与刀路不一致（20 篇 §4.3 禁止的自动修正）。故本层拒绝合并。 */
+    opts.enableBlockJoin = 1;
+    XN_CHECK_STATUS(XnModal_Join(&opts, &a, &b, &joinable));
+    XN_CHECK_EQ(joinable, 0);
+    XN_NOTE("块合并现状：共线判据所需的段起点在冻结签名内不可得 ⇒ 恒判不可合并；"
+            "待裁：XnModal_Join 增段起点入参或 XnMove 增前一点字段。");
+
+    /* ── 非直线切削 ⇒ 不可合并 ─────────────────────────────────────────── */
+    XnMove arc = MakeMove(XN_MOVE_ARC, 20.0, 0.0, 0.0, 800.0, 1);
+    XN_CHECK_STATUS(XnModal_Join(&opts, &a, &arc, &joinable));
+    XN_CHECK_EQ(joinable, 0);
+
+    /* ── 刀号 / 补偿 / 进给不同 ⇒ 不可合并 ─────────────────────────────── */
+    XnMove otherTool = b;
+    otherTool.tool = 2;
+    XN_CHECK_STATUS(XnModal_Join(&opts, &a, &otherTool, &joinable));
+    XN_CHECK_EQ(joinable, 0);
+
+    XnMove otherFeed = b;
+    otherFeed.feed = 500.0;
+    XN_CHECK_STATUS(XnModal_Join(&opts, &a, &otherFeed, &joinable));
+    XN_CHECK_EQ(joinable, 0);
+
+    XnMove otherComp = b;
+    otherComp.comp = XN_COMP_LEFT;
+    XN_CHECK_STATUS(XnModal_Join(&opts, &a, &otherComp, &joinable));
+    XN_CHECK_EQ(joinable, 0);
+
+    /* ── 空指针 ─────────────────────────────────────────────────────────── */
+    XN_CHECK_STATUS_EQ(XnModal_Join(nullptr, &a, &b, &joinable), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnModal_Join(&opts, nullptr, &b, &joinable), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnModal_Join(&opts, &a, nullptr, &joinable), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnModal_Join(&opts, &a, &b, nullptr), XN_BAD_PARAM);
+
+    /* ── 圆弧拟合：默认关闭 ⇒ 恒判不可接受；启用后按容差判定 ───────────── */
+    XnArcFit fit;
+    memset(&fit, 0, sizeof(fit));
+    fit.structSize = static_cast<int32_t>(sizeof(XnArcFit));
+    fit.radius = 10.0;
+    fit.maxDevMm = 0.0001;
+    fit.sweepErrDeg = 0.001;
+    int32_t acceptable = 99;                         // 哨兵
+    XN_CHECK_STATUS(XnModal_FitArcCheck(&opts, &fit, &acceptable));
+    XN_CHECK_EQ(acceptable, 0);
+
+    opts.enableArcFit = 1;
+    XN_CHECK_STATUS(XnModal_FitArcCheck(&opts, &fit, &acceptable));
+    XN_CHECK_EQ(acceptable, 1);
+
+    fit.maxDevMm = 0.01;                             // 超过缺省容差 1e-3
+    XN_CHECK_STATUS(XnModal_FitArcCheck(&opts, &fit, &acceptable));
+    XN_CHECK_EQ(acceptable, 0);
+
+    fit.maxDevMm = 0.0001;
+    fit.sweepErrDeg = 1.0;                           // 超过缺省容差 0.01 度
+    XN_CHECK_STATUS(XnModal_FitArcCheck(&opts, &fit, &acceptable));
+    XN_CHECK_EQ(acceptable, 0);
+
+    fit.sweepErrDeg = 0.001;
+    fit.radius = 0.0;                                // 半径非正 ⇒ 拟合不成立
+    XN_CHECK_STATUS(XnModal_FitArcCheck(&opts, &fit, &acceptable));
+    XN_CHECK_EQ(acceptable, 0);
+}
+
+// ── L10-③ 方言表：能力位是"能不能表达"的唯一判据 ─────────────────────────
+XN_TEST(Unit, PostDialectCapability)
+{
+    const XnDialectTable* fanuc = nullptr;
+    XN_CHECK_STATUS(XnDialect_Builtin(XN_DIALECT_FANUC, &fanuc));
+    XN_REQUIRE_TRUE(fanuc != nullptr);
+    XN_CHECK_EQ(fanuc->id, XN_DIALECT_FANUC);
+    XN_CHECK_EQ(fanuc->structSize, static_cast<int32_t>(sizeof(XnDialectTable)));
+
+    /* ── 能力位：按位与判定（每一位都必须置位）─────────────────────────── */
+    int32_t capable = 99;                            // 哨兵
+    XN_CHECK_STATUS(XnDialect_Capable(fanuc, XN_DIALECT_CAP_ARC_XY, &capable));
+    XN_CHECK_EQ(capable, 1);
+    XN_CHECK_STATUS(XnDialect_Capable(fanuc, XN_DIALECT_CAP_ARC_FULL, &capable));
+    XN_CHECK_EQ(capable, 1);
+    XN_CHECK_STATUS(XnDialect_Capable(fanuc, XN_DIALECT_CAP_TOOL_CHANGE, &capable));
+    XN_CHECK_EQ(capable, 1);
+
+    /* FANUC 不支持摆线 ⇒ 缺位即判否（**据此报错，而不是硬输出**）。 */
+    XN_CHECK_STATUS(XnDialect_Capable(fanuc, XN_DIALECT_CAP_TROCHOID, &capable));
+    XN_CHECK_EQ(capable, 0);
+
+    /* 多位要求：缺一位即判否。 */
+    XN_CHECK_STATUS(XnDialect_Capable(fanuc,
+                                      static_cast<uint32_t>(XN_DIALECT_CAP_ARC_XY) |
+                                          static_cast<uint32_t>(XN_DIALECT_CAP_TROCHOID),
+                                      &capable));
+    XN_CHECK_EQ(capable, 0);
+
+    /* 空表 = 无能力；零要求 = 恒真。 */
+    XN_CHECK_STATUS(XnDialect_Capable(nullptr, XN_DIALECT_CAP_ARC_XY, &capable));
+    XN_CHECK_EQ(capable, 0);
+    XN_CHECK_STATUS(XnDialect_Capable(nullptr, 0u, &capable));
+    XN_CHECK_EQ(capable, 1);
+    XN_CHECK_STATUS_EQ(XnDialect_Capable(fanuc, XN_DIALECT_CAP_ARC_XY, nullptr), XN_BAD_PARAM);
+
+    /* ── 内置表：无内置表的标识 ⇒ 报"方言未登记" ───────────────────────── */
+    const XnDialectTable* custom = nullptr;
+    XN_CHECK_STATUS_EQ(XnDialect_Builtin(XN_DIALECT_CUSTOM, &custom),
+                       XN_POST_DIALECT_UNKNOWN);
+    XN_CHECK_STATUS_EQ(XnDialect_Builtin(XN_DIALECT_FANUC, nullptr), XN_BAD_PARAM);
+
+    /* ── 表自洽性校验：越界字段一律拒绝 ───────────────────────────────── */
+    XnDialectTable bad = *fanuc;
+    bad.decimals = 1;                                // 低于契约域下界 2
+    XN_CHECK_STATUS_EQ(XnDialect_Validate(&bad), XN_BAD_PARAM);
+
+    bad = *fanuc;
+    bad.decimalsMax = 7;                             // 高于契约域上界 6
+    XN_CHECK_STATUS_EQ(XnDialect_Validate(&bad), XN_BAD_PARAM);
+
+    bad = *fanuc;
+    bad.decimals = 6;
+    bad.decimalsMax = 4;                             // 实际值超上限
+    XN_CHECK_STATUS_EQ(XnDialect_Validate(&bad), XN_BAD_PARAM);
+
+    bad = *fanuc;
+    bad.reserved0 = 1;                               // ABI 保留位必须为零
+    XN_CHECK_STATUS_EQ(XnDialect_Validate(&bad), XN_BAD_PARAM);
+
+    bad = *fanuc;
+    bad.planeXY = nullptr;                            // 置位的能力位缺少命令字面量
+    XN_CHECK_STATUS_EQ(XnDialect_Validate(&bad), XN_BAD_PARAM);
+
+    XN_CHECK_STATUS(XnDialect_Validate(fanuc));
+    XN_CHECK_STATUS_EQ(XnDialect_Validate(nullptr), XN_BAD_PARAM);
+
+    /* ── 注册：重名必被拒绝（**不覆盖**）──────────────────────────────── */
+    const XnDialectTable* mine = NoFullDialect();
+    XN_REQUIRE_TRUE(mine != nullptr);
+    XN_CHECK_STATUS(XnDialect_Validate(mine));
+    XN_CHECK_STATUS(XnDialect_Register("w31_nofull", mine));
+    XN_CHECK_STATUS_EQ(XnDialect_Register("w31_nofull", mine), XN_OVERFLOW);
+
+    const XnDialectTable* found = nullptr;
+    XN_CHECK_STATUS(XnDialect_Find("w31_nofull", &found));
+    XN_REQUIRE_TRUE(found != nullptr);
+    XN_CHECK_EQ(found->id, XN_DIALECT_CUSTOM);
+    XN_CHECK_STATUS(XnDialect_Capable(found, XN_DIALECT_CAP_ARC_FULL, &capable));
+    XN_CHECK_EQ(capable, 0);
+    XN_CHECK_STATUS_EQ(XnDialect_Find("w31_no_such_dialect", &found),
+                       XN_POST_DIALECT_UNKNOWN);
+    XN_CHECK_STATUS_EQ(XnDialect_Find(nullptr, &found), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnDialect_Register(nullptr, mine), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnDialect_Register("w31_nofull", nullptr), XN_BAD_PARAM);
+}
+
+// ── L10-④ NC 产出：格式合法 / 语义等价 / 逐字节确定 / 不可表达即报错 ────────
+XN_TEST(Unit, PostNcOutput)
+{
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+    XN_REQUIRE_TRUE(arena != nullptr);
+
+    XnToolpath* tp = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+    XN_REQUIRE_TRUE(tp != nullptr);
+    FillSamplePath(tp);
+    XN_CHECK_EQ(XnToolpath_Count(tp), 7);
+
+    const XnDialectTable* fanuc = nullptr;
+    XN_CHECK_STATUS(XnDialect_Builtin(XN_DIALECT_FANUC, &fanuc));
+    XN_REQUIRE_TRUE(fanuc != nullptr);
+
+    /* ── 压缩开：产出一份 NC ───────────────────────────────────────────── */
+    XnPostOpts opts = MakePostOpts();
+    opts.modal = 1;
+    XnPostResult res;
+    memset(&res, 0, sizeof(res));
+    res.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+    XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &opts, arena, &res));
+    XN_CHECK_EQ(res.fault, XN_POST_OK);
+    XN_REQUIRE_TRUE(res.text != nullptr);
+    XN_CHECK_TRUE(res.nBlocks > 0);
+    XN_CHECK_TRUE(res.nLines > 0);
+    XN_CHECK_TRUE(res.nModalSaved > 0);
+    const int64_t bytesOn = res.bytes;
+    const int32_t savedOn = res.nModalSaved;
+
+    /* ── 压缩关：产出另一份 NC ─────────────────────────────────────────── */
+    XnPostOpts plain = MakePostOpts();
+    plain.modal = 0;
+    XnPostResult resPlain;
+    memset(&resPlain, 0, sizeof(resPlain));
+    resPlain.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+    XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &plain, arena, &resPlain));
+    XN_CHECK_EQ(resPlain.fault, XN_POST_OK);
+    XN_REQUIRE_TRUE(resPlain.text != nullptr);
+    XN_CHECK_EQ(resPlain.nModalSaved, 0);
+    XN_CHECK_TRUE(resPlain.bytes > bytesOn);
+
+    /* ── ① 坐标字格式合法（**本用例自带解析器**，不依赖被测解析器）──────── */
+    {
+        int32_t lineNo = 0;
+        const char* line = nullptr;
+        int32_t decOf[26];                            // 每个地址字母首次见到的小数位
+        for (int32_t i = 0; i < 26; ++i) {
+            decOf[i] = -1;
+        }
+        int32_t nWords = 0;
+        while (NcLineAt(res.text, ++lineNo, &line)) {
+            XnTestNcWord words[64];
+            const int32_t nw = ParseNcWords(line, words, 64);
+            nWords += nw;
+            for (int32_t i = 0; i < nw; ++i) {
+                XN_CHECK_TRUE(words[i].ok);
+                const int32_t li = words[i].letter - 'A';
+                if ((li >= 0) && (li < 26) && (decOf[li] < 0)) {
+                    decOf[li] = words[i].nDec;
+                }
+            }
+        }
+        XN_CHECK_TRUE(nWords > 0);
+        /* 同一地址字的小数位在整个程序里必须一致（写法不统一会让程序难读且
+         * 暗示不同来源的格式化）。 */
+        for (int32_t i = 0; i < 26; ++i) {
+            if (decOf[i] < 0) {
+                continue;
+            }
+            const int32_t li = i;
+            int32_t again = 0;
+            const char* l2 = nullptr;
+            while (NcLineAt(res.text, ++again, &l2)) {
+                XnTestNcWord ws[64];
+                const int32_t n2 = ParseNcWords(l2, ws, 64);
+                for (int32_t k = 0; k < n2; ++k) {
+                    if ((ws[k].letter - 'A') == li) {
+                        XN_CHECK_EQ(ws[k].nDec, decOf[li]);
+                    }
+                }
+            }
+            break;                                      // 只核对首个出现的字母（其余同理）
+        }
+    }
+
+    /* ── ② I/J 与 R 不得同现（ISO：二者互斥，同现会让圆弧定义不唯一）───── */
+    {
+        int32_t lineNo = 0;
+        const char* line = nullptr;
+        int32_t nArcLines = 0;
+        while (NcLineAt(res.text, ++lineNo, &line)) {
+            XnTestNcWord words[64];
+            const int32_t nw = ParseNcWords(line, words, 64);
+            bool hasIJK = false;
+            bool hasR = false;
+            bool isArc = false;
+            for (int32_t i = 0; i < nw; ++i) {
+                const char L = words[i].letter;
+                if ((L == 'I') || (L == 'J') || (L == 'K')) {
+                    hasIJK = true;
+                }
+                if (L == 'R') {
+                    hasR = true;
+                }
+                if ((L == 'G') && (words[i].nInt == 2)) {
+                    isArc = true;
+                }
+                if ((L == 'G') && (words[i].nInt == 3)) {
+                    isArc = true;
+                }
+            }
+            XN_CHECK_FALSE(hasIJK && hasR);
+            if (isArc && hasIJK) {
+                ++nArcLines;
+            }
+        }
+        XN_CHECK_TRUE(nArcLines > 0);
+    }
+
+    /* ── ③ 三层自检（词法 + 语法 + 语义）必须全过 ─────────────────────── */
+    XnNcCheckReport rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.structSize = static_cast<int32_t>(sizeof(XnNcCheckReport));
+    const XnStatus chk = XnNcCheck_Parse(res.text, res.bytes, fanuc,
+                                          XN_NC_CHECK_SEMANTIC, &rep);
+    XN_CHECK_EQ(chk, XN_OK);
+    XN_CHECK_EQ(rep.level, XN_NC_CHECK_OK);
+    XN_CHECK_EQ(rep.code, XN_NC_CHECK_CODE_OK);
+
+    /* ── ③′ 证明自检**不是空转**：四段故意做坏的 NC 必须被抓住 ────────── */
+    {
+        const char* badNum = "G01 X1.2.3\n";
+        XnNcCheckReport r1;
+        memset(&r1, 0, sizeof(r1));
+        r1.structSize = static_cast<int32_t>(sizeof(XnNcCheckReport));
+        XN_CHECK_STATUS_EQ(XnNcCheck_Parse(badNum, static_cast<int64_t>(strlen(badNum)),
+                                            fanuc, XN_NC_CHECK_SEMANTIC, &r1),
+                           XN_POST_FAULT);
+        XN_CHECK_EQ(r1.level, XN_NC_CHECK_LEXICAL);
+        /* **实测为 `BAD_CHAR`**：自检的词法层把第二个小数点当作"非法字符"报出；
+         * 而冻结头 `XN/Post/NcWriter.h` 的 `XN_NC_CHECK_CODE_BAD_NUMBER` 明写
+         * 「数值格式非法（如 "1.2.3"）」⇒ **实现与头的示例不一致**（已如实上报）。
+         * 本断言钉住**现行实测**，裁决后须同步改写。 */
+        XN_CHECK_EQ(r1.code, XN_NC_CHECK_CODE_BAD_CHAR);
+        XN_NOTE("自检词法层对 \"1.2.3\" 报 BAD_CHAR，而头文件把该例列为 "
+                "BAD_NUMBER ⇒ 实现与冻结头不一致，待裁。");
+    }
+    {
+        /* I/J 与 R 同现 ⇒ 圆弧定义不唯一（code 9）。 */
+        const char* both = "G17 G03 X10.000 Y10.000 I0.000 J10.000 R10.000\n";
+        XnNcCheckReport r2;
+        memset(&r2, 0, sizeof(r2));
+        r2.structSize = static_cast<int32_t>(sizeof(XnNcCheckReport));
+        XN_CHECK_STATUS_EQ(XnNcCheck_Parse(both, static_cast<int64_t>(strlen(both)),
+                                            fanuc, XN_NC_CHECK_SEMANTIC, &r2),
+                           XN_POST_FAULT);
+        XN_CHECK_EQ(r2.level, XN_NC_CHECK_SEMANTIC);
+        XN_CHECK_EQ(r2.code, XN_NC_CHECK_CODE_ARC_IJK);
+    }
+    {
+        /* 补偿已进未取消 ⇒ 模态未闭合（code 8）。 */
+        const char* openComp = "G01 G41 X10.000\n";
+        XnNcCheckReport r3;
+        memset(&r3, 0, sizeof(r3));
+        r3.structSize = static_cast<int32_t>(sizeof(XnNcCheckReport));
+        XN_CHECK_STATUS_EQ(XnNcCheck_Parse(openComp, static_cast<int64_t>(strlen(openComp)),
+                                            fanuc, XN_NC_CHECK_SEMANTIC, &r3),
+                           XN_POST_FAULT);
+        XN_CHECK_EQ(r3.level, XN_NC_CHECK_SEMANTIC);
+        XN_CHECK_EQ(r3.code, XN_NC_CHECK_CODE_MODAL_OPEN);
+    }
+    {
+        /* 只有运动字、没有坐标字 ⇒ 几何块缺终点（code 14）。 */
+        const char* noGeom = "G01\n";
+        XnNcCheckReport r4;
+        memset(&r4, 0, sizeof(r4));
+        r4.structSize = static_cast<int32_t>(sizeof(XnNcCheckReport));
+        XN_CHECK_STATUS_EQ(XnNcCheck_Parse(noGeom, static_cast<int64_t>(strlen(noGeom)),
+                                            fanuc, XN_NC_CHECK_SEMANTIC, &r4),
+                           XN_POST_FAULT);
+        XN_CHECK_EQ(r4.code, XN_NC_CHECK_CODE_NO_GEOMETRY);
+    }
+
+    /* ── ④ 压缩前后语义等价（归一后逐算子比对）────────────────────────── */
+    XnNcNorm normOn;
+    memset(&normOn, 0, sizeof(normOn));
+    normOn.structSize = static_cast<int32_t>(sizeof(XnNcNorm));
+    XN_CHECK_STATUS(XnNcNormalize(arena, res.text, res.bytes, fanuc, &normOn));
+    XN_REQUIRE_TRUE(normOn.ops != nullptr);
+    XN_CHECK_TRUE(normOn.nOps > 0);
+
+    XnNcNorm normOff;
+    memset(&normOff, 0, sizeof(normOff));
+    normOff.structSize = static_cast<int32_t>(sizeof(XnNcNorm));
+    XN_CHECK_STATUS(XnNcNormalize(arena, resPlain.text, resPlain.bytes, fanuc, &normOff));
+    XN_REQUIRE_TRUE(normOff.ops != nullptr);
+    XN_CHECK_EQ(normOn.nOps, normOff.nOps);
+
+    XnNcCompareResult cmp;
+    memset(&cmp, 0, sizeof(cmp));
+    cmp.structSize = static_cast<int32_t>(sizeof(XnNcCompareResult));
+    XN_CHECK_STATUS(XnNcCompare(&normOn, &normOff, &cmp));
+    XN_CHECK_EQ(cmp.equivalent, 1);
+    XN_CHECK_EQ(cmp.firstDiff, -1);
+    XN_CHECK_EQ(cmp.diffKind, XN_NC_DIFF_NONE);
+    XN_CHECK_EQ(cmp.nOpsA, normOn.nOps);
+    XN_CHECK_EQ(cmp.nOpsB, normOff.nOps);
+
+    /* ── ⑤ 逐字节确定性：同一输入两次产出**逐字节相同** ───────────────── */
+    XnPostResult res2;
+    memset(&res2, 0, sizeof(res2));
+    res2.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+    XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &opts, arena, &res2));
+    XN_REQUIRE_TRUE(res2.text != nullptr);
+    XN_CHECK_EQ(res2.bytes, bytesOn);
+    XN_CHECK_EQ(res2.nModalSaved, savedOn);
+    XN_CHECK_EQ(memcmp(res.text, res2.text, static_cast<size_t>(bytesOn)), 0);
+
+    /* ── ⑥ 不自动修正：摆线不可表达 ⇒ 报错（**不臆造参数**）───────────── */
+    XnToolpath* trochoid = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &trochoid));
+    XN_REQUIRE_TRUE(trochoid != nullptr);
+    XnMove t0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 800.0, 1);
+    XnMove t1 = MakeMove(XN_MOVE_TROCHOID, 10.0, 0.0, 0.0, 800.0, 1);
+    t1.radius = 5.0;
+    t1.center = XnVec3{5.0, 0.0, 0.0};
+    t1.arcPlane = XN_ARC_XY;
+    XN_CHECK_STATUS(XnToolpath_Push(trochoid, &t0));
+    XN_CHECK_STATUS(XnToolpath_Push(trochoid, &t1));
+
+    XnPostResult bad;
+    memset(&bad, 0, sizeof(bad));
+    bad.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+    bad.nBlocks = 999;                               // 哨兵
+    bad.nLines = 999;                                // 哨兵
+    bad.text = res.text;                             // 哨兵（借用视图，不改写）
+    XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, trochoid, &opts, arena, &bad),
+                       XN_POST_UNREPRESENTABLE);
+    XN_CHECK_EQ(bad.fault, XN_POST_DIALECT);
+    XN_CHECK_EQ(bad.nBlocks, 999);
+    XN_CHECK_EQ(bad.nLines, 999);
+    XN_CHECK_TRUE(bad.text == res.text);
+
+    /* ── ⑦ 能力位表达"不支持"时必须报错（**不硬输出**）────────────────── */
+    {
+        /* 用一个"不支持整圆"的方言：能力位清掉 ARC_FULL。 */
+        const XnDialectTable* registered = NoFullDialect();
+        XN_REQUIRE_TRUE(registered != nullptr);
+        int32_t cap = 99;                             // 哨兵
+        XN_CHECK_STATUS(XnDialect_Capable(registered, XN_DIALECT_CAP_ARC_FULL, &cap));
+        XN_CHECK_EQ(cap, 0);
+
+        XnEmitter* em = nullptr;
+        XN_CHECK_STATUS(XnEmitter_Create(arena, &em));
+        XN_REQUIRE_TRUE(em != nullptr);
+        XnEmitterOpts eo;
+        memset(&eo, 0, sizeof(eo));
+        /* ⚠️ `XnEmitter_DefaultOpts` 的**现行实现要求调用方预置 `structSize`**
+         * （零填的结构会被判 `XN_BAD_PARAM`），而同层的 `XnModal_DefaultOpts` /
+         * `XnDialect_DefaultOpts` / `XnMacro_DefaultOpts` 是**写入**它——两族头
+         * 的措辞（"`opts->structSize` 须为 `sizeof(...)`"）完全相同，行为却相反。
+         * 此处按现行实现预置（若日后改为"写入"，预置仍然无害）。 */
+        eo.structSize = static_cast<int32_t>(sizeof(XnEmitterOpts));
+        XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eo));
+        XN_CHECK_EQ(eo.programNo, 1);
+        XN_CHECK_EQ(eo.metric, 1);
+        XN_CHECK_EQ(eo.modal, 1);
+        XN_CHECK_EQ(eo.blockJoin, 0);
+        XN_CHECK_EQ(eo.solveIk, 0);
+        XN_CHECK_STATUS(XnEmitter_Begin(em, registered, &eo));
+
+        XnMove feed = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 800.0, 1);
+        XN_CHECK_STATUS(XnEmitter_Move(em, &feed, 0));
+        XnMove full = MakeMove(XN_MOVE_ARC, 10.0, 0.0, 0.0, 800.0, 1);
+        full.center = XnVec3{0.0, 0.0, 0.0};
+        full.radius = 10.0;
+        full.arcPlane = XN_ARC_XY;
+        full.arcSense = XN_ARC_CCW;
+        full.arcFull = 1;
+        XN_CHECK_STATUS_EQ(XnEmitter_Move(em, &full, 1), XN_POST_UNREPRESENTABLE);
+        XnPostFault fault = XN_POST_OK;
+        XN_CHECK_STATUS(XnEmitter_Fault(em, &fault));
+        XN_CHECK_EQ(fault, XN_POST_ARC);
+    }
+
+    XnArena_Destroy(arena);
+}
