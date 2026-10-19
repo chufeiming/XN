@@ -56,6 +56,16 @@
  *      ⑦ 子程序号在 IR 中无字段：本层按出现次序自增（1, 2, …），并按方言的
  *         `programNoDigits` 补零；IR 亦无"调用子程序"事件，故本层只产出子程序体
  *         与其返回，调用方由上层另行编排。
+ *      ⑧ **"填默认值"入口是出参，写入 `structSize`**（**裁决**，D-53）：冻结头
+ *         `Emitter.h` 的 `@retval` 对 `XnEmitter_DefaultOpts` **只列了"空指针"一种
+ *         失败**，而 `@param` 的"`structSize` 须为 `sizeof(...)`"是**调用方的前置
+ *         约定**。本层据此**写入**正确的 `structSize`（出参自描述），**不**因入参
+ *         不匹配而失败——否则零初始化的 `XnEmitterOpts o{};` 直接得到 `XN_BAD_PARAM`，
+ *         与同层 `XnModal_DefaultOpts` / `XnDialect_DefaultOpts` / `XnMacro_DefaultOpts`
+ *         / `XnNcWriter_DefaultOpts` 的"出参写入"口径分裂（同一层两种用法，调用方须
+ *         逐个记忆哪个要预置、哪个不用）。
+ *         （`XnEmitter_Begin` / `XnEmitter_Move` 的 @retval **明列**了"`structSize`
+ *         不符"⇒ 该两条**入参型**入口**仍严格校验**。）
  *==============================================================================
  *  依赖:   core/handle、core/mem、core/status、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、post/post、post/dialect、post/modal、
@@ -69,6 +79,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W23a 实现组：事件状态机 + 模态推进 + 块产出）
+ *      2026-10-20  rev2  `XnEmitter_DefaultOpts` 改为**写入** `structSize`（D-53）：
+ *                     与同层其余四个 `*_DefaultOpts` 的出参口径统一
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
@@ -325,9 +337,7 @@ extern "C" XnStatus XnEmitter_DefaultOpts(XnEmitterOpts* opts) {
     if (opts == nullptr) {
         return XN_BAD_PARAM;
     }
-    if (opts->structSize != static_cast<int32_t>(sizeof(XnEmitterOpts))) {
-        return XN_BAD_PARAM;
-    }
+    opts->structSize = static_cast<int32_t>(sizeof(XnEmitterOpts));
     opts->programNo = 1;
     opts->metric = 1;
     opts->decimals = 0;

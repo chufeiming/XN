@@ -26,6 +26,16 @@
  *      用 `atan2(|a×b|, a·b)`（同上）；`maxAxisTurn` 单趟扫描、取 max，无顺序
  *      依赖 ⇒ 可并行且逐位一致（P6）。
  *
+ *      **弧长口径已按 D-55 改为「真实扫角」**：上段所述"带符号小角差"的口径
+ *      把 **> 180° 的圆弧归一到 < 180°**（270° 弧按 90° 计 ⇒ 弧长少算 2/3），
+ *      而弧长进入刀路长度统计、**工时估算**、碰撞检测的路径长度与进退刀量
+ *      ⇒ 低估是**安全相关**的错误方向。故本实现改按**该段圆弧实际扫过的角**
+ *      计：整圆恒 2π；非整圆由「起点/终点/圆心 + 旋向（`arcSense`）+ 整圆
+ *      标志（`arcFull`）」**唯一恢复**真实扫角——不新增任何公共头字段。
+ *      旋向按**机床基准面正方向**判定（G17/+Z、G18/+Y、G19/+X），与
+ *      `Corner.cpp` 的 `sArcSense` 同源（IR 的 `arcSense` 表达的是 G02/G03，
+ *      即相对基准面正方向的旋向，而非相对转向法向）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **圆弧字段的适用范围**：`Toolpath.h` 的不变式写作「`kind >= XN_MOVE_ARC`
  *         时 center/radius/arcPlane/arcSense 均有效」，而 `XN_MOVE_LEAD_IN`(5) 至
@@ -54,6 +64,18 @@
  *         `structSize` / `axis` 长度 / 半径三项校验。本实现按 @retval 枚举执行
  *         （不额外拒绝 `feed` 违规的入参，避免误伤策略层的既有写法），把该
  *         不变量作为**产出侧**义务承担——L7 各算法产出时恒满足之。
+ *      ⑥ **弧长口径与《08 篇》§8 的统计表冲突**（**裁决**：按 D-55 改口径）：
+ *         现象——§8 的统计表写「弧的 `Δθ` 由起止点对圆心的方位角差求得（**用
+ *         带符号的小角差，不用 acos**）」，该口径**无法表达 > 180° 的圆弧**：
+ *         270° 弧的端点角差被归一到 90°，弧长因此被低估 2/3。
+ *         依据——《08 篇》§8 的统计表；负责人裁决 D-55（登记于 `23 篇`）：弧长
+ *         必须按**真实扫角**计算，旋向方向参与补全，整圆恒 2π。
+ *         处置——本实现按**裁决**执行：真实扫角由「起点/终点/圆心 + `arcSense`
+ *         + `arcFull`」唯一恢复，**不新增公共头字段**；§8 的统计表原文待负责人
+ *         同步更新（资料与实现的冲突在此如实登记，不在实现里偷偷绕过）。
+ *         附带缺口——起/终点落在圆心时（半径向量退化）扫角**不可定**（该 Move
+ *         本身畸形）：本实现退回旧的"端点极角小角差"口径，**不**静默报 0 长度
+ *         （低估方向不安全）。待裁：是否在写入端拒绝该畸形输入，或改由 IR 补字段。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、math/pos、motion/toolpath
  *  导出:   XnToolpath_Create / _Reserve / _Push / _Count / _At / _Stats
@@ -64,6 +86,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（L7 运动合成实现组：IR 容器、写入契约与统计）
+ *      2026-10-20  rev2  弧长改按**真实扫角**计（D-55）：> 180° 的圆弧不再被
+ *                     归一到小角差；旋向按机床基准面正方向补全；整圆恒 2π
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -88,6 +112,7 @@ constexpr double kAxisLenTol = 1e-9;  ///< 单位向量长度判等的容差
 constexpr double kPi         = 3.14159265358979323846;   ///< 圆周率
 constexpr double kTwoPi      = 6.28318530717958647692;   ///< 2π
 constexpr int32_t kMinCap     = 16;      ///< 首次分配的最小容量（Move 条）
+constexpr double kArcDegenerateTol = 1e-9; ///< 圆弧半径向量退化判据（相对半径）
 
 // ── 圆弧字段只在"圆弧类 kind"上有效（见文件头缺口 ①）────────────────────
 bool sHasArcFields(XnMoveKind kind)
@@ -139,13 +164,47 @@ XnStatus sGrow(XnToolpath* tp, int32_t need)
     return XN_OK;
 }
 
-// ── 圆弧的有符号 Δθ（起止点对圆心的方位角差；带符号的小角差，不用 acos）──
-double sSignedArcTheta(const XnVec3& start, const XnVec3& end, const XnVec3& center,
-                       XnArcPlane plane, bool full)
+// ── 叉积（右手定则）────────────────────────────────────────────────────────
+XnVec3 sCrossVec(const XnVec3& a, const XnVec3& b)
 {
-    if (full) {
-        return kTwoPi;                              // 整圆
+    XnVec3 c;
+    c.x = a.y * b.z - a.z * b.y;
+    c.y = a.z * b.x - a.x * b.z;
+    c.z = a.x * b.y - a.y * b.x;
+    return c;
+}
+
+// ── 圆弧的**基准面正方向**（右手定则）：G17/+Z、G18/+Y、G19/+X ─────────────
+//
+// ⚠️ 与 `Corner.cpp` 的 `sArcSense` 同源：IR 的 `arcSense` 表达的是 G02/G03，
+//    即相对**基准面正方向**的旋向（不是相对转向法向——转向法向可能与基准轴
+//    反号，如 XY 面内的顺时针弯其法向为 −Z）。故基准轴按机床基准面取，不按
+//    平面内"看起来的逆时针"取。
+XnVec3 sArcBaseAxis(XnArcPlane plane)
+{
+    XnVec3 n = {0.0, 0.0, 0.0};
+    switch (plane) {
+    case XN_ARC_XZ:
+        n.y = 1.0;                                 // G18 基准面法向 +Y
+        break;
+    case XN_ARC_YZ:
+        n.x = 1.0;                                 // G19 基准面法向 +X
+        break;
+    case XN_ARC_XY:
+    default:
+        n.z = 1.0;                                 // G17 基准面法向 +Z
+        break;
     }
+    return n;
+}
+
+// ── **旧口径**：端点极角的带符号小角差（仅作退化回退，见 `sArcSweepAngle`）─
+//
+// ⚠️ 该口径把 270° 弧归一到 90°（端点极角差落在 (-π, π]）⇒ 弧长被低估。
+//    故**只在扫角不可定的畸形输入上**使用（文件头缺口 ⑥），不作为常规口径。
+double sLegacySignedArcTheta(const XnVec3& start, const XnVec3& end, const XnVec3& center,
+                              XnArcPlane plane)
+{
     double a0 = 0.0;
     double a1 = 0.0;
     switch (plane) {
@@ -173,16 +232,60 @@ double sSignedArcTheta(const XnVec3& start, const XnVec3& end, const XnVec3& cen
     return d;
 }
 
-// ── 单条 Move 的路径长（弧长按 §8 口径；其余按弦长）──────────────────────
+// ── 圆弧的**真实扫角**（弧度）：由「起点/终点/圆心 + 旋向 + 整圆标志」恢复 ──
+//
+// 口径（D-55）：弧长 = `radius × 真实扫角`，真实扫角是**该段圆弧实际扫过的角**，
+// 不是端点极角的小角差 ⇒ 270° 弧按 1.5π 计，不再按 0.5π 计（弧长进入工时
+// 估算与碰撞路径长度，低估是**安全相关**的错误方向）。
+//
+// ① 整圆（`arcFull` != 0）：扫角恒 2π。
+// ② 非整圆：先求绕基准面正方向 +n 的**带符号小角差** θ ∈ (-π, π]（右手定则：
+//    `cosθ = (r0·r1)/(|r0||r1|)`、`sinθ = ((n×r0)·r1)/(|r0||r1|)`），再按**旋向**
+//    补全到 [0, 2π)：逆时针取 θ 归一到 [0, 2π)，顺时针取 (-θ) 归一到 [0, 2π)。
+//    ⇒ 端点相隔 90° 的 270° 弧，逆/顺时针**都**补成 1.5π。
+// ③ 起/终点落在圆心（半径向量退化）⇒ 扫角**不可定**（该 Move 本身畸形）：
+//    退回旧口径并在文件头缺口 ⑥ 登记——**不**静默报 0 长度（低估方向不安全）。
+double sArcSweepAngle(const XnVec3& start, const XnVec3& end, const XnVec3& center,
+                       double radius, XnArcPlane plane, XnArcSense sense, bool full)
+{
+    if (full) {
+        return kTwoPi;                              // 整圆：扫角恒 2π
+    }
+    const XnVec3 r0 = {start.x - center.x, start.y - center.y, start.z - center.z};
+    const XnVec3 r1 = {end.x - center.x, end.y - center.y, end.z - center.z};
+    const double l0 = sqrt(r0.x * r0.x + r0.y * r0.y + r0.z * r0.z);
+    const double l1 = sqrt(r1.x * r1.x + r1.y * r1.y + r1.z * r1.z);
+    // 退化判据取相对量（随半径尺度自适应），避免大坐标下的浮点噪声误判
+    const double tol = (radius > 0.0) ? (kArcDegenerateTol * radius) : kArcDegenerateTol;
+    if ((l0 <= tol) || (l1 <= tol)) {
+        return fabs(sLegacySignedArcTheta(start, end, center, plane));
+    }
+    const XnVec3 n = sArcBaseAxis(plane);
+    const XnVec3 cr = sCrossVec(n, r0);
+    const double c = (r0.x * r1.x + r0.y * r1.y + r0.z * r1.z) / (l0 * l1);
+    const double s = (cr.x * r1.x + cr.y * r1.y + cr.z * r1.z) / (l0 * l1);
+    const double theta = atan2(s, c);                // 带符号小角差 ∈ (-π, π]
+    double sweep = theta;                           // 逆时针：θ 归一到 [0, 2π)
+    if (sense == XN_ARC_CW) {
+        sweep = -theta;                             // 顺时针：(-θ) 归一到 [0, 2π)
+    }
+    if (sweep < 0.0) {
+        sweep += kTwoPi;
+    }
+    return (sweep > 0.0) ? sweep : 0.0;              // 归一 -0.0 ⇒ 0.0
+}
+
+// ── 单条 Move 的路径长（弧长按**真实扫角**口径；其余按弦长）────────────────
 double sMoveLength(const XnMove& mv, const XnVec3& prev, bool hasPrev)
 {
     if (!hasPrev) {
         return 0.0;                                // 首条无前点，长度不计
     }
     if (sHasArcFields(mv.kind)) {
-        const double theta = sSignedArcTheta(prev, mv.pt, mv.center, mv.arcPlane,
-                                              mv.arcFull != 0);
-        return mv.radius * fabs(theta);
+        const double sweep = sArcSweepAngle(prev, mv.pt, mv.center, mv.radius,
+                                            mv.arcPlane, mv.arcSense,
+                                            mv.arcFull != 0);
+        return mv.radius * sweep;
     }
     return sDist(prev, mv.pt);
 }

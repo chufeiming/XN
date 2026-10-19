@@ -44,6 +44,15 @@
  *      ③ `XnNcWriterOpts.decimals` 的合法区间未在头中给出（`Post.h` 给的是 2..6）：
  *         本层取 [0,6]（0 = 用方言默认），越界按 `XN_BAD_PARAM` 拒绝；与方言
  *         `decimalsMax` 冲突时按 `XN_POST_UNREPRESENTABLE` 报"控制器表达不了"。
+ *      ④ **"填默认值"入口是出参，写入 `structSize`**（**裁决**，D-53）：冻结头
+ *         `NcWriter.h` 的 `@retval` 对 `XnNcWriter_DefaultOpts` **只列了"空指针"一种
+ *         失败**，而 `@param` 的"`structSize` 须为 `sizeof(...)`"是**调用方的前置
+ *         约定**。本层据此**写入**正确的 `structSize`（出参自描述），**不**因入参
+ *         不匹配而失败——否则零初始化的 `XnNcWriterOpts o{};` 直接得到
+ *         `XN_BAD_PARAM`，与同层 `XnModal_DefaultOpts` / `XnDialect_DefaultOpts` /
+ *         `XnMacro_DefaultOpts` / `XnEmitter_DefaultOpts` 的"出参写入"口径分裂。
+ *         （`XnNcWriter_Begin` / `XnNcWriter_Append` 的 @retval **明列**了
+ *         "`structSize` 不符"⇒ 该两条**入参型**入口**仍严格校验**。）
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、math/pos、motion/toolpath、post/post、post/dialect
  *  导出:   XnNcWriter_Create、XnNcWriter_DefaultOpts、XnNcWriter_Begin、
@@ -56,6 +65,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W23a 实现组：渲染器 + G8 三层自检 + 归一化 + 比对）
+ *      2026-10-20  rev2  `XnNcWriter_DefaultOpts` 改为**写入** `structSize`（D-53）：
+ *                     与同层其余四个 `*_DefaultOpts` 的出参口径统一
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -772,9 +783,7 @@ extern "C" XnStatus XnNcWriter_DefaultOpts(XnNcWriterOpts* opts) {
     if (opts == nullptr) {
         return XN_BAD_PARAM;
     }
-    if (opts->structSize != static_cast<int32_t>(sizeof(XnNcWriterOpts))) {
-        return XN_BAD_PARAM;
-    }
+    opts->structSize = static_cast<int32_t>(sizeof(XnNcWriterOpts));
     opts->metric = 1;
     opts->decimals = 0;
     opts->lineNumbers = 0;

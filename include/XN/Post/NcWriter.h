@@ -142,7 +142,15 @@ typedef enum XnNcCheckLevel {
 typedef enum XnNcCheckCode {
     XN_NC_CHECK_CODE_OK             = 0,  ///< 无失败
     XN_NC_CHECK_CODE_BAD_CHAR       = 1,  ///< 非法字符
-    XN_NC_CHECK_CODE_BAD_NUMBER     = 2,  ///< 数值格式非法（如 "1.2.3"）
+    XN_NC_CHECK_CODE_BAD_NUMBER     = 2,  ///< 数值格式非法（如 ".5"：缺少整数位）
+                                        ///< **rev2 订正（2026-10-20，负责人裁决
+                                        ///< D-54）**：原文的示例写作 "1.2.3"，但
+                                        ///< 双小数点是**字符层**非法（报
+                                        ///< `BAD_CHAR`），本码的真实语义是
+                                        ///< **数值格式非法**——实现
+                                        ///< `NcWriter.cpp` 的判定是"**缺少整数位**"
+                                        ///< （如 ".5"）。示例与实现不符会误导读者
+                                        ///< 与调用方，纯注释订正，零 ABI。
     XN_NC_CHECK_CODE_VALUE_RANGE    = 3,  ///< 数值越界（超出控制器量程）
     XN_NC_CHECK_CODE_BAD_WORD       = 4,  ///< 非法地址字
     XN_NC_CHECK_CODE_BAD_GCODE      = 5,  ///< 非法 G 码
