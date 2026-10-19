@@ -985,8 +985,9 @@ XnWfViolation { XnWfConstraint kind ; XnWfSeverity sev ; int32_t opIndex ; const
 XnXRef { int32_t structSize ; int32_t kind ; uint64_t xkHandle ; uint32_t xkSession ; uint32_t xkPartition }
 XnZLevelOpts { int32_t structSize ; int32_t pad0 ; double stepDown ; double stepOver ; double cutAngle ; double rampAngle ; double helixDiaFactor ; double steepAngle ; XnZLevelFill fillMode ; XnZLevelLink linkMode ; XnZLevelRef refFace }
 
-[TYPEDEF] 13
+[TYPEDEF] 14
 XnAxis = XnVec3
+XnChunkSlotTask = void (*)(int32_t chunkIndex, int32_t begin, int32_t end, void* slot, void* user)
 XnChunkTask = void (*)(int32_t chunkIndex, int32_t begin, int32_t end, void* user)
 XnDiagSink = void (*)(const XnDiagRecord* rec, void* user)
 XnHandle = int64_t
@@ -1000,7 +1001,7 @@ XnSimAirCutProbe = int32_t (*)(void* ctx, int32_t moveIndex)
 XnSimClashQueryFn = int32_t (*)(void* ctx, const XnSimClashQuery* q, XnSimClashAnswer* ans)
 XnStatus = int32_t
 
-[FUNC] 321
+[FUNC] 323
 XnArchive_AskMarks(const uint8_t* data, int64_t len, XnArchiveMark* buf, int32_t cap, int32_t* n)
 XnArchive_Read(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArena* arena, XnArchiveContent* out)
 XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId, XnArena* arena, XnArchiveContent* out)
@@ -1216,6 +1217,7 @@ XnSimReport_TargetText(XnSimTarget target)
 XnSimReport_ToFacade(const XnSimReportDetail* rep, XnSimReport* out)
 XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts, const XnToolpath* tp, XnSimTimeBreakdown* out)
 XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool, const XnSpindle* spindle, double feedOverride, int32_t* capped)
+XnSimTime_EffectiveFeedEx(const XnMove* mv, const XnTool* tool, const XnSpindle* spindle, double feedOverride, int32_t* capped, double* out)
 XnSim_CheckClash(int32_t part, XnHandle mach, const XnToolpath* tp, XnHandle fixture, const XnSimOpts* opts, XnSimHit* hits, int32_t* nHits)
 XnSim_CheckGouge(int32_t part, const XnToolpath* tp, const XnSimOpts* opts, XnSimHit* hits, XnSimReport* rep)
 XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp, XnHandle mach, const XnSimOpts* opts, XnStockModel* stock, XnSimReport* rep)
@@ -1296,6 +1298,7 @@ XnThread_PartitionId(const XnPartition* part, int32_t* outId)
 XnThread_PlanChunks(int32_t total, int32_t chunkSize, XnChunkPlan* plan)
 XnThread_ReduceDoubles(const double* chunks, int32_t nChunks, double* out)
 XnThread_RunChunks(const XnChunkPlan* plan, const XnParallelOpts* opts, XnChunkTask task, void* user)
+XnThread_RunChunksInto(const XnChunkPlan* plan, const XnParallelOpts* opts, XnChunkSlotTask task, void* user)
 XnThread_SumInt64(const int64_t* chunks, int32_t nChunks, int64_t* out)
 XnThread_Unbind(void)
 XnToolLib_Ask(XnHandle h, XnToolLib* out)
