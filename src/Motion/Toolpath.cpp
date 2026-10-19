@@ -99,12 +99,23 @@
  *         变（与"有限但非正"的 `XN_MATH_DEGENERATE` 分两类）。**现象 / 依据 / 处置
  *         / 待裁详见 `sMoveFinite` 的注释**（含实测证据：`pt.x = NaN` 的 Move 原被
  *         写入 IR ⇒ `XnToolpath_Stats` 给出 `bbMin.x = nan`）。
+ *      ⑨ **写入端拒**枚举字段越界**（rev5 兑现；「读枚举判越界本身就是 UB」**）：
+ *         `XnMove` 的六个枚举字段（`kind` / `speedMode` / `arcPlane` / `arcSense` /
+ *         `comp` / `link`）在公共头里对宿主**可写** ⇒ 宿主可写入**值域外**的取值 ⇒
+ *         引擎**读**该字段即 UB（越界 kind 在 `sIsCutting` 里被**静默当成切削段**，
+ *         在 `src/Sim/Time.cpp` 的 `sIsCutKind` 里被**静默丢弃**）。本实现按
+ *         **`src/IO/CL.cpp` 的 `ValidateMove` 同一集合**在**写入门**收口：值域外
+ *         一律 `XN_BAD_PARAM`（**新增覆盖**；既有守卫的判据与错误码**一字不动**，
+ *         本守卫**排在既有守卫之后**⇒ "既有的坏值组合"仍由既有守卫按原错误码拒绝）。
+ *         值域口径**待裁**：公共头的 `@retval` 尚未列本项（**契约缺口**，由负责人
+ *         补文档；D-118 ③ 已把"公共头枚举字段改 `int32_t`"登记为 0.2.0 的专门动作）。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、math/pos、motion/toolpath
  *  导出:   XnToolpath_Create / _Reserve / _Push / _Count / _At / _Stats
  *  不变量: 成功路径下出参被完整写入；失败路径不改写调用方出参；Move 的
  *          `structSize` 恒为 `sizeof(XnMove)`；写入成功 ⇒ Move 的**全部浮点字段
- *          有限**（NaN / Inf 一律拒于写入门）；容器归属其创建时的 Arena
+ *          有限**（NaN / Inf 一律拒于写入门）且**全部枚举字段在值域内**（越界
+ *          枚举一律拒于写入门）；容器归属其创建时的 Arena
  *  线程:   ctx-confined（刀路归属创建它的 Arena 与 Context）
  *------------------------------------------------------------------------------
  *  变更:
@@ -117,6 +128,9 @@
  *      2026-10-20  rev4  **D-64 全树浮点入参审计**：写入端拒非有限浮点（`pt` /
  *                     `center` / `feed` / `rpm` / `rpmMax` / `radius`；`a`/`b`/`c`
  *                     仅在 `jointValid != 0` 时）⇒ `XN_BAD_PARAM`，失败不改写出参
+ *      2026-10-20  rev5  **清掉「读枚举判越界」UB**：全部枚举读点改**按位取值**
+ *                     （`sEnumRaw`）+ **按整数值**判；按值枚举形参改 `const E&`；
+ *                     写入端**新增**枚举字段值域守卫（`XN_BAD_PARAM`，见缺口 ⑨）
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -136,6 +150,21 @@ struct XnToolpath {
 
 namespace {
 
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
 // ── 常量 ──────────────────────────────────────────────────────────────────
 constexpr double kAxisLenTol = 1e-9;  ///< 单位向量长度判等的容差
 constexpr double kPi         = 3.14159265358979323846;   ///< 圆周率
@@ -145,9 +174,10 @@ constexpr double kArcDegenerateTol = 1e-9; ///< 圆弧半径向量退化判据�
 constexpr double kArcRadiusTol = 1e-4;   ///< 圆弧自洽（起终点在圆上）的相对容差（D-56）
 
 // ── 圆弧字段只在"圆弧类 kind"上有效（见文件头缺口 ①）────────────────────
-bool sHasArcFields(XnMoveKind kind)
+bool sHasArcFields(const XnMoveKind& kind)
 {
-    return kind == XN_MOVE_ARC || kind == XN_MOVE_HELIX || kind == XN_MOVE_TROCHOID;
+    const int32_t k = sEnumRaw(kind);                  // **按位取值**（不读枚举值）
+    return k == XN_MOVE_ARC || k == XN_MOVE_HELIX || k == XN_MOVE_TROCHOID;
 }
 
 // ── **平面圆弧**的 kind（D-56 校验的作用域）────────────────────────────────
@@ -159,9 +189,9 @@ bool sHasArcFields(XnMoveKind kind)
 // 本判据。`XN_MOVE_TROCHOID` 同样不适用：IR 不携带摆线幅度，仿真层对摆线段
 // 按**弦长**计（见本文件缺口 ③）⇒ 摆线段本就不是 IR 里的圆弧。
 // ⇒ 这是按**几何语义**划定作用域，**不是**按产出方开豁免。
-bool sIsPlanarArc(XnMoveKind kind)
+bool sIsPlanarArc(const XnMoveKind& kind)
 {
-    return kind == XN_MOVE_ARC;
+    return sEnumRaw(kind) == XN_MOVE_ARC;              // **按位取值**（不读枚举值）
 }
 
 // ── 点 `p` 是否落在以 `center` 为心、`radius` 为半径的圆上（D-56）──────────
@@ -180,9 +210,10 @@ bool sOnArcCircle(const XnVec3& p, const XnVec3& center, double radius)
 }
 
 // ── 该 Move 是否参与切削（`nCut` 口径：排除 RAPID 与 DWELL）─────────────
-bool sIsCutting(XnMoveKind kind)
+bool sIsCutting(const XnMoveKind& kind)
 {
-    return kind != XN_MOVE_RAPID && kind != XN_MOVE_DWELL;
+    const int32_t k = sEnumRaw(kind);                  // **按位取值**（不读枚举值）
+    return k != XN_MOVE_RAPID && k != XN_MOVE_DWELL;
 }
 
 // ── Move 的浮点字段是否**全部有限**（D-64 全树浮点入参审计）────────────────
@@ -221,6 +252,69 @@ bool sMoveFinite(const XnMove& mv)
     }
     if (mv.jointValid != 0) {
         return isfinite(mv.a) && isfinite(mv.b) && isfinite(mv.c);
+    }
+    return true;
+}
+
+// ── Move 的**枚举字段**是否都在值域内（D-64 的枚举侧对称件）────────────────
+//
+// **为什么写入门要管枚举**：公共头把 `XnMove` 的枚举字段暴露给宿主 ⇒ 宿主可写入
+// **值域外**的取值 ⇒ 引擎**读**该字段即 UB（"读枚举判越界本身就是 UB"）。本守卫
+// 在**写入门**一次性收口：值域外的枚举字段一律拒绝 ⇒ IR 里不出现越界枚举 ⇒ 下游
+// 读点（本文件与 `src/Sim/Time.cpp` 等）面对的永远是合法取值。
+//
+// **值域口径与 `src/IO/CL.cpp` 的 `ValidateMove` 同源**：CL 导入器已按**同一集合**
+// 校验过文本/二进制记录 ⇒ 全仓只有一份"Move 枚举值域"定义，不另立口径。
+//
+// **错误码**：`XN_BAD_PARAM`——枚举值越界是**参数值非法**（与"值合法但几何退化"的
+// `XN_MATH_DEGENERATE` 是两类问题）。D-102 ①：既有守卫的判据与错误码**一字不动**；
+// 本守卫是**新增覆盖**，不改动任何既有判据。
+bool sMoveEnumsInDomain(const XnMove& mv)
+{
+    const int32_t kind = sEnumRaw(mv.kind);           // **按位取值**（不读枚举值）
+    if (kind < XN_MOVE_RAPID || kind > XN_MOVE_ARC_MORPH) {
+        return false;
+    }
+    switch (sEnumRaw(mv.speedMode)) {
+    case XN_SPEED_RPM:
+    case XN_SPEED_SURFACE:
+        break;
+    default:
+        return false;
+    }
+    switch (sEnumRaw(mv.arcPlane)) {
+    case XN_ARC_NONE:
+    case XN_ARC_XY:
+    case XN_ARC_XZ:
+    case XN_ARC_YZ:
+        break;
+    default:
+        return false;
+    }
+    switch (sEnumRaw(mv.arcSense)) {
+    case XN_ARC_CCW:
+    case XN_ARC_CW:
+        break;
+    default:
+        return false;
+    }
+    switch (sEnumRaw(mv.comp)) {
+    case XN_COMP_OFF:
+    case XN_COMP_LEFT:
+    case XN_COMP_RIGHT:
+        break;
+    default:
+        return false;
+    }
+    switch (sEnumRaw(mv.link)) {
+    case XN_LINK_NONE:
+    case XN_LINK_CUT:
+    case XN_LINK_RETRACT:
+    case XN_LINK_SUB_BEGIN:
+    case XN_LINK_SUB_END:
+        break;
+    default:
+        return false;
     }
     return true;
 }
@@ -279,10 +373,10 @@ XnVec3 sCrossVec(const XnVec3& a, const XnVec3& b)
 //    即相对**基准面正方向**的旋向（不是相对转向法向——转向法向可能与基准轴
 //    反号，如 XY 面内的顺时针弯其法向为 −Z）。故基准轴按机床基准面取，不按
 //    平面内"看起来的逆时针"取。
-XnVec3 sArcBaseAxis(XnArcPlane plane)
+XnVec3 sArcBaseAxis(const XnArcPlane& plane)
 {
     XnVec3 n = {0.0, 0.0, 0.0};
-    switch (plane) {
+    switch (sEnumRaw(plane)) {                         // **按位取值**（不读枚举值）
     case XN_ARC_XZ:
         n.y = 1.0;                                 // G18 基准面法向 +Y
         break;
@@ -302,11 +396,11 @@ XnVec3 sArcBaseAxis(XnArcPlane plane)
 // ⚠️ 该口径把 270° 弧归一到 90°（端点极角差落在 (-π, π]）⇒ 弧长被低估。
 //    故**只在扫角不可定的畸形输入上**使用（文件头缺口 ⑥），不作为常规口径。
 double sLegacySignedArcTheta(const XnVec3& start, const XnVec3& end, const XnVec3& center,
-                              XnArcPlane plane)
+                              const XnArcPlane& plane)
 {
     double a0 = 0.0;
     double a1 = 0.0;
-    switch (plane) {
+    switch (sEnumRaw(plane)) {                         // **按位取值**（不读枚举值）
     case XN_ARC_XZ:
         a0 = atan2(start.z - center.z, start.x - center.x);
         a1 = atan2(end.z - center.z, end.x - center.x);
@@ -347,7 +441,8 @@ double sLegacySignedArcTheta(const XnVec3& start, const XnVec3& end, const XnVec
 //    ⚠ **写入端已拦**（D-56）：本分支**仅作纵深防御，正常路径不应再触发**
 //    （它只对"绕过 `XnToolpath_Push` 直接构造 IR"的调用方可见）。
 double sArcSweepAngle(const XnVec3& start, const XnVec3& end, const XnVec3& center,
-                       double radius, XnArcPlane plane, XnArcSense sense, bool full)
+                       double radius, const XnArcPlane& plane, const XnArcSense& sense,
+                       bool full)
 {
     if (full) {
         return kTwoPi;                              // 整圆：扫角恒 2π
@@ -367,7 +462,7 @@ double sArcSweepAngle(const XnVec3& start, const XnVec3& end, const XnVec3& cent
     const double s = (cr.x * r1.x + cr.y * r1.y + cr.z * r1.z) / (l0 * l1);
     const double theta = atan2(s, c);                // 带符号小角差 ∈ (-π, π]
     double sweep = theta;                           // 逆时针：θ 归一到 [0, 2π)
-    if (sense == XN_ARC_CW) {
+    if (sEnumRaw(sense) == XN_ARC_CW) {                // **按位取值**（不读枚举值）
         sweep = -theta;                             // 顺时针：(-θ) 归一到 [0, 2π)
     }
     if (sweep < 0.0) {
@@ -481,6 +576,14 @@ extern "C" XnStatus XnToolpath_Push(XnToolpath* tp, const XnMove* mv)
             !sOnArcCircle(mv->pt, mv->center, mv->radius)) {
             return XN_MATH_DEGENERATE;                // 起点/终点不在圆上 ⇒ 畸形弧
         }
+    }
+    // ── 枚举字段的**值域**（**新增覆盖**；既有守卫的判据与错误码一字不动）──
+    // 放在**既有守卫之后**：这样"既有的坏值组合"仍由既有守卫按**原错误码**拒绝
+    // （如"平面圆弧且 radius <= 0"仍是 `XN_MATH_DEGENERATE`），本守卫只接手
+    // **既有守卫都放行、但枚举字段越界**的那一类。失败路径**不改写调用方出参**
+    // （本入口无出参）且**流长不变**（不写入）。
+    if (!sMoveEnumsInDomain(*mv)) {
+        return XN_BAD_PARAM;
     }
     const XnStatus st = sGrow(tp, tp->count + 1);
     if (st != XN_OK) {

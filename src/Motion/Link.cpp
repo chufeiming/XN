@@ -58,6 +58,10 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  **清掉「读枚举判越界」UB（IR 载荷侧）**：本文件读 `XnMove`
+ *                     的枚举字段（`kind` / `link`）一律改**按位取值**（`sEnumRaw`）
+ *                     + **按整数值**判。**判据与错误码一字不动**（越界取值走既有
+ *                     分支 ⇒ 确定性、与 pristine 的可观测行为逐位相同）。
  *      2026-10-19  rev1  初版（L7 运动合成实现组：两级安全高度与三段式连刀）
  *============================================================================*/
 #include "XN/Core/Status.h"
@@ -66,8 +70,24 @@
 #include "XN/Motion/Link.h"
 
 #include <math.h>
+#include <string.h>
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 // ── 常量 ──────────────────────────────────────────────────────────────────
 constexpr double kTinyEps = 1e-12;  ///< 零长段判据
@@ -283,13 +303,14 @@ extern "C" XnStatus XnLink_Connect(const XnLinkOpts* opts, const XnLinkPlan* pla
         cutMarked = false;
         for (int32_t k = 0; k < blk.count; ++k) {
             XnMove probe = {};
-            if (sGet(in, blk.first + k, &probe) && probe.link == XN_LINK_CUT) {
+            if (sGet(in, blk.first + k, &probe) &&
+                sEnumRaw(probe.link) == XN_LINK_CUT) {   // **按位取值**（不读枚举值）
                 cutMarked = true;
                 break;
             }
         }
         // 本块首条 Move 是否会被连接段替代（首条本身是快移 ⇒ 由三段式改写）
-        const bool firstIsRapid = (first.kind == XN_MOVE_RAPID);
+        const bool firstIsRapid = (sEnumRaw(first.kind) == XN_MOVE_RAPID);  // **按位取值**
 
         // ── 连接段（切块之间）：三段式抬刀组 ─────────────────────────────
         if (b > 0) {
@@ -346,7 +367,7 @@ extern "C" XnStatus XnLink_Connect(const XnLinkOpts* opts, const XnLinkPlan* pla
             // ③ 竖直下到接近点
             if (cur.z != approach.z) {
                 // 首条本身是快移时，本段即"改写"它（不再另加一条零长快移）
-                const XnLinkKind link = (first.link == XN_LINK_CUT)
+                const XnLinkKind link = (sEnumRaw(first.link) == XN_LINK_CUT)  // **按位取值**
                                             ? XN_LINK_CUT
                                             : XN_LINK_NONE;
                 st = emitRapid(approach, link);

@@ -960,5 +960,77 @@ XN_TEST(Unit, SimTimeFeedOverride)
         TeardownPartition(&fx);
     }
 
+    /* ── ⑫ 「读枚举判越界」UB（`XnMove.kind` 越界 ⇒ 读它即 UB）──────────────
+     *    现象：公共头把 `XnMove.kind` 暴露给宿主 ⇒ 宿主可写入**值域外**的取值 ⇒
+     *          引擎**读**该字段即 UB（UBSan：`load of value 99, which is not a
+     *          valid value for type 'XnMoveKind'`）。pristine 树：本文件读点的
+     *          `sIsCutKind(mv->kind)` 与 `switch (mv->kind)` 都是**按值**读/判 ⇒
+     *          **每次调用都是 UB**（不是"只在坏数据下才触发"）。
+     *    处置：读点改**按位取值**（`sEnumRaw`）+ **按整数值**判 ⇒ 越界取值走既有
+     *          `default` 分支 ⇒ **确定性**；写入门侧的值域收口在
+     *          `src/Motion/Toolpath.cpp`（`XnToolpath_Push` 新增守卫）⇒ IR 里
+     *          不出现越界枚举。**判据与错误码一字不动**。
+     *    注入：**memcpy 按位写** 99（不写 `= 99`——那本身是第二处 UB）。 */
+    {
+        /* ① 越界 kind 直接喂给旧入口（不经 IR）：走 `default` ⇒ 不参与切削 */
+        XnMove bad = MakeFeedMove(0.0, 0.0, 0.0, 100.0);
+        const int32_t badRaw = 99;
+        memcpy(&bad.kind, &badRaw, sizeof(badRaw));      // **按位**写
+        int32_t capped = 7;                               // 哨兵
+        const double r = XnSimTime_EffectiveFeed(&bad, nullptr, nullptr, 0.0, &capped);
+        XN_CHECK_TRUE(BitsOf(&r) == BitsOf(&kZero));      // 不参与切削 ⇒ 0.0
+        XN_CHECK_EQ(capped, 0);                           // 出参哨兵未被改写
+        XN_NOTE("out-of-domain kind(99) => %.17g capped=%d（pristine 树此处为 UB）", r, capped);
+
+        /* ② 越界 kind 已入库 ⇒ 工时核算的读点**不得**是 UB。
+         *    手法（W73 同款）：**先按合法 kind 入库，再按位改写已入库那条** ⇒
+         *    把读点隔离在被测模块内。 */
+        XnToolpath* tp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+        XN_REQUIRE_TRUE(tp != nullptr);
+        XnMove m0 = MakeFeedMove(0.0, 0.0, 0.0, 100.0);
+        XN_CHECK_STATUS(XnToolpath_Push(tp, &m0));
+        const XnMove* view = nullptr;
+        XN_CHECK_STATUS(XnToolpath_At(tp, 0, &view));
+        XN_REQUIRE_TRUE(view != nullptr);
+        XnMove* mut = const_cast<XnMove*>(view);          // 容器存的是**非 const** 对象
+        memcpy(&mut->kind, &badRaw, sizeof(badRaw));      // **按位**改写已入库那条
+
+        XnSimTimeOpts opts;
+        memset(&opts, 0, sizeof(opts));
+        opts.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
+        XnSimTimeBreakdown bd;
+        memset(&bd, 0, sizeof(bd));
+        bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+        XN_CHECK_STATUS(XnSimTime_Compute(0, &opts, tp, &bd));
+        XN_CHECK_EQ(bd.nMoves, 1);
+        XN_CHECK_EQ(bd.nCutMoves, 0);                     // 越界 kind ⇒ 不参与切削
+        XN_CHECK_EQ(bd.nRapidMoves, 0);                   // 也不是快移 ⇒ **静默丢弃**
+        XN_CHECK_TRUE(BitsOf(&bd.cutTimeSec) == BitsOf(&kZero));
+        XN_NOTE("out-of-domain kind in IR => nMoves=%d nCut=%d nRapid=%d cutTime=%.17g",
+                bd.nMoves, bd.nCutMoves, bd.nRapidMoves, bd.cutTimeSec);
+    }
+
+    /* ── ⑬ 合法 kind 逐个：进给反算的返回值**逐位钉死**（行为不变）──────────
+     *    口径：`sIsCutKind` 的切削集合 = {FEED, ARC, HELIX, TROCHOID, LEAD_IN,
+     *    LEAD_OUT, DRILL}；RAPID / DWELL / ARC_MORPH 不参与 ⇒ 返回 0.0。
+     *    本断言对**合法值**逐位钉死 ⇒ 改前 / 改后**逐位相同**（行为不变证据）。 */
+    {
+        for (int32_t k = 0; k <= 9; ++k) {
+            XnMove mv = MakeFeedMove(0.0, 0.0, 0.0, 100.0);
+            const int32_t kindRaw = k;
+            memcpy(&mv.kind, &kindRaw, sizeof(kindRaw));  // **按位**写（合法值）
+            int32_t capped = 7;
+            const double r = XnSimTime_EffectiveFeed(&mv, nullptr, nullptr, 0.0, &capped);
+            const bool isCut = (k >= 1 && k <= 7);         // 切削集合（不含 RAPID/DWELL/MORPH）
+            if (isCut) {
+                XN_CHECK_TRUE(BitsOf(&r) == BitsOf(&kHundred));
+            } else {
+                XN_CHECK_TRUE(BitsOf(&r) == BitsOf(&kZero));
+            }
+            XN_CHECK_EQ(capped, 0);
+        }
+    }
+
     XnArena_Destroy(arena);
 }

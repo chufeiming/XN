@@ -70,6 +70,11 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  **清掉「读枚举判越界」UB（IR 载荷侧）**：本文件读 `XnMove`
+ *                     的枚举字段（`kind` / `link`）一律改**按位取值**（`sEnumRaw`）
+ *                     + **按整数值**判；按值枚举形参（`sIsArcKind` / `sIsLeadKind` /
+ *                     `sIsHoldKind` / `sIsCutting`）改取 `const XnMoveKind&` ⇒ 调用点
+ *                     不再触发 lvalue-to-rvalue 转换。**判据与错误码一字不动**。
  *      2026-10-20  rev2  W56：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）
  *      2026-10-19  rev1  初版（L7 运动合成实现组：位置/刀轴分离光顺与短段合并）
  *============================================================================*/
@@ -79,8 +84,24 @@
 #include "XN/Motion/Smooth.h"
 
 #include <math.h>
+#include <string.h>
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 // ── 常量 ──────────────────────────────────────────────────────────────────
 constexpr double kPi      = 3.14159265358979323846;  ///< 圆周率
@@ -90,25 +111,28 @@ constexpr double kFeedFloor = 1e-6;  ///< 切削进给的下限（IR 不变量�
 
 // ── kind 判别 ────────────────────────────────────────────────────────────
 /// 圆弧类 kind（`XN_MOVE_ARC` 到 `XN_MOVE_TROCHOID` 的连续区间）
-bool sIsArcKind(XnMoveKind kind)
+bool sIsArcKind(const XnMoveKind& kind)
 {
-    return kind == XN_MOVE_ARC || kind == XN_MOVE_HELIX || kind == XN_MOVE_TROCHOID;
+    const int32_t k = sEnumRaw(kind);                  // **按位取值**（不读枚举值）
+    return k == XN_MOVE_ARC || k == XN_MOVE_HELIX || k == XN_MOVE_TROCHOID;
 }
 
 /// 进退刀段 kind
-bool sIsLeadKind(XnMoveKind kind)
+bool sIsLeadKind(const XnMoveKind& kind)
 {
-    return kind == XN_MOVE_LEAD_IN || kind == XN_MOVE_LEAD_OUT;
+    const int32_t k = sEnumRaw(kind);                  // **按位取值**（不读枚举值）
+    return k == XN_MOVE_LEAD_IN || k == XN_MOVE_LEAD_OUT;
 }
 
 /// 快移/停留类 kind（期间刀轴必须保持不变，《08 篇》§2.2 R5）
-bool sIsHoldKind(XnMoveKind kind)
+bool sIsHoldKind(const XnMoveKind& kind)
 {
-    return kind == XN_MOVE_RAPID || kind == XN_MOVE_DWELL;
+    const int32_t k = sEnumRaw(kind);                  // **按位取值**（不读枚举值）
+    return k == XN_MOVE_RAPID || k == XN_MOVE_DWELL;
 }
 
 /// 参与切削的 kind（`nCut` 口径）
-bool sIsCutting(XnMoveKind kind)
+bool sIsCutting(const XnMoveKind& kind)
 {
     return !sIsHoldKind(kind);
 }
@@ -225,13 +249,13 @@ bool sGet(const XnToolpath* tp, int32_t i, XnMove* out)
 /// 该点是否为所在切块的首点（切块由 `XN_LINK_CUT` 标记划分）
 bool sIsBlockFirst(const XnMove& mv, bool seenMarkerBefore)
 {
-    return (mv.link == XN_LINK_CUT) || !seenMarkerBefore;
+    return (sEnumRaw(mv.link) == XN_LINK_CUT) || !seenMarkerBefore;  // **按位取值**
 }
 
 /// 该点是否为所在切块的末点（下一个 Move 带切块标记 ⇒ 本点是末点）
 bool sIsBlockLast(const XnMove& next, bool isLastMove)
 {
-    return isLastMove || (next.link == XN_LINK_CUT);
+    return isLastMove || (sEnumRaw(next.link) == XN_LINK_CUT);         // **按位取值**
 }
 
 /// 该点是否被钉住（`scope` 含 `XN_SMOOTH_SCOPE_POS`）
@@ -488,9 +512,9 @@ extern "C" XnStatus XnSmooth_Positions(const XnSmoothOpts* opts, const XnToolpat
         bool canSmooth = hasPrev && hasNext && !blockFirst && !blockLast;
         // 禁光顺的 kind：快移/停留/进退刀/圆弧类（含相邻者，见文件头缺口 ②）
         if (canSmooth) {
-            canSmooth = (mv.kind == XN_MOVE_FEED) && !sIsHoldKind(nxt.kind) &&
+            canSmooth = (sEnumRaw(mv.kind) == XN_MOVE_FEED) && !sIsHoldKind(nxt.kind) &&
                         !sIsLeadKind(mv.kind) && !sIsLeadKind(nxt.kind) &&
-                        !sIsArcKind(mv.kind);
+                        !sIsArcKind(mv.kind);        // **按位取值**（不读枚举值）
         }
         if (canSmooth) {
             if (sIsHoldKind(prev.kind) || sIsLeadKind(prev.kind) ||
@@ -526,7 +550,7 @@ extern "C" XnStatus XnSmooth_Positions(const XnSmoothOpts* opts, const XnToolpat
         if (st != XN_OK) {
             return st;
         }
-        if (mv.link == XN_LINK_CUT) {
+        if (sEnumRaw(mv.link) == XN_LINK_CUT) {        // **按位取值**（不读枚举值）
             seenMarker = true;
         }
     }
@@ -656,7 +680,7 @@ extern "C" XnStatus XnSmooth_Axes(const XnSmoothOpts* opts, const XnToolpath* in
         if (!sWithinBudget(o, n, outCount)) {
             return XN_OVERFLOW;                     // 预算超限（见文件头缺口 ⑤）
         }
-        if (mv.link == XN_LINK_CUT) {
+        if (sEnumRaw(mv.link) == XN_LINK_CUT) {        // **按位取值**（不读枚举值）
             seenMarker = true;
         }
     }
@@ -708,7 +732,8 @@ bool sCanDelete(const XnMove& kept, const XnMove& cand, const XnMove& next,
         return false;
     }
     // 切块边界：带切块标记的点是切块首点，不可删；其后继带标记 ⇒ 本点是末点
-    if (cand.link == XN_LINK_CUT || next.link == XN_LINK_CUT) {
+    if (sEnumRaw(cand.link) == XN_LINK_CUT ||          // **按位取值**（不读枚举值）
+        sEnumRaw(next.link) == XN_LINK_CUT) {
         return false;
     }
     return sMergeDeviation(kept, cand, next, tolChord);

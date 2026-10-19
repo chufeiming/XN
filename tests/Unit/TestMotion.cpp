@@ -436,6 +436,41 @@ XN_TEST(Unit, MotionIrKindInvariant)
     XN_CHECK_STATUS_EQ(XnToolpath_Push(tp, &badSize), XN_BAD_PARAM);
     XN_CHECK_EQ(XnToolpath_Count(tp), nBefore);
 
+    /* ── 枚举字段**越界** ⇒ 写入门拒绝（`XN_BAD_PARAM`），流长不变 ──────────
+     *
+     * 现象：`XnMove` 的六个枚举字段（`kind` / `speedMode` / `arcPlane` /
+     *       `arcSense` / `comp` / `link`）在公共头里对宿主**可写** ⇒ 宿主可写入
+     *       **值域外**的取值 ⇒ 引擎**读**该字段即 UB（"读枚举判越界本身就是
+     *       UB"）；pristine 树此处**接受**该 Move ⇒ 越界 kind 在统计里被**静默
+     *       当成切削段**（`sIsCutting` 是**否定式**判据 ⇒ 越界值既不是 RAPID
+     *       也不是 DWELL ⇒ 计入 `nCut` 与 `cutLength`）。
+     * 依据：`src/IO/CL.cpp` 的 `ValidateMove` 已按**同一集合**校验过 CL 记录
+     *       ⇒ 全仓只有一份"Move 枚举值域"定义。
+     * 处置：写入门按该集合收口 ⇒ 值域外一律 `XN_BAD_PARAM`，**流长不变**
+     *       （失败不改写调用方出参：容器计数即本入口的"出参"）。
+     * 注入：**memcpy 按位写** 99（不写 `= 99`——那本身是第二处 UB）。 */
+    {
+        const char* fieldNames[6] = {"kind", "speedMode", "arcPlane",
+                                     "arcSense", "comp", "link"};
+        for (int32_t f = 0; f < 6; ++f) {
+            XnMove mv = MakeMove(XN_MOVE_FEED, 11.0, 12.0, 13.0, 100.0);
+            const int32_t bad = 99;
+            switch (f) {
+            case 0: memcpy(&mv.kind, &bad, sizeof(bad)); break;
+            case 1: memcpy(&mv.speedMode, &bad, sizeof(bad)); break;
+            case 2: memcpy(&mv.arcPlane, &bad, sizeof(bad)); break;
+            case 3: memcpy(&mv.arcSense, &bad, sizeof(bad)); break;
+            case 4: memcpy(&mv.comp, &bad, sizeof(bad)); break;
+            default: memcpy(&mv.link, &bad, sizeof(bad)); break;
+            }
+            const int32_t before = XnToolpath_Count(tp);
+            XN_CHECK_STATUS_EQ(XnToolpath_Push(tp, &mv), XN_BAD_PARAM);
+            XN_CHECK_EQ(XnToolpath_Count(tp), before);
+            XN_NOTE("enum field '%s' out-of-domain(99) => XN_BAD_PARAM, count unchanged (%d)",
+                    fieldNames[f], before);
+        }
+    }
+
     /* ── 空指针与越界 ─────────────────────────────────────────────────── */
     XN_CHECK_STATUS_EQ(XnToolpath_Push(nullptr, &badAxis), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnToolpath_Push(tp, nullptr), XN_BAD_PARAM);
@@ -467,6 +502,25 @@ XN_TEST(Unit, MotionIrKindInvariant)
     stats.nMoves = 99;                               // 哨兵
     XN_CHECK_STATUS_EQ(XnToolpath_Stats(tp, &stats), XN_BAD_PARAM);
     XN_CHECK_EQ(stats.nMoves, 99);
+
+    /* ── 合法路径**逐字节不变**：写入的那条 Move 与源结构**逐字节相同** ────
+     * （放在**最后**：本块会多压一条 Move ⇒ 放在前面会挪动上面用例按
+     *   `nBefore` 取下标的断言的落点。） */
+    {
+        XnMove src = MakeMove(XN_MOVE_FEED, 21.0, 22.0, 23.0, 250.0);
+        src.speedMode = XN_SPEED_SURFACE;
+        src.arcPlane = XN_ARC_XY;
+        src.arcSense = XN_ARC_CW;
+        src.comp = XN_COMP_LEFT;
+        src.link = XN_LINK_CUT;
+        const int32_t before = XnToolpath_Count(tp);
+        XN_CHECK_STATUS(XnToolpath_Push(tp, &src));
+        XN_CHECK_EQ(XnToolpath_Count(tp), before + 1);
+        const XnMove* view = nullptr;
+        XN_CHECK_STATUS(XnToolpath_At(tp, before, &view));
+        XN_REQUIRE_TRUE(view != nullptr);
+        XN_CHECK_TRUE(memcmp(view, &src, sizeof(XnMove)) == 0);
+    }
 
     XnArena_Destroy(arena);
 }

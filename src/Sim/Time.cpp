@@ -140,6 +140,14 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  **清掉「读枚举判越界」UB**（W73 待裁① 的上游侧）：本文件
+ *                     读 `XnMove` 的枚举字段（`kind` / `speedMode`）一律改**按位
+ *                     取值**（`sEnumRaw`）+ **按整数值**判；按值枚举形参
+ *                     `sIsCutKind` 改取 `const XnMoveKind&` ⇒ 调用点不再触发
+ *                     lvalue-to-rvalue 转换。**判据与错误码一字不动**（越界取值
+ *                     走既有 `default` 分支 ⇒ 确定性、与 pristine 的可观测行为
+ *                     逐位相同）；写入门侧的**值域收口**在 `src/Motion/Toolpath.cpp`
+ *                     （`XnToolpath_Push` 新增守卫 ⇒ IR 里不出现越界枚举）。
  *      2026-10-20  rev5  W74 裁决③：把 `Compute` 的**刀具侧**非有限判据
  *                     **上提**到**调用级**——`tool->dia` 非有限时**每次调用发
  *                     一条**诊断（**不是逐 Move 一条**）：`tool` 是每次调用一个
@@ -178,8 +186,24 @@
 #include <cmath>
 #include <limits>
 #include <math.h>
+#include <string.h>
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 // ── 常量 ────────────────────────────────────────────────────────────────────
 constexpr double kPi = 3.14159265358979323846;       ///< π
@@ -205,9 +229,9 @@ double sNaN()
 // 口径：**排除** RAPID（快移不是切削）、DWELL（无运动）、ARC_MORPH（只动刀轴
 // 不动刀尖）。LEAD_IN / LEAD_OUT 计入（`Time.h` 的 `nCutMoves` 明写含之），
 // DRILL 计入（是否计入工时另由 `countDrillAsCut` 开关控制）。
-bool sIsCutKind(XnMoveKind kind)
+bool sIsCutKind(const XnMoveKind& kind)
 {
-    switch (kind) {
+    switch (sEnumRaw(kind)) {          // **按位取值**（不读枚举值）
     case XN_MOVE_FEED:
     case XN_MOVE_ARC:
     case XN_MOVE_HELIX:
@@ -258,7 +282,7 @@ double sSegmentLength(const XnMove* prev, const XnMove* mv)
     if (prev == nullptr) {
         return 0.0;
     }
-    switch (mv->kind) {
+    switch (sEnumRaw(mv->kind)) {      // **按位取值**（不读枚举值）
     case XN_MOVE_ARC:
     case XN_MOVE_HELIX:
         return sArcLength(mv, prev->pt);
@@ -341,7 +365,7 @@ double sEffectiveFeed(const XnMove* mv, const XnTool* tool, const XnSpindle* spi
         return 0.0;  // 无进给信息
     }
     double feed = fNom;
-    if (mv->speedMode == XN_SPEED_SURFACE) {
+    if (sEnumRaw(mv->speedMode) == XN_SPEED_SURFACE) {   // **按位取值**（不读枚举值）
         double cap = 0.0;
         if (mv->rpmMax > 0.0) {
             cap = mv->rpmMax;
@@ -823,11 +847,11 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
             return (stMv != XN_OK) ? stMv : XN_BAD_PARAM;
         }
         const double len = sSegmentLength(prev, mv);
-        const bool drill = (mv->kind == XN_MOVE_DRILL);
+        const bool drill = (sEnumRaw(mv->kind) == XN_MOVE_DRILL);   // **按位取值**
         const bool cutMove = drill ? (o.countDrillAsCut != 0) : sIsCutKind(mv->kind);
 
         // ── Move 分类计数 ──────────────────────────────────────────────────
-        if (mv->kind == XN_MOVE_RAPID) {
+        if (sEnumRaw(mv->kind) == XN_MOVE_RAPID) {   // **按位取值**（不读枚举值）
             nRapidMoves += 1;
             rapidLength += len;
         } else if (drill) {
@@ -902,7 +926,7 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
                     }
                 }
             }
-        } else if (mv->kind == XN_MOVE_RAPID) {
+        } else if (sEnumRaw(mv->kind) == XN_MOVE_RAPID) {   // **按位取值**（不读枚举值）
             if (len > kLenEps) {
                 if (rapidUnknown) {
                     // ── 快移倍率 / 速率**未知** ⇒ 该段快移工时**未知** ⇒ 显式
@@ -926,11 +950,12 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
         }
 
         // ── 定位稳定事件（快移后 / 进退刀后 / 换刀后，各由开关控制）────────
-        if (o.settleOnRapid != 0 && mv->kind == XN_MOVE_RAPID) {
+        if (o.settleOnRapid != 0 && sEnumRaw(mv->kind) == XN_MOVE_RAPID) {   // **按位取值**
             nSettleEvents += 1;
         }
         if (o.settleOnLead != 0 &&
-            (mv->kind == XN_MOVE_LEAD_IN || mv->kind == XN_MOVE_LEAD_OUT)) {
+            (sEnumRaw(mv->kind) == XN_MOVE_LEAD_IN ||    // **按位取值**（不读枚举值）
+             sEnumRaw(mv->kind) == XN_MOVE_LEAD_OUT)) {
             nSettleEvents += 1;
         }
         if (o.settleOnToolChange != 0 && toolChanged) {

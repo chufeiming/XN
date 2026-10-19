@@ -100,6 +100,11 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev7  **清掉「读枚举判越界」UB（IR 载荷侧 + 刀具侧）**：本文件读
+ *                     `XnMove` 的枚举字段（`kind` / `link`）与 `XnTool.geom` 一律改
+ *                     **按位取值**（`sEnumRaw`）+ **按整数值**判；按值枚举形参
+ *                     （`sIsHoldKind` / `sIsCutting`）改取 `const XnMoveKind&` ⇒ 调用点
+ *                     不再触发 lvalue-to-rvalue 转换。**判据与错误码一字不动**。
  *      2026-10-20  rev6  W62：刀具侧（`XnTool`）浮点入参拒非有限 ⇒ `XN_BAD_PARAM`（D-94 第三类）
  *      2026-10-20  rev5  W56：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）
  *      2026-10-20  rev4  **D-92 缺口⑥**：新增 `XnEntry_DeriveDepth`（**只追加**，零 ABI
@@ -185,13 +190,14 @@ bool sUnit(const XnVec3& v, XnVec3* out)
 
 // ── kind 判别 ────────────────────────────────────────────────────────────
 /// 快移/停留类 kind
-bool sIsHoldKind(XnMoveKind kind)
+bool sIsHoldKind(const XnMoveKind& kind)
 {
-    return kind == XN_MOVE_RAPID || kind == XN_MOVE_DWELL;
+    const int32_t k = sEnumRaw(kind);                  // **按位取值**（不读枚举值）
+    return k == XN_MOVE_RAPID || k == XN_MOVE_DWELL;
 }
 
 /// 参与切削的 kind
-bool sIsCutting(XnMoveKind kind)
+bool sIsCutting(const XnMoveKind& kind)
 {
     return !sIsHoldKind(kind);
 }
@@ -200,8 +206,8 @@ bool sIsCutting(XnMoveKind kind)
 double sToolRadius(const XnTool& tool)
 {
     double r = tool.dia * 0.5;
-    if (tool.geom == XN_GEOM_BULL || tool.geom == XN_GEOM_BALL ||
-        tool.geom == XN_GEOM_SPHERE) {
+    const int32_t g = sEnumRaw(tool.geom);              // **按位取值**（不读枚举值）
+    if (g == XN_GEOM_BULL || g == XN_GEOM_BALL || g == XN_GEOM_SPHERE) {
         r = tool.cornerR;
     }
     return r + tool.wearR;
@@ -213,7 +219,8 @@ double sToolRadius(const XnTool& tool)
 ///       （或非切削刃），沿刀轴直插会"啃"工件边沿 ⇒ 插入进刀不适用。
 bool sHasCenterEdge(const XnTool& tool)
 {
-    return tool.geom != XN_GEOM_DISC && tool.geom != XN_GEOM_TORUS;
+    const int32_t g = sEnumRaw(tool.geom);              // **按位取值**（不读枚举值）
+    return g != XN_GEOM_DISC && g != XN_GEOM_TORUS;
 }
 
 // ── 刀轴所在平面对应的机床基准面（螺旋/圆弧进刀要求可表达）──────────────
@@ -245,10 +252,10 @@ bool sMachinePlaneForAxis(const XnAxis& z, XnArcPlane* plane)
 //    表达的是 G02/G03，即相对**基准面正方向**的旋向（不是"平面内看起来的逆时针"）
 //    ⇒ 圆弧的几何构造（圆心方位、弧起点方位、扫角方向）必须用同一个基准，否则
 //    产出侧与统计侧会按相反的旋向解读同一条弧。
-XnVec3 sArcBaseAxis(XnArcPlane plane)
+XnVec3 sArcBaseAxis(const XnArcPlane& plane)
 {
     XnVec3 n = {0.0, 0.0, 0.0};
-    switch (plane) {
+    switch (sEnumRaw(plane)) {                         // **按位取值**（不读枚举值）
     case XN_ARC_XZ:
         n.y = 1.0;                                 // G18 基准面法向 +Y
         break;
@@ -1028,7 +1035,7 @@ extern "C" XnStatus XnEntry_Build(const XnEntryOpts* opts, const XnTool* tool,
             return XN_BAD_PARAM;
         }
         const bool cutting = sIsCutting(mv.kind);
-        if (mv.link == XN_LINK_CUT) {
+        if (sEnumRaw(mv.link) == XN_LINK_CUT) {        // **按位取值**（不读枚举值）
             // 切块边界：收束上一块，进入新块
             st = closeBody();
             if (st != XN_OK) {

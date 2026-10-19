@@ -108,6 +108,13 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  **清掉「读枚举判越界」UB（IR 载荷侧 + 刀具侧）**：本文件读
+ *                     `XnMove` 的枚举字段（`kind` / `arcPlane` / `arcSense`）与
+ *                     `XnTool.geom` 一律改**按位取值**（`sEnumRaw`）+ **按整数值**
+ *                     判；按值枚举形参
+ *                     （`sIsArcKind` / `sIsHoldKind` / `sIsCutting` / `sArcSense`）
+ *                     改取 `const E&` ⇒ 调用点不再触发 lvalue-to-rvalue 转换。
+ *                     **判据与错误码一字不动**（越界取值走既有 `default` 分支）。
  *      2026-10-20  rev4  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——按位取整数值再判范围。
  *      2026-10-20  rev3  **修缺口 ⑨ + ⑩（W61 专批）**：① 度→弧度因子改为
  *                     `alphaDeg * 0.5 / kDegPerRad`（删随之失效的 `kPi`）⇒ 圆角
@@ -200,19 +207,21 @@ double sAngleDeg(const XnVec3& a, const XnVec3& b)
 
 // ── kind 判别 ────────────────────────────────────────────────────────────
 /// 圆弧类 kind（`XN_MOVE_ARC` 到 `XN_MOVE_TROCHOID` 的连续区间）
-bool sIsArcKind(XnMoveKind kind)
+bool sIsArcKind(const XnMoveKind& kind)
 {
-    return kind == XN_MOVE_ARC || kind == XN_MOVE_HELIX || kind == XN_MOVE_TROCHOID;
+    const int32_t k = sEnumRaw(kind);                  // **按位取值**（不读枚举值）
+    return k == XN_MOVE_ARC || k == XN_MOVE_HELIX || k == XN_MOVE_TROCHOID;
 }
 
 /// 快移/停留类 kind
-bool sIsHoldKind(XnMoveKind kind)
+bool sIsHoldKind(const XnMoveKind& kind)
 {
-    return kind == XN_MOVE_RAPID || kind == XN_MOVE_DWELL;
+    const int32_t k = sEnumRaw(kind);                  // **按位取值**（不读枚举值）
+    return k == XN_MOVE_RAPID || k == XN_MOVE_DWELL;
 }
 
 /// 参与切削的 kind
-bool sIsCutting(XnMoveKind kind)
+bool sIsCutting(const XnMoveKind& kind)
 {
     return !sIsHoldKind(kind);
 }
@@ -221,8 +230,8 @@ bool sIsCutting(XnMoveKind kind)
 double sToolRadius(const XnTool& tool)
 {
     double r = tool.dia * 0.5;
-    if (tool.geom == XN_GEOM_BULL || tool.geom == XN_GEOM_BALL ||
-        tool.geom == XN_GEOM_SPHERE) {
+    const int32_t g = sEnumRaw(tool.geom);              // **按位取值**（不读枚举值）
+    if (g == XN_GEOM_BULL || g == XN_GEOM_BALL || g == XN_GEOM_SPHERE) {
         r = tool.cornerR;
     }
     return r + tool.wearR;
@@ -241,7 +250,7 @@ bool sArcTangent(const XnMove& mv, const XnVec3& start, bool atEnd, XnVec3* out)
     const XnVec3 p = atEnd ? mv.pt : start;
     const XnVec3 r = {p.x - mv.center.x, p.y - mv.center.y, p.z - mv.center.z};
     XnVec3 tan = {0.0, 0.0, 0.0};
-    switch (mv.arcPlane) {
+    switch (sEnumRaw(mv.arcPlane)) {                   // **按位取值**（不读枚举值）
     case XN_ARC_XZ:
         tan = XnVec3{r.z, 0.0, -r.x};
         break;
@@ -253,7 +262,7 @@ bool sArcTangent(const XnMove& mv, const XnVec3& start, bool atEnd, XnVec3* out)
         tan = XnVec3{-r.y, r.x, 0.0};
         break;
     }
-    if (mv.arcSense == XN_ARC_CW) {
+    if (sEnumRaw(mv.arcSense) == XN_ARC_CW) {          // **按位取值**（不读枚举值）
         tan.x = -tan.x;
         tan.y = -tan.y;
         tan.z = -tan.z;
@@ -299,13 +308,13 @@ bool sMachinePlane(const XnVec3& dIn, const XnVec3& dOut, XnArcPlane* plane)
 ///       基准面正方向的旋向；而转向法向可能与基准轴**反号**（如 XY 面内的顺时针
 ///       转向，其法向为 −Z）。若按转向法向判旋向，顺时针弯会被误报为逆时针。
 XnArcSense sArcSense(const XnVec3& t1, const XnVec3& t2, const XnVec3& center,
-                     XnArcPlane plane)
+                     const XnArcPlane& plane)
 {
     const XnVec3 u1 = {t1.x - center.x, t1.y - center.y, t1.z - center.z};
     const XnVec3 u2 = {t2.x - center.x, t2.y - center.y, t2.z - center.z};
     const XnVec3 cr = sCross(u1, u2);
     double s = 0.0;
-    switch (plane) {
+    switch (sEnumRaw(plane)) {                         // **按位取值**（不读枚举值）
     case XN_ARC_XZ:
         s = cr.y;                                   // 基准面法向 +Y
         break;
@@ -507,7 +516,7 @@ extern "C" XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
             haveCur = true;
         }
         // 拐角判据：本点是直线切削 Move、不是首末点、转角超阈
-        bool isCorner = (i > 0) && hasNext && (mv.kind == XN_MOVE_FEED) &&
+        bool isCorner = (i > 0) && hasNext && (sEnumRaw(mv.kind) == XN_MOVE_FEED) &&
                         (o->maxTurnDeg >= 0.0);
         if (isCorner) {
             XnVec3 dIn = {0.0, 0.0, 0.0};
