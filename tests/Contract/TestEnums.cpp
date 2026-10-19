@@ -3,7 +3,7 @@
  *------------------------------------------------------------------------------
  *  文件:   TestEnums.cpp
  *  模块:   tests / Contract（L3 契约层）/ enum（枚举值快照）
- *  职责:   13 个冻结头内全部 25 个枚举、143 个枚举项的逐值断言
+ *  职责:   全部公共头枚举的逐值断言 + 编译期完备性闸 + 规模锚
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -18,50 +18,133 @@
  *      链接、运行。这是"接口先行"最直接的兑现——契约先冻结，契约测试先绿，
  *      实现到位时测试不需要改一行。
  *
- *      **覆盖面判定**：本文件覆盖 include/XN 下 13 个头（Core/Math/Tool/Machine/
- *      Motion/Setup/Strategy/IK/Sim/Post 所属的冻结头）的全部枚举，**无遗漏**；
- *      共 25 个枚举 / 143 个枚举项（规模锚见 `Enums.Completeness`）。头文件常量
+ *      **覆盖面**：本文件覆盖 include/XN 下**全部**公共头的**全部**枚举——
+ *      104 个枚举 / 616 个枚举项（规模锚见 `Enums.Completeness`）。头文件常量
  *      （`XN_MOVE_VERSION` / `XN_DIAG_MAX_RECORDS` / 错误码 / 句柄掩码）分别在
- *      TestMacros.cpp 与 TestSegMap.cpp 断言。逐头清单见各用例的分组注释。
+ *      TestMacros.cpp 与 TestSegMap.cpp 断言。**枚举项的数值清单**在
+ *      `Contract/EnumRegistry.h`（人手抄的冻结转写），本文件是它的消费者。
  *
- *      **覆盖边界**：本会话期间 `include/XN/` 又出现了新头（Core/Host.h、
- *      Core/Store.h、Core/Thread.h、GeomPrep/{Defeature,GeomSet,Prep,Stock}.h），
- *      它们带来 7 个新枚举（`XnHostLogLevel` / `XnStoreClass` / `XnFaceGroup` /
- *      `XnUnreachKind` / `XnPrepStage` / `XnClampMode`）。这些头**不在本组的
- *      冻结清单内且仍在被并行改写**，故本文件**刻意不为其建快照**——把在途文件
- *      的取值钉死会在它们定稿当天立刻产生预期内的红。待其冻结后应按同款范式补齐。
+ *      **"新增枚举项"如何被强制检出——两级机制**：
+ *        ① **编译期（本文件的穷尽 switch）**：每个枚举都有一个**不写 default** 的
+ *           `switch`，其 `case` 覆盖该枚举的**全部**枚举项。头里给已登记的枚举
+ *           追加一个枚举项 ⇒ GCC 的 `-Wswitch` 报警（点名漏掉的枚举项）⇒ 工程的
+ *           `-Werror` ⇒ **构建失败**。这一级**不依赖构建机上有没有源码树**，
+ *           是最强的一级。（机制已实测：漏一个枚举项时 GCC 报
+ *           `enumeration value 'X' not handled in switch [-Werror=switch]`。）
+ *        ② **头—登记表比对（`tests/Contract/scan_enums.py`）**：头里**新增一个
+ *           枚举类型**（连 switch 都没有对应物）时 ① 无从触发，由本脚本把
+ *           "头里的枚举集合"与"契约测试登记的枚举集合"机械求差，**漏了就判红**。
+ *           这一级必须读源码，故在有源码树的地方跑（CI / 开发机）。
+ *      ⇒ ①挡住"加了枚举项"，②挡住"加了枚举类型"，合起来才是完整的"不漏"。
  *
- *      **"新增枚举值"如何被强制检出**：本文件能钉住**已断言项的值**，但无法自行
- *      发现**新出现的枚举项**（C++ 无反射）。真正的机械检出靠 G5 的头—基线 diff
- *      （`tools/abi.py`，门禁组所有）。故每个用例的末值锚注释写明"追加枚举项必须
- *      同步在此加断言"——把遗漏变成一次可被代码评审看见的显式动作。
+ *      **手抄表 vs 自动发现，各自的局限**（本组最需要说清的一笔账）：
+ *        · **手抄表**（本文件 + EnumRegistry.h）能保证"**抄过的没变**"：
+ *          头里改一个值 ⇒ 逐值断言立刻红。它**保证不了"没漏"**——新枚举没有
+ *          对应断言时，抄过的那些照样全绿。⇒ 手抄表单独用是**不够**的。
+ *        · **自动发现**（穷尽 switch + 扫描脚本）能保证"**不漏**"，但它
+ *          **不保证"抄对了"**：脚本只能发现"多/少"，不能替你判断某个值是不是
+ *          业务上正确的值。⇒ 两者**互为补充而非替代**，缺一不可。
+ *      本文件因此同时具备二者：逐值断言（抄过的没变）+ 穷尽 switch 与扫描脚本
+ *      （没漏）。
+ *
+ *      **用例名的约束（须记录在案）**：本组**不拥有** `tests/Framework/TestMain.cpp`
+ *      （用例声明清单）与 `tests/CMakeLists.txt`（用例登记），故**不能新增用例名**，
+ *      也不能新增会被编译的 .cpp。后果是：GeomPrep（L4）、Plan（L11）、IO（L12）
+ *      三个域**没有自己的用例名**，其枚举并入语义最接近的既有用例
+ *      （GeomPrep→Setup、Plan→Strategy、IO→Post）。这是**归属妥协**，
+ *      不是覆盖缺口——每个枚举项仍逐值断言，只是不在同名用例里。
+ *      建议（见交付报告）：由清单所有者增补 `Enums.GeomPrep` / `Enums.Plan` /
+ *      `Enums.Io` 三个用例名，把这三域拆出来。
+ *
+ *      **既有下标锚不许漂移**：既有 25 个枚举在锚表中的**下标保持不变**
+ *      （`kSpans[0]` 仍是 `XnSeverity`），新枚举一律**表尾追加**
+ *      （20 篇 §3 冻结纪律"只追加不修改"的同款纪律）——插在中间会静默改掉锚
+ *      指向的枚举，那正是本机制要防的那类静默失真。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Assert.h、Framework/Runner.h、XN 的 13 个公共头
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、Contract/EnumRegistry.h、
+ *           XN 的全部公共头
  *  导出:   用例 Enums.Core / Enums.Math / Enums.Tool / Enums.Machine /
  *          Enums.Motion / Enums.Setup / Enums.Strategy / Enums.Ik / Enums.Sim /
  *          Enums.Post / Enums.Completeness
- *  不变量: 全部 25 个枚举的存储宽度 == `sizeof(int)`；每组枚举项自 0 起稠密递增
+ *  不变量: 全部枚举的存储宽度 == `sizeof(int)`；每组枚举项自 0 起严格递增，
+ *          且形态为"稠密（0..n-1）"或"纯位标志（0 + 2 的幂）"二者之一
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-13  rev1  初版（骨架期：13 头 24 枚举 135 项逐值断言）
  *      2026-10-13  rev2  补 `XnPrepFault`（Status.h rev2 于本会话期间追加）：
  *                    规模锚 24/135 → 25/143，kSpans 表尾追加以保持既有下标锚
+ *      2026-10-19  rev3  **全量覆盖**：13 头 25 枚举 → 全部公共头 104 枚举 616 项。
+ *                    ① 逐值断言改为由 EnumRegistry.h 展开（数据与消费方分离）；
+ *                    ② 新增每枚举的**穷尽 switch**（编译期完备性闸，-Wswitch +
+ *                       -Werror ⇒ 追加枚举项即构建失败）；
+ *                    ③ 锚表由 25 行扩到 95 行，既有 25 个枚举**下标不变**、
+ *                       新枚举表尾追加；
+ *                    ④ 新增形状判据（稠密 / 位标志）与首值 0 判据。
  *============================================================================*/
+// 全部公共头（由 scripts 维护，见 tests/Contract/EnumRegistry.h 的说明）：
+// 本 TU 包含**每一个**公共头——枚举断言的完整性由"头 vs 登记表"比对保证，
+// 而比对的前提是本 TU 看得见全部头。
 #include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
+#include "XN/Core/Host.h"
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
+#include "XN/Core/Store.h"
+#include "XN/Core/Thread.h"
+#include "XN/GeomPrep/Defeature.h"
+#include "XN/GeomPrep/GeomSet.h"
+#include "XN/GeomPrep/Prep.h"
+#include "XN/GeomPrep/Stock.h"
 #include "XN/IK/IK.h"
+#include "XN/IK/Inverse.h"
+#include "XN/IK/PostXf.h"
+#include "XN/IK/Singular.h"
+#include "XN/IO/Archive.h"
+#include "XN/IO/CL.h"
+#include "XN/IO/Project.h"
+#include "XN/IO/XNFormat.h"
 #include "XN/Machine/Machine.h"
 #include "XN/Math/Pos.h"
+#include "XN/Motion/Corner.h"
+#include "XN/Motion/Entry.h"
+#include "XN/Motion/Link.h"
+#include "XN/Motion/Smooth.h"
 #include "XN/Motion/Toolpath.h"
+#include "XN/Plan/Batch.h"
+#include "XN/Plan/Probe.h"
+#include "XN/Plan/Schedule.h"
+#include "XN/Plan/Template.h"
+#include "XN/Plan/Workflow.h"
+#include "XN/Post/Dialect.h"
+#include "XN/Post/Emitter.h"
+#include "XN/Post/Macro.h"
+#include "XN/Post/Modal.h"
+#include "XN/Post/NcWriter.h"
 #include "XN/Post/Post.h"
 #include "XN/Setup/Setup.h"
+#include "XN/Setup/StockQuery.h"
+#include "XN/Sim/Clash.h"
+#include "XN/Sim/Material.h"
+#include "XN/Sim/Remove.h"
+#include "XN/Sim/Report.h"
 #include "XN/Sim/Sim.h"
+#include "XN/Sim/Time.h"
+#include "XN/Strategy/Common.h"
+#include "XN/Strategy/Contour.h"
+#include "XN/Strategy/Flowline.h"
+#include "XN/Strategy/HSM.h"
+#include "XN/Strategy/MultiAxis.h"
+#include "XN/Strategy/Parallel.h"
+#include "XN/Strategy/Pocket.h"
+#include "XN/Strategy/Rest.h"
+#include "XN/Strategy/Spiral.h"
 #include "XN/Strategy/Strategy.h"
+#include "XN/Strategy/Swarf.h"
+#include "XN/Strategy/Trochoid.h"
+#include "XN/Strategy/ZLevel.h"
 #include "XN/Tool/Tool.h"
-
+#include "Contract/EnumRegistry.h"
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
 
@@ -74,322 +157,357 @@ namespace {
 /// 枚举存储宽度断言（枚举 ABI 的另一半：宽度随实现而变，须显式钉住）。
 #define XN_CHECK_ENUM_WIDTH(enumType) XN_CHECK_EQ(sizeof(enumType), sizeof(int))
 
+/// 登记表的一行：枚举项名 + 冻结值。
+struct EnumEntry
+{
+    const char* name;
+    long long   value;
+};
+
+/// 值清单 → 数组元素。
+#define XN_ENTRY_ITEM(name, value) { #name, static_cast<long long>(value) },
+
+/// 值清单 → switch 的 case（**不写 default**：见文件头"编译期完备性闸"）。
+#define XN_CASE_ITEM(name, value) case name: return static_cast<long long>(value);
+
+/// 值清单 → 逐值断言。
+#define XN_ASSERT_ITEM(name, value) XN_CHECK_ENUM_VALUE(name, value);
+
+/// 每个枚举两件产物：
+///   ① `kEntries_<后缀>`：值表数组（供锚表与形状判据使用）；
+///   ② `Ordinal_<后缀>`：**穷尽 switch**，其 case 覆盖该枚举的全部枚举项。
+///      它的**唯一职责是编译期完备性闸**：头里追加一个枚举项 ⇒ `-Wswitch` 点名
+///      报错 ⇒ `-Werror` ⇒ 构建失败。它**不参与运行期断言**：case 的返回值与
+///      清单同源，拿它断言等于拿清单自己对照自己（无判别力）；运行期的值保护
+///      由 `XN_CHECK_ENUM_VALUE` 承担（那一侧是**头里的真值**）。
+///      ⇒ 标 `[[maybe_unused]]`：它的价值在编译期，不在运行期。
+#define XN_ENUM_ARTIFACTS(suffix, type, list)                                          \
+    const EnumEntry kEntries_##suffix[] = { list(XN_ENTRY_ITEM) };                     \
+    constexpr long long kCount_##suffix =                                              \
+        static_cast<long long>(sizeof(kEntries_##suffix) / sizeof(kEntries_##suffix[0])); \
+    [[maybe_unused]] long long Ordinal_##suffix(type v)                                \
+    {                                                                                  \
+        switch (v) {                                                                   \
+            list(XN_CASE_ITEM)                                                         \
+        }                                                                              \
+        return -1;                                                                     \
+    }                                                                                  \
+    /** 该枚举是否"稠密"（取值恰为 0..n-1）。*/                                      \
+    [[maybe_unused]] bool Dense_##suffix()                                             \
+    {                                                                                  \
+        for (long long i = 0; i < kCount_##suffix; ++i) {                              \
+            if (kEntries_##suffix[i].value != i)                                      \
+                return false;                                                          \
+        }                                                                              \
+        return true;                                                                   \
+    }                                                                                  \
+    /** 该枚举是否"纯位标志"（除 0 外全为 2 的幂）。*/                                \
+    [[maybe_unused]] bool Flags_##suffix()                                             \
+    {                                                                                  \
+        for (long long i = 0; i < kCount_##suffix; ++i) {                              \
+            const long long v = kEntries_##suffix[i].value;                            \
+            if (v == 0)                                                                \
+                continue;                                                              \
+            if ((v & (v - 1)) != 0)                                                    \
+                return false;                                                          \
+        }                                                                              \
+        return true;                                                                   \
+    }
+
+XN_ENUM_REGISTRY(XN_ENUM_ARTIFACTS)
+
+/// 值清单 → 宽度断言 + 逐值断言（域分组 → 契约用例的展开入口）。
+#define XN_ASSERT_ENUM(suffix, type, list)      \
+    XN_CHECK_ENUM_WIDTH(type);                  \
+    list(XN_ASSERT_ITEM)
+
+/// 值清单 → 形状判据（**稠密**（取值恰为 0..n-1）**或纯位标志**（除 0 外全为
+/// 2 的幂）二者之一）。
+/// @note 它钉的是**枚举的形状**而不只是某一个值：失败分类枚举一旦出现空洞，
+///       就有 `switch` 会静默漏处理；能力位枚举一旦混入非 2 的幂，按位与的
+///       组合语义就废了。⇒ 抄错一个值也会被它当场抓住。
+#define XN_CHECK_ENUM_SHAPE(suffix, type, list)      \
+    XN_CHECK_EQ(kEntries_##suffix[0].value, 0);      \
+    XN_CHECK_TRUE(Dense_##suffix() || Flags_##suffix());
+
+/// 字符串相等（锚表的**下标锚**要按名字比对，不能只比数值）。
+bool StrEq(const char* a, const char* b)
+{
+    while (*a != '\0' && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+/// **规模锚（手写，刻意不自动推导）**：新增一个枚举类型时必须**显式**更新这两个
+/// 数——这正是 20 篇 §3 冻结纪律第 6 条"契约断言同步"的落点：把"多了一个枚举"
+/// 变成一次必做的、能在代码评审里被看见的动作。
+/// 口径：枚举个数 = 公共头中 `typedef enum` 的**类型**数；
+///       枚举项数 = 这些类型的**枚举项**总数（位标志型的每一位各计 1）。
+constexpr long long kExpectedEnumCount       = 104;
+constexpr long long kExpectedEnumValueCount  = 616;
+
 } // namespace
 
-// ── Core/Status.h、Core/Diag.h ──────────────────────────────────────────────
+// ── Core（Status.h / Diag.h / Host.h / Store.h）─────────────────────────────
 XN_TEST(Enums, Core)
 {
-    /* XnSeverity：四级严重级（Parasolid PK_ERROR severity 对标） */
-    XN_CHECK_ENUM_WIDTH(XnSeverity);
-    XN_CHECK_ENUM_VALUE(XN_SEV_NONE, 0);      // 末值锚：无更高值
-    XN_CHECK_ENUM_VALUE(XN_SEV_MILD, 1);
-    XN_CHECK_ENUM_VALUE(XN_SEV_SERIOUS, 2);
-    XN_CHECK_ENUM_VALUE(XN_SEV_FATAL, 3);     // 末值锚
-
-    /* XnDiagLevel：五级诊断（ASSERT 4 是"引擎缺陷"级，非普通 ERROR） */
-    XN_CHECK_ENUM_WIDTH(XnDiagLevel);
-    XN_CHECK_ENUM_VALUE(XN_DIAG_INFO, 0);
-    XN_CHECK_ENUM_VALUE(XN_DIAG_WARN, 1);
-    XN_CHECK_ENUM_VALUE(XN_DIAG_ERROR, 2);
-    XN_CHECK_ENUM_VALUE(XN_DIAG_FATAL, 3);
-    XN_CHECK_ENUM_VALUE(XN_DIAG_ASSERT, 4);   // 末值锚
-
-    /* XnPrepFault：几何准备的结构化失败分类（Status.h rev2 追加；`XN_PREP_FAULT`
-     * 的原因出参）。**表尾追加**（见 Completeness 的索引锚说明）。
-     * ⚠️ 2026-10-19 rev2：枚举值前缀由 `XN_PREP_*` 改为 `XN_PREPFAULT_*`。
-     * 原因：段失败枚举值与**同段的错误码宏**共用 `XN_PREP_` 前缀会撞名——
-     * 编译器在枚举体内展开宏即语法错误（`XN_STRAT_UNREACHABLE` 已实测炸过）。
-     * ⇒ 段失败枚举一律用 `XN_<SEG>FAULT_*`，与错误码宏 `XN_<SEG>_*` 分离。 */
-    XN_CHECK_ENUM_WIDTH(XnPrepFault);
-    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_OK, 0);
-    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_NO_BODY, 1);
-    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_TOL_BAD, 2);
-    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_NONMANIFOLD, 3);
-    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_STOCK_SMALL, 4);
-    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_MERGE_REJECTED, 5);
-    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_UNREACHABLE, 6);
-    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_OTHER, 7);    // 末值锚
-
-    /* XnStratFault：刀路策略段的结构化失败分类（Status.h rev3 追加；
-     * `XN_STRAT_FAULT` 的原因出参）。前缀规则同 XnPrepFault。 */
-    XN_CHECK_ENUM_WIDTH(XnStratFault);
-    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_OK, 0);
-    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_NO_GEOM, 1);
-    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_EMPTY, 2);
-    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_UNREACHABLE, 3);
-    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_TOL, 4);
-    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_STOCK, 5);
-    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_PARAM, 6);
-    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_MACHINE, 7);
-    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_OTHER, 8);   // 末值锚
+    /* 层级说明：Core 域含 `XnSeverity`（四级严重级）、`XnDiagLevel`（五级诊断，
+     * ASSERT 4 是"引擎缺陷"级）、`XnPrepFault` / `XnStratFault`（段失败的结构化
+     * 分类；**前缀规则**：段失败枚举一律 `XN_<SEG>FAULT_*`，与错误码宏
+     * `XN_<SEG>_*` 分离——否则编译器在枚举体内展开宏即语法错误）、
+     * `XnHostLogLevel`（宿主日志级）、`XnStoreClass`（实体仓库的分类）。 */
+    XN_ENUMS_CORE(XN_ASSERT_ENUM)
 }
 
-// ── Math/Pos.h ─────────────────────────────────────────────────────────────
+// ── Math（Pos.h）───────────────────────────────────────────────────────────
 XN_TEST(Enums, Math)
 {
-    /* XnUnit：单位枚举。内部统一 mm / mm/min / rpm，其余仅用于边界换算 */
-    XN_CHECK_ENUM_WIDTH(XnUnit);
-    XN_CHECK_ENUM_VALUE(XN_UNIT_MM, 0);
-    XN_CHECK_ENUM_VALUE(XN_UNIT_INCH, 1);
-    XN_CHECK_ENUM_VALUE(XN_UNIT_M, 2);
-    XN_CHECK_ENUM_VALUE(XN_UNIT_MM_MIN, 3);
-    XN_CHECK_ENUM_VALUE(XN_UNIT_M_MIN, 4);
-    XN_CHECK_ENUM_VALUE(XN_UNIT_RPM, 5);
-    XN_CHECK_ENUM_VALUE(XN_UNIT_SEC, 6);      // 末值锚
+    /* `XnUnit`：单位枚举。内部统一 mm / mm/min / rpm，其余仅用于边界换算 */
+    XN_ENUMS_MATH(XN_ASSERT_ENUM)
 }
 
-// ── Tool/Tool.h ────────────────────────────────────────────────────────────
+// ── Tool（Tool.h）──────────────────────────────────────────────────────────
 XN_TEST(Enums, Tool)
 {
-    /* XnToolGeom：六值刀刃剖面（决定包络计算方式，故不可合并） */
-    XN_CHECK_ENUM_WIDTH(XnToolGeom);
-    XN_CHECK_ENUM_VALUE(XN_GEOM_FLAT, 0);
-    XN_CHECK_ENUM_VALUE(XN_GEOM_BALL, 1);
-    XN_CHECK_ENUM_VALUE(XN_GEOM_BULL, 2);
-    XN_CHECK_ENUM_VALUE(XN_GEOM_DISC, 3);
-    XN_CHECK_ENUM_VALUE(XN_GEOM_SPHERE, 4);
-    XN_CHECK_ENUM_VALUE(XN_GEOM_TORUS, 5);    // 末值锚
-
-    /* XnToolKind：九值用途分类（决定默认工艺与安全校验规则） */
-    XN_CHECK_ENUM_WIDTH(XnToolKind);
-    XN_CHECK_ENUM_VALUE(XN_TOOL_MILL, 0);
-    XN_CHECK_ENUM_VALUE(XN_TOOL_DRILL, 1);
-    XN_CHECK_ENUM_VALUE(XN_TOOL_TAP, 2);
-    XN_CHECK_ENUM_VALUE(XN_TOOL_BORE, 3);
-    XN_CHECK_ENUM_VALUE(XN_TOOL_REAM, 4);
-    XN_CHECK_ENUM_VALUE(XN_TOOL_CENTER, 5);
-    XN_CHECK_ENUM_VALUE(XN_TOOL_THREAD, 6);
-    XN_CHECK_ENUM_VALUE(XN_TOOL_GROOVE, 7);
-    XN_CHECK_ENUM_VALUE(XN_TOOL_FORM, 8);      // 末值锚
+    /* `XnToolGeom`：六值刀刃剖面（决定包络计算方式，故不可合并）；
+     * `XnToolKind`：九值用途分类（决定默认工艺与安全校验规则）。 */
+    XN_ENUMS_TOOL(XN_ASSERT_ENUM)
 }
 
-// ── Machine/Machine.h ──────────────────────────────────────────────────────
+// ── Machine（Machine.h）─────────────────────────────────────────────────────
 XN_TEST(Enums, Machine)
 {
-    /* XnJointType：三值关节类型（线性/旋转/摆动） */
-    XN_CHECK_ENUM_WIDTH(XnJointType);
-    XN_CHECK_ENUM_VALUE(XN_JOINT_LINEAR, 0);
-    XN_CHECK_ENUM_VALUE(XN_JOINT_ROTARY, 1);
-    XN_CHECK_ENUM_VALUE(XN_JOINT_MILLAR, 2);   // 末值锚
-
-    /* XnKinType：七值运动学构型（16 篇 §4 机床构型矩阵为 7 构型） */
-    XN_CHECK_ENUM_WIDTH(XnKinType);
-    XN_CHECK_ENUM_VALUE(XN_KIN_TABLE_TABLE, 0);
-    XN_CHECK_ENUM_VALUE(XN_KIN_TABLE_HEAD, 1);
-    XN_CHECK_ENUM_VALUE(XN_KIN_HEAD_TABLE, 2);
-    XN_CHECK_ENUM_VALUE(XN_KIN_HEAD_HEAD, 3);
-    XN_CHECK_ENUM_VALUE(XN_KIN_MIXED, 4);
-    XN_CHECK_ENUM_VALUE(XN_KIN_3AXIS, 5);
-    XN_CHECK_ENUM_VALUE(XN_KIN_MILLTURN, 6);   // 末值锚
+    /* `XnJointType`：三值关节类型（线性/旋转/摆动）；
+     * `XnKinType`：七值运动学构型（16 篇 §4 机床构型矩阵为 7 构型）。 */
+    XN_ENUMS_MACHINE(XN_ASSERT_ENUM)
 }
 
-// ── Motion/Toolpath.h ──────────────────────────────────────────────────────
+// ── Motion（Toolpath.h / Corner.h / Entry.h / Link.h / Smooth.h）──────────
 XN_TEST(Enums, Motion)
 {
-    /* XnMoveKind：IR 指令集十值（架构枢纽头；`ARC` 起为圆弧族，>= ARC 时圆心/半径有效） */
-    XN_CHECK_ENUM_WIDTH(XnMoveKind);
-    XN_CHECK_ENUM_VALUE(XN_MOVE_RAPID, 0);
-    XN_CHECK_ENUM_VALUE(XN_MOVE_FEED, 1);
-    XN_CHECK_ENUM_VALUE(XN_MOVE_ARC, 2);       // 圆弧族起点（不变量判据）
-    XN_CHECK_ENUM_VALUE(XN_MOVE_HELIX, 3);
-    XN_CHECK_ENUM_VALUE(XN_MOVE_TROCHOID, 4);
-    XN_CHECK_ENUM_VALUE(XN_MOVE_LEAD_IN, 5);
-    XN_CHECK_ENUM_VALUE(XN_MOVE_LEAD_OUT, 6);
-    XN_CHECK_ENUM_VALUE(XN_MOVE_DRILL, 7);
-    XN_CHECK_ENUM_VALUE(XN_MOVE_DWELL, 8);
-    XN_CHECK_ENUM_VALUE(XN_MOVE_ARC_MORPH, 9); // 末值锚
-
-    /* XnArcPlane：G17/G18/G19 映射。NONE 占位且必须为 0（非圆弧判据） */
-    XN_CHECK_ENUM_WIDTH(XnArcPlane);
-    XN_CHECK_ENUM_VALUE(XN_ARC_NONE, 0);
-    XN_CHECK_ENUM_VALUE(XN_ARC_XY, 1);
-    XN_CHECK_ENUM_VALUE(XN_ARC_XZ, 2);
-    XN_CHECK_ENUM_VALUE(XN_ARC_YZ, 3);         // 末值锚
-
-    /* XnArcSense：CCW=0 / CW=1。注意与机床 G03/G02 的方向映射不在本枚举里 */
-    XN_CHECK_ENUM_WIDTH(XnArcSense);
-    XN_CHECK_ENUM_VALUE(XN_ARC_CCW, 0);
-    XN_CHECK_ENUM_VALUE(XN_ARC_CW, 1);         // 末值锚
-
-    /* XnCompMode：半径补偿三值 */
-    XN_CHECK_ENUM_WIDTH(XnCompMode);
-    XN_CHECK_ENUM_VALUE(XN_COMP_OFF, 0);
-    XN_CHECK_ENUM_VALUE(XN_COMP_LEFT, 1);
-    XN_CHECK_ENUM_VALUE(XN_COMP_RIGHT, 2);     // 末值锚
-
-    /* XnSpeedMode：恒转速/恒线速 */
-    XN_CHECK_ENUM_WIDTH(XnSpeedMode);
-    XN_CHECK_ENUM_VALUE(XN_SPEED_RPM, 0);
-    XN_CHECK_ENUM_VALUE(XN_SPEED_SURFACE, 1);  // 末值锚
-
-    /* XnLinkKind：IR 的"跳转"表达（ADR-1 的扁平数组折中）；SUB_BEGIN/END 须配对（G8 必检项 5） */
-    XN_CHECK_ENUM_WIDTH(XnLinkKind);
-    XN_CHECK_ENUM_VALUE(XN_LINK_NONE, 0);
-    XN_CHECK_ENUM_VALUE(XN_LINK_CUT, 1);
-    XN_CHECK_ENUM_VALUE(XN_LINK_RETRACT, 2);
-    XN_CHECK_ENUM_VALUE(XN_LINK_SUB_BEGIN, 3);
-    XN_CHECK_ENUM_VALUE(XN_LINK_SUB_END, 4);    // 末值锚
+    /* 运动合成域：IR 指令集（`XnMoveKind` 十值 / `ARC` 起为圆弧族）、
+     * 圆弧平面与转向、半径补偿、转速模式、跳转类型（`SUB_BEGIN/END` 须配对，
+     * G8 必检项 5），以及圆角/切入/跳转/光顺四组策略枚举与各自的失败分类。 */
+    XN_ENUMS_MOTION(XN_ASSERT_ENUM)
 }
 
-// ── Setup/Setup.h ──────────────────────────────────────────────────────────
+// ── Setup（Setup.h / StockQuery.h）+ GeomPrep（GeomSet.h / Prep.h / Stock.h）──
 XN_TEST(Enums, Setup)
 {
-    /* XnStockType：五类毛坯。NONE=4 是"无毛坯"，不是缺省（缺省即 BLOCK=0） */
-    XN_CHECK_ENUM_WIDTH(XnStockType);
-    XN_CHECK_ENUM_VALUE(XN_STOCK_BLOCK, 0);
-    XN_CHECK_ENUM_VALUE(XN_STOCK_CYLINDER, 1);
-    XN_CHECK_ENUM_VALUE(XN_STOCK_MESH, 2);
-    XN_CHECK_ENUM_VALUE(XN_STOCK_SOLID, 3);
-    XN_CHECK_ENUM_VALUE(XN_STOCK_NONE, 4);     // 末值锚
+    /* **本用例并入两个域**（用例名受 TestMain 声明清单约束，见文件头）：
+     *   ① Setup（L5 工艺建模）：`XnStockType`（五类毛坯，NONE=4 是"无毛坯"
+     *      而非缺省）、`XnStockSource`（残料来源三态：预测/仿真权威/实测）、
+     *      `XnMachinedState`（面已加工态）；
+     *   ② GeomPrep（L4 几何准备）：`XnFaceGroup`（面分组）、`XnUnreachKind`
+     *      （不可达类型）、`XnPrepStage`（准备阶段）、`XnClampMode`（装夹方式）。 */
+    XN_ENUMS_SETUP(XN_ASSERT_ENUM)
 }
 
-// ── Strategy/Strategy.h ────────────────────────────────────────────────────
+// ── Strategy（Strategy.h 及 12 个策略族头）+ Plan（Batch/Probe/Template/Workflow）──
 XN_TEST(Enums, Strategy)
 {
-    /* XnStratFamily：八策略族（决定分组与默认参数选择） */
-    XN_CHECK_ENUM_WIDTH(XnStratFamily);
-    XN_CHECK_ENUM_VALUE(XN_FAM_ROUGH, 0);
-    XN_CHECK_ENUM_VALUE(XN_FAM_SEMI, 1);
-    XN_CHECK_ENUM_VALUE(XN_FAM_FINISH, 2);
-    XN_CHECK_ENUM_VALUE(XN_FAM_REST, 3);
-    XN_CHECK_ENUM_VALUE(XN_FAM_DRILL, 4);
-    XN_CHECK_ENUM_VALUE(XN_FAM_TURN, 5);
-    XN_CHECK_ENUM_VALUE(XN_FAM_CONTOUR, 6);
-    XN_CHECK_ENUM_VALUE(XN_FAM_SW, 7);         // 末值锚
-
-    /* XnParamType：六种参数类型（参数面板/模板继承的自动来源） */
-    XN_CHECK_ENUM_WIDTH(XnParamType);
-    XN_CHECK_ENUM_VALUE(XN_PARAM_DOUBLE, 0);
-    XN_CHECK_ENUM_VALUE(XN_PARAM_INT, 1);
-    XN_CHECK_ENUM_VALUE(XN_PARAM_BOOL, 2);
-    XN_CHECK_ENUM_VALUE(XN_PARAM_ENUM, 3);
-    XN_CHECK_ENUM_VALUE(XN_PARAM_VEC3, 4);
-    XN_CHECK_ENUM_VALUE(XN_PARAM_GEOMREF, 5);  // 末值锚
+    /* **本用例并入两个域**（同上）：Strategy（L6 刀路策略：策略族、参数类型、
+     * 侧铣/流线/等高/摆线/区域清除/平行/多轴/清根/摆线铣削等各族的参数枚举）
+     * 与 Plan（L11 工艺规划：批次参数角色、限值类型、模板覆盖/条件/序列化/
+     * 差异、工作流跳过原因与约束）。 */
+    XN_ENUMS_STRATEGY(XN_ASSERT_ENUM)
 }
 
-// ── IK/IK.h ────────────────────────────────────────────────────────────────
+// ── IK（IK.h / Singular.h）────────────────────────────────────────────────
 XN_TEST(Enums, Ik)
 {
-    /* XnIkStatus：求解结果分类。AXIS_LOCKED 是"可解但退化"，**不是失败** */
-    XN_CHECK_ENUM_WIDTH(XnIkStatus);
-    XN_CHECK_ENUM_VALUE(XN_IK_OK, 0);
-    XN_CHECK_ENUM_VALUE(XN_IK_AXIS_LOCKED, 1);
-    XN_CHECK_ENUM_VALUE(XN_IK_NO_SOLUTION, 2);
-    XN_CHECK_ENUM_VALUE(XN_IK_OUT_LIMIT, 3);
-    XN_CHECK_ENUM_VALUE(XN_IK_SWAPPED, 4);     // 末值锚
-
-    /* XnIkSolveMode：四值多解选择策略（后两个为 [EVOLVING]） */
-    XN_CHECK_ENUM_WIDTH(XnIkSolveMode);
-    XN_CHECK_ENUM_VALUE(XN_IK_NEAREST, 0);
-    XN_CHECK_ENUM_VALUE(XN_IK_FIXED, 1);
-    XN_CHECK_ENUM_VALUE(XN_IK_MIN_TURN, 2);
-    XN_CHECK_ENUM_VALUE(XN_IK_FIXED_AXIS, 3);  // 末值锚
+    /* `XnIkStatus`：求解结果分类。AXIS_LOCKED 是"可解但退化"，**不是失败**；
+     * `XnIkSolveMode`：多解选择策略（后两个为 [EVOLVING]）；
+     * `XnSingularCause`：奇异成因分类。 */
+    XN_ENUMS_IK(XN_ASSERT_ENUM)
 }
 
-// ── Sim/Sim.h ──────────────────────────────────────────────────────────────
+// ── Sim（Sim.h / Clash.h / Remove.h / Report.h / Time.h）───────────────────
 XN_TEST(Enums, Sim)
 {
-    /* XnSimTarget：四类检测对象（检测对象分层：刃口/刀柄/主轴头是三件不同的事） */
-    XN_CHECK_ENUM_WIDTH(XnSimTarget);
-    XN_CHECK_ENUM_VALUE(XN_SIM_WORKPIECE, 0);
-    XN_CHECK_ENUM_VALUE(XN_SIM_FIXTURE, 1);
-    XN_CHECK_ENUM_VALUE(XN_SIM_STOCK, 2);
-    XN_CHECK_ENUM_VALUE(XN_SIM_HOLDER, 3);     // 末值锚
-
-    /* XnSimHitKind：四类命中部位（处置权重不同，不可合并为布尔） */
-    XN_CHECK_ENUM_WIDTH(XnSimHitKind);
-    XN_CHECK_ENUM_VALUE(XN_HIT_CUTTING_EDGE, 0);
-    XN_CHECK_ENUM_VALUE(XN_HIT_FLANK, 1);
-    XN_CHECK_ENUM_VALUE(XN_HIT_HOLDER, 2);
-    XN_CHECK_ENUM_VALUE(XN_HIT_SPINDLE_HEAD, 3); // 末值锚
-
-    /* XnSimFault：五值失败分类（与 XnSimReport.fault 配对） */
-    XN_CHECK_ENUM_WIDTH(XnSimFault);
-    XN_CHECK_ENUM_VALUE(XN_SIM_OK, 0);
-    XN_CHECK_ENUM_VALUE(XN_SIM_BVH_FAIL, 1);
-    XN_CHECK_ENUM_VALUE(XN_SIM_MEMORY, 2);
-    XN_CHECK_ENUM_VALUE(XN_SIM_INPUT, 3);
-    XN_CHECK_ENUM_VALUE(XN_SIM_OTHER, 4);      // 末值锚
+    /* 仿真域：检测对象（刃口/刀柄/主轴头是三件不同的事）、命中部位、失败分类、
+     * 碰撞处置与跳过原因、碰撞段范围、移除精度、问题种类与度量、时间段分类。 */
+    XN_ENUMS_SIM(XN_ASSERT_ENUM)
 }
 
-// ── Post/Post.h ───────────────────────────────────────────────────────────
+// ── Post（Post.h / Dialect.h / Macro.h / Modal.h / NcWriter.h）+ IO（XNFormat.h）──
 XN_TEST(Enums, Post)
 {
-    /* XnDialect：八方言。GENERIC=0 为缺省；G8 的覆盖面判据即"全部已登记方言" */
-    XN_CHECK_ENUM_WIDTH(XnDialect);
-    XN_CHECK_ENUM_VALUE(XN_DIALECT_GENERIC, 0);
-    XN_CHECK_ENUM_VALUE(XN_DIALECT_FANUC, 1);
-    XN_CHECK_ENUM_VALUE(XN_DIALECT_HEIDENHAIN, 2);
-    XN_CHECK_ENUM_VALUE(XN_DIALECT_SINUMERIK, 3);
-    XN_CHECK_ENUM_VALUE(XN_DIALECT_MAZAK, 4);
-    XN_CHECK_ENUM_VALUE(XN_DIALECT_HAAS, 5);
-    XN_CHECK_ENUM_VALUE(XN_DIALECT_OKUMA, 6);
-    XN_CHECK_ENUM_VALUE(XN_DIALECT_CUSTOM, 7); // 末值锚
-
-    /* XnPostFault：七值失败分类（与 XnPostResult.fault 配对） */
-    XN_CHECK_ENUM_WIDTH(XnPostFault);
-    XN_CHECK_ENUM_VALUE(XN_POST_OK, 0);
-    XN_CHECK_ENUM_VALUE(XN_POST_DIALECT, 1);
-    XN_CHECK_ENUM_VALUE(XN_POST_LIMIT, 2);
-    XN_CHECK_ENUM_VALUE(XN_POST_ARC, 3);
-    XN_CHECK_ENUM_VALUE(XN_POST_CYCLE, 4);
-    XN_CHECK_ENUM_VALUE(XN_POST_MACRO, 5);
-    XN_CHECK_ENUM_VALUE(XN_POST_OTHER, 6);     // 末值锚
-
-    /* XnPostEvent：12 个宏事件（Lua 宏的挂接点；顺序即程序消费顺序） */
-    XN_CHECK_ENUM_WIDTH(XnPostEvent);
-    XN_CHECK_ENUM_VALUE(XN_EV_PROGRAM_BEGIN, 0);
-    XN_CHECK_ENUM_VALUE(XN_EV_PROGRAM_END, 1);
-    XN_CHECK_ENUM_VALUE(XN_EV_TOOL_CHANGE, 2);
-    XN_CHECK_ENUM_VALUE(XN_EV_CUT_BEGIN, 3);
-    XN_CHECK_ENUM_VALUE(XN_EV_CUT_END, 4);
-    XN_CHECK_ENUM_VALUE(XN_EV_ARC, 5);
-    XN_CHECK_ENUM_VALUE(XN_EV_LEAD, 6);
-    XN_CHECK_ENUM_VALUE(XN_EV_CYCLE, 7);
-    XN_CHECK_ENUM_VALUE(XN_EV_DWELL, 8);
-    XN_CHECK_ENUM_VALUE(XN_EV_SUB_BEGIN, 9);
-    XN_CHECK_ENUM_VALUE(XN_EV_SUB_END, 10);
-    XN_CHECK_ENUM_VALUE(XN_EV_COMMENT, 11);    // 末值锚
+    /* **本用例并入两个域**（同上）：Post（L10 后处理：方言、失败分类、宏事件、
+     * 方言能力位/字、用户宏能力位、模态全量位与原因、NC 块标志/检查级别与
+     * 检查码/操作种类/差异种类）与 IO（L12 数据交换：容器故障分类与标量线型）。 */
+    XN_ENUMS_POST(XN_ASSERT_ENUM)
 }
 
 // ── 完备性锚：每组枚举的项数与末值 ─────────────────────────────────────────
 // 追加枚举项时**必须**同步扩展本用例（20 篇 §3 冻结纪律第 6 条"契约断言同步"）。
-// 本用例钉住的是"已声明的规模"；"是否多出了未声明的枚举项"由 G5 的头—基线 diff
-// 机械判定（tools/abi.py，门禁组所有）。
+// 本用例钉住的是"已声明的规模"；"是否多出了未声明的枚举项"由每个枚举的**穷尽
+// switch** 在编译期机械判定（`-Wswitch` + `-Werror`），
+// "是否多出了未声明的**枚举类型**"由 `tests/Contract/scan_enums.py` 机械判定。
 XN_TEST(Enums, Completeness)
 {
     struct EnumSpan
     {
-        const char* name;
-        long long   last;  ///< 末值锚（新增枚举项 ⇒ 必须同步）
-        long long   count; ///< 已断言项数（含 0 值）
+        const char* name;     ///< 枚举名（与总登记同序 ⇒ **下标锚**）
+        const char* lastName; ///< 末值锚的枚举项名（人读面：一眼看出末值是谁）
+        long long   last;     ///< 末值锚（新增枚举项 ⇒ 必须同步）
+        long long   count;    ///< 已断言项数（含 0 值）
     };
     /// 枚举的项数与末值。**只允许表尾追加**（20 篇 §3 冻结纪律"只追加不修改"的
-    /// 同款纪律）：已有的下标锚 `kSpans[0..23]` 依赖元素位置，插在中间会静默改掉
+    /// 同款纪律）：已有的下标锚 `kSpans[0..24]` 依赖元素位置，插在中间会静默改掉
     /// 锚指向的枚举——那正是本用例要防的那类静默失真。
     const EnumSpan kSpans[] = {
-        {"XnSeverity", 3, 4},     {"XnDiagLevel", 4, 5},     {"XnUnit", 6, 7},
-        {"XnToolGeom", 5, 6},     {"XnToolKind", 8, 9},     {"XnJointType", 2, 3},
-        {"XnKinType", 6, 7},      {"XnMoveKind", 9, 10},     {"XnArcPlane", 3, 4},
-        {"XnArcSense", 1, 2},     {"XnCompMode", 2, 3},      {"XnSpeedMode", 1, 2},
-        {"XnLinkKind", 4, 5},     {"XnStockType", 4, 5},     {"XnStratFamily", 7, 8},
-        {"XnParamType", 5, 6},    {"XnIkStatus", 4, 5},      {"XnIkSolveMode", 3, 4},
-        {"XnSimTarget", 3, 4},    {"XnSimHitKind", 3, 4},    {"XnSimFault", 4, 5},
-        {"XnDialect", 7, 8},      {"XnPostFault", 6, 7},     {"XnPostEvent", 11, 12},
-        /* 表尾追加（Status.h rev2 引入）：见上方"只允许表尾追加"约束。 */
-        {"XnPrepFault", 7, 8},
+            {"XnSeverity", "XN_SEV_FATAL", 3, 4},
+    {"XnDiagLevel", "XN_DIAG_ASSERT", 4, 5},
+    {"XnUnit", "XN_UNIT_SEC", 6, 7},
+    {"XnToolGeom", "XN_GEOM_TORUS", 5, 6},
+    {"XnToolKind", "XN_TOOL_FORM", 8, 9},
+    {"XnJointType", "XN_JOINT_MILLAR", 2, 3},
+    {"XnKinType", "XN_KIN_MILLTURN", 6, 7},
+    {"XnMoveKind", "XN_MOVE_ARC_MORPH", 9, 10},
+    {"XnArcPlane", "XN_ARC_YZ", 3, 4},
+    {"XnArcSense", "XN_ARC_CW", 1, 2},
+    {"XnCompMode", "XN_COMP_RIGHT", 2, 3},
+    {"XnSpeedMode", "XN_SPEED_SURFACE", 1, 2},
+    {"XnLinkKind", "XN_LINK_SUB_END", 4, 5},
+    {"XnStockType", "XN_STOCK_NONE", 4, 5},
+    {"XnStratFamily", "XN_FAM_SW", 7, 8},
+    {"XnParamType", "XN_PARAM_GEOMREF", 5, 6},
+    {"XnIkStatus", "XN_IK_SWAPPED", 4, 5},
+    {"XnIkSolveMode", "XN_IK_FIXED_AXIS", 3, 4},
+    {"XnSimTarget", "XN_SIM_HOLDER", 3, 4},
+    {"XnSimHitKind", "XN_HIT_SPINDLE_HEAD", 3, 4},
+    {"XnSimFault", "XN_SIM_OTHER", 4, 5},
+    {"XnDialect", "XN_DIALECT_CUSTOM", 7, 8},
+    {"XnPostFault", "XN_POST_OTHER", 6, 7},
+    {"XnPostEvent", "XN_EV_COMMENT", 11, 12},
+    {"XnPrepFault", "XN_PREPFAULT_OTHER", 7, 8},
+    {"XnHostLogLevel", "XN_HOST_LOG_ERROR", 3, 4},
+    {"XnStoreClass", "XN_STORE_OPERATION", 8, 9},
+    {"XnStratFault", "XN_STRATFAULT_OTHER", 8, 9},
+    {"XnCornerFault", "XN_CORNER_FAULT_BUDGET", 5, 6},
+    {"XnCornerMode", "XN_CORNER_CUT", 2, 3},
+    {"XnEntryFault", "XN_ENTRY_FAULT_BUDGET", 6, 7},
+    {"XnEntryKind", "XN_ENTRY_ARC", 4, 5},
+    {"XnLinkFault", "XN_LINK_FAULT_BUDGET", 4, 5},
+    {"XnSmoothFault", "XN_SMOOTH_FAULT_BUDGET", 4, 5},
+    {"XnSmoothScope", "XN_SMOOTH_SCOPE_ALL", 3, 4},
+    {"XnClampMode", "XN_CLAMP_NONE", 4, 5},
+    {"XnFaceGroup", "XN_FACEGRP_MACH", 4, 5},
+    {"XnMachinedState", "XN_MACHINED_NA", 2, 3},
+    {"XnPrepStage", "XN_PREP_STAGE_ASSEMBLE", 7, 8},
+    {"XnStockSource", "XN_STOCKSRC_MEASURED", 3, 4},
+    {"XnUnreachKind", "XN_UNREACH_THINWALL", 6, 7},
+    {"XnCondDim", "XN_COND_STOCKDIM", 4, 5},
+    {"XnCondOp", "XN_CONDOP_LE", 3, 4},
+    {"XnContourComp", "XN_CONTOUR_COMP_CTRL_RIGHT", 3, 4},
+    {"XnContourCorner", "XN_CONTOUR_CORNER_RESIDUAL", 3, 4},
+    {"XnContourSide", "XN_CONTOUR_SIDE_OUT", 2, 3},
+    {"XnContourTarget", "XN_CONTOUR_TARGET_AUTO", 3, 4},
+    {"XnDiffKind", "XN_DIFF_CHANGED", 3, 4},
+    {"XnFlowlineCurv", "XN_FLOWLINE_CURV_FIXED", 2, 3},
+    {"XnFlowlineDir", "XN_FLOWLINE_DIR_MIXED", 3, 4},
+    {"XnFlowlineSpacing", "XN_FLOWLINE_SPACING_REAL", 2, 3},
+    {"XnLimitKind", "XN_LIMIT_AP", 4, 5},
+    {"XnMultiAxisProbe", "XN_MULTIAXIS_PROBE_SAMPLE", 3, 4},
+    {"XnMultiAxisStrategy", "XN_MULTIAXIS_STRATEGY_BLEND", 6, 7},
+    {"XnOverrideKind", "XN_OVR_COND", 3, 4},
+    {"XnParallelDir", "XN_PARALLEL_DIR_CONVENTIONAL", 3, 4},
+    {"XnParallelFace", "XN_PARALLEL_FACE_WALL", 3, 4},
+    {"XnParamRole", "XN_PROLE_TOOLGEOM", 7, 8},
+    {"XnParamSource", "XN_PSRC_VARIABLE", 4, 5},
+    {"XnPlanFault", "XN_PLANFAULT_OTHER", 11, 12},
+    {"XnPocketBase", "XN_POCKET_BASE_STOCK", 3, 4},
+    {"XnPocketFill", "XN_POCKET_FILL_DESPILL", 6, 7},
+    {"XnProbeKind", "XN_PROBE_TOOL", 3, 4},
+    {"XnRestStockTrust", "XN_REST_TRUST_PREDICTED", 2, 3},
+    {"XnRestUnreach", "XN_REST_UNREACH_FAIL", 2, 3},
+    {"XnSerializeMode", "XN_SERMODE_RESOLVED", 1, 2},
+    {"XnSkipReason", "XN_SKIP_CONDITION", 2, 3},
+    {"XnSpiralCenter", "XN_SPIRAL_CENTER_BBOX", 3, 4},
+    {"XnSpiralEntry", "XN_SPIRAL_ENTRY_PLUNGE", 3, 4},
+    {"XnSpiralTurn", "XN_SPIRAL_TURN_CW", 2, 3},
+    {"XnSwarfMode", "XN_SWARF_MODE_AXIS", 2, 3},
+    {"XnSwarfSweep", "XN_SWARF_SWEEP_ISO", 3, 4},
+    {"XnWfConstraint", "XN_WFC_STOCKALLOW", 4, 5},
+    {"XnWfSeverity", "XN_WFSEV_ERROR", 2, 3},
+    {"XnZLevelFill", "XN_ZLEVEL_FILL_PARALLEL", 3, 4},
+    {"XnZLevelLink", "XN_ZLEVEL_LINK_PLUNGE", 3, 4},
+    {"XnZLevelRef", "XN_ZLEVEL_REF_STOCK", 3, 4},
+    {"XnSingularCause", "XN_SING_REDUNDANT", 4, 5},
+    {"XnRemovePrecision", "XN_REMOVE_HYBRID", 3, 4},
+    {"XnSimClashSegScope", "XN_CLASHSEG_ALL", 1, 2},
+    {"XnSimClashSkip", "XN_CLASHSKIP_OTHER", 7, 8},
+    {"XnSimDisposition", "XN_DISP_ACCIDENT", 2, 3},
+    {"XnSimIssueKind", "XN_ISSUE_OTHER", 8, 9},
+    {"XnSimMeasure", "XN_MEASURE_VOLUME", 4, 5},
+    {"XnSimTimeSeg", "XN_TIMESEG_SETTLE", 6, 7},
+    {"XnArchiveClass", "XN_ARCHCLS_STOCK", 7, 8},
+    {"XnArchiveOp", "XN_ARCHOP_REMOVE", 3, 4},
+    {"XnArchiveRecord", "XN_ARCHREC_MARK", 3, 4},
+    {"XnClField", "XN_CLFIELD_C", 19, 20},
+    {"XnClForm", "XN_CL_FORM_BINARY", 2, 3},
+    {"XnDialectCap", "XN_DIALECT_CAP_TROCHOID", 131072, 19},
+    {"XnDialectWord", "XN_DIALECT_WORD_PROG", 18, 19},
+    {"XnFormatScalar", "XN_FMT_F64", 6, 7},
+    {"XnIoFault", "XN_IOFAULT_OTHER", 10, 11},
+    {"XnMacroCap", "XN_MACRO_CAP_REFLECT", 64, 8},
+    {"XnModalFull", "XN_MODAL_FULL_CYCLE_POST", 1024, 12},
+    {"XnModalReason", "XN_MODAL_REASON_DISABLED", 9, 10},
+    {"XnNcBlockFlag", "XN_NC_BLOCK_PROGRAM", 256, 10},
+    {"XnNcCheckCode", "XN_NC_CHECK_CODE_BAD_PROGRAM_NO", 15, 16},
+    {"XnNcCheckLevel", "XN_NC_CHECK_SEMANTIC", 3, 4},
+    {"XnNcDiffKind", "XN_NC_DIFF_STRUCTURE", 6, 7},
+    {"XnNcOpKind", "XN_NC_OP_PROG_END", 8, 9},
+    {"XnProjectClass", "XN_PROJ_CLASS_TOOLPATH", 7, 8},
+    {"XnProjectParamType", "XN_PROJPARAM_GEOMREF", 6, 7},
     };
-    const long long nSpans = static_cast<long long>(sizeof(kSpans) / sizeof(kSpans[0]));
 
-    /* 逐组自 0 起稠密 ⇒ count == last + 1（枚举中间的空洞会在这里暴露） */
+    /// 总登记的运行期视图（由同一份值清单展开，故与 kSpans 是**两份独立转写**：
+    /// 值清单给全量项，锚表给项数与末值——任一侧被单独改动都会在此对不上）。
+    struct EnumRow
+    {
+        const char* name;
+        const char* lastName;
+        long long   last;
+        long long   count;
+    };
+#define XN_ROW_ITEM(suffix, type, list)                       \
+    {                                                          \
+        #type, kEntries_##suffix[kCount_##suffix - 1].name,   \
+        kEntries_##suffix[kCount_##suffix - 1].value,         \
+        kCount_##suffix                                        \
+    },
+    const EnumRow kRows[] = {
+        XN_ENUM_REGISTRY(XN_ROW_ITEM)
+    };
+#undef XN_ROW_ITEM
+
+    const long long nSpans = static_cast<long long>(sizeof(kSpans) / sizeof(kSpans[0]));
+    const long long nRows  = static_cast<long long>(sizeof(kRows) / sizeof(kRows[0]));
+    XN_CHECK_EQ(nRows, nSpans);
+
+    /* 规模总数锚：全部公共头的枚举个数与枚举项个数。**新增枚举必须同时更新
+     * 这两个数**（显式动作）——它把"头里多了一个枚举类型"这件事变成一次
+     * 必做的登记动作。注：新增**枚举项**（已有枚举加一项）由该枚举的穷尽
+     * switch 在**编译期**挡住，不需要动这两个数。 */
+    XN_CHECK_EQ(nSpans, kExpectedEnumCount);
+    XN_CHECK_EQ(nRows, kExpectedEnumCount);
+
     long long total = 0;
     for (long long i = 0; i < nSpans; ++i) {
-        XN_CHECK_EQ(kSpans[i].count, kSpans[i].last + 1);
+        /* 下标锚：锚表的第 i 行必须仍是总登记的第 i 个枚举（按名字比）。
+         * 名字错位 = 锚被静默改指向 = 本机制要防的那类失真。 */
+        XN_CHECK_TRUE(StrEq(kSpans[i].name, kRows[i].name));
+        XN_CHECK_TRUE(StrEq(kSpans[i].lastName, kRows[i].lastName));
+        XN_CHECK_EQ(kSpans[i].count, kRows[i].count);
+        XN_CHECK_EQ(kSpans[i].last, kRows[i].last);
         total += kSpans[i].count;
     }
-    /* 规模总数锚：13 头 25 枚举 143 项。新增枚举必须同时更新本数（显式动作）。 */
-    XN_CHECK_EQ(nSpans, 25);
-    XN_CHECK_EQ(total, 143);
+    /* 枚举项总数锚（口径：全部公共头枚举的枚举项个数，含位标志型的每一个位）。 */
+    XN_CHECK_EQ(total, kExpectedEnumValueCount);
 
     /* 逐组把"末值锚"与真实枚举项对上：末值锚写错时这里立刻暴露。 */
     XN_CHECK_EQ(static_cast<long long>(XN_SEV_FATAL), kSpans[0].last);
@@ -417,4 +535,8 @@ XN_TEST(Enums, Completeness)
     XN_CHECK_EQ(static_cast<long long>(XN_POST_OTHER), kSpans[22].last);
     XN_CHECK_EQ(static_cast<long long>(XN_EV_COMMENT), kSpans[23].last);
     XN_CHECK_EQ(static_cast<long long>(XN_PREPFAULT_OTHER), kSpans[24].last);
+
+    /* 形状判据：稠密 or 纯位标志（并入本用例——本组不拥有用例声明清单，
+     * 不能新增用例名；见文件头"用例名的约束"）。 */
+    XN_ENUM_REGISTRY(XN_CHECK_ENUM_SHAPE)
 }

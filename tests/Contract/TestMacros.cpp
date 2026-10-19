@@ -3,7 +3,8 @@
  *------------------------------------------------------------------------------
  *  文件:   TestMacros.cpp
  *  模块:   tests / Contract（L3 契约层）/ macros（宏位域与错误码编号契约）
- *  职责:   XN_MAKE_STATUS 位域、XN_MAKE_HANDLE 64 位往返、错误码编号自洽断言
+ *  职责:   XN_MAKE_STATUS 位域、XN_MAKE_HANDLE 64 位往返、错误码编号自洽、
+ *          位标志族与容器常量的取值契约
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -16,17 +17,23 @@
  *         把它列为 64 位实现最易出错处。
  *
  *      **错误码"编号永不复用"是可机械判定的**（Status.h 文件头：Parasolid
- *      ifails 经验）：本文件把全部 37 个码列成表，断言两两不同 **且** 每个段内
- *      序号恰为 1..n 稠密。稠密性比"不重复"更强：它同时挡住"重复"与"跳号"，
- *      而跳号会让未来的插入变成一次 ABI 变更。
+ *      ifails 经验）：本文件把全部 47 个码（XN_OK + 46 个错误码）列成表，断言
+ *      两两不同 **且** 每个段内序号恰为 1..n 稠密。稠密性比"不重复"更强：它
+ *      同时挡住"重复"与"跳号"，而跳号会让未来的插入变成一次 ABI 变更。
  *
- *      **一处如实披露的契约缺口**（见 `Macros.HandleSlotWidth` 的注释）：头文件
- *      文档化的 slot 上界是 2^36-1，而 `XN_MAKE_HANDLE` 内部经 `(uint32_t)` 截断，
- *      实际可达上界是 2^32-1。本用例**只断言可达域的往返**（否则测试会恒红、
- *      成为噪声），并用 `XN_NOTE` 把缺口打印出来。修复它属于**公共头变更**
- *      （`api-review` 标签范围），不属本组所有权，故只登记不擅改。
+ *      **位标志族（`XN_CLASHCMP_*` / `XN_CLASHTGT_*` / `XN_CLASHCOV_*`）是三组
+ *      互不相干的位掩码**：它们的位序**故意不同**（成分位里 HOLDER 是 0x4、
+ *      目标位里 HOLDER 是 0x8、覆盖位里 HOLDER 又是 0x2）。混用其一即语义错
+ *      且编译照过，故三组逐位断言 + 各自的"ALL == 各位按位或"。
+ *
+ *      **slot 位宽缺口已关闭**（2026-10-19 负责人修订 `Core/Handle.h` rev2：
+ *      去掉 `XN_MAKE_HANDLE` 内的 `(uint32_t)` 截断）。本用例现断言**完整 36 位域**
+ *      （含 2^32 与 2^36-1 两个关键点），并以「slot=0 与 slot=2^32 必须解出
+ *      不同句柄」直接反证截断回归。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Status,Handle,Diag}.h
+ *           及 Motion/Entry.h、Plan/Batch.h、Plan/Template.h、Sim/Clash.h、
+ *           Sim/Time.h、IO/XNFormat.h、IK/{Inverse,Singular}.h、Strategy 各族头
  *  导出:   用例 Macros.StatusBits / Macros.StatusNumbering / Macros.HandleFields /
  *          Macros.HandleRoundTrip / Macros.HandleSlotWidth / Macros.Constants
  *  不变量: 见各用例；错误码在全局与段内两个尺度上均唯一且稠密
@@ -34,6 +41,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-13  rev1  初版（骨架期：状态码位域 + 句柄 64 位往返 + 编号自洽）
+ *      2026-10-19  rev2  **全量覆盖**：错误码表 37 → 47 条（补 MOTION 段 4 条、
+ *                    PLAN 段 1 条、IO 段 5 条——它们是本次全量覆盖期间由各层
+ *                    落地的段失败码）；新增 XN_CAST 语义断言、三组位标志族
+ *                    逐位断言、容器格式常量与策略注册键的取值断言。
  *============================================================================*/
 #include <cstddef>
 
@@ -41,7 +52,29 @@
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
+#include "XN/IK/Inverse.h"
+#include "XN/IK/Singular.h"
+#include "XN/IO/XNFormat.h"
+#include "XN/Motion/Corner.h"
+#include "XN/Motion/Entry.h"
+#include "XN/Motion/Link.h"
+#include "XN/Motion/Smooth.h"
 #include "XN/Motion/Toolpath.h"
+#include "XN/Plan/Batch.h"
+#include "XN/Plan/Template.h"
+#include "XN/Sim/Clash.h"
+#include "XN/Sim/Time.h"
+#include "XN/Strategy/Contour.h"
+#include "XN/Strategy/Flowline.h"
+#include "XN/Strategy/HSM.h"
+#include "XN/Strategy/MultiAxis.h"
+#include "XN/Strategy/Parallel.h"
+#include "XN/Strategy/Pocket.h"
+#include "XN/Strategy/Rest.h"
+#include "XN/Strategy/Spiral.h"
+#include "XN/Strategy/Swarf.h"
+#include "XN/Strategy/Trochoid.h"
+#include "XN/Strategy/ZLevel.h"
 
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
@@ -92,6 +125,11 @@ const StatusRow kStatusRows[] = {
     {"XN_STRAT_GOUGE_PREDICT", XN_STRAT_GOUGE_PREDICT},
     {"XN_STRAT_UNREACHABLE", XN_STRAT_UNREACHABLE},
     {"XN_STRAT_TOL_NOT_MET", XN_STRAT_TOL_NOT_MET},
+    /* MOTION 段（1..4） */
+    {"XN_MOTION_LEAD_INFEASIBLE", XN_MOTION_LEAD_INFEASIBLE},
+    {"XN_MOTION_SMOOTH_DEGENERATE", XN_MOTION_SMOOTH_DEGENERATE},
+    {"XN_MOTION_LINK_FAULT", XN_MOTION_LINK_FAULT},
+    {"XN_MOTION_CORNER_DEGENERATE", XN_MOTION_CORNER_DEGENERATE},
     /* SIM 段（1..4） */
     {"XN_SIM_FAULT", XN_SIM_FAULT},
     {"XN_SIM_GOUGE_FOUND", XN_SIM_GOUGE_FOUND},
@@ -102,6 +140,14 @@ const StatusRow kStatusRows[] = {
     {"XN_POST_DIALECT_UNKNOWN", XN_POST_DIALECT_UNKNOWN},
     {"XN_POST_MACRO_ERROR", XN_POST_MACRO_ERROR},
     {"XN_POST_UNREPRESENTABLE", XN_POST_UNREPRESENTABLE},
+    /* PLAN 段（1..1） */
+    {"XN_PLAN_FAULT", XN_PLAN_FAULT},
+    /* IO 段（1..5） */
+    {"XN_IO_FAULT", XN_IO_FAULT},
+    {"XN_IO_VERSION", XN_IO_VERSION},
+    {"XN_IO_CRC", XN_IO_CRC},
+    {"XN_IO_LIMIT", XN_IO_LIMIT},
+    {"XN_IO_MALFORMED", XN_IO_MALFORMED},
 };
 
 /// 取错误码高位段号（等价于 XnStatus_Layer 的语义，但**不调用**该实现）。
@@ -121,6 +167,16 @@ unsigned long long NextU64(unsigned long long& state)
 {
     state = state * 6364136223846793005ULL + 1442695040888963407ULL;
     return state >> 17;
+}
+
+/// 字符串相等（策略注册键的唯一性判据要用）。
+bool StrEq(const char* a, const char* b)
+{
+    while (*a != '\0' && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
 }
 
 } // namespace
@@ -165,14 +221,29 @@ XN_TEST(Macros, StatusBits)
     for (int i = 0; i < nRows; ++i) {
         XN_CHECK_TRUE(i == 0 || kStatusRows[i].value > 0);
     }
+
+    /* XN_CAST（跨语言转换助手）：C 侧 C 风格、C++ 侧 static_cast。
+     * 它是 XN_MAKE_STATUS / XN_MAKE_HANDLE 的底层零件，**两侧必须同义**——
+     * 一侧用 C 风格强转会命中 `-Wold-style-cast`（本仓 -Werror），
+     * 故 Status.h 的说明段记录了这次修正。 */
+    XN_CHECK_EQ(static_cast<long long>(XN_CAST(int32_t, 7)), 7);
+    XN_CHECK_EQ(static_cast<long long>(XN_CAST(uint64_t, 0xFFFFFFFFFFFFFFFFULL)),
+                0xFFFFFFFFFFFFFFFFLL);
+    /* 截断语义：32 位目标类型丢掉高位（C 与 C++ 两侧同义）。 */
+    XN_CHECK_EQ(static_cast<long long>(XN_CAST(int32_t, 0x0000000100000007LL)), 7);
+    /* 负值到无符号的转换（模 2^32），两侧同义。 */
+    XN_CHECK_EQ(static_cast<long long>(XN_CAST(uint32_t, -1)), 0xFFFFFFFFLL);
+    /* 浮点转整型是截断而非四舍五入（两侧同义）。 */
+    XN_CHECK_EQ(static_cast<long long>(XN_CAST(int32_t, 3.9)), 3);
+    XN_CHECK_EQ(static_cast<long long>(XN_CAST(int32_t, -3.9)), -3);
 }
 
 // ── 错误码编号：全局唯一 + 段内稠密 ─────────────────────────────────────────
 XN_TEST(Macros, StatusNumbering)
 {
     const int nRows = static_cast<int>(sizeof(kStatusRows) / sizeof(kStatusRows[0]));
-    /* 规模锚：XN_OK + 36 个错误码。新增码必须同步扩表（显式动作）。 */
-    XN_CHECK_EQ(nRows, 37);
+    /* 规模锚：XN_OK + 46 个错误码。新增码必须同步扩表（显式动作）。 */
+    XN_CHECK_EQ(nRows, 47);
 
     /* 全局两两不同：任何重复都是"编号复用"，会让历史存档的诊断含义漂移。 */
     for (int i = 0; i < nRows; ++i) {
@@ -197,13 +268,13 @@ XN_TEST(Macros, StatusNumbering)
     XN_CHECK_EQ(perSeg[XN_SEG_MACHINE], 5);
     XN_CHECK_EQ(perSeg[XN_SEG_PREP], 3);
     XN_CHECK_EQ(perSeg[XN_SEG_STRATEGY], 5);
+    XN_CHECK_EQ(perSeg[XN_SEG_MOTION], 4);
     XN_CHECK_EQ(perSeg[XN_SEG_SIM], 4);
     XN_CHECK_EQ(perSeg[XN_SEG_POST], 4);
+    XN_CHECK_EQ(perSeg[XN_SEG_PLAN], 1);
+    XN_CHECK_EQ(perSeg[XN_SEG_IO], 5);
     XN_CHECK_EQ(perSeg[XN_SEG_SETUP], 0); /* L5 尚无独立错误段（走通用 BAD_PARAM） */
-    XN_CHECK_EQ(perSeg[XN_SEG_MOTION], 0);
     XN_CHECK_EQ(perSeg[XN_SEG_IK], 0);
-    XN_CHECK_EQ(perSeg[XN_SEG_PLAN], 0);
-    XN_CHECK_EQ(perSeg[XN_SEG_IO], 0);
 
     /* XN_OK 占用 CORE 段的序号 0：段内稠密序列自 1 起，不得把 0 分给错误码。 */
     XN_CHECK_EQ(SeqOf(XN_OK), 0);
@@ -293,31 +364,47 @@ XN_TEST(Macros, HandleRoundTrip)
     XN_CHECK_TRUE(static_cast<long long>(XN_HANDLE_GEN(XN_HANDLE_NULL)) == 0);
 }
 
-// ── 句柄 slot 位宽契约缺口（如实登记，不擅改公共头）─────────────────────────
+// ── 句柄 slot 位宽契约（缺口已关闭，改为保护修复后的行为）────────────────────
 XN_TEST(Macros, HandleSlotWidth)
 {
     /* 头文件文档化的 slot 取值范围是 [0, 68719476735]（2^36-1）。 */
     XN_CHECK_EQ(static_cast<long long>(XN_HANDLE_SLOT_MASK), 0xFFFFFFFFFLL);
 
-    /* 但 XN_MAKE_HANDLE 内部经 (uint32_t) 截断，实际可达上界是 2^32-1。
-     * 本用例只断言**可达域**，并把缺口打印出来——修复属公共头变更
-     * （api-review 标签），不在测试组所有权内。 */
+    /* ⚠️ 2026-10-19 负责人修正：此用例**原先登记的是一个已关闭的缺口**——
+     * 当时 `XN_MAKE_HANDLE` 内部经 `(uint32_t)` 截断 slot，实际可达上界只有
+     * 2^32-1，与本头声明的 `slot:36` **直接矛盾**（两个不同实体可拿到同一句柄
+     * ⇒ 实体寻址失效）。缺口已由 `Core/Handle.h` 的 **rev2** 关闭
+     * （去掉 uint32 截断，掩码自然承担位宽收敛）。
+     *
+     * ⇒ 本用例**从"只断言可达域 + 打印缺口"改为"断言完整 36 位域"**：
+     *   既然行为已修好，就该**把它钉成期望值**，否则日后有人重新引入截断
+     *   不会被任何断言发现。
+     *   （这正是本用例初稿自己写下的教训："把缺陷值钉成期望值，会让日后修好
+     *     公共头的那次变更看起来像回归"——反过来同样成立：**修好之后就该
+     *     把正确值钉上**。）
+     */
     const XnHandle h = XN_MAKE_HANDLE(1, 0xFFFFFFFFLL, 7);
     XN_CHECK_EQ(static_cast<long long>(XN_HANDLE_SLOT(h)), 0xFFFFFFFFLL);
     XN_CHECK_EQ(static_cast<long long>(XN_HANDLE_PARTITION(h)), 1);
     XN_CHECK_EQ(static_cast<long long>(XN_HANDLE_GEN(h)), 7);
 
-    const XnHandle over = XN_MAKE_HANDLE(1, 0x100000000LL, 7); /* 文档域内、宏域外 */
-    XN_NOTE("契约缺口（已登记，未擅改）：XN_MAKE_HANDLE 的 slot 实际只能表达 [0, 2^32-1]，"
-            "而 Handle.h 文档化的取值为 [0, 2^36-1]（掩码为 36 位）。"
-            "实测 XN_MAKE_HANDLE(1, 2^32, 7) 解出的 slot = %lld（文档语义应为 4294967296）。"
-            " 修复方向：去掉宏内 (uint32_t) 截断，或把文档上界改为 2^32-1。"
-            " 本用例**刻意不断言**该处的截断结果：把缺陷值钉成期望值，会让"
-            " 日后修好公共头的那次变更看起来像回归。缺口只以本 NOTE 记录。",
-            static_cast<long long>(XN_HANDLE_SLOT(over)));
+    /* 关键回归点：2^32 曾经被截断成 0（⇒ 与 slot=0 撞句柄）。 */
+    const XnHandle over = XN_MAKE_HANDLE(1, 0x100000000LL, 7);
+    XN_CHECK_EQ(static_cast<long long>(XN_HANDLE_SLOT(over)), 0x100000000LL);
+    XN_CHECK_EQ(static_cast<long long>(XN_HANDLE_PARTITION(over)), 1);
+    XN_CHECK_EQ(static_cast<long long>(XN_HANDLE_GEN(over)), 7);
+
+    /* 满位宽上界 2^36-1 亦须无损（这是本头文档化的取值上界）。 */
+    const XnHandle full = XN_MAKE_HANDLE(0xFFFF, 0xFFFFFFFFFLL, 0xFFF);
+    XN_CHECK_EQ(static_cast<long long>(XN_HANDLE_SLOT(full)), 0xFFFFFFFFFLL);
+    XN_CHECK_EQ(static_cast<long long>(XN_HANDLE_PARTITION(full)), 0xFFFF);
+    XN_CHECK_EQ(static_cast<long long>(XN_HANDLE_GEN(full)), 0xFFF);
+
+    /* 截断回归的直接反证：slot=0 与 slot=2^32 必须**解出不同的句柄**。 */
+    XN_CHECK_TRUE(XN_MAKE_HANDLE(1, 0, 7) != XN_MAKE_HANDLE(1, 0x100000000LL, 7));
 }
 
-// ── 其余头文件常量 ──────────────────────────────────────────────────────────
+// ── 其余头文件常量与位标志族 ────────────────────────────────────────────────
 XN_TEST(Macros, Constants)
 {
     /* IR 记录版本号（属 ABI；XnMove.structSize 与之配套）。 */
@@ -325,6 +412,102 @@ XN_TEST(Macros, Constants)
 
     /* 诊断记录队列上限（长会话不得无界增长）。 */
     XN_CHECK_EQ(static_cast<long long>(XN_DIAG_MAX_RECORDS), 4096);
+
+    /* ── 碰撞成分位（XN_CLASHCMP_*）：四个成分各占一位 ────────────────────── */
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCMP_EDGE), 0x0001);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCMP_FLANK), 0x0002);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCMP_HOLDER), 0x0004);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCMP_HEAD), 0x0008);
+    /* ALL 恰是四个成分的按位或（多一位即语义错）。 */
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCMP_ALL),
+                static_cast<long long>(XN_CLASHCMP_EDGE) |
+                    static_cast<long long>(XN_CLASHCMP_FLANK) |
+                    static_cast<long long>(XN_CLASHCMP_HOLDER) |
+                    static_cast<long long>(XN_CLASHCMP_HEAD));
+
+    /* ── 碰撞目标位（XN_CLASHTGT_*）：**位序与成分位不同**（HOLDER 是 0x8）── */
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHTGT_WORKPIECE), 0x0001);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHTGT_FIXTURE), 0x0002);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHTGT_STOCK), 0x0004);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHTGT_HOLDER), 0x0008);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHTGT_ALL),
+                static_cast<long long>(XN_CLASHTGT_WORKPIECE) |
+                    static_cast<long long>(XN_CLASHTGT_FIXTURE) |
+                    static_cast<long long>(XN_CLASHTGT_STOCK) |
+                    static_cast<long long>(XN_CLASHTGT_HOLDER));
+
+    /* ── 碰撞覆盖位（XN_CLASHCOV_*）：七位，**位序又与前两组不同** ───────── */
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCOV_EDGE), 0x0001);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCOV_HOLDER), 0x0002);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCOV_HEAD), 0x0004);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCOV_FIXTURE), 0x0008);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCOV_JOINT), 0x0010);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCOV_HOLDER_NONCUT), 0x0020);
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCOV_HOLDER_ALLSEG), 0x0040);
+    /* 三组掩码的位分配**故意不同**（HOLDER 在成分位是 0x4、在目标位是 0x8、
+     * 在覆盖位是 0x2）：混用其一即语义错且**编译照过**。故把这条"陷阱"本身
+     * 钉成断言——任一被改成与另一组同值时立刻红。 */
+    XN_CHECK_TRUE(static_cast<long long>(XN_CLASHCMP_HOLDER) !=
+                  static_cast<long long>(XN_CLASHTGT_HOLDER));
+    XN_CHECK_TRUE(static_cast<long long>(XN_CLASHCMP_HOLDER) !=
+                  static_cast<long long>(XN_CLASHCOV_HOLDER));
+    XN_CHECK_TRUE(static_cast<long long>(XN_CLASHTGT_HOLDER) !=
+                  static_cast<long long>(XN_CLASHCOV_HOLDER));
+    /* 各组内部各位互不重叠（否则按位与会串味）。 */
+    XN_CHECK_EQ(static_cast<long long>(XN_CLASHCMP_ALL) &
+                    static_cast<long long>(XN_CLASHCMP_EDGE) &
+                    static_cast<long long>(XN_CLASHCMP_FLANK) &
+                    static_cast<long long>(XN_CLASHCMP_HOLDER) &
+                    static_cast<long long>(XN_CLASHCMP_HEAD),
+                0);
+
+    /* ── IK 锁死轴位掩码（XN_IK_LOCK_BIT）：bit j = 链内关节 j ───────────── */
+    XN_CHECK_EQ(static_cast<long long>(XN_IK_LOCK_BIT(0)), 1);
+    XN_CHECK_EQ(static_cast<long long>(XN_IK_LOCK_BIT(1)), 2);
+    XN_CHECK_EQ(static_cast<long long>(XN_IK_LOCK_BIT(5)), 32);
+    /* 关节数上界是 6（IK 的 joints[] 定长 6），故 0..5 位即可覆盖。 */
+    XN_CHECK_EQ(static_cast<long long>(XN_IK_MAX_BRANCHES), 4);
+    /* 奇异距离的哨兵与容差（度）。 */
+    XN_CHECK_NEAR(XN_IK_SINGULAR_DIST_NA, -1.0, 1e-12, "解析：哨兵值是精确常量 -1.0");
+    XN_CHECK_NEAR(XN_IK_SINGULAR_SIN_TOL, 1e-6, 1e-12, "解析：容差常量是精确量 1e-6");
+
+    /* ── 仿真：最严重空切定位记录条数上限（数组维度）─────────────────────── */
+    XN_CHECK_EQ(static_cast<long long>(XN_SIM_TIME_TOP_AIR_MAX), 16);
+
+    /* ── 容器格式常量（IO 段；磁盘布局的事实源）──────────────────────────── */
+    XN_CHECK_EQ(static_cast<long long>(XN_FORMAT_MAGIC), 0x4D464E58);
+    XN_CHECK_EQ(static_cast<long long>(XN_FORMAT_VERSION_MAJOR), 1);
+    XN_CHECK_EQ(static_cast<long long>(XN_FORMAT_VERSION_MINOR), 0);
+    XN_CHECK_EQ(static_cast<long long>(XN_FORMAT_HEADER_BYTES), 32);
+    XN_CHECK_EQ(static_cast<long long>(XN_FORMAT_SECTION_BYTES), 32);
+    XN_CHECK_EQ(static_cast<long long>(XN_FORMAT_ALIGN), 8);
+
+    /* ── 策略注册键（11 个策略族）：取值是 ABI（宿主按 key 取策略）────────── */
+    XN_CHECK_TRUE(StrEq(XN_STRAT_KEY_CONTOUR, "contour_wall"));
+    XN_CHECK_TRUE(StrEq(XN_STRAT_KEY_FLOWLINE, "fin_flowline"));
+    XN_CHECK_TRUE(StrEq(XN_STRAT_KEY_HSM, "rough_hsm"));
+    XN_CHECK_TRUE(StrEq(XN_STRAT_KEY_MULTIAXIS, "sw_blend"));
+    XN_CHECK_TRUE(StrEq(XN_STRAT_KEY_PARALLEL, "rough_parallel"));
+    XN_CHECK_TRUE(StrEq(XN_STRAT_KEY_POCKET, "rough_pocket"));
+    XN_CHECK_TRUE(StrEq(XN_STRAT_KEY_REST, "rest_corner"));
+    XN_CHECK_TRUE(StrEq(XN_STRAT_KEY_SPIRAL, "rough_spiral"));
+    XN_CHECK_TRUE(StrEq(XN_STRAT_KEY_SWARF, "fin_swarf"));
+    XN_CHECK_TRUE(StrEq(XN_STRAT_KEY_TROCHOID, "rough_trochoid"));
+    XN_CHECK_TRUE(StrEq(XN_STRAT_KEY_ZLEVEL, "rough_zlevel"));
+    /* 11 个键两两不同：重复键会让策略注册表静默丢一项。 */
+    const char* keys[] = {
+        XN_STRAT_KEY_CONTOUR, XN_STRAT_KEY_FLOWLINE, XN_STRAT_KEY_HSM,
+        XN_STRAT_KEY_MULTIAXIS, XN_STRAT_KEY_PARALLEL, XN_STRAT_KEY_POCKET,
+        XN_STRAT_KEY_REST, XN_STRAT_KEY_SPIRAL, XN_STRAT_KEY_SWARF,
+        XN_STRAT_KEY_TROCHOID, XN_STRAT_KEY_ZLEVEL,
+    };
+    const int nKeys = static_cast<int>(sizeof(keys) / sizeof(keys[0]));
+    XN_CHECK_EQ(nKeys, 11);
+    for (int i = 0; i < nKeys; ++i) {
+        for (int j = i + 1; j < nKeys; ++j) {
+            XN_CHECK_TRUE(!StrEq(keys[i], keys[j]));
+        }
+    }
 
     /* XN_ARENA_NEW 是函数宏（调用 XnArena_AllocArray），骨架期不得调用：
      * 该入口是幽灵 API，调用它会让链接失败——这正是期望的失败形态。

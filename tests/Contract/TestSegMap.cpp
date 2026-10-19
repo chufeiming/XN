@@ -38,7 +38,13 @@
 #include "XN/IK/IK.h"
 #include "XN/Machine/Machine.h"
 #include "XN/Math/Pos.h"
+#include "XN/Motion/Corner.h"
+#include "XN/Motion/Entry.h"
+#include "XN/Motion/Link.h"
+#include "XN/Motion/Smooth.h"
 #include "XN/Motion/Toolpath.h"
+#include "XN/Plan/Batch.h"
+#include "XN/Plan/Template.h"
 #include "XN/Post/Post.h"
 #include "XN/Setup/Setup.h"
 #include "XN/Sim/Sim.h"
@@ -156,10 +162,21 @@ XN_TEST(SegMap, LayerNames)
 // ── 逐码段归属 ─────────────────────────────────────────────────────────────
 XN_TEST(SegMap, CodeOwnership)
 {
-    /* 每个错误码必须落在**其定义层**的段里：段归属错 ⇒ 诊断路由把锅甩给错层。 */
+    /* 每个错误码必须落在**其定义层**的段里：段归属错 ⇒ 诊断路由把锅甩给错层。
+     * 注：TestMacros 的编号判据只能证明"这些码在段内稠密"（即段与序号的
+     * **组合**没变），**证明不了"这个码属于哪个段"**——把 `XN_BAD_PARAM`
+     * 从 CORE 挪到 MATH 段，两侧的密度判据都会红，但"为什么红"要靠本用例
+     * 讲清楚。 */
+
+    /* CORE 段：8 个无层前缀的通用码（段号 0 是全仓的兜底段）。 */
     XN_CHECK_EQ(SegOf(XN_BAD_PARAM), static_cast<long long>(XN_SEG_CORE));
+    XN_CHECK_EQ(SegOf(XN_OOM), static_cast<long long>(XN_SEG_CORE));
     XN_CHECK_EQ(SegOf(XN_STALE_HANDLE), static_cast<long long>(XN_SEG_CORE));
+    XN_CHECK_EQ(SegOf(XN_WRONG_PARTITION), static_cast<long long>(XN_SEG_CORE));
     XN_CHECK_EQ(SegOf(XN_NOT_IMPLEMENTED), static_cast<long long>(XN_SEG_CORE));
+    XN_CHECK_EQ(SegOf(XN_OVERFLOW), static_cast<long long>(XN_SEG_CORE));
+    XN_CHECK_EQ(SegOf(XN_LICENSE), static_cast<long long>(XN_SEG_CORE));
+    XN_CHECK_EQ(SegOf(XN_CANCELLED), static_cast<long long>(XN_SEG_CORE));
 
     XN_CHECK_EQ(SegOf(XN_MATH_SINGULAR), static_cast<long long>(XN_SEG_MATH));
     XN_CHECK_EQ(SegOf(XN_MATH_DEGENERATE), static_cast<long long>(XN_SEG_MATH));
@@ -176,11 +193,27 @@ XN_TEST(SegMap, CodeOwnership)
     XN_CHECK_EQ(SegOf(XN_STRAT_GOUGE_PREDICT), static_cast<long long>(XN_SEG_STRATEGY));
     XN_CHECK_EQ(SegOf(XN_STRAT_UNREACHABLE), static_cast<long long>(XN_SEG_STRATEGY));
 
+    /* MOTION 段（L7 运动合成）：切入/光顺/跳转/圆角四类失败码。 */
+    XN_CHECK_EQ(SegOf(XN_MOTION_LEAD_INFEASIBLE), static_cast<long long>(XN_SEG_MOTION));
+    XN_CHECK_EQ(SegOf(XN_MOTION_SMOOTH_DEGENERATE), static_cast<long long>(XN_SEG_MOTION));
+    XN_CHECK_EQ(SegOf(XN_MOTION_LINK_FAULT), static_cast<long long>(XN_SEG_MOTION));
+    XN_CHECK_EQ(SegOf(XN_MOTION_CORNER_DEGENERATE), static_cast<long long>(XN_SEG_MOTION));
+
     XN_CHECK_EQ(SegOf(XN_SIM_GOUGE_FOUND), static_cast<long long>(XN_SEG_SIM));
     XN_CHECK_EQ(SegOf(XN_SIM_CLASH_FOUND), static_cast<long long>(XN_SEG_SIM));
 
     XN_CHECK_EQ(SegOf(XN_POST_DIALECT_UNKNOWN), static_cast<long long>(XN_SEG_POST));
     XN_CHECK_EQ(SegOf(XN_POST_UNREPRESENTABLE), static_cast<long long>(XN_SEG_POST));
+
+    /* PLAN 段（L11 工艺规划）：模板/批次/排程的段失败码。 */
+    XN_CHECK_EQ(SegOf(XN_PLAN_FAULT), static_cast<long long>(XN_SEG_PLAN));
+
+    /* IO 段（L12 数据交换）：容器读写失败码。 */
+    XN_CHECK_EQ(SegOf(XN_IO_FAULT), static_cast<long long>(XN_SEG_IO));
+    XN_CHECK_EQ(SegOf(XN_IO_VERSION), static_cast<long long>(XN_SEG_IO));
+    XN_CHECK_EQ(SegOf(XN_IO_CRC), static_cast<long long>(XN_SEG_IO));
+    XN_CHECK_EQ(SegOf(XN_IO_LIMIT), static_cast<long long>(XN_SEG_IO));
+    XN_CHECK_EQ(SegOf(XN_IO_MALFORMED), static_cast<long long>(XN_SEG_IO));
 
     /* 跨段语义钉住两条最容易被"顺手挪一下"的码：
      * ① `XN_PREP_TOO_FINE` 归 PREP 段（Tool.h 明文：几何准备阶段的判据，段归属

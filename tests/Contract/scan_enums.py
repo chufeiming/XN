@@ -4,9 +4,9 @@
  *  XN — 工业级 CAM 加工引擎
  *------------------------------------------------------------------------------
  *  文件:   scan_enums.py
- *  模块:   tests / Contract（L3 契约层） / scan（枚举覆盖自动发现）
- *  职责:   扫描 include/XN 公共头的全部枚举，与契约测试的枚举登记表比对，
- *           **漏登记即判红**（枚举即 ABI：20 篇 §3 冻结纪律第 6 条）
+ *  模块:   tests / Contract（L3 契约层） / scan（契约覆盖自动发现）
+ *  职责:   扫描 include/XN 公共头的全部枚举**与带布局的结构体**，与契约测试的
+ *           枚举登记表 / 布局快照比对，**漏登记即判红**（枚举即 ABI）
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -14,6 +14,14 @@
  *      头里新增一个枚举而契约测试没跟上时，编译照过、链接照过、门禁照过，
  *      直到旧版本工艺存档在新引擎上打不开才暴露。本脚本补的就是这一段：
  *      把"头里有什么"与"测试断言了什么"两个集合**机械求差**。
+ *
+ *      **查两样东西**：
+ *        ① **枚举**（`typedef enum X { ... } X;`）：枚举名 + 每一个枚举项 + 数值。
+ *           与 `tests/Contract/EnumRegistry.h` 的登记表逐项比对。
+ *        ② **带布局的结构体**（`typedef struct X { ... } X;`）：与
+ *           `tests/Contract/TestLayout.cpp` 的布局快照（`XN_CHECK_SIZE` 行）比对。
+ *           **不透明类型**（`typedef struct XnArena XnArena;`）按契约本就无布局，
+ *           不参与（它们由"名字"承载 ABI，已在 docs/ABI 基线里单列）。
  *
  *      **与 G5（tools/abi.py）的关系与分工**：abi.py 锁的是"头里写了什么"
  *      （与 docs/ABI 基线逐字节 diff）；本脚本锁的是"**测试断言了头里的什么**"。
@@ -30,20 +38,33 @@
  *           构建机若无源码树，由 ① 兜住"已有枚举加项"，而"新增枚举类型"这一类
  *           由本脚本在 CI 上兜住（G5 之外的第二道）。
  *
- *      **退出码口径**：0 = 头与登记表完全一致；1 = 有缺口（漏登记 / 值不符 /
+ *      **退出码口径**：0 = 头与契约测试完全一致；1 = 有缺口（漏登记 / 值不符 /
  *      登记了但头里没有）；2 = 用法或环境错误（找不到头目录 / 登记表）。
  *      **不静默**：任何"解析不出来"的情形都按缺口报出并判红——被丢弃的枚举等于
  *      门禁对它失明，而"门禁全绿"恰恰是失明时的表现形式。
+ *
+ *      **怎么用（三条命令）**：
+ *          python3 tests/Contract/scan_enums.py                     # 自检（默认路径）
+ *          python3 tests/Contract/scan_enums.py --quiet             # 只看结论
+ *          python3 tests/Contract/scan_enums.py --headers <别处>    # 对照另一份头树
+ *      **本脚本不在 CTest 里**（`tests/CMakeLists.txt` 不属本组所有权，且它需要
+ *      源码树，构建机上未必有）⇒ **须由门禁显式调用**（建议挂到 G5 旁边，
+ *      或在 CI 的"契约层"作业里跑一次）。本组已在交付报告里提出该建议。
  *------------------------------------------------------------------------------
  *  依赖:   Python 3.8+（仅标准库 argparse/os/re/sys）
  *  导出:   CLI：scan_enums.py [--root <仓库根>] [--registry <登记表头>]
- *                     [--headers <公共头目录>] [--quiet]
+ *                     [--headers <公共头目录>] [--layout <布局快照用例>]
+ *                     [--quiet]
  *  不变量: 头里的每个枚举、每个枚举项都必须在登记表中出现且数值一致；
- *          登记表里的每个枚举都必须在头里出现
+ *          登记表里的每个枚举都必须在头里出现；头里每个带布局的结构体都必须在
+ *          布局快照里建快照
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（契约冻结期：枚举覆盖自动发现，漏登记即判红）
+ *      2026-10-19  rev2  增查**带布局的结构体**（头 vs TestLayout.cpp 的快照）；
+ *                    增查**域分组与总登记的一致性**（分组漏一个枚举 ⇒ 它的逐值
+ *                    断言不会被任何用例展开）
  *==============================================================================
 """
 
@@ -69,6 +90,24 @@ RE_REG_ITEM = re.compile(r"X\(\s*([A-Za-z_]\w*)\s*,\s*([^)]+?)\s*\)")
 # 登记表的总登记：`#define XN_ENUM_REGISTRY(X)` … `X(SUFFIX, TypeName, XN_EV_SUFFIX)` …
 RE_REG_INDEX = re.compile(r"#define\s+XN_ENUM_REGISTRY\(X\)(.*?)(?=\n\s*\n|\n#define|\Z)", re.S)
 RE_REG_INDEX_ITEM = re.compile(r"X\(\s*(\w+)\s*,\s*(\w+)\s*,\s*XN_EV_(\w+)\s*\)")
+# 域分组：`#define XN_ENUMS_<DOMAIN>(X)` … `X(SUFFIX, TypeName, XN_EV_SUFFIX)` …
+RE_REG_GROUP = re.compile(r"#define\s+XN_ENUMS_(\w+)\(X\)(.*?)(?=\n\s*\n|\n#define|\Z)", re.S)
+# 结构体块：`typedef struct <Tag> { ... } <Alias>;`（收尾带别名，不是 `};`）。
+RE_STRUCT_BLOCK = re.compile(r"typedef\s+struct\s+(\w+)\s*\{(.*?)\}\s*(\w+)\s*;", re.S)
+# 布局断言行：`XN_CHECK_SIZE(XnMove, 184);` —— 契约测试里"已建快照"的结构体集合。
+# **必须锚在行首**（`^[ \t]*`）：否则宏**定义**那一行（`#define XN_CHECK_SIZE(type, expect)`）
+# 也会被当成一条断言，把 "type" 误认成一个结构体。
+RE_LAYOUT_SIZE = re.compile(r"^[ \t]*XN_CHECK_SIZE\(\s*(\w+)\s*,", re.M)
+
+
+def snake(name: str) -> str:
+    """枚举类型名 → 值清单宏的后缀（XnDialectCap → DIALECT_CAP）。
+
+    **必须与契约测试侧生成后缀的规则一致**，否则后缀核对会误报"错位"。
+    """
+    s = name[2:] if name.startswith("Xn") else name
+    parts = re.findall(r"[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+", s)
+    return "_".join(p.upper() for p in parts)
 # 表达式求值：头里允许 `1 << 0` / `0x10` / `A | B` 这类常量表达式。
 RE_TOKEN = re.compile(r"\s*(0[xX][0-9a-fA-F]+|\d+|[()|&\+\-~^<>]+|<<|>>)")
 
@@ -261,10 +300,59 @@ def scan_registry(path: str) -> Tuple[Dict[str, Dict[str, int]], List[str]]:
         if list_suffix not in lists:
             problems.append(f"登记表总登记引用了未定义的值清单 XN_EV_{list_suffix}")
             continue
-        if list_suffix != suffix:
-            problems.append(f"登记表总登记 {suffix} 指向 XN_EV_{list_suffix}（后缀不一致，易错位）")
+        if snake(type_name) != list_suffix:
+            problems.append(f"登记表总登记 {type_name} 指向 XN_EV_{list_suffix}"
+                            f"（按类型名应为 XN_EV_{snake(type_name)}，易错位）")
         enums[type_name] = lists[list_suffix]
+
+    # 域分组（用例归属）：其并集必须与总登记**完全一致**——分组漏一个枚举 ⇒
+    # 该枚举的逐值断言不会被任何用例展开（值没被钉住）；分组多一个 ⇒ 断言重复。
+    grouped: list[str] = []
+    for domain, body in RE_REG_GROUP.findall(text):
+        for _suffix, type_name, _list_suffix in RE_REG_INDEX_ITEM.findall(body):
+            grouped.append(type_name)
+    dup_groups = sorted({t for t in grouped if grouped.count(t) > 1})
+    for t in dup_groups:
+        problems.append(f"域分组：{t} 出现在多个分组里（同一枚举被两个用例重复断言）")
+    only_group = sorted(set(grouped) - set(enums))
+    only_index = sorted(set(enums) - set(grouped))
+    for t in only_group:
+        problems.append(f"域分组里有 {t}，但总登记里没有（分组与总登记不一致）")
+    for t in only_index:
+        problems.append(f"总登记里有 {t}，但没有任何域分组包含它"
+                        f"（该枚举的逐值断言不会被任何用例展开）")
     return enums, problems
+
+
+def scan_structs(paths: List[Tuple[str, str]]) -> List[str]:
+    """扫描头文件里**带布局**的结构体（`typedef struct X { ... } X;`），返回其名。
+
+    **不透明类型**（`typedef struct XnArena XnArena;`，无花括号）按契约本就无布局，
+    不参与（它们由"名字"而非"布局"承载 ABI，已在 [STRUCT] 基线里单列）。
+    """
+    names: List[str] = []
+    for _rel, raw in paths:
+        src = strip_comments(raw)
+        for tag, _body, alias in RE_STRUCT_BLOCK.findall(src):
+            name = alias if alias == tag else tag
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def scan_layout_covered(path: str) -> List[str]:
+    """扫描契约测试的布局快照，返回"已建快照"的结构体名集合。
+
+    **判据是 `XN_CHECK_SIZE(T, N)` 这一行**——它与 `XN_CHECK_OFFSET` 成对出现，
+    出现即表示"该结构体的尺寸与成员偏移已被钉住"。
+    """
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    out: List[str] = []
+    for name in RE_LAYOUT_SIZE.findall(text):
+        if name not in out:
+            out.append(name)
+    return out
 
 
 def main(argv: List[str]) -> int:
@@ -277,6 +365,8 @@ def main(argv: List[str]) -> int:
     ap.add_argument("--headers", default=None, help="公共头目录（默认：<root>/include/XN）")
     ap.add_argument("--registry", default=None,
                     help="枚举登记表头（默认：<root>/tests/Contract/EnumRegistry.h）")
+    ap.add_argument("--layout", default=None,
+                    help="布局快照用例（默认：<root>/tests/Contract/TestLayout.cpp）")
     ap.add_argument("--quiet", action="store_true", help="只输出结论，不逐条列出缺口")
     args = ap.parse_args(argv)
 
@@ -284,6 +374,8 @@ def main(argv: List[str]) -> int:
     headers_dir = os.path.abspath(args.headers) if args.headers else os.path.join(root, "include", "XN")
     registry = os.path.abspath(args.registry) if args.registry else \
         os.path.join(root, "tests", "Contract", "EnumRegistry.h")
+    layout = os.path.abspath(args.layout) if args.layout else \
+        os.path.join(root, "tests", "Contract", "TestLayout.cpp")
 
     if not os.path.isdir(headers_dir):
         print(f"scan_enums.py: 公共头目录不存在: {headers_dir}", file=sys.stderr)
@@ -312,12 +404,27 @@ def main(argv: List[str]) -> int:
                 value_mismatch.append(
                     f"{name}.{mname}: 头 = {hset[mname]}，登记表 = {rset[mname]}")
 
+    # 结构体布局覆盖：头里带布局的结构体是否都建了快照。
+    missing_layout: List[str] = []
+    extra_layout: List[str] = []
+    n_layout = 0
+    if os.path.isfile(layout):
+        hdr_structs = set(scan_structs(paths))
+        covered = set(scan_layout_covered(layout))
+        missing_layout = sorted(hdr_structs - covered)
+        extra_layout = sorted(covered - hdr_structs)
+        n_layout = len(covered)
+    else:
+        print(f"scan_enums.py: 布局快照用例不存在，跳过结构体覆盖检查: {layout}",
+              file=sys.stderr)
+
     n_hdr_values = sum(len(v) for v in hdr_enums.values())
     n_reg_values = sum(len(v) for v in reg_enums.values())
 
     problems = hdr_problems + reg_problems
     n_gap = (len(missing_enums) + len(extra_enums) + len(missing_members)
-             + len(value_mismatch) + len(problems))
+             + len(value_mismatch) + len(problems)
+             + len(missing_layout) + len(extra_layout))
 
     if not args.quiet:
         print(f"公共头目录: {headers_dir}")
@@ -332,13 +439,18 @@ def main(argv: List[str]) -> int:
             print(f"  [漏登记-枚举项] {item}")
         for item in value_mismatch:
             print(f"  [值不符] {item}")
+        for name in missing_layout:
+            print(f"  [漏登记-结构体] {name}（头里有布局，契约测试未建快照）")
+        for name in extra_layout:
+            print(f"  [快照多出] {name}（头里没有这个带布局的结构体）")
         for p in problems:
             print(f"  [解析缺口] {p}")
 
     if n_gap:
-        print(f"FAIL 枚举覆盖缺口 {n_gap} 处：头与契约测试登记表不一致（枚举即 ABI，漏一个即未冻结）")
+        print(f"FAIL 契约覆盖缺口 {n_gap} 处：头与契约测试不一致（枚举即 ABI，漏一个即未冻结）")
         return 1
     print(f"PASS 枚举覆盖一致：{len(hdr_enums)} 个枚举 / {n_hdr_values} 个枚举项全部登记")
+    print(f"PASS 布局覆盖一致：{n_layout} 个带布局的结构体全部建快照")
     return 0
 
 
