@@ -33,16 +33,25 @@
  *      会让"无 XK 也能构建"落空，并把公共 ABI 绑到 XK 版本上）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、geomprep/geomset
- *  导出:   XnDefeatOpts、XnDefeatRec、XnDefeatReport、XnDefeat_Analyze / _Ask /
- *          _AskRecs / _CheckTool / _Delete
+ *  导出:   XnDefeatOpts、XnDefeatRec、XnDefeatVerdict、XnDefeatLogEntry、
+ *          XnDefeatReport、XnDefeat_Analyze / _Ask / _AskRecs / _AskLogs /
+ *          _CheckTool / _Delete
  *  不变量: 记录下标 `elem` ∈ `[-1, 判定体的面数)`；`size > 0`；
  *          `report->tolEff` 与全部 `rec[i].tolEff` 相等；
- *          `report->minFeatRadius` >= `report->toolREff`（判据不得宽于刀具能力）
+ *          `report->minFeatRadius` >= `report->toolREff`（判据不得宽于刀具能力）；
+ *          `logs[i]` 与 `recs[i]` 同序一一对应且 `elem` 相等（轨迹与记录同源）
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-13  rev1  初版（阶段一：L4 几何准备契约冻结；输出模型引用取"几何
  *                    准备后的体"而非"剔除后的体"，见《04 篇》§2.1 裁决）
+ *      2026-10-20  rev2  **只追加**：补 `XnDefeat_AskLogs` 判决轨迹读出口 +
+ *                    `XnDefeatVerdict` / `XnDefeatLogEntry` 两个新类型（D-116）。
+ *                    起因：`XnDefeatOpts.keepLog`「非 0 = 保留逐条判定日志
+ *                    （可审计）」此前**只被写、从不被读** ⇒ 宿主承诺"要审计轨迹"
+ *                    却拿不到任何轨迹 ⇒ "日志区只增内存不增信息量"（80 KiB/实体）。
+ *                    处置选**只追加式入口**（不改 `XnDefeatRec` 布局 ⇒ 无需版本
+ *                    递增）；既有类型与函数**一字未改**，只追加不重排。
  *============================================================================*/
 #ifndef XN_GEOMPREP_DEFEATURE_H
 #define XN_GEOMPREP_DEFEATURE_H
@@ -77,6 +86,25 @@ typedef struct XnDefeatRec {
     XnVec3       at;      ///< 位置代表点（零件系，mm）
     double       tolEff;  ///< 判定所用有效容差（mm；复现性关键）
 } XnDefeatRec;
+
+/// 单条工艺判定的**判决结论**（`XnDefeatLogEntry.verdict` 的取值域）[STABLE]
+typedef enum XnDefeatVerdict {
+    XN_DEFEAT_VERDICT_REACHABLE   = 0,  ///< 可达：刀具能加工该特征
+    XN_DEFEAT_VERDICT_UNREACHABLE = 1,  ///< 不可达：任何刀路下都必然欠切
+    XN_DEFEAT_VERDICT_UNLAYERABLE = 2   ///< 不可分层：台阶 h < A_p_min
+} XnDefeatVerdict;
+
+/// 单条工艺判定的**判决轨迹**（`keepLog != 0` 时随判定实体保留；与记录
+/// **同序、一一对应**）[STABLE]
+typedef struct XnDefeatLogEntry {
+    int32_t        elem;     ///< 定位下标（判定体的面序；-1 = 不可定位）
+    XnUnreachKind  kind;     ///< 特征类别（与 `XnDefeatRec.kind` 同义）
+    XnDefeatVerdict verdict; ///< 判决结论（可达 / 不可达 / 不可分层）
+    int32_t        reserved0;///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    double         size;     ///< 量化值（mm）
+    double         reqREff;  ///< 加工该特征所需的最小刀具半径（mm）
+    double         tolEff;   ///< 判定所用有效容差（mm；复现性关键）
+} XnDefeatLogEntry;
 
 /// 去特征判定汇总（`XnDefeat_Analyze` 所建实体的属性视图）[EVOLVING]
 typedef struct XnDefeatReport {
@@ -142,6 +170,30 @@ XnStatus XnDefeat_Ask(XnHandle h, XnDefeatReport* out);
  *       `rec[i].kind` 过滤，或先用 `XnDefeat_Ask` 读 `nUnreach` 判断是否有。
  */
 XnStatus XnDefeat_AskRecs(XnHandle h, XnDefeatRec* buf, int32_t cap, int32_t* n);
+
+/**
+ * @brief 取逐条判定判决轨迹（两段式）。[STABLE]
+ * @param[in]  h   判定实体句柄。
+ * @param[out] buf 接收判决轨迹数组（**由调用方提供**的缓冲，容量 `cap`）。
+ * @param[in]  cap `buf` 的容量（元素数）。
+ * @param[out] n   接收轨迹条数（`XN_OK` 时为已写入数；`XN_OVERFLOW` 时为**需求数**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容调用方**不得依赖**。
+ * @retval XN_BAD_PARAM 空指针或 `cap < 0`。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @note **失败契约**（《17 篇》§3.1 主表）：除 `XN_OVERFLOW` 外的一切失败
+ *       **必须不写** `*n` 与 `buf`；`*n` 只在 `XN_OK` / `XN_OVERFLOW` 时有意义，
+ *       **判码在前、读 `*n` 在后**。
+ * @note **`keepLog == 0` 不是错误**：`XnDefeatOpts.keepLog` 的头注是
+ *       「非 0 = 保留逐条判定日志（可审计，默认关）」，关闭时判定实体
+ *       **根本不含**日志区（载荷更小 ⇒ 占用可观测）⇒ 本入口返回 `XN_OK`
+ *       且 `*n = 0`。
+ * @note 轨迹条目与 `XnDefeat_AskRecs` 的记录**同序、一一对应**
+ *       （`logs[i]` 对应 `recs[i]`）⇒ 审计者可用同一 `elem` 关联两者。
+ * @note 本入口是 **`keepLog` 的读出口**（D-116）：在此之前 `keepLog` 只被写、
+ *       从不被读 ⇒ 审计者拿不到任何轨迹（"日志区只增内存不增信息量"）。
+ */
+XnStatus XnDefeat_AskLogs(XnHandle h, XnDefeatLogEntry* buf, int32_t cap, int32_t* n);
 
 /**
  * @brief 校核给定刀具能否加工该判定所覆盖的特征。[STABLE]
