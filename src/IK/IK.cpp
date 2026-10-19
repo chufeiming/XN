@@ -47,6 +47,21 @@
  *      在 FK 之前 ⇒ **失败路径不改写调用方出参**（哨兵 0x5A5A5A5A 实测未被改
  *      写）；**合法入参逐位不变**（修复前后出参位模式相同）。**校验口径**见本
  *      文件 `XnIk_Forward` 处的注释。
+ *
+ *      **非有限浮点入参（D-94 结构体承载浮点审计；rev3 已兑现）**：
+ *      `XnIkOpts` 的**全部浮点字段**（`tolDeg` + `work` 帧的十二个分量）须有限；
+ *      非有限 ⇒ `XN_BAD_PARAM`，**失败路径不改写调用方出参**（实测哨兵
+ *      0x5A5A5A5A 未被改写），**合法入参逐位不变**。**为什么**——`tolDeg` 是
+ *      **校核容差**：`+Inf` 让"刀轴夹角 <= 容差"恒成立 ⇒ **FK 往返校核被
+ *      架空** ⇒ 未校核的解被写进刀路（过切 / 撞刀风险）；`NaN` 与任何值的
+ *      比较恒为 false ⇒ 容差被**静默换成默认 0.01** ⇒ 调用方要求的容差根本没
+ *      生效；`work` 帧的 NaN ⇒ 调用方的工件系被**静默丢弃**、改用机床默认系
+ *      ⇒ 刀位整体错位。**处置**——只补校验、只报错，**绝不修正**（不夹 0、
+ *      不换缺省：`00 篇` §3.3 禁"自动修正"）；校验在**任何落笔之前** ⇒ 失败
+ *      不改写出参。**判据只管非有限**：`tolDeg <= 0` 是合法值（头注：`<= 0`
+ *      用默认 0.01）⇒ 不得把 0 判成非法。**本文件的两处守卫**：`XnIk_SolvePath`
+ *      的入口（批量解算前 ⇒ 刀路**不就地回填**、计数出参不改写）与
+ *      `XnIk_Solve` 的内核 `XnIk_SolveDetail`（`Inverse.cpp`）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik
@@ -59,6 +74,11 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（L8 运动学实现组：对外门面 / FK / 批量回填）
+ *      2026-10-20  rev3  D-94：补 `XnIkOpts` 的浮点入参守卫（非有限 ⇒
+ *                    `XN_BAD_PARAM`；失败不改写出参；合法入参逐位不变）。
+ *                    另修 `XnIk_SolvePath` 的**未初始化读**：失败路径下
+ *                    `stat` 未被写却被读出（UB）并把垃圾值写进调用方出参
+ *                    ⇒ 改为零初始化 + 只在统计已产出时照写。
  *      2026-10-20  rev2  D-88：正运动学拒非有限关节角（`XN_BAD_PARAM`；失败
  *                    不改写出参；合法入参逐位不变）
  *============================================================================*/
@@ -76,6 +96,7 @@ namespace xn_ik {
 
 // ── 层内共享内核（定义在 `Inverse.cpp`）────────────────────────────────────
 void FkChain(const XnKinChain& chain, const double* joints, XnVec3* tip, XnAxis* axis);
+bool OptsFinite(const XnIkOpts* opts);   ///< `XnIkOpts` 的浮点字段是否全有限
 
 }  // namespace xn_ik
 
@@ -162,17 +183,31 @@ extern "C" XnStatus XnIk_SolvePath(XnHandle mach, XnToolpath* tp, const XnIkOpts
     if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XnIkOpts))) {
         return XN_BAD_PARAM;
     }
-    XnIkPathStat stat;
+    // **D-94 / D-88：浮点入参须有限**（理由见 `Inverse.cpp` 的 `OptsFinite`）。
+    // 校验在 `XnIk_SolvePathDetail` **之前** ⇒ 批量解算不就地回填任何 Move，
+    // 且**失败路径不改写调用方出参**（`nOk` / `nBad` / `nLocked` 保持原值）。
+    if (!xn_ik::OptsFinite(opts)) {
+        return XN_BAD_PARAM;
+    }
+    // **统计量先零初始化**：失败路径（如 `tp == nullptr`、版本头不符）下
+    // `XnIk_SolvePathDetail` **不写** `stat` ⇒ 此前 `stat.nOk` 等是**未初始化
+    // 读**（UB），且会把垃圾值写进调用方出参（违反"失败不改写出参"）。
+    XnIkPathStat stat = {};
     stat.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
     const XnStatus st = XnIk_SolvePathDetail(mach, tp, opts, &stat);
-    if (nOk != nullptr) {
-        *nOk = stat.nOk;
-    }
-    if (nBad != nullptr) {
-        *nBad = stat.nBad;
-    }
-    if (nLocked != nullptr) {
-        *nLocked = stat.nLocked;
+    // **只在统计已产出时照写**：`XN_MACH_LIMIT`（有坏刀位）时统计正是交付物
+    // （"哪些刀位坏了"）⇒ 照写；其余失败（`XN_BAD_PARAM` / `XN_STALE_HANDLE` /
+    // `XN_MACH_TOPO_BAD`）**不改写调用方出参**。
+    if (st == XN_OK || st == XN_MACH_LIMIT) {
+        if (nOk != nullptr) {
+            *nOk = stat.nOk;
+        }
+        if (nBad != nullptr) {
+            *nBad = stat.nBad;
+        }
+        if (nLocked != nullptr) {
+            *nLocked = stat.nLocked;
+        }
     }
     return st;
 }

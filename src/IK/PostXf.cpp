@@ -56,6 +56,20 @@
  *      **绝不修正**（不夹 0、不换缺省：那属"自动修正"，`00 篇` §3.3 禁）；校验
  *      在**任何落笔之前** ⇒ **失败路径不改写调用方出参**（哨兵 0x5A5A5A5A 实测
  *      未被改写）；**合法入参逐位不变**（修复前后出参位模式相同）。
+ *
+ *      **非有限浮点入参（D-94 结构体承载浮点审计；rev3 已兑现）**：
+ *      ① `XnIkXf` 的**全部浮点字段**——`part` 帧的**十二个**分量与 `wcs` 的
+ *      **十六个**分量（`frame` 十二 + `shift[3]` + `rotary`）——须有限；非有限
+ *      ⇒ `XN_BAD_PARAM`，**失败路径不改写调用方出参**（实测哨兵未被改写），
+ *      **合法入参逐位不变**。**为什么**——本文件的出参是**机床系坐标与刀轴**，
+ *      是后处理写 NC 的直接依据：`wcs.rotary = NaN` ⇒ 旋转矩阵整片变 NaN ⇒
+ *      出参全 NaN 而返回值仍是 `XN_OK`（**坐标跳变对调用方不可见**）；
+ *      `part.origin.x = +Inf` ⇒ `pMachine.x = +Inf` ⇒ NaN / Inf 直接进 NC 文本。
+ *      ② `XnIkOpts` 的**全部浮点字段**（`tolDeg` + `work` 帧十二分量）须有限；
+ *      理由见 `Inverse.cpp` 的 `OptsFinite`（容差被架空 ⇒ FK 往返校核失效）。
+ *      **处置**——只补校验、只报错，**绝不修正**（不夹 0、不换缺省）；校验在
+ *      **任何落笔之前** ⇒ 失败不改写出参；**判据只管非有限**（`rotary = 0`、
+ *      `shift = 0` 皆合法）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、ik/inverse
@@ -72,6 +86,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（L8 运动学实现组：坐标变换 / 工位 / 批量映射）
+ *      2026-10-20  rev3  D-94：补 `XnIkXf`（`part` 十二 + `wcs` 十六分量）与
+ *                    `XnIkOpts` 的浮点入参守卫（非有限 ⇒ `XN_BAD_PARAM`；失败
+ *                    不改写出参；合法入参逐位不变）。既有 `XN_OVERFLOW` 守卫
+ *                    的判据与错误码**不动**（只在其后新增非有限校验）。
  *      2026-10-20  rev2  D-88：等效替换落 WCS 拒非有限浮点入参
  *                    （`XN_BAD_PARAM`；失败不改写出参；合法入参逐位不变）
  *============================================================================*/
@@ -96,6 +114,19 @@ bool sVec3Finite(const XnVec3& v)
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
+/// 右手坐标系框架（`XnFrame`）的**全部浮点字段**是否有限。
+/// @param f 待判框架。
+/// @return 真 iff `origin` / `z` / `x` / `y` 的**十二个**分量均有限。
+/// @note 刀轴向量 `z` 一并纳入：它既是**旋转轴**（`ApplyPoint` 以
+///       `wcs.frame.z` 建旋转矩阵）又是"工件系是否给定"的判据
+///       （`EffectiveWcs` 以 `LenSq(f.z) > kTiny` 判"未给"）⇒ 漏判它就是
+///       漏判一条真实读点。
+bool sFrameFinite(const XnFrame& f)
+{
+    return sVec3Finite(f.origin) && sVec3Finite(f.z) &&
+           sVec3Finite(f.x) && sVec3Finite(f.y);
+}
+
 /// 工件坐标系（`XnWcs`）的**全部浮点字段**是否有限。
 /// @param w 待判工件坐标系（基准坐标系）。
 /// @return 真 iff `rotary`、`shift[3]`、`frame` 的九个分量均有限。
@@ -112,8 +143,15 @@ bool sWcsFinite(const XnWcs& w)
             return false;
         }
     }
-    return sVec3Finite(w.frame.origin) && sVec3Finite(w.frame.z) &&
-           sVec3Finite(w.frame.x) && sVec3Finite(w.frame.y);
+    return sFrameFinite(w.frame);
+}
+
+/// 复合变换（`XnIkXf`）的**全部浮点字段**是否有限。
+/// @param xf 待判复合变换。
+/// @return 真 iff `part`（十二分量）与 `wcs`（十六分量）均有限。
+bool sXfFinite(const XnIkXf& xf)
+{
+    return sFrameFinite(xf.part) && sWcsFinite(xf.wcs);
 }
 
 }  // namespace
@@ -125,6 +163,7 @@ void ComposeXf(const XnKinChain& chain, const XnWcs& wcs, XnIkXf* out);  ///< �
 void ApplyPoint(const XnIkXf& xf, const XnVec3& pWork, XnVec3* pMachine);  ///< 点变换
 void ApplyAxis(const XnIkXf& xf, const XnAxis& aWork, XnAxis* aMachine);   ///< 方向变换
 void FkChain(const XnKinChain& chain, const double* joints, XnVec3* tip, XnAxis* axis);
+bool OptsFinite(const XnIkOpts* opts);   ///< `XnIkOpts` 的浮点字段是否全有限
 XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
                         XnIkMoveSolve* out, int32_t outCap, XnIkPathStat* stat);
 
@@ -150,6 +189,21 @@ extern "C" XnStatus XnIkXf_ApplyPoint(const XnIkXf* xf, const XnVec3* pWork,
     if (xf == nullptr || pWork == nullptr || pMachine == nullptr) {
         return XN_BAD_PARAM;
     }
+    // **D-94：复合变换的浮点入参须有限**（NaN / ±Inf ⇒ `XN_BAD_PARAM`）。
+    //
+    // **为什么**——本函数的出参是**机床系坐标**，是后处理写 NC 的直接依据：
+    // `wcs.rotary = NaN` ⇒ `DegToRad(NaN)` ⇒ 旋转矩阵整片变 NaN ⇒
+    // `pMachine` 全分量 NaN，而返回值仍是 `XN_OK`（**坐标跳变对调用方不可见**）；
+    // `part.origin.x = +Inf` ⇒ `pMachine.x = +Inf` ⇒ NaN / Inf 直接进 NC 文本。
+    // 非有限值与任何值的比较恒为 false ⇒ 它能**穿过**任何范围判据直入坐标
+    // 变换（`00 篇` §3.3 的"缺陷静默传播"）。
+    //
+    // **只报错、绝不修正**（不夹 0、不换缺省）；校验在**任何落笔之前** ⇒
+    // 失败路径**不改写调用方出参**（哨兵 0x5A5A5A5A 实测未被改写）；
+    // 合法入参的返回值与出参**逐位不变**。
+    if (!sXfFinite(*xf) || !sVec3Finite(*pWork)) {
+        return XN_BAD_PARAM;
+    }
     xn_ik::ApplyPoint(*xf, *pWork, pMachine);
     return XN_OK;
 }
@@ -158,6 +212,12 @@ extern "C" XnStatus XnIkXf_ApplyPoint(const XnIkXf* xf, const XnVec3* pWork,
 extern "C" XnStatus XnIkXf_ApplyAxis(const XnIkXf* xf, const XnAxis* aWork, XnAxis* aMachine)
 {
     if (xf == nullptr || aWork == nullptr || aMachine == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    // **D-94：浮点入参须有限**（理由同 `XnIkXf_ApplyPoint`）：出参是**机床系
+    // 刀轴**，非有限 ⇒ 归一化得 NaN ⇒ "此处无有效刀轴"的信息被 NaN 吞掉
+    // （下游一切比较恒假 ⇒ 缺陷静默传播）。失败路径不改写调用方出参。
+    if (!sXfFinite(*xf) || !sVec3Finite(*aWork)) {
         return XN_BAD_PARAM;
     }
     xn_ik::ApplyAxis(*xf, *aWork, aMachine);
@@ -277,6 +337,15 @@ extern "C" XnStatus XnIkXf_SolvePath(XnHandle mach, XnToolpath* tp, const XnIkOp
         return XN_OVERFLOW;
     }
 
+    // **D-94 / D-88：浮点入参须有限**（理由见 `Inverse.cpp` 的 `OptsFinite`）。
+    // 校验在 `SolvePathCore` **之前** ⇒ 批量解算**不就地回填**任何 Move
+    // （刀路不被改写），且**失败路径不改写调用方出参**（`req->nOut` 保持
+    // 调用方原值）。**次序**：在 `XN_OVERFLOW`（容量不足，既有守卫）之后 ——
+    // 容量是调用方**可自行纠正**的量，先报它更贴近两段式失败契约。
+    if (!xn_ik::OptsFinite(opts)) {
+        return XN_BAD_PARAM;
+    }
+
     XnIkPathStat local;
     local.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
     XnIkPathStat* stat = (req->stat != nullptr) ? req->stat : &local;
@@ -285,10 +354,16 @@ extern "C" XnStatus XnIkXf_SolvePath(XnHandle mach, XnToolpath* tp, const XnIkOp
     }
 
     const XnStatus st = xn_ik::SolvePathCore(mach, tp, opts, req->out, req->cap, stat);
-    if (req->out != nullptr) {
-        req->nOut = (req->cap < nMoves) ? req->cap : nMoves;
-    } else {
-        req->nOut = 0;                                 // 只要统计，不取逐点明细
+    // **只在解算真的产出结果时照写** `req->nOut`：`XN_MACH_LIMIT`（有坏刀位）
+    // 时明细**已写出** ⇒ 照写；其余失败（`XN_BAD_PARAM` / `XN_STALE_HANDLE` /
+    // `XN_MACH_TOPO_BAD`）**未写出任何明细** ⇒ **不改写调用方出参**
+    // （此前失败路径也会写 `nOut` ⇒ 报"写了 N 条"而实际一条没写）。
+    if (st == XN_OK || st == XN_MACH_LIMIT) {
+        if (req->out != nullptr) {
+            req->nOut = (req->cap < nMoves) ? req->cap : nMoves;
+        } else {
+            req->nOut = 0;                             // 只要统计，不取逐点明细
+        }
     }
     return st;
 }

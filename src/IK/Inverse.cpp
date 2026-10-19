@@ -73,6 +73,23 @@
  *      容量 == `kMinTurnBlock` ⇒ **块长必须恒 <= `kMinTurnBlock`**。块长
  *      与容量取**同一常量**，故结构上不可能越界（详见 `SolvePathCore` 内
  *      `blockSize` 处的注释与 W41 缺陷记录）。
+ *
+ *      **非有限浮点入参（D-94 结构体承载浮点审计；rev4 已兑现）**：
+ *      `XnIkOpts` 的**全部浮点字段**——`tolDeg` 与 `work` 帧的**十二个**
+ *      分量（`origin` / `z` / `x` / `y` 各三分量）——须有限；非有限 ⇒
+ *      `XN_BAD_PARAM`，**失败路径不改写调用方出参**（实测哨兵
+ *      0x5A5A5A5A 未被改写），**合法入参逐位不变**。**为什么**——
+ *      ① `tolDeg` 是**校核容差**：`+Inf` 让"刀轴夹角 <= 容差"恒成立 ⇒
+ *      **FK 往返校核被架空** ⇒ 未校核的解被写进刀路（过切 / 撞刀风险）；
+ *      `NaN` 与任何值的比较恒为 false ⇒ 容差被**静默换成默认 0.01** ⇒
+ *      调用方要求的容差根本没生效。② `work` 帧的 NaN 让 `EffectiveWcs` 的
+ *      `LenSq(f.z) > kTiny` 恒假 ⇒ 调用方的工件系被**静默丢弃**、改用机床
+ *      默认系 ⇒ 刀位整体错位。**处置**——只补校验、只报错，**绝不修正**
+ *      （不夹 0、不换缺省：`00 篇` §3.3 禁"自动修正"）；校验在**任何落笔
+ *      之前** ⇒ 失败不改写出参。**判据只管非有限**：`tolDeg <= 0` 是合法值
+ *      （头注：`<= 0` 用默认 0.01）⇒ 不得把 0 判成非法；`work` 全零是
+ *      "未给工件系"的合法写法。**覆盖 `work.z.*`**：枚举器因嵌套深度上限 2
+ *      未把它列入清单，但本层**确实读它** ⇒ 漏判它就是漏判一条真实读点。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、ik/singular、ik/inverse
@@ -89,6 +106,8 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  D-94：补 `XnIkOpts` 的浮点入参守卫（`tolDeg` + `work` 帧十二
+ *                    分量）——非有限 ⇒ `XN_BAD_PARAM`；失败不改写出参；合法入参逐位不变。
  *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
  *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-19  rev1  初版（L8 运动学实现组：Step 1 旋转闭式 / Step 2
@@ -1084,6 +1103,61 @@ inline XnMove* AtMutable(XnToolpath* tp, int32_t i)
     return const_cast<XnMove*>(view);
 }
 
+/// `XnIkOpts` 的**全部浮点字段**是否有限（NaN / ±Inf ⇒ 否）。
+///
+/// @param opts IK 选项（可空 ⇒ 无浮点入参 ⇒ 恒为真）。
+/// @return 真 iff `tolDeg` 与 `work` 帧的**十二个**分量均有限。
+/// @note **判据只管非有限**：`tolDeg <= 0` 是**合法值**（头注：`<= 0` 用默认
+///       0.01）⇒ 不得把 0 判成非法；`work` 全零是"未给工件系"的合法写法
+///       （`EffectiveWcs` 以 `LenSq(f.z) > kTiny` 判"未给"）。
+/// @note **覆盖 `work.z.*`**：枚举器（`tools/structfloat.py`）因嵌套深度上限 2
+///       未把刀轴向量列入清单，但本层**确实读它**（`EffectiveWcs` 以 `f.z` 判
+///       "未给"、`ApplyPoint` 以 `wcs.frame.z` 为旋转轴）⇒ 漏判它就是漏判一条
+///       真实读点。
+bool OptsFinite(const XnIkOpts* opts)
+{
+    if (opts == nullptr) {
+        return true;
+    }
+    if (!std::isfinite(opts->tolDeg)) {
+        return false;
+    }
+    const XnFrame& f = opts->work;
+    return std::isfinite(f.origin.x) && std::isfinite(f.origin.y) && std::isfinite(f.origin.z) &&
+           std::isfinite(f.z.x) && std::isfinite(f.z.y) && std::isfinite(f.z.z) &&
+           std::isfinite(f.x.x) && std::isfinite(f.x.y) && std::isfinite(f.x.z) &&
+           std::isfinite(f.y.x) && std::isfinite(f.y.y) && std::isfinite(f.y.z);
+}
+
+/// `XnIkOpts.prev[]` 的**被读槽位**是否有限（NaN / ±Inf ⇒ 否）。
+///
+/// @param opts IK 选项（可空 ⇒ 无浮点入参 ⇒ 恒为真）。
+/// @param nJoints 链内关节数（`chain.nJoints`）。
+/// @return 真 iff `prev` 的六个槽位均有限，**或** `prev` 本次根本没被读。
+/// @note **只在 `prev` 真被读时才判**：`prev` 的全部读取点都以
+///       `opts->nPrev == chain.nJoints` 为前提（`MakeSolveCtx` 的
+///       `sc->hasPrev`、`SolvePathCore` / `XnIk_SolveIncremental` 的
+///       `opts->nPrev == chain.nJoints` 拷贝循环、`CollectCandidates` 的锁死
+///       轴回填 `mask != 0 && sc.hasPrev`）⇒ `nPrev` 不匹配时该数组**一个
+///       字节都不读** ⇒ 判它属**过度校验**（D-94：只判**被读**的浮点）。
+/// @note **为什么必须判**：`prev` 的 NaN 会经 `sc.rot.prev[]` 进入
+///       `BranchMetric` 的 `Wrap180(rotAngle[i] - ctx.prev[i])` ⇒ 度量变 NaN
+///       ⇒ **选支比较恒不成立** ⇒ 静默选中**非就近**的分支；它还会经锁死轴
+///       回填 `joints[j] = sc.opts->prev[j]` **原样写进刀路的 A/B/C**
+///       ⇒ **NaN 进 NC**。
+bool PrevFinite(const XnIkOpts* opts, int32_t nJoints)
+{
+    if (opts == nullptr || opts->nPrev != nJoints) {
+        return true;                     // prev 未被读 ⇒ 无需判
+    }
+    for (int32_t j = 0; j < 6; ++j) {
+        if (!std::isfinite(opts->prev[j])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// 有效工件坐标系：`opts->work` 给了就用它（零向量 z 视为"未给"），
 /// 否则取机床的默认工件坐标系。
 XnWcs EffectiveWcs(const XnMachine& mach, const XnIkOpts* opts)
@@ -1141,6 +1215,11 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
         return st;
     }
     const XnKinChain& chain = machInfo.chain;
+    // **D-94：`prev[]` 的被读槽位须有限**（理由见 `PrevFinite`）。判在**任何
+    // 就地回填之前** ⇒ 失败时刀路不被改写（`jointValid` 仍为 0）。
+    if (!xn_ik::PrevFinite(opts, chain.nJoints)) {
+        return XN_BAD_PARAM;
+    }
 
     int32_t ridx[3] = { -1, -1, -1 };
     const int32_t nRot = RotJointIdx(chain, ridx);
@@ -1870,12 +1949,32 @@ extern "C" XnStatus XnIk_SolveDetail(XnHandle mach, const XnVec3* tip, const XnA
     if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XnIkOpts))) {
         return XN_BAD_PARAM;
     }
+    // **D-94 / D-88：IK 选项的浮点入参须有限**（NaN / ±Inf ⇒ `XN_BAD_PARAM`）。
+    //
+    // **为什么**——`tolDeg` 是**校核容差**：`+Inf` 让"刀轴夹角 <= 容差"恒成立
+    // ⇒ **FK 往返校核被架空** ⇒ 未校核的解被写进刀路（过切 / 撞刀风险）；
+    // `NaN` 与任何值的比较恒为 false ⇒ 容差被**静默换成默认 0.01** ⇒ 调用方
+    // 要求的容差根本没生效。`work` 帧的 NaN 则让 `EffectiveWcs` 的
+    // `LenSq(f.z) > kTiny` 恒假 ⇒ 调用方的工件系被**静默丢弃**、改用机床默认
+    // 系 ⇒ 刀位整体错位（写出的 G54 与实际不符）。
+    //
+    // **只报错、绝不修正**（不夹 0、不换缺省：`00 篇` §3.3 禁"自动修正"）；
+    // 校验在**任何落笔之前** ⇒ 失败路径**不改写调用方出参**；合法入参逐位不变。
+    // **次序**：非有限校验先于句柄校验（参数合法性优先）——两个守卫的判据与
+    // 错误码各自不变，只在"入参与句柄同时非法"时决定谁先报。
+    if (!xn_ik::OptsFinite(opts)) {
+        return XN_BAD_PARAM;
+    }
     XnMachine machInfo;
     XnStatus st = XnMachine_Ask(mach, &machInfo);
     if (st != XN_OK) {
         return st;
     }
     const XnKinChain& chain = machInfo.chain;
+    // **D-94：`prev[]` 的被读槽位须有限**（理由见 `PrevFinite`）。
+    if (!xn_ik::PrevFinite(opts, chain.nJoints)) {
+        return XN_BAD_PARAM;
+    }
     const double tol = (opts != nullptr && opts->tolDeg > 0.0) ? opts->tolDeg : 0.01;
 
     // 工件系 → 机床系（ADR-5：刀轨存工件系，机床系由变换得出）
@@ -1933,6 +2032,12 @@ extern "C" XnStatus XnIk_SolvePathDetail(XnHandle mach, XnToolpath* tp, const Xn
     if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XnIkOpts))) {
         return XN_BAD_PARAM;
     }
+    // **D-94 / D-88：浮点入参须有限**（理由见 `XnIk_SolveDetail` 处的注释）。
+    // 校验在 `SolvePathCore` **之前** ⇒ 批量解算**不就地回填**任何 Move，
+    // 失败路径**不改写调用方出参**（`stat` 保持调用方原值）。
+    if (!xn_ik::OptsFinite(opts)) {
+        return XN_BAD_PARAM;
+    }
     XnIkPathStat local;
     local.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
     if (stat == nullptr) {
@@ -1956,12 +2061,22 @@ extern "C" XnStatus XnIk_SolveIncremental(XnHandle mach, const XnVec3* tip, cons
     if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XnIkOpts))) {
         return XN_BAD_PARAM;
     }
+    // **D-94 / D-88：浮点入参须有限**（理由见 `XnIk_SolveDetail` 处的注释）。
+    // 本入口是**增量预览**（伪逆投影），其残差校核同样以 `tolDeg` 为门槛 ⇒
+    // `+Inf` 会把校核架空；`NaN` 会让校核恒假（比较恒不成立）⇒ 回落直解。
+    if (!xn_ik::OptsFinite(opts)) {
+        return XN_BAD_PARAM;
+    }
     XnMachine machInfo;
     XnStatus st = XnMachine_Ask(mach, &machInfo);
     if (st != XN_OK) {
         return st;
     }
     const XnKinChain& chain = machInfo.chain;
+    // **D-94：`prev[]` 的被读槽位须有限**（理由见 `PrevFinite`）。
+    if (!xn_ik::PrevFinite(opts, chain.nJoints)) {
+        return XN_BAD_PARAM;
+    }
     const double tol = (opts != nullptr && opts->tolDeg > 0.0) ? opts->tolDeg : 0.01;
 
     const XnWcs wcs = xn_ik::EffectiveWcs(machInfo, opts);

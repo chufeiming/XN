@@ -67,6 +67,12 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W27 测试组：L8 运动学的 FK/IK 往返数值断言）
+ *      2026-10-20  rev4  D-94：补 `XnIkOpts` / `XnIkXf` 的非有限浮点入参矩阵
+ *                    （`XnIk_Solve` / `XnIk_SolveDetail` / `XnIk_SolveIncremental`
+ *                    / `XnIkXf_SolveMove` / `XnIkXf_ApplyPoint` / `XnIkXf_ApplyAxis`
+ *                    / `XnIkXf_SolvePath` / `XnIk_SolvePath` 八个入口）——
+ *                    非有限 ⇒ `XN_BAD_PARAM`；出参哨兵未改写；批量入口的
+ *                    **刀路不被就地回填**；合法路径逐位等于修复前基线
  *      2026-10-20  rev2  W41 P0 回归：长刀路（33 / 100 / 10000 Move）的栈安全、
  *                    批量 vs 逐点**逐位一致**、统计自洽；坏点失败契约
  *      2026-10-20  rev3  D-88：NaN / ±Inf 入参必被拒（`XN_BAD_PARAM`）+ 失败
@@ -889,6 +895,9 @@ struct NonFiniteSample
 /// 出参哨兵字节（`0x5A5A5A5A` 的逐字节形态）。
 constexpr unsigned char kOutSentinel = 0x5A;
 
+/// 32 位出参哨兵值（`0x5A5A5A5A`）。
+constexpr int32_t kOutSentinelI32 = 0x5A5A5A5A;
+
 /// 逐字节填充哨兵。
 /// @param p 目标缓冲区。
 /// @param n 字节数。
@@ -905,6 +914,23 @@ bool AllSentinel(const void* p, size_t n)
 {
     const unsigned char* b = static_cast<const unsigned char*>(p);
     for (size_t k = 0; k < n; ++k) {
+        if (b[k] != kOutSentinel) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// 版本化出参的**载荷区**是否逐字节保持哨兵（版本头 `structSize` 除外）。
+/// @param p 出参缓冲区（首字段恒为 `structSize`，本仓为 4 字节）。
+/// @param n 字节数。
+/// @return 真 iff 除首 4 字节外全部字节仍为哨兵。
+/// @note 版本头**必须**由调用方先写对（否则入口会在版本头校核处就返回
+///       `XN_BAD_PARAM`，测的就不是"非有限守卫"而是"版本头不符"了）。
+bool AllSentinelAfterHead(const void* p, size_t n)
+{
+    const unsigned char* b = static_cast<const unsigned char*>(p);
+    for (size_t k = 4; k < n; ++k) {
         if (b[k] != kOutSentinel) {
             return false;
         }
@@ -934,6 +960,25 @@ XnWcs ProbeBaseWcs()
     w.shift[2] = 3.25;
     w.rotary = 17.5;
     return w;
+}
+
+/// 构造合法的复合变换（`XnIkXf`）：`part` 与 `wcs.frame` 皆取标准刀尖参考系，
+/// `wcs.shift` = {1.5, −2.5, 3.25}、`wcs.rotary` = 17.5。
+/// @note 与离屏探针（W75）**同值** ⇒ 探针的"改前实测位模式"可直接作为
+///       "合法路径逐位不变"的基线。
+XnIkXf BaseXf()
+{
+    XnIkXf xf;
+    memset(&xf, 0, sizeof(xf));
+    xf.structSize = static_cast<int32_t>(sizeof(XnIkXf));
+    xf.station = -1;
+    xf.part = BaseFrame();
+    xf.wcs.frame = BaseFrame();
+    xf.wcs.shift[0] = 1.5;
+    xf.wcs.shift[1] = -2.5;
+    xf.wcs.shift[2] = 3.25;
+    xf.wcs.rotary = 17.5;
+    return xf;
 }
 
 /// D-88 非有限浮点入参矩阵的断言体（由 `Unit.IkFailureContract` 调用）。
@@ -1132,8 +1177,247 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
         }
     }
 
-    /* 覆盖矩阵如实披露（非有限样例 = %s / %s / %s；4 入口 × 各浮点槽位）。 */
-    XN_NOTE("D-88 非有限入参矩阵：%s / %s / %s", bad[0].name, bad[1].name, bad[2].name);
+    // ═══ ⑤ XnIk_Solve / XnIk_SolveDetail：XnIkOpts 的浮点入参 ═════════════
+    //
+    // **合法基线**（离屏探针实测位模式，修复前后**逐字节相同**）：三轴机、
+    // tip = {10, 20, 30}、axis = {0, 0, 1}、`opts.work` 全零（"未给工件系"）、
+    // `opts.tolDeg = 0`（<= 0 ⇒ 默认 0.01，**合法值**）⇒ joints = {10, 20, 30}、
+    // axisErr = +0.0。三组值**不经过 libm** ⇒ 用**位模式**硬判据。
+    {
+        XnMachineOpts m3 = ThreeAxisOpts();
+        XnHandle mach3 = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &m3, &mach3));
+
+        const XnVec3 tip3 = XnVec3{ 10.0, 20.0, 30.0 };
+        const XnAxis ax3 = XnVec3{ 0.0, 0.0, 1.0 };
+        const XnIkOpts o3 = BaseIkOpts();
+
+        XnIkResult r3;
+        memset(&r3, 0, sizeof(r3));
+        r3.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+        XN_CHECK_STATUS(XnIk_Solve(mach3, &tip3, &ax3, &o3, &r3));
+        XN_CHECK_EQ(BitsOf(r3.joints[0]), static_cast<long long>(0x4024000000000000ULL));
+        XN_CHECK_EQ(BitsOf(r3.joints[1]), static_cast<long long>(0x4034000000000000ULL));
+        XN_CHECK_EQ(BitsOf(r3.joints[2]), static_cast<long long>(0x403e000000000000ULL));
+        XN_CHECK_EQ(BitsOf(r3.axisErr), static_cast<long long>(0x0000000000000000ULL));
+
+        /* 合法且**非平凡**的工件系（origin.x = 100）⇒ joints[0] = 110：
+         * 证明 `opts.work` **确实被消费** ⇒ NaN 工件系不是"无害的"。 */
+        XnIkOpts o3w = o3;
+        o3w.work = BaseFrame();
+        o3w.work.origin.x = 100.0;
+        XnIkResult r3w;
+        memset(&r3w, 0, sizeof(r3w));
+        r3w.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+        XN_CHECK_STATUS(XnIk_Solve(mach3, &tip3, &ax3, &o3w, &r3w));
+        XN_CHECK_EQ(BitsOf(r3w.joints[0]), static_cast<long long>(0x405b800000000000ULL));
+
+        /* `tolDeg` 非有限 ⇒ 拒（`XN_BAD_PARAM`）+ 出参**载荷区**哨兵未改写。 */
+        for (int b = 0; b < 3; ++b) {
+            XnIkOpts badOpts = o3;
+            badOpts.tolDeg = bad[b].value;
+            XnIkResult rr;
+            FillSentinel(&rr, sizeof(rr));
+            rr.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+            XN_CHECK_STATUS_EQ(XnIk_Solve(mach3, &tip3, &ax3, &badOpts, &rr), XN_BAD_PARAM);
+            XN_CHECK_TRUE(AllSentinelAfterHead(&rr, sizeof(rr)));
+        }
+        /* `work` 帧的浮点分量（非有限 ⇒ 拒）：逐个向量各取一个分量
+         * （`origin` / `z` / `x` / `y` —— 头注的四个向量）。 */
+        for (int slot = 0; slot < 4; ++slot) {
+            for (int b = 0; b < 3; ++b) {
+                XnIkOpts badOpts = o3;
+                badOpts.work = BaseFrame();
+                if (slot == 0) { badOpts.work.origin.x = bad[b].value; }
+                if (slot == 1) { badOpts.work.z.x = bad[b].value; }
+                if (slot == 2) { badOpts.work.x.y = bad[b].value; }
+                if (slot == 3) { badOpts.work.y.z = bad[b].value; }
+                XnIkResult rr;
+                FillSentinel(&rr, sizeof(rr));
+                rr.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+                XN_CHECK_STATUS_EQ(XnIk_Solve(mach3, &tip3, &ax3, &badOpts, &rr),
+                                   XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinelAfterHead(&rr, sizeof(rr)));
+            }
+        }
+    }
+
+    // ═══ ⑥ XnIk_SolveIncremental：XnIkOpts 的浮点入参 ═════════════════════
+    {
+        const XnVec3 tipT = XnVec3{ 10.0, 20.0, 30.0 };
+        const XnAxis axT = XnVec3{ 0.0, 0.0, 1.0 };
+        for (int b = 0; b < 3; ++b) {
+            XnIkOpts badOpts = BaseIkOpts();
+            badOpts.tolDeg = bad[b].value;
+            XnIkSolveDetail det;
+            FillSentinel(&det, sizeof(det));
+            det.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+            XN_CHECK_STATUS_EQ(XnIk_SolveIncremental(mach, &tipT, &axT, &badOpts, &det),
+                               XN_BAD_PARAM);
+            XN_CHECK_TRUE(AllSentinelAfterHead(&det, sizeof(det)));
+        }
+    }
+
+    // ═══ ⑦ XnIkXf_SolveMove：XnIkOpts 的浮点入参 ══════════════════════════
+    {
+        const XnMove mv = MakeFeedMove(XnVec3{ 10.0, 20.0, 30.0 }, XnVec3{ 0.0, 0.0, 1.0 });
+        for (int b = 0; b < 3; ++b) {
+            XnIkOpts badOpts = BaseIkOpts();
+            badOpts.tolDeg = bad[b].value;
+            XnIkMoveSolve ms;
+            FillSentinel(&ms, sizeof(ms));
+            ms.structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+            XN_CHECK_STATUS_EQ(XnIkXf_SolveMove(mach, &mv, &badOpts, &ms), XN_BAD_PARAM);
+            XN_CHECK_TRUE(AllSentinelAfterHead(&ms, sizeof(ms)));
+        }
+    }
+
+    // ═══ ⑧ XnIkXf_ApplyPoint：XnIkXf 的浮点入参 ══════════════════════════
+    //
+    // **合法基线**（离屏探针实测，修复前后**逐字节相同**）：`part` 与
+    // `wcs.frame` 皆取标准刀尖参考系、`wcs.shift` = {1.5, −2.5, 3.25}、
+    // `wcs.rotary` = 17.5 ⇒ pMachine = (5.0230535173968072, 19.581397010007272,
+    // 33.25)。该值**经 libm sin/cos** ⇒ 按负责人裁决 D-93 用**容差**判据
+    // （跨工具链硬编码位模式是"假红发生器"）。
+    {
+        const XnIkXf xf = BaseXf();
+        const XnVec3 p = XnVec3{ 10.0, 20.0, 30.0 };
+        XnVec3 pm;
+        memset(&pm, 0, sizeof(pm));
+        XN_CHECK_STATUS(XnIkXf_ApplyPoint(&xf, &p, &pm));
+        XN_CHECK_NEAR(pm.x, 5.0230535173968072, 1e-9, "合法路径：机床系 x 与修复前基线一致");
+        XN_CHECK_NEAR(pm.y, 19.581397010007272, 1e-9, "合法路径：机床系 y 与修复前基线一致");
+        XN_CHECK_NEAR(pm.z, 33.25, 1e-9, "合法路径：机床系 z 与修复前基线一致");
+
+        for (int slot = 0; slot < 4; ++slot) {
+            for (int b = 0; b < 3; ++b) {
+                XnIkXf bx = xf;
+                if (slot == 0) { bx.wcs.rotary = bad[b].value; }
+                if (slot == 1) { bx.part.origin.x = bad[b].value; }
+                if (slot == 2) { bx.wcs.shift[1] = bad[b].value; }
+                if (slot == 3) { bx.wcs.frame.z.x = bad[b].value; }
+                XnVec3 o2;
+                FillSentinel(&o2, sizeof(o2));
+                XN_CHECK_STATUS_EQ(XnIkXf_ApplyPoint(&bx, &p, &o2), XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinel(&o2, sizeof(o2)));
+            }
+        }
+    }
+
+    // ═══ ⑨ XnIkXf_ApplyAxis：XnIkXf 的浮点入参 ══════════════════════════
+    {
+        const XnIkXf xf = BaseXf();
+        const XnAxis a = XnVec3{ 0.0, 0.0, 1.0 };
+        XnAxis am;
+        memset(&am, 0, sizeof(am));
+        XN_CHECK_STATUS(XnIkXf_ApplyAxis(&xf, &a, &am));
+        XN_CHECK_EQ(BitsOf(am.x), static_cast<long long>(0x0000000000000000ULL));
+        XN_CHECK_EQ(BitsOf(am.y), static_cast<long long>(0x0000000000000000ULL));
+        XN_CHECK_EQ(BitsOf(am.z), static_cast<long long>(0x3ff0000000000000ULL));
+
+        for (int slot = 0; slot < 2; ++slot) {
+            for (int b = 0; b < 3; ++b) {
+                XnIkXf bx = xf;
+                if (slot == 0) { bx.wcs.rotary = bad[b].value; }
+                if (slot == 1) { bx.wcs.frame.z.x = bad[b].value; }
+                XnAxis o2;
+                FillSentinel(&o2, sizeof(o2));
+                XN_CHECK_STATUS_EQ(XnIkXf_ApplyAxis(&bx, &a, &o2), XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinel(&o2, sizeof(o2)));
+            }
+        }
+    }
+
+    // ═══ ⑩ 批量解算：XnIkOpts 的浮点入参 ⇒ 刀路**不就地回填** ════════════
+    //
+    // **为什么这一段最关键**：批量入口是**就地回填**刀路的（ADR-5）⇒ 若
+    // 非有限容差被放行，**未校核的解会被写进刀路**（过切 / 撞刀风险）。
+    {
+        XnArena* arena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+        XnToolpath* tp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+        for (int32_t i = 0; i < 4; ++i) {
+            const XnMove mv =
+                MakeFeedMove(XnVec3{ 10.0 * i, 20.0, 30.0 }, XnVec3{ 0.0, 0.0, 1.0 });
+            XN_CHECK_STATUS(XnToolpath_Push(tp, &mv));
+        }
+        XnIkOpts badOpts = BaseIkOpts();
+        badOpts.tolDeg = std::nan("");
+
+        /* ⑩a `XnIkXf_SolvePath`：拒 + `req.nOut` 未改写 + 刀路未被回填。 */
+        XnIkMoveSolve detail[4];
+        XnIkPathStat st;
+        memset(&st, 0, sizeof(st));
+        st.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+        XnIkPathReq req;
+        FillSentinel(&req, sizeof(req));
+        req.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+        req.cap = 4;
+        req.out = detail;
+        req.stat = &st;
+        XN_CHECK_STATUS_EQ(XnIkXf_SolvePath(mach, tp, &badOpts, &req), XN_BAD_PARAM);
+        XN_CHECK_EQ(static_cast<long long>(req.nOut), static_cast<long long>(kOutSentinelI32));
+        for (int32_t i = 0; i < XnToolpath_Count(tp); ++i) {
+            const XnMove* mv = nullptr;
+            XN_CHECK_STATUS(XnToolpath_At(tp, i, &mv));
+            XN_CHECK_EQ(static_cast<long long>(mv->jointValid), 0LL);
+            XN_CHECK_TRUE(mv->a == 0.0);
+            XN_CHECK_TRUE(mv->b == 0.0);
+            XN_CHECK_TRUE(mv->c == 0.0);
+        }
+
+        /* ⑩b `XnIk_SolvePath`：拒 + 三个计数出参**逐个**未被改写
+         * （修复前：失败路径把未初始化的 `stat` 读出来写进出参 ⇒ UB + 垃圾值）。 */
+        int32_t nOk = kOutSentinelI32;
+        int32_t nBad = kOutSentinelI32;
+        int32_t nLocked = kOutSentinelI32;
+        XN_CHECK_STATUS_EQ(XnIk_SolvePath(mach, tp, &badOpts, &nOk, &nBad, &nLocked),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(static_cast<long long>(nOk), static_cast<long long>(kOutSentinelI32));
+        XN_CHECK_EQ(static_cast<long long>(nBad), static_cast<long long>(kOutSentinelI32));
+        XN_CHECK_EQ(static_cast<long long>(nLocked), static_cast<long long>(kOutSentinelI32));
+
+        XnArena_Destroy(arena);
+    }
+
+    // ═══ ⑪ `XnIkOpts.prev[]`：被读槽位须有限（D-94 族级登记的**数组**路径）══
+    //
+    // `prev[]` 是**数组** ⇒ 门禁的逐字段清单枚举不到它（盲区 B 类）⇒ 本段
+    // 覆盖的是**族级登记**所声称的那条间接路径。
+    {
+        XnVec3 tipR;
+        XnAxis axR;
+        MakeReachablePose(mach, 0, &tipR, &axR);
+
+        /* `nPrev == chain.nJoints` ⇒ `prev` 真被读 ⇒ 六个槽位逐元素须有限。 */
+        XnIkOpts base = BaseIkOpts();
+        base.nPrev = 5;                          // == T-T 链的关节数
+        for (int b = 0; b < 3; ++b) {
+            XnIkOpts badOpts = base;
+            for (int j = 0; j < 6; ++j) {
+                badOpts.prev[j] = 0.0;
+            }
+            badOpts.prev[0] = bad[b].value;
+            XnIkResult rr;
+            FillSentinel(&rr, sizeof(rr));
+            rr.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+            XN_CHECK_STATUS_EQ(XnIk_Solve(mach, &tipR, &axR, &badOpts, &rr), XN_BAD_PARAM);
+            XN_CHECK_TRUE(AllSentinelAfterHead(&rr, sizeof(rr)));
+        }
+        /* **反向判据**：`nPrev` 与链关节数不符 ⇒ `prev` **不被读** ⇒ 不判
+         * （避免过度校验：未读的槽位里是什么值与本层无关）⇒ 合法调用仍过。 */
+        XnIkOpts mism = BaseIkOpts();
+        mism.nPrev = 3;                          // != 链关节数 5 ⇒ prev 不被读
+        mism.prev[0] = std::nan("");
+        XnIkResult rOk;
+        memset(&rOk, 0, sizeof(rOk));
+        rOk.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+        XN_CHECK_STATUS(XnIk_Solve(mach, &tipR, &axR, &mism, &rOk));
+    }
+
+    /* 覆盖矩阵如实披露（非有限样例 = %s / %s / %s；11 入口 × 各浮点槽位）。 */
+    XN_NOTE("D-88/D-94 非有限入参矩阵：%s / %s / %s", bad[0].name, bad[1].name, bad[2].name);
 }
 
 }  // namespace
