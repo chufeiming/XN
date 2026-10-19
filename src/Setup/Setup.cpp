@@ -93,6 +93,18 @@
  *         `XN_WRONG_PARTITION`；**未给刀具（空句柄）**与本分区内悬空 / 类别
  *         不符仍报 `XN_TOOL_FAULT`（与 D-58 同理由）。待裁——策略侧的空句柄
  *         仍走实体表分区判（见 `XnOperation_Create` 上方 rev4 注）。
+ *      ⑦ **毛坯尺寸的 `+Inf` 漏过毛坯自洽性校验**（rev5，2026-10-20，W82）：
+ *         现象——`XnSetup_Create` 把 `opts->stock` 交给 L4 的 `XnStock_Validate`
+ *         判自洽，而该判据是 `!(x > 0.0)`（D-107 统一文本）⇒ 拒 `NaN` 与
+ *         `≤ 0`，但 **`+Inf` 通过**（`Inf > 0.0` 为真）⇒ 无限大的毛坯被原样
+ *         存进 Setup 实体 ⇒ 后续建体得到无界包围盒 ⇒ 加工区域无界 ⇒ **过切**。
+ *         依据——D-94（结构体指针承载的浮点必须逐字段审计）+ D-93（精确可表示量
+ *         用位模式硬判据）。
+ *         处置——本入口在 `XnStock_Validate` **之后**补 `isfinite` 守卫 ⇒ 只拦
+ *         既有判据漏下的 `+Inf` ⇒ `XN_BAD_PARAM`；**既有判据与错误码原样保留**
+ *         （D-102 ①：`NaN` 与非正值仍报 `XN_PREP_FAULT`）。
+ *         待裁——L4 的 `XnStock_Validate` 本身仍有同一缺口（属 GeomPrep 路权，
+ *         本组不代改；已报负责人）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/store、core/thread、math/pos、
  *          geomprep/stock（毛坯自洽性校验）、setup/setup
@@ -107,6 +119,8 @@
  *  线程:   partition-confined（实体表不做内部加锁；调用线程须已绑定分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W82：Setup 层第三类浮点入参审计（D-94）——`XnSetup_Create`
+ *                    补毛坯尺寸的 `+Inf` 拒绝（既有判据与错误码不变，D-102 ①）
  *      2026-10-20  rev4  W46：跨区刀具引用改报 `XN_WRONG_PARTITION`（D-69），
  *                    本分区内未登记仍报 `XN_TOOL_FAULT` ⇒ 两种病因可区分
  *      2026-10-20  rev3  W39：跨区策略引用改报 `XN_WRONG_PARTITION`（真实病因
@@ -126,6 +140,8 @@
 
 #include "XN/GeomPrep/Stock.h"
 #include "XN/Setup/Setup.h"
+
+#include <cmath>
 
 namespace {
 
@@ -268,6 +284,17 @@ XnStatus XnSetup_Create(int32_t part, const XnSetup* opts, XnHandle* out)
     const XnStatus stStock = XnStock_Validate(&opts->stock, &stockFault);
     if (stStock != XN_OK) {
         return stStock;                           // XN_PREP_FAULT
+    }
+    // 毛坯尺寸的**非有限**拒绝（**第三类浮点入参**：字段藏在 `XnSetup` 里，D-94）：
+    // `XnStock_Validate` 的判据是 `!(x > 0.0)`（D-107 统一文本）⇒ 拒 `NaN` 与
+    // `≤ 0`，但 **`+Inf` 通过**（`Inf > 0.0` 为真）⇒ 无限大的毛坯会被原样存进
+    // Setup 实体 ⇒ 后续建体得到无界包围盒 ⇒ 加工区域无界 ⇒ **过切**。
+    // 既有判据与错误码**原样保留**（D-102 ①：`NaN` 与非正值仍报 `XN_PREP_FAULT`），
+    // 本批只补**新增覆盖**的 `+Inf` ⇒ `XN_BAD_PARAM`（失败时 `*out` 未改写）。
+    if (!std::isfinite(opts->stock.size.x) ||
+        !std::isfinite(opts->stock.size.y) ||
+        !std::isfinite(opts->stock.size.z)) {
+        return XN_BAD_PARAM;
     }
     XnHandle h = XN_HANDLE_NULL;
     const XnStatus stCreate = XnStore_Create(p, XN_STORE_SETUP,

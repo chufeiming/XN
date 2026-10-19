@@ -2,8 +2,10 @@
  *  XN — 工业级 CAM 加工引擎
  *------------------------------------------------------------------------------
  *  文件:   TestEntities.cpp
- *  模块:   tests / Unit（L2 单元层）/ entities（L2 刀具 + L3 机床实体）
- *  职责:   对 src/Tool/Tool.cpp 与 src/Machine/Machine.cpp 的自洽校验做行为断言
+ *  模块:   tests / Unit（L2 单元层）/ entities（L2 刀具 + L3 机床实体 + L5 Setup 子层）
+ *  职责:   对 src/Tool/Tool.cpp、src/Machine/Machine.cpp 的自洽校验做行为断言，
+ *           并（W82）覆盖 src/Setup/Setup.cpp 与 src/Setup/StockQuery.cpp 的
+ *           "结构体承载浮点"非有限拒绝契约
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -36,6 +38,14 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W82：并入 L5 Setup 子层的"**结构体承载浮点**"非有限拒绝
+ *                    断言（D-94 第三类；**并入既有用例**，不新增用例名）：①
+ *                    `XnSetup_Create` 的毛坯尺寸 `+Inf` ⇒ `XN_BAD_PARAM`、`NaN` ⇒
+ *                    `XN_PREP_FAULT`（既有判据与错误码不变，D-102 ①）；②
+ *                    `XnStockModel_Create` 的毛坯原点非有限 ⇒ `XN_BAD_PARAM`；
+ *                    ③ 残料模型**可写**的 `bbMin` 被注入 `NaN` ⇒ 读它的查询入口
+ *                    一律 `XN_BAD_PARAM` + 出参哨兵逐字节未改写（改前：静默答
+ *                    "此处无残料" ⇒ 漏料 ⇒ 过切）+ 合法路径**逐位不变**。
  *      2026-10-20  rev3  W66：并入越界枚举值的**判别性断言**（D-109 ③）——按位注入越界值 ⇒ 期望 `XN_BAD_PARAM`、**不崩**、出参未被改写。
  *      2026-10-20  rev1  初版（W27 测试组：L2 刀具 + L3 机床实体的行为断言）
  *      2026-10-20  rev2  W57：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）——
@@ -49,10 +59,13 @@
  *                    ⇒ 超限刀位被判为"在行程内"）。
  *============================================================================*/
 #include "XN/Core/Handle.h"
+#include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
 #include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
 #include "XN/Machine/Machine.h"
+#include "XN/Setup/Setup.h"
+#include "XN/Setup/StockQuery.h"
 #include "XN/Tool/Tool.h"
 
 #include <limits>
@@ -65,6 +78,20 @@ namespace {
 
 /// 哨兵句柄：用于证明失败路径**不改写**调用方出参。
 constexpr XnHandle kHandleSentinel = static_cast<XnHandle>(-1);
+
+/// 哨兵浮点值（`0x5A5A5A5A5A5A5A5A` 的位型）：用于证明失败路径**不改写**调用方
+/// 出参（浮点类出参）。
+///
+/// @note 用**位型**而非十进制常量 ⇒ 断言可写成 `memcmp` 逐字节比较（浮点相等
+///       判据在 `NaN` 上恒假，用 `==` 验不出"出参被写成 NaN"）；该位型是
+///       **有限**值（非 `NaN`、非 `±Inf`）⇒ 不会与"非有限入参"的症状混淆。
+double SentinelDouble()
+{
+    const unsigned long long bits = 0x5A5A5A5A5A5A5A5Aull;
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(d));
+    return d;
+}
 
 /// 测试夹具：上下文 + 分区（分区即锁域，实体创建要求调用线程已绑定分区）。
 struct XnTestPartition
@@ -145,6 +172,21 @@ XnFrame BaseFrame()
     f.x = XnVec3{ 1.0, 0.0, 0.0 };
     f.y = XnVec3{ 0.0, 1.0, 0.0 };
     return f;
+}
+
+/// 构造合法的毛坯定义（盒毛坯：底面中心为原点，局部 Z 取 `[0, h]`）。
+///
+/// @note 局部约定见 `src/Setup/StockQuery.cpp` 的文件头缺口 ④：原点在**底面
+///       中心** ⇒ 10×20×30 的盒毛坯的包围盒是 `(-5,-10,0) .. (5,10,30)`。
+XnStock BaseStock()
+{
+    XnStock s;
+    memset(&s, 0, sizeof(s));
+    s.type = XN_STOCK_BLOCK;
+    s.frame = BaseFrame();
+    s.size = XnVec3{ 10.0, 20.0, 30.0 };
+    s.solid = XN_HANDLE_NULL;
+    return s;
 }
 
 /// 构造合法的机床选项（三轴机为基底；各用例只改自己关心的字段）。
@@ -414,6 +456,203 @@ XN_TEST(Unit, ToolEntityRoundTrip)
     /* 悬空句柄：世代不匹配 ⇒ 不得当成"已存在"返回。 */
     XnHandle stale = h ^ static_cast<XnHandle>(0x1000000);
     XN_CHECK_STATUS_EQ(XnTool_Ask(stale, &tool), XN_STALE_HANDLE);
+
+    /* ═══════════════════════════════════════════════════════════════════════
+     * W82（L5 Setup 子层）：**结构体承载浮点**的非有限拒绝（D-94 第三类）
+     * ───────────────────────────────────────────────────────────────────────
+     * 本段**并入本既有用例**（不新增用例名，`TestMain.cpp` 的用例清单不在本组
+     * 路权内）。Setup 层的入参是**结构体指针**（`const XnSetup*` /
+     * `const XnStock*` / `const XnStockModel*`）⇒ 浮点字段藏在**签名之外**
+     * ⇒ 只按入口签名枚举**必然漏掉**这一类（D-94 的审计方法论补一条）。
+     *
+     * 三条被钉住的契约：
+     *  ① `XnSetup_Create`：毛坯尺寸 `+Inf` ⇒ `XN_BAD_PARAM`（本批新增守卫）；
+     *     `NaN` ⇒ `XN_PREP_FAULT`（**既有判据与错误码原样保留**，D-102 ①）。
+     *  ② `XnStockModel_Create`：毛坯**原点**非有限 ⇒ `XN_BAD_PARAM`。
+     *  ③ 残料模型的**包围盒下界角**（`model->bbMin` 是**可写**字段！）非有限 ⇒
+     *     读它的查询入口一律 `XN_BAD_PARAM`（改前：静默答"此处无残料" ⇒
+     *     漏料 ⇒ 过切，D-98 的方向判据：漏报 = 过切）。
+     * ═══════════════════════════════════════════════════════════════════════ */
+
+    /* ── ① Setup 实体：毛坯尺寸的 `+Inf` 必须被拒 ───────────────────────── */
+    XnMachineOpts machOpts = BaseMachineOpts();
+    XnHandle machH = kHandleSentinel;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &machOpts, &machH));
+
+    XnSetup setupOpts;
+    memset(&setupOpts, 0, sizeof(setupOpts));
+    setupOpts.machine = machH;
+    setupOpts.part = XN_HANDLE_NULL;
+    setupOpts.stock = BaseStock();
+    setupOpts.fixture.solid = XN_HANDLE_NULL;
+    setupOpts.fixture.clearance = XnVec3{ 0.0, 0.0, 0.0 };
+    setupOpts.fixture.clampPt = -1;
+    setupOpts.seq = 0;
+    setupOpts.name = "W82_SETUP";
+
+    /* 合法路径：Setup 建得出，属性逐项回读一致（毛坯尺寸**原样保存**）。 */
+    XnHandle setupH = kHandleSentinel;
+    XN_CHECK_STATUS(XnSetup_Create(fx.id, &setupOpts, &setupH));
+    XN_CHECK_TRUE(XnHandle_Valid(setupH) != 0);
+    XnSetup readBack;
+    memset(&readBack, 0, sizeof(readBack));
+    XN_CHECK_STATUS(XnSetup_Ask(setupH, &readBack));
+    XN_CHECK_NEAR(readBack.stock.size.x, 10.0, 0.0, "解析：毛坯尺寸原样保存");
+    XN_CHECK_NEAR(readBack.stock.size.z, 30.0, 0.0, "解析：毛坯尺寸原样保存");
+
+    /* `+Inf` 毛坯尺寸：**改前**建得出（无限大的毛坯被原样存进 Setup 实体 ⇒
+     * 后续建体得到无界包围盒 ⇒ 加工区域无界 ⇒ 过切）；**改后** ⇒
+     * `XN_BAD_PARAM`，且句柄出参哨兵**逐字节未改写**。 */
+    XnSetup badInf = setupOpts;
+    badInf.stock.size.x = std::numeric_limits<double>::infinity();
+    XnHandle hInf = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnSetup_Create(fx.id, &badInf, &hInf), XN_BAD_PARAM);
+    XN_CHECK_EQ(hInf, kHandleSentinel);
+
+    /* `NaN` 毛坯尺寸：**既有判据与错误码原样保留**（L4 的 `XnStock_Validate`
+     * 判 `!(x > 0.0)` ⇒ `XN_PREP_FAULT`）⇒ 本批的新守卫**不得**改写它
+     * （D-102 ①）。 */
+    XnSetup badNan = setupOpts;
+    badNan.stock.size.y = std::numeric_limits<double>::quiet_NaN();
+    XnHandle hNan = kHandleSentinel;
+    XN_CHECK_STATUS_EQ(XnSetup_Create(fx.id, &badNan, &hNan), XN_PREP_FAULT);
+    XN_CHECK_EQ(hNan, kHandleSentinel);
+
+    /* ── ② 残料模型：毛坯原点的非有限值 ─────────────────────────────────── */
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+
+    XnStock stock = BaseStock();
+    XnStockModel* model = nullptr;
+    XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &model));
+    XN_REQUIRE_TRUE(model != nullptr);
+
+    /* 合法毛坯 ⇒ 包围盒逐位为解析值（**精确可表示量** ⇒ 位模式判据，D-93）。 */
+    XN_CHECK_NEAR(model->bbMin.x, -5.0, 0.0, "解析：盒毛坯下界角（精确可表示量）");
+    XN_CHECK_NEAR(model->bbMin.z, 0.0, 0.0, "解析：盒毛坯下界角（精确可表示量）");
+    XN_CHECK_NEAR(model->bbMax.z, 30.0, 0.0, "解析：盒毛坯上界角（精确可表示量）");
+
+    /* 毛坯原点非有限 ⇒ `XN_BAD_PARAM`，且 `*out`（模型指针）哨兵**未改写**。 */
+    XnStock stockNaNOrigin = stock;
+    stockNaNOrigin.frame.origin.x = std::numeric_limits<double>::quiet_NaN();
+    XnStockModel dummyModel;
+    memset(&dummyModel, 0, sizeof(dummyModel));
+    XnStockModel* modelOut = &dummyModel;
+    XN_CHECK_STATUS_EQ(XnStockModel_Create(fx.id, &stockNaNOrigin, arena, &modelOut),
+                       XN_BAD_PARAM);
+    XN_CHECK_TRUE(modelOut == &dummyModel);
+
+    XnStock stockInfOrigin = stock;
+    stockInfOrigin.frame.origin.y = std::numeric_limits<double>::infinity();
+    modelOut = &dummyModel;
+    XN_CHECK_STATUS_EQ(XnStockModel_Create(fx.id, &stockInfOrigin, arena, &modelOut),
+                       XN_BAD_PARAM);
+    XN_CHECK_TRUE(modelOut == &dummyModel);
+
+    /* ── ③ 残料模型的包围盒下界角被调用方改写（`bbMin` 是**可写**字段）────── */
+    XnStockRegion region;
+    memset(&region, 0, sizeof(region));
+    region.structSize = static_cast<int32_t>(sizeof(XnStockRegion));
+    region.face = -1;
+    /* **子区域**（不是整个毛坯）：盒域过滤若被架空，统计会把**区域外**的列
+     * 也计入 ⇒ 答案错得**看得见**（`nSampled` / `residualVol` 偏大）。 */
+    region.bbMin = XnVec3{ 0.0, 0.0, -10.0 };
+    region.bbMax = XnVec3{ 5.0, 5.0, 40.0 };
+
+    /* 合法路径的**指纹**（精确可表示量 ⇒ 逐位判据，D-93）。 */
+    XnStockProbe good;
+    memset(&good, 0, sizeof(good));
+    good.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(model, 0.0, 0.0, &good));
+    XN_CHECK_EQ(good.hasResidual, 1);
+    XN_CHECK_NEAR(good.topZ, 30.0, 0.0, "解析：列顶 = 毛坯顶面（精确可表示量）");
+    XN_CHECK_NEAR(good.floorZ, 0.0, 0.0, "解析：基准面 = 毛坯底面（精确可表示量）");
+    XN_CHECK_NEAR(good.capThk, 30.0, 0.0, "解析：帽厚度 = 顶 − 底（精确可表示量）");
+    double topZGood = 0.0;
+    XN_CHECK_STATUS(XnStockQuery_TopZ(model, 0.0, 0.0, &topZGood));
+    XN_CHECK_NEAR(topZGood, 30.0, 0.0, "解析：柱顶 = 毛坯顶面（精确可表示量）");
+    double thkGood = 0.0;
+    XN_CHECK_STATUS(XnStockQuery_Thickness(model, 0.0, 0.0, 0.0, &thkGood));
+    XN_CHECK_NEAR(thkGood, 30.0, 0.0, "解析：厚度 = 顶 − 量测起点（精确可表示量）");
+    XnStockRegionStat statGood;
+    memset(&statGood, 0, sizeof(statGood));
+    statGood.structSize = static_cast<int32_t>(sizeof(XnStockRegionStat));
+    XN_CHECK_STATUS(XnStockQuery_Region(model, &region, &statGood));
+    XN_CHECK_EQ(statGood.hasResidual, 1);
+    XN_CHECK_EQ(statGood.nSampled, 400);
+    XN_CHECK_NEAR(statGood.residualVol, 750.0, 0.0, "解析：子区域残料体积 = 400 列 × 1.875");
+
+    /* **危害证明**：`bbMin.x = NaN` ⇒ `locateColumn` 的下标换算得 `NaN` ⇒ 落进
+     * "模型之外"分支 ⇒ **静默答"此处无残料"**（改前 `XN_OK` + `hasResidual == 0`）
+     * ⇒ 下游把"查不到"读成"没残料" ⇒ **漏料 ⇒ 过切**。改后一律 `XN_BAD_PARAM`。 */
+    model->bbMin.x = std::numeric_limits<double>::quiet_NaN();
+
+    XnStockProbe probe;
+    memset(&probe, 0xA5, sizeof(probe));
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XnStockProbe probeBefore = probe;
+    XN_CHECK_STATUS_EQ(XnStockQuery_Probe(model, 0.0, 0.0, &probe), XN_BAD_PARAM);
+    XN_CHECK_TRUE(memcmp(&probe, &probeBefore, sizeof(probe)) == 0);
+
+    double topZ = SentinelDouble();
+    double topZBefore = topZ;
+    XN_CHECK_STATUS_EQ(XnStockQuery_TopZ(model, 0.0, 0.0, &topZ), XN_BAD_PARAM);
+    XN_CHECK_TRUE(memcmp(&topZ, &topZBefore, sizeof(topZ)) == 0);
+
+    double thk = SentinelDouble();
+    double thkBefore = thk;
+    XN_CHECK_STATUS_EQ(XnStockQuery_Thickness(model, 0.0, 0.0, 0.0, &thk), XN_BAD_PARAM);
+    XN_CHECK_TRUE(memcmp(&thk, &thkBefore, sizeof(thk)) == 0);
+
+    XnMachinedState machined = XN_MACHINED_YES;
+    XnMachinedState machinedBefore = machined;
+    XN_CHECK_STATUS_EQ(XnStockQuery_Machined(model, 0.0, 0.0, &machined), XN_BAD_PARAM);
+    XN_CHECK_EQ(static_cast<long long>(machined),
+                static_cast<long long>(machinedBefore));
+
+    XnStockRegionStat stat;
+    memset(&stat, 0xA5, sizeof(stat));
+    stat.structSize = static_cast<int32_t>(sizeof(XnStockRegionStat));
+    XnStockRegionStat statBefore = stat;
+    XN_CHECK_STATUS_EQ(XnStockQuery_Region(model, &region, &stat), XN_BAD_PARAM);
+    XN_CHECK_TRUE(memcmp(&stat, &statBefore, sizeof(stat)) == 0);
+
+    /* `bbMin.z = NaN` ⇒ `Probe`/`TopZ`/`Region` 用到 Z（判"还有没有料"、列顶、
+     * 材料高度）⇒ 同样被拒（改前：`hasResidual` 恒为 0 ⇒ 静默答"无残料"）。 */
+    model->bbMin.x = -5.0;
+    model->bbMin.z = std::numeric_limits<double>::quiet_NaN();
+    memset(&probe, 0xA5, sizeof(probe));
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    probeBefore = probe;
+    XN_CHECK_STATUS_EQ(XnStockQuery_Probe(model, 0.0, 0.0, &probe), XN_BAD_PARAM);
+    XN_CHECK_TRUE(memcmp(&probe, &probeBefore, sizeof(probe)) == 0);
+
+    /* **只判本入口真用到的分量**（D-94 的 `NA` 口径：不对不读的字段做过度
+     * 校验）：`Thickness` / `Machined` 只用 `bbMin` 的 X/Y ⇒ `bbMin.z` 非有限
+     * **不拦**它们（它们的答案不受 Z 影响）。 */
+    double thkZNaN = 0.0;
+    XN_CHECK_STATUS(XnStockQuery_Thickness(model, 0.0, 0.0, 0.0, &thkZNaN));
+    XN_CHECK_NEAR(thkZNaN, 30.0, 0.0, "解析：不读 Z 的入口不受 bbMin.z 影响");
+    model->bbMin.z = 0.0;
+
+    /* ── ④ 合法路径**逐位不变**：坏值往返之后，合法查询的答案与前面**逐字节
+     *    相同**（守卫只拒非有限值 ⇒ 有限入参的执行路径一字未变）。 ──────── */
+    XnStockProbe after;
+    memset(&after, 0, sizeof(after));
+    after.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(model, 0.0, 0.0, &after));
+    XN_CHECK_TRUE(memcmp(&after, &good, sizeof(after)) == 0);
+    double topZAfter = 0.0;
+    XN_CHECK_STATUS(XnStockQuery_TopZ(model, 0.0, 0.0, &topZAfter));
+    XN_CHECK_TRUE(memcmp(&topZAfter, &topZGood, sizeof(topZAfter)) == 0);
+    double thkAfter = 0.0;
+    XN_CHECK_STATUS(XnStockQuery_Thickness(model, 0.0, 0.0, 0.0, &thkAfter));
+    XN_CHECK_TRUE(memcmp(&thkAfter, &thkGood, sizeof(thkAfter)) == 0);
+    XnStockRegionStat statAfter;
+    memset(&statAfter, 0, sizeof(statAfter));
+    statAfter.structSize = static_cast<int32_t>(sizeof(XnStockRegionStat));
+    XN_CHECK_STATUS(XnStockQuery_Region(model, &region, &statAfter));
+    XN_CHECK_TRUE(memcmp(&statAfter, &statGood, sizeof(statAfter)) == 0);
 
     TeardownPartition(&fx);
 }

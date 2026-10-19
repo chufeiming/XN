@@ -93,6 +93,21 @@
  *         的毛坯 `size` 非有限会毒化包围盒。依据——D-94（按入口签名枚举 ⇒ 必然漏）。
  *         处置——逐字段 `isfinite` 校验，置于**任何落笔之前**（失败时出参未改写）；
  *         **待裁**——全树同类入口的普查待负责人另行派工（本组只覆盖 Setup 层本文件）。
+ *      ⑩ **残料模型的包围盒是"可写字段"，非有限值可由调用方注入**（rev5，W82）：
+ *         现象——`XnStockModel.bbMin` 是**公共头里的可写字段**（`XnStockModel`
+ *         是冻结头里的公开结构）⇒ 调用方**能**在模型建出后把它改成 `NaN`/`±Inf`；
+ *         而 `locateColumn` 的下标换算 `floor((x - bbMin.x) / cellXY)` 遇 `NaN`
+ *         得 `NaN` ⇒ 落进"模型之外"分支 ⇒ **静默答"此处无残料"/"厚度 0"/"从未被
+ *         切削"** ⇒ 漏料 ⇒ 过切（D-98 的方向判据：漏报 = 过切）。
+ *         依据——D-94（结构体指针承载的浮点必须逐字段审计）+ D-93（精确可表示量
+ *         用位模式硬判据）。
+ *         处置——读 `bbMin` 的入口（`Probe`/`TopZ`/`Thickness`/`Machined`/`Region`）
+ *         在**任何落笔之前**判有限 ⇒ 非有限 ⇒ `XN_BAD_PARAM`，出参未改写；**只判
+ *         该入口真用到的分量**（`locateColumn` 用 X/Y，判"还有没有料"用 Z）⇒
+ *         不做过度校验（D-94 的 `NA` 口径）。
+ *         另——`Create` 的毛坯**原点**非有限此前只靠下游"包围盒退化"判据**偶然**
+ *         兜住（`frameIsUnitOrtho` 只判三轴、不读原点）⇒ 本批把判据显式化
+ *         （错误码与既有可观测行为**不变**，D-102 ①）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、math/pos、geomprep/stock（毛坯自洽性
  *          校验）、setup/setup（`XnStockModel` 摘要类型）、setup/stockquery（本层头）
@@ -108,6 +123,9 @@
  *  线程:   partition-confined（残料模型是 Arena 借用视图，随调用方 Arena 存活）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W82：Setup 层第三类浮点入参审计（D-94）——残料模型包围盒
+ *                    下界角（`bbMin`，**可写字段**）的非有限拒绝 + 毛坯原点的显式
+ *                    有限性守卫（错误码与既有可观测行为不变，D-102 ①）
  *      2026-10-20  rev4  W53：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）
  *      2026-10-20  rev3  W49：非有限浮点入参一律 `XN_BAD_PARAM`；`locateColumn` 消除 UB
  *      2026-10-20  rev2  W39：① 残料"还有没有料"改按**列顶相对毛坯底面**判
@@ -177,6 +195,26 @@ bool pointFinite(double x, double y)
 bool vec3Finite(const XnVec3* v)
 {
     return std::isfinite(v->x) && std::isfinite(v->y) && std::isfinite(v->z);
+}
+
+/// 判定残料模型包围盒**下界角的平面分量**（X/Y）是否有限（**第三类浮点入参**）
+///
+/// @note `XnStockModel.bbMin` 是**公共头里的可写字段**（`XnStockModel` 是冻结头
+///       里的公开结构）⇒ 调用方**能**在模型建出后把它改成 `NaN`/`±Inf`。
+///       而 `locateColumn` 的下标换算 `floor((x - bbMin.x) / cellXY)` 遇 `NaN`
+///       得 `NaN` ⇒ 落进"模型之外"分支 ⇒ **静默答"此处无残料"** ⇒ 下游把
+///       "查不到"读成"没残料" ⇒ **漏料 ⇒ 过切**（D-98 的方向判据：漏报 = 过切）。
+/// @note 只判**被本入口用到**的分量（`locateColumn` 用 X/Y；判"还有没有料"用
+///       Z）⇒ 不做过度校验（D-94 的 `NA` 口径）。
+bool modelBoxMinXYFinite(const XnStockModel* m)
+{
+    return std::isfinite(m->bbMin.x) && std::isfinite(m->bbMin.y);
+}
+
+/// 判定残料模型包围盒**下界角**（三分量）是否有限（**第三类浮点入参**）
+bool modelBoxMinFinite(const XnStockModel* m)
+{
+    return modelBoxMinXYFinite(m) && std::isfinite(m->bbMin.z);
 }
 
 /// 判定"角区查询"结构体的浮点字段是否全部有限（**第三类浮点入参**，D-94）
@@ -304,6 +342,19 @@ XnStatus stockGlobalBox(const XnStock* stock, XnVec3* bbMin, XnVec3* bbMax)
     }
     if (!frameIsUnitOrtho(&stock->frame)) {
         return XN_BAD_PARAM;                    // 坐标系非法（不静默修正）
+    }
+    if (!std::isfinite(stock->frame.origin.x) ||
+        !std::isfinite(stock->frame.origin.y) ||
+        !std::isfinite(stock->frame.origin.z)) {
+        // 毛坯**原点**非有限（**第三类浮点入参**：字段藏在 `XnStock` 里，D-94）：
+        // 原点被加到**每一个**包围盒角点上 ⇒ 包围盒整体变成 NaN/±Inf ⇒
+        // **残料模型整体被毒化**（列坐标全 NaN ⇒ 此后一切合法推进恒被拒 ⇒
+        // 残料模型永久楔死）。
+        // ⚠️ `frameIsUnitOrtho` 只判三轴的**单位正交性**，**不读原点** ⇒ 原点的
+        // 非有限值此前只靠下游"包围盒退化"判据**偶然**兜住（错误码也是
+        // `XN_BAD_PARAM`）⇒ 本批把判据**显式化**（错误码与可观测行为**不变**，
+        // D-102 ①：既有守卫的判据与错误码一律不动）。
+        return XN_BAD_PARAM;
     }
     if (!vec3Finite(&stock->size)) {
         // 毛坯尺寸非有限（**第三类浮点入参**：字段藏在 `XnStock` 里，D-94）：
@@ -710,6 +761,13 @@ XnStatus XnStockQuery_Probe(const XnStockModel* model, double x, double y,
     if (!pointFinite(x, y)) {
         return XN_BAD_PARAM;                      // 非有限坐标：判据会静默失效
     }
+    if (!modelBoxMinFinite(model)) {
+        // 残料模型的包围盒下界角非有限（**第三类浮点入参**，D-94）：`bbMin` 是
+        // 公共头里的**可写**字段 ⇒ 调用方能改写它 ⇒ `locateColumn` 的下标换算
+        // 得 `NaN` ⇒ 落进"模型之外"分支 ⇒ **静默答"此处无残料"** ⇒ 漏料 ⇒ 过切。
+        // 校验置于**任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。
+        return XN_BAD_PARAM;
+    }
     if (out->structSize != static_cast<int32_t>(sizeof(XnStockProbe))) {
         return XN_BAD_PARAM;
     }
@@ -761,6 +819,12 @@ XnStatus XnStockQuery_TopZ(const XnStockModel* model, double x, double y,
     if (!pointFinite(x, y)) {
         return XN_BAD_PARAM;                      // 非有限坐标：判据会静默失效
     }
+    if (!modelBoxMinFinite(model)) {
+        // 残料模型的包围盒下界角非有限（**第三类浮点入参**，D-94）：`NaN` 让
+        // `locateColumn` 的下标换算恒假 ⇒ 静默答"模型之外 ⇒ 无材料" ⇒
+        // **漏料 ⇒ 过切**。校验置于**任何落笔之前** ⇒ 失败时 `*out` 未改写。
+        return XN_BAD_PARAM;
+    }
     const XnStockModelInternal* internal = nullptr;
     const XnStatus stModel = checkModel(model, &internal);
     if (stModel != XN_OK) {
@@ -787,6 +851,13 @@ XnStatus XnStockQuery_Thickness(const XnStockModel* model, double x, double y,
     }
     if (!pointFinite(x, y) || !std::isfinite(z)) {
         return XN_BAD_PARAM;                      // 非有限坐标/基准面
+    }
+    if (!modelBoxMinXYFinite(model)) {
+        // 残料模型的包围盒下界角非有限（**第三类浮点入参**，D-94）：本入口只用
+        // `bbMin` 的 **X/Y**（`locateColumn` 的下标换算）⇒ 只判这两个分量
+        // （不对不读的 Z 分量做过度校验）。`NaN` ⇒ 静默答"模型之外 ⇒ 厚度 0"
+        // ⇒ **漏料 ⇒ 过切**。校验置于**任何落笔之前** ⇒ 失败时 `*out` 未改写。
+        return XN_BAD_PARAM;
     }
     const XnStockModelInternal* internal = nullptr;
     const XnStatus stModel = checkModel(model, &internal);
@@ -822,6 +893,13 @@ XnStatus XnStockQuery_Machined(const XnStockModel* model, double x, double y,
     }
     if (!pointFinite(x, y)) {
         return XN_BAD_PARAM;                      // 非有限坐标：判据会静默失效
+    }
+    if (!modelBoxMinXYFinite(model)) {
+        // 残料模型的包围盒下界角非有限（**第三类浮点入参**，D-94）：本入口只用
+        // `bbMin` 的 **X/Y**（`locateColumn` 的下标换算）⇒ 只判这两个分量。
+        // `NaN` ⇒ 静默答"模型之外 ⇒ 从未被切削" ⇒ 清根资格判定失真。
+        // 校验置于**任何落笔之前** ⇒ 失败时 `*out` 未改写。
+        return XN_BAD_PARAM;
     }
     const XnStockModelInternal* internal = nullptr;
     const XnStatus stModel = checkModel(model, &internal);
@@ -912,6 +990,13 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
     if (!regionBoxFinite(region)) {
         // 盒域两角非有限（**第三类浮点入参**，D-94）：`NaN` 让范围判据**恒为
         // false** ⇒ 盒域过滤被架空 ⇒ 区域外的列被计入统计（静默答错）。
+        // 校验置于**任何落笔之前** ⇒ 失败时 `*stat` 逐字节未改写。
+        return XN_BAD_PARAM;
+    }
+    if (!modelBoxMinFinite(model)) {
+        // 残料模型的包围盒下界角非有限（**第三类浮点入参**，D-94）：本入口的
+        // 采样列坐标 `cx`/`cy` 由 `model->bbMin` 导出 ⇒ `NaN` 让范围判据恒假
+        // ⇒ **盒域过滤被架空** ⇒ 区域外的列被计入统计（静默答错 ⇒ 过切）。
         // 校验置于**任何落笔之前** ⇒ 失败时 `*stat` 逐字节未改写。
         return XN_BAD_PARAM;
     }

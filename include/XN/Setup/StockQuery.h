@@ -68,6 +68,10 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W82：补"残料模型包围盒下界角（`model->bbMin`，**可写**
+ *                    字段）非有限 ⇒ `XN_BAD_PARAM`"的 `@retval`（`Probe` /
+ *                    `TopZ` / `Thickness` / `Machined` / `Region`）——**纯注释，
+ *                    零 ABI**
  *      2026-10-20  rev2  W53：补 `Corner` / `Reach` / `Region` 的"**非有限浮点入参
  *                    ⇒ `XN_BAD_PARAM`**" `@retval`（**纯注释，零 ABI**，D-94 第三类）
  *      2026-10-19  rev1  初版（阶段一：L5 残料查询契约冻结；残料模型组）
@@ -280,6 +284,9 @@ XnStatus XnStockQuery_Info(const XnStockModel* model, XnStockModelInfo* out);
  * @param[out] out   接收探针结果（`out->structSize` 必须为 `sizeof(XnStockProbe)`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法、`structSize` 不符，或 `x`/`y` **非有限**（NaN/±Inf）。
+ * @retval XN_BAD_PARAM `model->bbMin`（**可写**字段）的 X/Y/Z 任一分量**非有限**
+ *              （NaN/±Inf）：`NaN` 让列下标换算恒假 ⇒ 静默答"此处无残料" ⇒
+ *              漏料 ⇒ 过切。
  * @note **rev4 订正（D-93 附）**：非有限入参**一律报错**，不夹值、不换缺省、不静默答
  *       "此处无残料"（NaN 与任何值的比较恒为 false ⇒ 落在比较式判据里会让 NaN **穿过**
  *       判据 ⇒ "静默答错"比"报错"危险得多）。**失败时 `*out` 不被改写。**
@@ -305,6 +312,9 @@ XnStatus XnStockQuery_Probe(const XnStockModel* model, double x, double y,
  * @param[out] out   接收柱顶高度（工件系 Z，mm）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 空指针，或 `x`/`y` **非有限**（NaN/±Inf）。
+ * @retval XN_BAD_PARAM `model->bbMin`（**可写**字段）的 X/Y/Z 任一分量**非有限**
+ *              （NaN/±Inf）：`NaN` 让列下标换算恒假 ⇒ 静默答"模型之外 ⇒ 无材料"
+ *              ⇒ 漏料 ⇒ 过切。
  * @note **rev4 订正（D-93 附）**：非有限入参**一律报错**（不夹值、不换缺省、不静默答
  *       基准面高度）；**失败时 `*out` 不被改写。**
  * @note **无残料不是失败**：该列无余料时返回 `XN_OK`，`out` 为该列的基准面
@@ -323,6 +333,9 @@ XnStatus XnStockQuery_TopZ(const XnStockModel* model, double x, double y,
  * @param[out] out   接收材料厚度（mm；该点处无材料时为 0）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 空指针，或 `x`/`y`/`z` **非有限**（NaN/±Inf）。
+ * @retval XN_BAD_PARAM `model->bbMin`（**可写**字段）的 X/Y 任一分量**非有限**
+ *              （NaN/±Inf）：`NaN` 让列下标换算恒假 ⇒ 静默答"厚度 0" ⇒
+ *              漏料 ⇒ 过切。
  * @note **rev4 订正（D-93 附）**：非有限入参**一律报错**（不夹值、不换缺省、不静默答
  *       厚度 0——"静默答 0"会被下游读成"此处没有材料"⇒ 漏料 ⇒ 过切）；**失败时 `*out` 不被改写。**
  * @note 量测方向恒为 **+Z（向上）**：自 `z` 起材料连续存在的那一段高度。
@@ -343,6 +356,9 @@ XnStatus XnStockQuery_Thickness(const XnStockModel* model, double x, double y,
  * @param[out] out   接收已加工标记（`XN_MACHINED_NA` = 不可得）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 空指针，或 `x`/`y` **非有限**（NaN/±Inf）。
+ * @retval XN_BAD_PARAM `model->bbMin`（**可写**字段）的 X/Y 任一分量**非有限**
+ *              （NaN/±Inf）：`NaN` 让列下标换算恒假 ⇒ 静默答"从未被切削" ⇒
+ *              清根资格判定失真。
  * @note **rev4 订正（D-93 附）**：非有限入参**一律报错**（不静默答"未加工"——
  *       "静默答未加工"会让清根把**已加工区**当成待清区）；**失败时 `*out` 不被改写。**
  * @note **列级标记是面级标记的聚合**：一列只要被切过即置位；面级标记更严，
@@ -379,6 +395,9 @@ XnStatus XnStockQuery_FaceMachined(const XnStockModel* model, XnHandle geomSet,
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
  * @retval XN_BAD_PARAM `region` 的**盒域两角任一分量非有限**（NaN/±Inf）：
  *              `bbMin` / `bbMax`。
+ * @retval XN_BAD_PARAM `model->bbMin`（**可写**字段）的 X/Y/Z 任一分量**非有限**
+ *              （NaN/±Inf）：采样列坐标由它导出 ⇒ `NaN` 让盒域过滤被架空 ⇒
+ *              区域外的列被计入统计 ⇒ 静默答错。
  * @retval XN_STALE_HANDLE `region->geomSet` 句柄悬空。
  * @note **"区域内无残料"是正常结果**：返回 `XN_OK` 且 `stat->hasResidual == 0`，
  *       厚度与体积各项均为 0。它与"查询失败"必须可区分。

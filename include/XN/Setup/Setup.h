@@ -41,6 +41,10 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W82：补"非有限入参拒绝"语义（`XnSetup_Create` 的毛坯
+ *                       尺寸 `+Inf`、`XnStockModel_Create` 的毛坯原点 ⇒
+ *                       `XN_BAD_PARAM`；`XnStockModel_Stats` 的浮点字段为**出参
+ *                       方向**⇒ 如实透传）——**纯注释，零 ABI**
  *      2026-10-12  rev1  初版（阶段一：L5 工艺建模契约冻结）
  *      2026-10-20  rev3  增补 `XnSetup_Ask` 读入口（D-41）与 `XnOperation.skipReason`
  *                       字段 + `XnSkipReason` 枚举（D-42）；均为**末尾追加**，不改既有字段
@@ -183,6 +187,12 @@ typedef struct XnStockModel {
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法。
  * @retval XN_MACH_UNKNOWN `opts->machine` 句柄悬空。
+ * @note **rev4 补充（2026-10-20，W82）**：毛坯尺寸的**非有限**值（`+Inf`）在
+ *       本入口被拒 ⇒ `XN_BAD_PARAM`（失败时 `*out` 不被改写）；`NaN` 与非正
+ *       尺寸仍由 L4 的 `XnStock_Validate` 判 ⇒ `XN_PREP_FAULT`（**既有判据与
+ *       错误码不变**）。`opts->fixture.clearance` 与 `opts->stock` 的其余浮点
+ *       字段在本入口**只作属性存储**（原样入库），不参与算术或判据 ⇒ 不在此
+ *       校验（避免过度校验）。
  * @note Setup 句柄是 Group 的父引用；删除 Setup 时本引擎**不级联删除**子节点
  *       （见 `XnSetup_Delete` 的说明），因为工序树的重排/抑制是上层语义（P3）。
  */
@@ -380,6 +390,10 @@ XnStatus XnOperation_Generate(int32_t part, XnHandle op, XnArena* arena,
  *       非本层自判）⇒ 该码此前**未列在本入口的 `@retval` 里**（契约分叉）⇒ 现补上。
  *       注意与 `XN_BAD_PARAM` 的分工：**参数形态非法**（空指针 / `structSize` 不符）⇒
  *       `XN_BAD_PARAM`；**参数值非法**（尺寸非有限 / 越界）⇒ `XN_PREP_FAULT`（由 L4 判）。
+ * @note **rev4 补充（2026-10-20，W82）**：毛坯**坐标系原点**的非有限值
+ *       （`NaN`/`±Inf`）由本入口判 ⇒ `XN_BAD_PARAM`（失败时 `*out` 不被改写）。
+ *       毛坯**尺寸**的 `+Inf` 同理 ⇒ `XN_BAD_PARAM`；`NaN` 与非正尺寸仍由 L4
+ *       判 ⇒ `XN_PREP_FAULT`（既有判据与错误码不变）。
  */
 XnStatus XnStockModel_Create(int32_t part, const XnStock* stock, XnArena* arena,
                              XnStockModel** out);
@@ -390,6 +404,9 @@ XnStatus XnStockModel_Create(int32_t part, const XnStock* stock, XnArena* arena,
  * @param[out] stats 接收统计（`stats->structSize` 必须为 `sizeof(XnStockModel)`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @note **rev4 补充（2026-10-20，W82）**：本入口是**逐字段原样回报**（统计值
+ *       即模型自身的摘要字段）⇒ 浮点字段在本入口是**出参方向**、不参与任何
+ *       算术或判据 ⇒ 非有限值**如实透传**（不静默改写、也不在此拒收）。
  */
 XnStatus XnStockModel_Stats(const XnStockModel* model, XnStockModel* stats);
 

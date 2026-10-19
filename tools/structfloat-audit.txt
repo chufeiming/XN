@@ -17,10 +17,24 @@
 #
 # ── 当前状态（W78 类型别名盲区修复后，2026-10-20；**唯一**的实时统计段）──────
 #   全树清单 1112 条（64 个公共头 / 117 个含 double 的结构体 / 162 个入参方向入口）
-#   本台账已登记 486 条（逐条）+ 18 条（族级 / 不可枚举）
-#   ⇒ 未审计 584 条 + 盲区 14 个 ⇒ 待处理 598 条 ⇒ 门禁**故意红**（未审计即红）
+#   本台账已登记 678 条（逐条）+ 18 条（族级 / 不可枚举）
+#   ⇒ 未审计 392 条 + 盲区 14 个 ⇒ 待处理 406 条 ⇒ 门禁**故意红**（未审计即红）
 #   台账陈旧 0 条 / 坏条目 0 条。
 #   （下方各批次的"未审计 N 条"是该批次的**历史快照**，不是当前值。）
+#
+#   **W82 批次（L4/L5 Setup 子层第三类浮点入参审计）实测**：把 Setup 结构体
+#   承载的**全部浮点键**（`include/XN/Setup/**` 的两个头 = 238 条）逐条核完：
+#   **登记 192 条**（GUARD 19 / PRE-EXISTING 25 / NA 140 / STUB 8）⇒ 未审计
+#   584 → **392**（**-192**），盲区 14 **不变**，陈旧 0 / 坏条目 0。
+#   本批的**真发现**：`XnStockModel.bbMin` 是**公共头里的可写字段** ⇒ 调用方能
+#   把它改成 `NaN` ⇒ `locateColumn` 的下标换算恒假 ⇒ 残料查询**静默答"此处无
+#   残料"**（实测：10×20×30 的毛坯被答成 `hasResidual=0` / 厚度 0 / 区域
+#   `residualVol` 翻倍）⇒ **漏料 ⇒ 过切**；本批在 5 个读它的入口补了显式
+#   `isfinite` 守卫（`XN_BAD_PARAM`，出参逐字节未改写）。
+#   ⚠️ **46 条未登记**（缺口在**本组路权外**的 `src/GeomPrep/**`）：`+Inf` 毛坯
+#   尺寸与**非有限毛坯坐标系**在 GeomPrep 的 XK 路径被原样透传（`makeAxis3`
+#   无有限性判据）⇒ 需 GeomPrep 批次补守卫；按登记纪律**不虚登记** ⇒ 门禁
+#   **如实红着**（详见本文件末尾的 W82 批次段）。
 #
 #   **W78 批次（类型别名盲区修复）实测**：门禁枚举器补上**类型别名**解析
 #   （`typedef XnVec3 XnAxis;` 这类**无花括号**的 typedef）⇒ 清单 989 → 1112
@@ -682,3 +696,211 @@ STRUCTFLOAT | XnDefeat_Analyze | XnDefeatOpts.toolREff | GUARD | 既有守卫已
 STRUCTFLOAT | XnDefeat_Analyze | XnDefeatOpts.minFeatRadius | GUARD | 既有守卫已覆盖：非有限 ⇒ `XN_BAD_PARAM`（判据与错误码原样保留，实测）；守卫在 `sResolveOpts`（src/GeomPrep/Defeature.cpp:344，判 `!isfinite(opts->minFeatRadius)`），调用点 src/GeomPrep/Defeature.cpp:862，置于任何落笔之前；**`<= 0` 是合法值**（头注「<= 0 = 取 `toolREff`，即零留量」）⇒ 本字段**只判非有限**；另判 `minFeatRadius < toolREff` ⇒ 报 `XN_BAD_PARAM`（判据不得宽于刀具能力） | D-121 | 负责人代登记
 STRUCTFLOAT | XnDefeat_Analyze | XnDefeatOpts.apMin | GUARD | 既有守卫已覆盖：非有限 ⇒ `XN_BAD_PARAM`（判据与错误码原样保留，实测）；守卫在 `sResolveOpts`（src/GeomPrep/Defeature.cpp:355，判 `!isfinite(opts->apMin)`），调用点 src/GeomPrep/Defeature.cpp:862，置于任何落笔之前；**`<= 0` 是合法值**（头注「<= 0 = 取引擎默认」）⇒ **只判非有限** | D-121 | 负责人代登记
 STRUCTFLOAT | XnDefeat_Analyze | XnDefeatOpts.slenderMax | GUARD | 既有守卫已覆盖：非有限 ⇒ `XN_BAD_PARAM`（判据与错误码原样保留，实测）；守卫在 `sResolveOpts`（src/GeomPrep/Defeature.cpp:363，判 `!isfinite(opts->slenderMax)`），调用点 src/GeomPrep/Defeature.cpp:862，置于任何落笔之前；**`<= 0` 是合法值**（头注「<= 0 = 取默认 5」，《04 篇》§2.2）⇒ **只判非有限** | D-121 | 负责人代登记
+
+# -- W82 批次（L4/L5 Setup 子层第三类浮点入参审计，D-94）----
+#   本批逐条核完 Setup 结构体承载的全部浮点键（include/XN/Setup 下的两个头），
+#   处置：GUARD 19 条 / PRE-EXISTING 25 条 / NA 140 条 / STUB 8 条 = 192 条。
+#   **未登记 46 条**（缺口在**本组路权外**的文件，已报负责人）：
+#     - XnStock_Validate 的 XnStock.size 三条（3）：既有判据 !(x>0.0) 拒 NaN
+#       与非正值，但 **+Inf 通过**（Inf > 0.0 为真）=> 需在
+#       src/GeomPrep/Stock.cpp 补位模式硬判据（D-93）。
+#     - XnStock_Build 的 XnStock 全部（15）与 XnStock_BuildClamp 的
+#       XnStock.size.z 与 XnStock.frame 全部（13）：+Inf 毛坯与**非有限毛坯
+#       坐标系**在 XK 路径被原样透传**（makeAxis3 无有限性判据）=>
+#       需在 src/GeomPrep/Stock.cpp 补守卫。
+#     - XnPrep_CheckStock 的 XnStock 全部（15）：同上游（XnGpMakeStockBody）。
+#   => 这 46 条**未登记**（登记纪律：只登记真正审计并处理完的条目）=> 门禁
+#   **如实红着**，作为 GeomPrep 批次的驱动。
+
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.frame.origin.x | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.frame.origin.y | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.frame.origin.z | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.frame.x.x | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.frame.x.y | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.frame.x.z | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.frame.y.x | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.frame.y.y | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.frame.y.z | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.frame.z.x | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.frame.z.y | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.frame.z.z | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.size.x | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.size.y | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnGeomPrep_Build | XnStock.size.z | NA | 该入口不读该字段（只把 stock 指针转交 XnPrep_CheckStock，自身不读任何浮点字段）⇒ 审计结论：不适用，字段的有限性判据归该入口 | W82 | W82
+STRUCTFLOAT | XnOperation_Create | XnOperation.stockAllow | NA | 该入口不读该字段（工序属性逐字段照抄入库，不参与算术或判据）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnRemove_ResidualContour | XnStockModel.bbMax.x | STUB | 诚实桩：入口恒返回 XN_NOT_IMPLEMENTED，浮点字段不会被读 ⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnRemove_ResidualContour | XnStockModel.bbMax.y | STUB | 诚实桩：入口恒返回 XN_NOT_IMPLEMENTED，浮点字段不会被读 ⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnRemove_ResidualContour | XnStockModel.bbMax.z | STUB | 诚实桩：入口恒返回 XN_NOT_IMPLEMENTED，浮点字段不会被读 ⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnRemove_ResidualContour | XnStockModel.bbMin.x | STUB | 诚实桩：入口恒返回 XN_NOT_IMPLEMENTED，浮点字段不会被读 ⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnRemove_ResidualContour | XnStockModel.bbMin.y | STUB | 诚实桩：入口恒返回 XN_NOT_IMPLEMENTED，浮点字段不会被读 ⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnRemove_ResidualContour | XnStockModel.bbMin.z | STUB | 诚实桩：入口恒返回 XN_NOT_IMPLEMENTED，浮点字段不会被读 ⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnRemove_ResidualContour | XnStockModel.removedVol | STUB | 诚实桩：入口恒返回 XN_NOT_IMPLEMENTED，浮点字段不会被读 ⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnRemove_ResidualContour | XnStockModel.residualVol | STUB | 诚实桩：入口恒返回 XN_NOT_IMPLEMENTED，浮点字段不会被读 ⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnSetup_Create | XnSetup.fixture.clearance.x | NA | 该入口不读该字段（只作装夹属性原样入库，不参与算术或判据）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnSetup_Create | XnSetup.fixture.clearance.y | NA | 该入口不读该字段（只作装夹属性原样入库，不参与算术或判据）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnSetup_Create | XnSetup.fixture.clearance.z | NA | 该入口不读该字段（只作装夹属性原样入库，不参与算术或判据）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnSetup_Create | XnSetup.stock.size.x | GUARD | 本批补逐字段 isfinite 守卫：毛坯尺寸 +Inf ⇒ XN_BAD_PARAM（既有 XnStock_Validate 的 !(x>0.0) 判据与 XN_PREP_FAULT 原样保留，NaN 仍报 XN_PREP_FAULT，D-102 ①）；失败时句柄出参哨兵未改写（实测） | W82 | W82
+STRUCTFLOAT | XnSetup_Create | XnSetup.stock.size.y | GUARD | 本批补逐字段 isfinite 守卫：毛坯尺寸 +Inf ⇒ XN_BAD_PARAM（既有 XnStock_Validate 的 !(x>0.0) 判据与 XN_PREP_FAULT 原样保留，NaN 仍报 XN_PREP_FAULT，D-102 ①）；失败时句柄出参哨兵未改写（实测） | W82 | W82
+STRUCTFLOAT | XnSetup_Create | XnSetup.stock.size.z | GUARD | 本批补逐字段 isfinite 守卫：毛坯尺寸 +Inf ⇒ XN_BAD_PARAM（既有 XnStock_Validate 的 !(x>0.0) 判据与 XN_PREP_FAULT 原样保留，NaN 仍报 XN_PREP_FAULT，D-102 ①）；失败时句柄出参哨兵未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.frame.origin.x | GUARD | 本批补逐字段 isfinite 守卫：毛坯原点非有限 ⇒ XN_BAD_PARAM（改前只靠下游包围盒退化判据偶然兜住，错误码不变）；失败时模型指针出参哨兵未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.frame.origin.y | GUARD | 本批补逐字段 isfinite 守卫：毛坯原点非有限 ⇒ XN_BAD_PARAM（改前只靠下游包围盒退化判据偶然兜住，错误码不变）；失败时模型指针出参哨兵未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.frame.origin.z | GUARD | 本批补逐字段 isfinite 守卫：毛坯原点非有限 ⇒ XN_BAD_PARAM（改前只靠下游包围盒退化判据偶然兜住，错误码不变）；失败时模型指针出参哨兵未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.frame.x.x | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：frameIsUnitOrtho 的单位正交判据对 NaN/±Inf 恒假（轴分量进入平方范数）⇒ 判据与错误码原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.frame.x.y | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：frameIsUnitOrtho 的单位正交判据对 NaN/±Inf 恒假（轴分量进入平方范数）⇒ 判据与错误码原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.frame.x.z | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：frameIsUnitOrtho 的单位正交判据对 NaN/±Inf 恒假（轴分量进入平方范数）⇒ 判据与错误码原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.frame.y.x | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：frameIsUnitOrtho 的单位正交判据对 NaN/±Inf 恒假（轴分量进入平方范数）⇒ 判据与错误码原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.frame.y.y | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：frameIsUnitOrtho 的单位正交判据对 NaN/±Inf 恒假（轴分量进入平方范数）⇒ 判据与错误码原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.frame.y.z | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：frameIsUnitOrtho 的单位正交判据对 NaN/±Inf 恒假（轴分量进入平方范数）⇒ 判据与错误码原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.frame.z.x | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：frameIsUnitOrtho 的单位正交判据对 NaN/±Inf 恒假（轴分量进入平方范数）⇒ 判据与错误码原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.frame.z.y | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：frameIsUnitOrtho 的单位正交判据对 NaN/±Inf 恒假（轴分量进入平方范数）⇒ 判据与错误码原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.frame.z.z | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：frameIsUnitOrtho 的单位正交判据对 NaN/±Inf 恒假（轴分量进入平方范数）⇒ 判据与错误码原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.size.x | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：stockGlobalBox 的 vec3Finite 逐分量判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.size.y | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：stockGlobalBox 的 vec3Finite 逐分量判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Create | XnStock.size.z | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：stockGlobalBox 的 vec3Finite 逐分量判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockModel_Stats | XnStockModel.bbMax.x | NA | 该入口不读该字段（统计值即模型摘要的逐字段原样回报 ⇒ 出参方向，不参与算术或判据）⇒ 审计结论：不适用，非有限值如实透传 | W82 | W82
+STRUCTFLOAT | XnStockModel_Stats | XnStockModel.bbMax.y | NA | 该入口不读该字段（统计值即模型摘要的逐字段原样回报 ⇒ 出参方向，不参与算术或判据）⇒ 审计结论：不适用，非有限值如实透传 | W82 | W82
+STRUCTFLOAT | XnStockModel_Stats | XnStockModel.bbMax.z | NA | 该入口不读该字段（统计值即模型摘要的逐字段原样回报 ⇒ 出参方向，不参与算术或判据）⇒ 审计结论：不适用，非有限值如实透传 | W82 | W82
+STRUCTFLOAT | XnStockModel_Stats | XnStockModel.bbMin.x | NA | 该入口不读该字段（统计值即模型摘要的逐字段原样回报 ⇒ 出参方向，不参与算术或判据）⇒ 审计结论：不适用，非有限值如实透传 | W82 | W82
+STRUCTFLOAT | XnStockModel_Stats | XnStockModel.bbMin.y | NA | 该入口不读该字段（统计值即模型摘要的逐字段原样回报 ⇒ 出参方向，不参与算术或判据）⇒ 审计结论：不适用，非有限值如实透传 | W82 | W82
+STRUCTFLOAT | XnStockModel_Stats | XnStockModel.bbMin.z | NA | 该入口不读该字段（统计值即模型摘要的逐字段原样回报 ⇒ 出参方向，不参与算术或判据）⇒ 审计结论：不适用，非有限值如实透传 | W82 | W82
+STRUCTFLOAT | XnStockModel_Stats | XnStockModel.removedVol | NA | 该入口不读该字段（统计值即模型摘要的逐字段原样回报 ⇒ 出参方向，不参与算术或判据）⇒ 审计结论：不适用，非有限值如实透传 | W82 | W82
+STRUCTFLOAT | XnStockModel_Stats | XnStockModel.residualVol | NA | 该入口不读该字段（统计值即模型摘要的逐字段原样回报 ⇒ 出参方向，不参与算术或判据）⇒ 审计结论：不适用，非有限值如实透传 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Boundary | XnStockModel.bbMax.x | NA | 该入口不读该字段（本入口为诚实桩，只做指针与版本校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Boundary | XnStockModel.bbMax.y | NA | 该入口不读该字段（本入口为诚实桩，只做指针与版本校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Boundary | XnStockModel.bbMax.z | NA | 该入口不读该字段（本入口为诚实桩，只做指针与版本校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Boundary | XnStockModel.bbMin.x | NA | 该入口不读该字段（本入口为诚实桩，只做指针与版本校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Boundary | XnStockModel.bbMin.y | NA | 该入口不读该字段（本入口为诚实桩，只做指针与版本校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Boundary | XnStockModel.bbMin.z | NA | 该入口不读该字段（本入口为诚实桩，只做指针与版本校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Boundary | XnStockModel.removedVol | NA | 该入口不读该字段（本入口为诚实桩，只做指针与版本校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Boundary | XnStockModel.residualVol | NA | 该入口不读该字段（本入口为诚实桩，只做指针与版本校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Corner | XnStockCornerQuery.minPocketR | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：cornerQueryFinite 的四字段判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Corner | XnStockCornerQuery.prevToolR | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：cornerQueryFinite 的四字段判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Corner | XnStockCornerQuery.tMax | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：cornerQueryFinite 的四字段判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Corner | XnStockCornerQuery.tMin | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：cornerQueryFinite 的四字段判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Corner | XnStockModel.bbMax.x | NA | 该入口不读该字段（角区判据只用 query 的窗口字段；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Corner | XnStockModel.bbMax.y | NA | 该入口不读该字段（角区判据只用 query 的窗口字段；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Corner | XnStockModel.bbMax.z | NA | 该入口不读该字段（角区判据只用 query 的窗口字段；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Corner | XnStockModel.bbMin.x | NA | 该入口不读该字段（角区判据只用 query 的窗口字段；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Corner | XnStockModel.bbMin.y | NA | 该入口不读该字段（角区判据只用 query 的窗口字段；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Corner | XnStockModel.bbMin.z | NA | 该入口不读该字段（角区判据只用 query 的窗口字段；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Corner | XnStockModel.removedVol | NA | 该入口不读该字段（角区判据只用 query 的窗口字段；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Corner | XnStockModel.residualVol | NA | 该入口不读该字段（角区判据只用 query 的窗口字段；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_FaceMachined | XnStockModel.bbMax.x | NA | 该入口不读该字段（只查面标记表与模型来源）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_FaceMachined | XnStockModel.bbMax.y | NA | 该入口不读该字段（只查面标记表与模型来源）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_FaceMachined | XnStockModel.bbMax.z | NA | 该入口不读该字段（只查面标记表与模型来源）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_FaceMachined | XnStockModel.bbMin.x | NA | 该入口不读该字段（只查面标记表与模型来源）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_FaceMachined | XnStockModel.bbMin.y | NA | 该入口不读该字段（只查面标记表与模型来源）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_FaceMachined | XnStockModel.bbMin.z | NA | 该入口不读该字段（只查面标记表与模型来源）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_FaceMachined | XnStockModel.removedVol | NA | 该入口不读该字段（只查面标记表与模型来源）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_FaceMachined | XnStockModel.residualVol | NA | 该入口不读该字段（只查面标记表与模型来源）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Info | XnStockModel.bbMax.x | NA | 该入口不读该字段（bbMin/bbMax 为出参方向的原样转发；residualVol/removedVol 不参与计算）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Info | XnStockModel.bbMax.y | NA | 该入口不读该字段（bbMin/bbMax 为出参方向的原样转发；residualVol/removedVol 不参与计算）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Info | XnStockModel.bbMax.z | NA | 该入口不读该字段（bbMin/bbMax 为出参方向的原样转发；residualVol/removedVol 不参与计算）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Info | XnStockModel.bbMin.x | NA | 该入口不读该字段（bbMin/bbMax 为出参方向的原样转发；residualVol/removedVol 不参与计算）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Info | XnStockModel.bbMin.y | NA | 该入口不读该字段（bbMin/bbMax 为出参方向的原样转发；residualVol/removedVol 不参与计算）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Info | XnStockModel.bbMin.z | NA | 该入口不读该字段（bbMin/bbMax 为出参方向的原样转发；residualVol/removedVol 不参与计算）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Info | XnStockModel.removedVol | NA | 该入口不读该字段（bbMin/bbMax 为出参方向的原样转发；residualVol/removedVol 不参与计算）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Info | XnStockModel.residualVol | NA | 该入口不读该字段（bbMin/bbMax 为出参方向的原样转发；residualVol/removedVol 不参与计算）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_IsAuthoritative | XnStockModel.bbMax.x | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_IsAuthoritative | XnStockModel.bbMax.y | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_IsAuthoritative | XnStockModel.bbMax.z | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_IsAuthoritative | XnStockModel.bbMin.x | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_IsAuthoritative | XnStockModel.bbMin.y | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_IsAuthoritative | XnStockModel.bbMin.z | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_IsAuthoritative | XnStockModel.removedVol | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_IsAuthoritative | XnStockModel.residualVol | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_LayerContour | XnStockModel.bbMax.x | NA | 该入口不读该字段（本入口为诚实桩，只做指针与层号校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_LayerContour | XnStockModel.bbMax.y | NA | 该入口不读该字段（本入口为诚实桩，只做指针与层号校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_LayerContour | XnStockModel.bbMax.z | NA | 该入口不读该字段（本入口为诚实桩，只做指针与层号校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_LayerContour | XnStockModel.bbMin.x | NA | 该入口不读该字段（本入口为诚实桩，只做指针与层号校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_LayerContour | XnStockModel.bbMin.y | NA | 该入口不读该字段（本入口为诚实桩，只做指针与层号校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_LayerContour | XnStockModel.bbMin.z | NA | 该入口不读该字段（本入口为诚实桩，只做指针与层号校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_LayerContour | XnStockModel.removedVol | NA | 该入口不读该字段（本入口为诚实桩，只做指针与层号校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_LayerContour | XnStockModel.residualVol | NA | 该入口不读该字段（本入口为诚实桩，只做指针与层号校验）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Machined | XnStockModel.bbMax.x | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Machined | XnStockModel.bbMax.y | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Machined | XnStockModel.bbMax.z | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Machined | XnStockModel.bbMin.x | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 的 X/Y 分量非有限 ⇒ XN_BAD_PARAM（改前静默答模型之外 ⇒ 静默答错）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Machined | XnStockModel.bbMin.y | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 的 X/Y 分量非有限 ⇒ XN_BAD_PARAM（改前静默答模型之外 ⇒ 静默答错）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Machined | XnStockModel.bbMin.z | NA | 该入口不读该字段（本入口只用 bbMin 的 X/Y 做下标换算）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Machined | XnStockModel.removedVol | NA | 该入口不读该字段（体量账不参与该查询的计算）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Machined | XnStockModel.residualVol | NA | 该入口不读该字段（体量账不参与该查询的计算）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Probe | XnStockModel.bbMax.x | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Probe | XnStockModel.bbMax.y | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Probe | XnStockModel.bbMax.z | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Probe | XnStockModel.bbMin.x | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 非有限 ⇒ XN_BAD_PARAM（改前静默答此处无残料 ⇒ 漏料 ⇒ 过切）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Probe | XnStockModel.bbMin.y | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 非有限 ⇒ XN_BAD_PARAM（改前静默答此处无残料 ⇒ 漏料 ⇒ 过切）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Probe | XnStockModel.bbMin.z | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 非有限 ⇒ XN_BAD_PARAM（改前静默答此处无残料 ⇒ 漏料 ⇒ 过切）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Probe | XnStockModel.removedVol | NA | 该入口不读该字段（体量账不参与该查询的计算）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Probe | XnStockModel.residualVol | NA | 该入口不读该字段（体量账不参与该查询的计算）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Reach | XnStockModel.bbMax.x | NA | 该入口不读该字段（可达性判据只用 query 的半径与窗口；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Reach | XnStockModel.bbMax.y | NA | 该入口不读该字段（可达性判据只用 query 的半径与窗口；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Reach | XnStockModel.bbMax.z | NA | 该入口不读该字段（可达性判据只用 query 的半径与窗口；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Reach | XnStockModel.bbMin.x | NA | 该入口不读该字段（可达性判据只用 query 的半径与窗口；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Reach | XnStockModel.bbMin.y | NA | 该入口不读该字段（可达性判据只用 query 的半径与窗口；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Reach | XnStockModel.bbMin.z | NA | 该入口不读该字段（可达性判据只用 query 的半径与窗口；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Reach | XnStockModel.removedVol | NA | 该入口不读该字段（可达性判据只用 query 的半径与窗口；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Reach | XnStockModel.residualVol | NA | 该入口不读该字段（可达性判据只用 query 的半径与窗口；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Reach | XnStockReachQuery.tMax | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：reachQueryFinite 的三字段判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Reach | XnStockReachQuery.tMin | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：reachQueryFinite 的三字段判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Reach | XnStockReachQuery.toolR | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：reachQueryFinite 的三字段判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockModel.bbMax.x | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockModel.bbMax.y | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockModel.bbMax.z | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockModel.bbMin.x | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 非有限 ⇒ XN_BAD_PARAM（改前静默答此处无残料 ⇒ 漏料 ⇒ 过切）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockModel.bbMin.y | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 非有限 ⇒ XN_BAD_PARAM（改前静默答此处无残料 ⇒ 漏料 ⇒ 过切）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockModel.bbMin.z | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 非有限 ⇒ XN_BAD_PARAM（改前静默答此处无残料 ⇒ 漏料 ⇒ 过切）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockModel.removedVol | NA | 该入口不读该字段（体量账不参与该查询的计算）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockModel.residualVol | NA | 该入口不读该字段（体量账不参与该查询的计算）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockRegion.bbMax.x | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：regionBoxFinite 的六分量判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockRegion.bbMax.y | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：regionBoxFinite 的六分量判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockRegion.bbMax.z | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：regionBoxFinite 的六分量判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockRegion.bbMin.x | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：regionBoxFinite 的六分量判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockRegion.bbMin.y | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：regionBoxFinite 的六分量判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Region | XnStockRegion.bbMin.z | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：regionBoxFinite 的六分量判据原样保留（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Source | XnStockModel.bbMax.x | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Source | XnStockModel.bbMax.y | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Source | XnStockModel.bbMax.z | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Source | XnStockModel.bbMin.x | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Source | XnStockModel.bbMin.y | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Source | XnStockModel.bbMin.z | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Source | XnStockModel.removedVol | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Source | XnStockModel.residualVol | NA | 该入口不读该字段（只读模型的来源字段）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Thickness | XnStockModel.bbMax.x | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Thickness | XnStockModel.bbMax.y | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Thickness | XnStockModel.bbMax.z | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Thickness | XnStockModel.bbMin.x | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 的 X/Y 分量非有限 ⇒ XN_BAD_PARAM（改前静默答模型之外 ⇒ 静默答错）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Thickness | XnStockModel.bbMin.y | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 的 X/Y 分量非有限 ⇒ XN_BAD_PARAM（改前静默答模型之外 ⇒ 静默答错）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_Thickness | XnStockModel.bbMin.z | NA | 该入口不读该字段（本入口只用 bbMin 的 X/Y 做下标换算）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Thickness | XnStockModel.removedVol | NA | 该入口不读该字段（体量账不参与该查询的计算）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_Thickness | XnStockModel.residualVol | NA | 该入口不读该字段（体量账不参与该查询的计算）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_TopZ | XnStockModel.bbMax.x | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_TopZ | XnStockModel.bbMax.y | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_TopZ | XnStockModel.bbMax.z | NA | 该入口不读该字段（列下标换算与采样坐标只用 bbMin）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_TopZ | XnStockModel.bbMin.x | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 非有限 ⇒ XN_BAD_PARAM（改前静默答此处无残料 ⇒ 漏料 ⇒ 过切）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_TopZ | XnStockModel.bbMin.y | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 非有限 ⇒ XN_BAD_PARAM（改前静默答此处无残料 ⇒ 漏料 ⇒ 过切）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_TopZ | XnStockModel.bbMin.z | GUARD | 本批补逐字段 isfinite 守卫：残料模型可写字段 bbMin 非有限 ⇒ XN_BAD_PARAM（改前静默答此处无残料 ⇒ 漏料 ⇒ 过切）；失败时出参逐字节未改写（实测） | W82 | W82
+STRUCTFLOAT | XnStockQuery_TopZ | XnStockModel.removedVol | NA | 该入口不读该字段（体量账不参与该查询的计算）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_TopZ | XnStockModel.residualVol | NA | 该入口不读该字段（体量账不参与该查询的计算）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStockQuery_WallDist | XnStockModel.bbMax.x | NA | 该入口不读该字段（壁面距离判据只用 p 与 dir；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_WallDist | XnStockModel.bbMax.y | NA | 该入口不读该字段（壁面距离判据只用 p 与 dir；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_WallDist | XnStockModel.bbMax.z | NA | 该入口不读该字段（壁面距离判据只用 p 与 dir；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_WallDist | XnStockModel.bbMin.x | NA | 该入口不读该字段（壁面距离判据只用 p 与 dir；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_WallDist | XnStockModel.bbMin.y | NA | 该入口不读该字段（壁面距离判据只用 p 与 dir；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_WallDist | XnStockModel.bbMin.z | NA | 该入口不读该字段（壁面距离判据只用 p 与 dir；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_WallDist | XnStockModel.removedVol | NA | 该入口不读该字段（壁面距离判据只用 p 与 dir；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStockQuery_WallDist | XnStockModel.residualVol | NA | 该入口不读该字段（壁面距离判据只用 p 与 dir；本入口为诚实桩）⇒ 审计结论：不适用 | W82 | W82
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.size.x | NA | 该入口不读该字段（只读 stock->frame 与 stock->size.z）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.size.y | NA | 该入口不读该字段（只读 stock->frame 与 stock->size.z）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_Validate | XnStock.frame.origin.x | NA | 该入口不读该字段（校验只判 type/size/solid 三项）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_Validate | XnStock.frame.origin.y | NA | 该入口不读该字段（校验只判 type/size/solid 三项）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_Validate | XnStock.frame.origin.z | NA | 该入口不读该字段（校验只判 type/size/solid 三项）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_Validate | XnStock.frame.x.x | NA | 该入口不读该字段（校验只判 type/size/solid 三项）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_Validate | XnStock.frame.x.y | NA | 该入口不读该字段（校验只判 type/size/solid 三项）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_Validate | XnStock.frame.x.z | NA | 该入口不读该字段（校验只判 type/size/solid 三项）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_Validate | XnStock.frame.y.x | NA | 该入口不读该字段（校验只判 type/size/solid 三项）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_Validate | XnStock.frame.y.y | NA | 该入口不读该字段（校验只判 type/size/solid 三项）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_Validate | XnStock.frame.y.z | NA | 该入口不读该字段（校验只判 type/size/solid 三项）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_Validate | XnStock.frame.z.x | NA | 该入口不读该字段（校验只判 type/size/solid 三项）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_Validate | XnStock.frame.z.y | NA | 该入口不读该字段（校验只判 type/size/solid 三项）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
+STRUCTFLOAT | XnStock_Validate | XnStock.frame.z.z | NA | 该入口不读该字段（校验只判 type/size/solid 三项）⇒ 审计结论：不适用，不做过度校验 | W82 | W82
