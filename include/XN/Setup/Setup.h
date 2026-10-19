@@ -34,6 +34,7 @@
  *           motion/toolpath（IR 类型引用，不产生实现期反向依赖）
  *  导出:   XnStockType、XnStock、XnFixture、XnSetup、XnGroup、XnOperation、
  *          XnStockModel、Setup/Group/Operation/StockModel 系列接口
+ *          （含 rev2 增补的 XnGroup_Ask / XnOperation_Ask 读入口）
  *  不变量: 毛坯包围盒体积 > 0；Operation 必须挂在某个 Group 下；
  *          残料模型的包围盒覆盖其全部毛坯
  *  线程:   partition-confined
@@ -173,6 +174,40 @@ XnStatus XnSetup_CanDelete(XnHandle h, int32_t* out);
  */
 XnStatus XnGroup_Create(int32_t part, XnHandle setup, XnHandle geomSet,
                         XnHandle* out);
+
+/**
+ * @brief 读取 Group 属性。[STABLE]
+ * @param[in]  h    Group 句柄。
+ * @param[out] out  接收属性拷贝（含 `setup` / `geomSet` / `seq` / `name`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_STALE_HANDLE 句柄悬空（世代号不匹配）。
+ * @note **rev2 增补（2026-10-13，负责人裁决 W3 提的阻塞项）**：此前
+ *       `XnGroup_Create` 只写不读——`group.geomSet` **没有读入口**。
+ *       而 L6 策略族必须靠 `geomSet` 分派加工面（侧壁面/底面/自由曲面），
+ *       缺读入口会逼**每个策略各写一套解引用**，那正是"机制进核心、
+ *       语义交上层"（00 篇 P3）要防的事：同一份取法分散到 N 份，
+ *       将来改一次要改 N 处。
+ *       ⇒ 读入口进内核（这里），分派规则进策略层（各自按 `XnFaceGroup` 决定
+ *       用哪些面），两者的边界不动。
+ * @note 与 `XnTool_Ask` / `XnMachine_Ask` 同族：**无 `part` 形参**——
+ *       句柄自带分区号（`partition:16`），分区归属由实体表校验，
+ *       失败返回 `XN_STALE_HANDLE`。**不需要**全局 current-context。
+ */
+XnStatus XnGroup_Ask(XnHandle h, XnGroup* out);
+
+/**
+ * @brief 读取 Operation 属性。[STABLE]
+ * @param[in]  h    Operation 句柄。
+ * @param[out] out  接收属性拷贝（含 `group` / `strategy` / `tool` / `seq` /
+ *                  `enabled` / `simulated` / `stockAllow` / `comment`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @note **rev2 增补**：与 `XnGroup_Ask` 同理——工序属性此前只写不读，
+ *       而 L9 仿真与 L11 编排都需要读出 `enabled` / `simulated` / `stockAllow`。
+ */
+XnStatus XnOperation_Ask(XnHandle h, XnOperation* out);
 
 /**
  * @brief 创建 Operation 并挂到 Group 下。[STABLE]

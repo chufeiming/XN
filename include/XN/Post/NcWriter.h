@@ -1,0 +1,349 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   NcWriter.h
+ *  模块:   post（L10 后处理） / ncwriter（NC 文本输出与语法自检）
+ *  职责:   NC 块的文本渲染与写出，以及 G8 NC 语义门禁的解析器契约
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **"产物可被二次解析"是本层契约的一部分，不是实现细节**（11 篇 §8）。传统
+ *      C++ 门禁查不出"语法合法但语义错误"的 NC，因为它们看源码而不是产物；故
+ *      本头把**词法 / 语法 / 语义三层的判据**写成可调用的契约，让 G8 门禁能
+ *      对 NC 产物本身下判断。
+ *
+ *      **三层的分工必须机械可判**（11 篇 §8）：
+ *        ① 词法：坐标字格式（`X-1.234`）、数值范围、无非法字符；
+ *        ② 语法：块结构完整、G/M 码合法、模态闭合；
+ *        ③ 语义：圆弧 I/J/K 与半径/终点自洽、子程序 BEGIN/END 配对、
+ *           补偿的进入/取消配对、循环的进入/取消（G80）配对。
+ *      门禁失败**必须报告具体行号与块号**，否则使用者无法定位——这是 09 篇
+ *      "可审计性"在 NC 产物上的延伸。
+ *
+ *      **写出器是"渲染器"而非"决策者"**：哪些字要输出由模态判据决定（见
+ *      `Modal.h`），状态机的推进在 `Emitter.h`，本层只负责把"字列表"渲染成
+ *      文本并管住行缓冲、块号与行宽。命令字面量全部来自方言表（见
+ *      `Dialect.h`），**本层不出现任何 G/M 码字面量**。
+ *
+ *      **确定性（P6）**：同一 IR + 同一方言 + 同一选项 ⇒ **逐字节相同**的 NC。
+ *      为此本层规定：① 数值格式化**不经 printf**（不受 locale 影响），采用
+ *      "十进制四舍五入、半值远离零"；② 地址字母由 ISO 6983 固定，不随方言
+ *      变；③ 块号与行号由计数器决定，与时间、地址、哈希序无关。
+ *
+ *      **不自动修正运动**（20 篇 §4.3）：单行超长即**报错**，不折行、不截断。
+ *      折行会改变程序语义（某些控制器把换行当作块结束），截断会丢运动。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/mem、math/pos、motion/toolpath、post/post、
+ *           post/dialect
+ *  导出:   XnNcBlockFlag、XnNcWord、XnNcBlock、XnNcWriterOpts、XnNcText、
+ *          XnNcWriter、XnNcWriter_Create、XnNcWriter_DefaultOpts、
+ *          XnNcWriter_Begin、XnNcWriter_Append、XnNcWriter_Finish、
+ *          XnNcCheckLevel、XnNcCheckCode、XnNcCheckReport、XnNcCheck_Parse、
+ *          XnNcOpKind、XnNcOp、XnNcNorm、XnNcDiffKind、XnNcCompareResult、
+ *          XnNcNormalize、XnNcCompare
+ *  不变量: 同一输入（文本 + 方言表 + 选项）经 `XnNcNormalize` 得到**逐字段相同**
+ *          的算子序列；`XnNcCompare` 对同一对输入的判定结果**可复现**；
+ *          写出的文本以 NUL 结尾且 `bytes` 与实际长度一致
+ *  线程:   ctx-confined（写出器实例由调用方独占）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-19  rev1  初版（L10 后处理契约冻结：门面 `Post.h` 的内部拆分之一）
+ *============================================================================*/
+#ifndef XN_POST_NCWRITER_H
+#define XN_POST_NCWRITER_H
+
+#include <stdint.h>
+
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/Post/Dialect.h"
+#include "XN/Post/Post.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// NC 块标志位（位掩码；可按位或）[STABLE]
+typedef enum XnNcBlockFlag {
+    XN_NC_BLOCK_NONE        = 0,      ///< 哨兵：无标志
+    XN_NC_BLOCK_MODAL_FULL  = 1 << 0, ///< 强制全量输出（命中 `XnModalFull` 边界）
+    XN_NC_BLOCK_ARC         = 1 << 1, ///< 圆弧块
+    XN_NC_BLOCK_CYCLE       = 1 << 2, ///< 固定循环块
+    XN_NC_BLOCK_TOOL_CHANGE = 1 << 3, ///< 换刀块
+    XN_NC_BLOCK_SUB         = 1 << 4, ///< 子程序边界块
+    XN_NC_BLOCK_COMMENT     = 1 << 5, ///< 注释块
+    XN_NC_BLOCK_JOINED      = 1 << 6, ///< 由块合并产生的块
+    XN_NC_BLOCK_MACRO       = 1 << 7, ///< 由用户宏追加的块
+    XN_NC_BLOCK_PROGRAM     = 1 << 8  ///< 程序头 / 程序尾块
+} XnNcBlockFlag;
+
+/// 输出字（写出器的渲染输入单位）[EVOLVING]
+typedef struct XnNcWord {
+    XnDialectWord kind;  ///< 字种类（`XN_DIALECT_WORD_NONE` = 字面量）
+    int32_t       isText;///< 非 0 = 本项是字面量（`text` 有效，`value` 忽略）
+    const char*   text;  ///< 字面量文本（`isText` 非 0 时有效；否则可空）
+    double        value; ///< 数值（`isText` 为 0 时有效）
+} XnNcWord;
+
+/// NC 块（一个可寻址的输出单元）[EVOLVING]
+typedef struct XnNcBlock {
+    int32_t         structSize; ///< 必须为 `sizeof(XnNcBlock)`；版本化打头
+    int32_t         blockNo;    ///< 块号（<= 0 = 本块不编号；写出器按策略回填）
+    int32_t         lineNo;     ///< 物理行号（1 起；由写出器回填）
+    int32_t         moveIndex;  ///< 对应的 IR Move 序号（-1 = 无对应 Move）
+    XnPostEvent     event;      ///< 触发该块的事件（`XnPostEvent`）
+    uint32_t        flags;      ///< 块标志位（`XnNcBlockFlag` 的按位或）
+    int32_t         nWords;     ///< `words` 的字数（<= 0 = 无字）
+    int32_t         reserved0;  ///< ABI 保留位（必须置 0）
+    const XnNcWord* words;      ///< 字数组（**借用视图**；`nWords > 0` 时有效）
+    const char*     text;       ///< 整块文本（可空 = 由 `words` 渲染；非空时优先）
+    int32_t         textLen;    ///< `text` 的字符数（不含结尾 NUL）
+    int32_t         reserved1;  ///< ABI 保留位（必须置 0）
+} XnNcBlock;
+
+/// NC 写出选项（版本化）[EVOLVING]
+typedef struct XnNcWriterOpts {
+    int32_t structSize;   ///< 必须为 `sizeof(XnNcWriterOpts)`；版本化打头
+    int32_t metric;       ///< 非 0 = 公制（否则英制；换算只在此边界发生）
+    int32_t decimals;     ///< 坐标小数位（0 = 用方言默认）
+    int32_t lineNumbers;  ///< 块序号策略（0 = 用方言默认；1 = 强制输出；-1 = 禁止）
+    int32_t maxLineLen;   ///< 单行长度上限（0 = 用方言默认）
+    int32_t blockNoStart; ///< 块号起始值（0 = 用方言默认）
+    int32_t blockNoStep;  ///< 块号增量（0 = 用方言默认）
+    int32_t reserved0;    ///< ABI 保留位（必须置 0）
+    int32_t reserved1;    ///< ABI 保留位（必须置 0）
+    int32_t reserved2;    ///< ABI 保留位（必须置 0；保证 8 字节对齐）
+} XnNcWriterOpts;
+
+/// NC 文本输出视图（借用视图，随 Arena 生命周期）[EVOLVING]
+typedef struct XnNcText {
+    int32_t    structSize; ///< 必须为 `sizeof(XnNcText)`；版本化打头
+    int32_t    nBlocks;    ///< 输出块数
+    int32_t    nLines;     ///< 输出物理行数
+    int32_t    reserved0;  ///< ABI 保留位（必须置 0）
+    int64_t    bytes;      ///< `text` 的字节数（不含结尾 NUL）
+    const char* text;      ///< NC 文本（**借用视图**：不可改写、不可释放）
+} XnNcText;
+
+/// NC 写出器（不透明；驻留于宿主提供的 Arena）[STABLE]
+typedef struct XnNcWriter XnNcWriter;
+
+/// G8 自检的分层判定 [STABLE]
+typedef enum XnNcCheckLevel {
+    XN_NC_CHECK_OK       = 0, ///< 三层全部通过
+    XN_NC_CHECK_LEXICAL  = 1, ///< 词法层失败（字符 / 数值格式 / 取值范围）
+    XN_NC_CHECK_SYNTAX   = 2, ///< 语法层失败（块结构 / G 码 / M 码 / 模态闭合）
+    XN_NC_CHECK_SEMANTIC = 3  ///< 语义层失败（圆弧 / 子程序 / 补偿 / 循环配对）
+} XnNcCheckLevel;
+
+/// G8 自检的失败细项码 [STABLE]
+typedef enum XnNcCheckCode {
+    XN_NC_CHECK_CODE_OK             = 0,  ///< 无失败
+    XN_NC_CHECK_CODE_BAD_CHAR       = 1,  ///< 非法字符
+    XN_NC_CHECK_CODE_BAD_NUMBER     = 2,  ///< 数值格式非法（如 "1.2.3"）
+    XN_NC_CHECK_CODE_VALUE_RANGE    = 3,  ///< 数值越界（超出控制器量程）
+    XN_NC_CHECK_CODE_BAD_WORD       = 4,  ///< 非法地址字
+    XN_NC_CHECK_CODE_BAD_GCODE      = 5,  ///< 非法 G 码
+    XN_NC_CHECK_CODE_BAD_MCODE      = 6,  ///< 非法 M 码
+    XN_NC_CHECK_CODE_EMPTY_BLOCK    = 7,  ///< 空块（只有块号而无任何指令）
+    XN_NC_CHECK_CODE_MODAL_OPEN     = 8,  ///< 模态未闭合（如补偿已进未取消）
+    XN_NC_CHECK_CODE_ARC_IJK        = 9,  ///< 圆弧 I/J/K 与终点/半径不自洽
+    XN_NC_CHECK_CODE_SUB_UNPAIRED   = 10, ///< 子程序 BEGIN/END 不配对
+    XN_NC_CHECK_CODE_COMP_UNPAIRED  = 11, ///< 补偿进入 / 取消不配对
+    XN_NC_CHECK_CODE_CYCLE_UNPAIRED = 12, ///< 循环进入 / 取消不配对
+    XN_NC_CHECK_CODE_LINE_TOO_LONG  = 13, ///< 单行超长
+    XN_NC_CHECK_CODE_NO_GEOMETRY    = 14, ///< 几何块缺终点字
+    XN_NC_CHECK_CODE_BAD_PROGRAM_NO = 15  ///< 程序号非法
+} XnNcCheckCode;
+
+/// G8 自检报告 [EVOLVING]
+typedef struct XnNcCheckReport {
+    int32_t        structSize; ///< 必须为 `sizeof(XnNcCheckReport)`；版本化打头
+    XnNcCheckLevel level;      ///< 失败所在层（`XN_NC_CHECK_OK` = 通过）
+    XnNcCheckCode  code;       ///< 失败细项码
+    int32_t        line;       ///< 失败所在行号（1 起；0 = 不适用）
+    int32_t        blockNo;    ///< 失败所在块号（0 = 该行无块号）
+    int32_t        col;        ///< 失败所在列（1 起；0 = 不适用）
+    const char*    message;    ///< 失败描述（**借用视图**；恒非 NULL）
+} XnNcCheckReport;
+
+/// 规范化算子种类 [STABLE]
+typedef enum XnNcOpKind {
+    XN_NC_OP_NONE       = 0, ///< 哨兵
+    XN_NC_OP_MOTION     = 1, ///< 运动块
+    XN_NC_OP_TOOL_CHG   = 2, ///< 换刀
+    XN_NC_OP_DWELL      = 3, ///< 停留
+    XN_NC_OP_CYCLE      = 4, ///< 固定循环
+    XN_NC_OP_SUB_BEGIN  = 5, ///< 子程序开始
+    XN_NC_OP_SUB_END    = 6, ///< 子程序结束
+    XN_NC_OP_PROG_BEGIN = 7, ///< 程序头
+    XN_NC_OP_PROG_END   = 8  ///< 程序尾
+} XnNcOpKind;
+
+/// 规范化算子（归一后的最小语义单元）[EVOLVING]
+typedef struct XnNcOp {
+    int32_t    structSize; ///< 必须为 `sizeof(XnNcOp)`；版本化打头
+    XnNcOpKind kind;       ///< 算子种类
+    XnMoveKind motion;     ///< 运动模态（运动块有效）
+    XnArcPlane plane;      ///< 平面
+    XnCompMode comp;       ///< 补偿状态
+    int32_t    arcFull;    ///< 非 0 = 整圆
+    int32_t    tool;       ///< 刀号
+    int32_t    line;       ///< 来源行号（1 起；供差异定位）
+    XnVec3     end;        ///< 终点（mm；运动块有效）
+    XnVec3     center;     ///< 圆心（mm；圆弧有效）
+    double     radius;     ///< 半径（mm；圆弧有效）
+    double     feed;       ///< 进给（mm/min）
+    double     rpm;        ///< 转速（rpm）
+} XnNcOp;
+
+/// 规范化中间表示（等价性比对的载体）[EVOLVING]
+typedef struct XnNcNorm {
+    int32_t  structSize; ///< 必须为 `sizeof(XnNcNorm)`；版本化打头
+    int32_t  nOps;       ///< 算子数
+    int32_t  reserved0;  ///< ABI 保留位（必须置 0）
+    int32_t  reserved1;  ///< ABI 保留位（必须置 0）
+    XnNcOp*  ops;        ///< 算子数组（**借用视图**：随 Arena 生命周期）
+} XnNcNorm;
+
+/// 等价性差异种类 [STABLE]
+typedef enum XnNcDiffKind {
+    XN_NC_DIFF_NONE      = 0, ///< 无差异
+    XN_NC_DIFF_COUNT     = 1, ///< 算子数不同
+    XN_NC_DIFF_KIND      = 2, ///< 算子种类不同
+    XN_NC_DIFF_GEOMETRY  = 3, ///< 几何不同（终点 / 圆心 / 半径）
+    XN_NC_DIFF_MODAL     = 4, ///< 模态不同（平面 / 补偿 / 进给 / 转速）
+    XN_NC_DIFF_TOOL      = 5, ///< 刀号不同
+    XN_NC_DIFF_STRUCTURE = 6  ///< 结构不同（子程序 / 循环配对等）
+} XnNcDiffKind;
+
+/// 等价性比对结果 [EVOLVING]
+typedef struct XnNcCompareResult {
+    int32_t      structSize; ///< 必须为 `sizeof(XnNcCompareResult)`；版本化打头
+    int32_t      equivalent; ///< 非 0 = 语义等价
+    int32_t      nOpsA;      ///< A 侧算子数
+    int32_t      nOpsB;      ///< B 侧算子数
+    int32_t      firstDiff;  ///< 首个差异的算子序号（-1 = 无差异）
+    int32_t      lineA;      ///< A 侧对应行号（0 = 未知）
+    int32_t      lineB;      ///< B 侧对应行号（0 = 未知）
+    XnNcDiffKind diffKind;   ///< 差异种类
+} XnNcCompareResult;
+
+/**
+ * @brief 在 Arena 中创建空的 NC 写出器。[EVOLVING]
+ * @param[in]  arena Arena（写出器本体在其中分配，无独立销毁入口）。
+ * @param[out] out   接收写出器指针。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `arena` 或 `out` 为 NULL。
+ * @retval XN_OOM Arena 配额不足。
+ * @note **无 Destroy 是刻意的**（与 `Mem.h` 的"只有整体释放"纪律一致）。
+ */
+XnStatus XnNcWriter_Create(XnArena* arena, XnNcWriter** out);
+
+/**
+ * @brief 填入写出选项的默认值。[EVOLVING]
+ * @param[out] opts 接收默认选项（`opts->structSize` 须为 `sizeof(XnNcWriterOpts)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `opts` 为 NULL。
+ * @note 默认值：`metric = 1`（公制）、`decimals = 0`、`lineNumbers = 0`、
+ *       `maxLineLen = 0`、`blockNoStart = 0`、`blockNoStep = 0`。
+ */
+XnStatus XnNcWriter_DefaultOpts(XnNcWriterOpts* opts);
+
+/**
+ * @brief 开启一次写出（绑定方言表与选项）。[EVOLVING]
+ * @param[in,out] w       写出器。
+ * @param[in]     dialect  方言表（只读；**生命周期须覆盖写出全过程**）。
+ * @param[in]     opts    写出选项（可空 = 取默认）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `w`/`dialect` 为 NULL，或 `opts->structSize` 不符。
+ * @note 同一写出器**重复 Begin 视为非法**（会丢弃已写内容），返回 `XN_BAD_PARAM`。
+ * @note 方言表的小数位/行宽/块号策略在此与选项**合并**：选项的非零值优先，
+ *       方言值作缺省，故"用户选择"永远压过"方言默认"。
+ */
+XnStatus XnNcWriter_Begin(XnNcWriter* w, const XnDialectTable* dialect,
+                          const XnNcWriterOpts* opts);
+
+/**
+ * @brief 追加一个输出块。[EVOLVING]
+ * @param[in,out] w     写出器。
+ * @param[in]     block 待写出的块（`block->structSize` 须为 `sizeof(XnNcBlock)`）。
+ * @param[out]    fault 接收失败分类（可空；失败时写入 `XN_POST_LIMIT` 等）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `w`/`block` 为 NULL、`structSize` 不符，或尚未 Begin。
+ * @retval XN_POST_UNREPRESENTABLE 块渲染后超过单行长度上限（**不折行、不截断**）。
+ * @retval XN_OOM Arena 分配失败。
+ * @note 块的 `text` 非空时**整块原样写出**；否则由 `words` 逐字渲染。
+ * @note **模态抑制在本层不重做**：哪些字该省已由 `XnModal_Decide` 判定并体现在
+ *       `words` 的内容里；写出器只忠实渲染，不做二次判断（两处各判一次会出现
+ *       "判据说省、渲染器又说写"的不一致）。
+ */
+XnStatus XnNcWriter_Append(XnNcWriter* w, const XnNcBlock* block,
+                            XnPostFault* fault);
+
+/**
+ * @brief 结束写出并取回文本视图。[EVOLVING]
+ * @param[in,out] w  写出器。
+ * @param[out]    out 接收文本视图（`out->structSize` 须为 `sizeof(XnNcText)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `w`/`out` 为 NULL、`structSize` 不符，或尚未 Begin。
+ * @note 返回的 `text` 是**借用视图**（随 Arena 生命周期），调用方不得改写或释放。
+ * @note 失败时**不写** `*out`（17 篇 §3.1 的失败契约）。
+ */
+XnStatus XnNcWriter_Finish(XnNcWriter* w, XnNcText* out);
+
+/**
+ * @brief 对 NC 文本做分层自检（**G8 门禁的判据入口**）。[EVOLVING]
+ * @param[in]  text   NC 文本（只读）。
+ * @param[in]  bytes  `text` 的字节数（不含结尾 NUL）。
+ * @param[in]  dialect 方言表（只读；用于判定合法的 G/M 码与格式）。
+ * @param[in]  depth  校验到哪一层为止（`XN_NC_CHECK_SEMANTIC` = 三层全查）。
+ * @param[out] rep    接收自检报告（`rep->structSize` 须为 `sizeof(XnNcCheckReport)`）。
+ * @return XnStatus 三层全部通过返回 `XN_OK`；否则返回 `XN_POST_FAULT`。
+ * @retval XN_BAD_PARAM `text`/`rep` 为 NULL、`rep->structSize` 不符。
+ * @note 失败原因在 `rep->code` 与 `rep->line`（**必须给出具体行号**，否则使用者
+ *       无法定位）；`rep->message` 为借用视图，恒非 NULL。
+ * @note 本入口不返回 `XnPostFault`：失败是**产物**的性质，不是运动的不变量。
+ */
+XnStatus XnNcCheck_Parse(const char* text, int64_t bytes,
+                         const XnDialectTable* dialect, XnNcCheckLevel depth,
+                         XnNcCheckReport* rep);
+
+/**
+ * @brief 把 NC 文本归一为中间表示（等价性比对的输入）。[EVOLVING]
+ * @param[in]  arena   Arena（算子数组在其中分配）。
+ * @param[in]  text    NC 文本（只读）。
+ * @param[in]  bytes   `text` 的字节数（不含结尾 NUL）。
+ * @param[in]  dialect 方言表（只读）。
+ * @param[out] out     接收中间表示（`out->structSize` 须为 `sizeof(XnNcNorm)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 形参为 NULL 或 `structSize` 不符。
+ * @retval XN_POST_FAULT 文本无法归一（解析失败；原因见 `XnNcCheck_Parse` 的码）。
+ * @retval XN_OOM Arena 分配失败。
+ * @note 归一是**模态无关**的：被省略的模态字在归一后被补回，因此"压缩后的
+ *       程序"与"未压缩的程序"能被逐算子比较——这正是 G8 的等价性断言对象。
+ */
+XnStatus XnNcNormalize(XnArena* arena, const char* text, int64_t bytes,
+                        const XnDialectTable* dialect, XnNcNorm* out);
+
+/**
+ * @brief 比对两份中间表示的语义等价性。[EVOLVING]
+ * @param[in]  a   第一份中间表示（只读）。
+ * @param[in]  b   第二份中间表示（只读）。
+ * @param[out] out 接收比对结果（`out->structSize` 须为 `sizeof(XnNcCompareResult)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 形参为 NULL 或 `structSize` 不符。
+ * @note 等价判据：算子数相同，且逐算子的**种类、几何、模态、刀号**相同；
+ *       数值比较按归一精度（`1e-6`）判等，故纯格式化差异不算不等价。
+ * @note 失败时**不写** `*out`（17 篇 §3.1 的失败契约）。
+ */
+XnStatus XnNcCompare(const XnNcNorm* a, const XnNcNorm* b,
+                     XnNcCompareResult* out);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* XN_POST_NCWRITER_H */

@@ -142,7 +142,7 @@ typedef struct XnPrepOpts {
 /// 毛坯干涉快检结果（`CHECK_STOCK` 阶段产物）[EVOLVING]
 typedef struct XnPrepStockCheck {
     int32_t    structSize;   ///< 必须为 `sizeof(XnPrepStockCheck)`；版本化打头
-    XnPrepFault fault;       ///< 检查失败分类（成功时为 `XN_PREP_OK`）
+    XnPrepFault fault;       ///< 检查失败分类（成功时为 `XN_PREPFAULT_OK`）
     int32_t    bbContain;    ///< 非 0 = 零件包围盒被毛坯包围盒包含
     int32_t    nUnlayerable; ///< 余量不足（< `A_p_min`）的面数
     int32_t    pad0;         ///< 显式填充（保持 8 字节对齐；ABI 保留位）
@@ -155,7 +155,7 @@ typedef struct XnPrepStockCheck {
 /// 几何准备流水线报告 [EVOLVING]
 typedef struct XnPrepReport {
     int32_t     structSize;      ///< 必须为 `sizeof(XnPrepReport)`；版本化打头
-    XnPrepFault fault;           ///< 流水线级失败分类（成功时为 `XN_PREP_OK`）
+    XnPrepFault fault;           ///< 流水线级失败分类（成功时为 `XN_PREPFAULT_OK`）
     int32_t     stageCount;      ///< `stage[]` 中**已执行**的阶段数（<= 8）
     XnHandle    geomSet;         ///< 产出的几何集合句柄；失败时为 0
     XnHandle    sewBody;         ///< 缝合后的模型引用；未缝合为 0
@@ -190,7 +190,7 @@ XnStatus XnPrep_AskDefaults(XnPrepOpts* opts);
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 空指针或 `structSize` 不符。
  * @retval XN_STALE_HANDLE 句柄悬空。
- * @retval XN_PREP_TOL_BAD 容差非法（<= 0，或缝合容差与最小壁厚下限冲突）。
+ * @retval XN_PREPFAULT_TOL_BAD 容差非法（<= 0，或缝合容差与最小壁厚下限冲突）。
  * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**（有效容差来自 XK）。
  * @note **换精度设置后诊断必须仍可复现**：报告里带的是本入口输出的实际生效值，
  *       不是用户输入的期望值。L6 离散与 L9 仿真应读同一个值，否则二者对

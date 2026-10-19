@@ -81,7 +81,7 @@ typedef struct XnDefeatRec {
 /// 去特征判定汇总（`XnDefeat_Analyze` 所建实体的属性视图）[EVOLVING]
 typedef struct XnDefeatReport {
     int32_t     structSize;    ///< 必须为 `sizeof(XnDefeatReport)`；版本化打头
-    XnPrepFault fault;         ///< 执行失败分类（成功时为 `XN_PREP_OK`）
+    XnPrepFault fault;         ///< 执行失败分类（成功时为 `XN_PREPFAULT_OK`）
     int32_t     nRec;          ///< 记录总数（含判定为"可加工"的特征，不止不可达者）
     int32_t     nUnreach;      ///< 判定为"不可加工"的记录数
     int32_t     nUnlayerable;  ///< 判定为"不可分层"的台阶数（《04 篇》§2.2）
@@ -104,7 +104,7 @@ typedef struct XnDefeatReport {
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符或 `opts->toolREff <= 0`。
  * @retval XN_STALE_HANDLE `body` 悬空。
  * @retval XN_WRONG_PARTITION `body` 属其它分区。
- * @retval XN_PREP_NONMANIFOLD 判定体的边/面非流形，邻接关系不可用。
+ * @retval XN_PREPFAULT_NONMANIFOLD 判定体的边/面非流形，邻接关系不可用。
  * @retval XN_OOM 记录数组超出 Arena 配额。
  * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**。
  * @note **判定不修改 `body` 指向的几何**，也不产出任何简化体（《04 篇》§2.1）。

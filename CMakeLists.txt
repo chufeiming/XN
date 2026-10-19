@@ -159,7 +159,8 @@ function(xn_make_skeleton_tu layer dir)
  *      （自动生成，无变更记录）
  *============================================================================*/
 ")
-    file(GLOB _hdrs "${CMAKE_CURRENT_SOURCE_DIR}/include/XN/${dir}/*.h")
+    file(GLOB _hdrs CONFIGURE_DEPENDS
+         "${CMAKE_CURRENT_SOURCE_DIR}/include/XN/${dir}/*.h")
     foreach(_h IN LISTS _hdrs)
         # 基准必须是 include/（编译器 -I 指到这里），不是 include/XN/。
         # 否则会生成 `#include "Math/Pos.h"` 而编译器去找 include/Math/Pos.h —— 找不到。
@@ -190,7 +191,14 @@ function(xn_add_layer name)
 
     # 源文件来自 src/<Dir>/；骨架期为空
     if(NOT A_SOURCES)
-        file(GLOB_RECURSE _found "${CMAKE_CURRENT_SOURCE_DIR}/src/${A_DIR}/*.cpp")
+        # ⚠️ **必须带 CONFIGURE_DEPENDS**（rev2，2026-10-13 负责人修正）。
+        # 无参 `file(GLOB)` 只在**配置期**求值一次 ⇒ 新增的源文件/头文件在
+        # 增量构建里**根本不会进编译**，于是"新头自动获得编译期验证"这个
+        # 承诺（D-09）在增量场景下是**假的**：头写错了，要等到有人手工
+        # 重新 configure 或 CI 全新配置才暴露。
+        # `CONFIGURE_DEPENDS` 让构建系统每次构建前重扫目录，代价可忽略。
+        file(GLOB_RECURSE _found CONFIGURE_DEPENDS
+             "${CMAKE_CURRENT_SOURCE_DIR}/src/${A_DIR}/*.cpp")
         set(A_SOURCES ${_found})
     endif()
 
@@ -219,7 +227,10 @@ endfunction()
 # 每个公共头生成一个"只 include 它自己"的 TU ⇒ 验证头可独立编译。
 # 违反时（缺 include / 依赖传递包含 / 未声明标识符）在此编译失败。
 set(_hc_sources "")
-file(GLOB_RECURSE XN_ALL_HDRS "${CMAKE_CURRENT_SOURCE_DIR}/include/XN/*.h")
+# 同上：CONFIGURE_DEPENDS —— 新增公共头必须**立刻**进入自包含检查，
+# 否则"头自包含检查"这个门禁会随时间越来越不完整（新增的头永远不被检）。
+file(GLOB_RECURSE XN_ALL_HDRS CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/include/XN/*.h")
 list(SORT XN_ALL_HDRS)
 foreach(_h IN LISTS XN_ALL_HDRS)
     file(RELATIVE_PATH _rel "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_h}")
@@ -382,3 +393,16 @@ set(XN_GATE_DESCRIPTIONS
 )
 
 include(cmake/XNGates.cmake)
+
+# ── 常驻守望进程（开发期）─────────────────────────────────────────────────
+# 见 txt/XN/23_项目决策记录.md D-13：把"波末验收"前移为"落盘即验"。
+# 它是**开发期工具**，不进门禁（门禁由 XNGates.cmake 注册，两者职责不同）。
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_custom_target(xn_watch
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/xn_watch.py
+                --root ${CMAKE_CURRENT_SOURCE_DIR}
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        COMMENT "XN 常驻守望：变更后自动 configure/build/test/门禁（Ctrl-C 退出）")
+    message(STATUS "XN: 常驻守望目标 xn_watch 已就绪（cmake --build build --target xn_watch）")
+endif()

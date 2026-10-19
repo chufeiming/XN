@@ -121,7 +121,7 @@ typedef struct XnBarClamp {
 /// 棒料装夹可行性结果 [STABLE]
 typedef struct XnBarFit {
     int32_t    structSize;   ///< 必须为 `sizeof(XnBarFit)`；版本化打头
-    XnPrepFault fault;       ///< 失败分类（装得下时为 `XN_PREP_OK`）
+    XnPrepFault fault;       ///< 失败分类（装得下时为 `XN_PREPFAULT_OK`）
     int32_t    fits;         ///< 非 0 = 装得下
     int32_t    pad0;         ///< 显式填充（保持 8 字节对齐；ABI 保留位）
     double     barDia;       ///< 棒料直径（mm）
@@ -198,7 +198,7 @@ XnStatus XnStock_AskAllowance(int32_t part, XnHandle geomSet,
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**。
  * @note 装不下时**不返回错误码**，而是 `XN_OK` + `out->fits = 0` +
- *       `out->fault = XN_PREP_STOCK_SMALL`：这是一个**成功的判定结论**，
+ *       `out->fault = XN_PREPFAULT_STOCK_SMALL`：这是一个**成功的判定结论**，
  *       不是执行失败（对照 `Status.h` 对 `XN_SIM_GOUGE_FOUND` 的同类处置）。
  * @note 两条判据（《04 篇》§5.1）：① 棒料直径 < 零件最大截面外接圆直径；
  *       ② 中心偏心量 > `t_chuck`（夹头夹不住）。任一成立即 `fits = 0`。
@@ -210,12 +210,12 @@ XnStatus XnStock_CheckBarFit(int32_t part, XnHandle geomSet,
  * @brief 构造棒料夹持段实体（供 L9 碰撞检查作夹具用）。[STABLE]
  * @param[in]  part   所属分区号。
  * @param[in]  stock  毛坯定义（提供棒料直径与坐标系）。
- * @param[in]  clamp  夹持建模参数（`XN_CLAMP_NONE` 时返回 `XN_PREP_STOCK_SMALL`）。
+ * @param[in]  clamp  夹持建模参数（`XN_CLAMP_NONE` 时返回 `XN_PREPFAULT_STOCK_SMALL`）。
  * @param[in]  arena  Arena（夹持段实体在其中分配）。
  * @param[out] out    接收夹持段体的外部引用句柄。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
- * @retval XN_PREP_STOCK_SMALL 夹持方式为 `XN_CLAMP_NONE`（不建模夹持）。
+ * @retval XN_PREPFAULT_STOCK_SMALL 夹持方式为 `XN_CLAMP_NONE`（不建模夹持）。
  * @retval XN_OOM Arena 配额不足。
  * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**。
  * @note 夹持段是**刀路不可进入区**：车削策略读它来限制 Z 向起点，碰撞检查读它

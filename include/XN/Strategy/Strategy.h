@@ -45,6 +45,7 @@
 #include "XN/Math/Pos.h"
 #include "XN/Motion/Toolpath.h"
 #include "XN/Setup/Setup.h"
+#include "XN/Strategy/Common.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -131,8 +132,10 @@ XnStatus XnStrategy_Find(const char* key, XnHandle* out);
  * @param[in]     part  所属分区号。
  * @param[in]     strat 策略句柄。
  * @param[in]     op    工序句柄（提供几何、刀具、留量与 Setup 上下文）。
- * @param[in]     opts  策略选项（结构体布局由策略描述符的 `optsSize` 决定；
+ * @param[in]     opts  策略**族特有**选项（结构体布局由策略描述符的 `optsSize` 决定；
  *                       首字段须为 `structSize`，等于 `optsSize`）。
+ * @param[in]     common 跨族**通用**参数（`XnStratCommon`；可空 = 用引擎默认）。
+ *                       **rev2 新增**：通用参数与族选项**并列**传入，不嵌套。
  * @param[in]     arena Arena（刀路在其中分配）。
  * @param[in,out] stock 残料模型（可空；非空时按预测结果就地更新，
  *                       **更新后 `predicted` 置 1**，见 Setup.h 更新纪律）。
@@ -146,10 +149,19 @@ XnStatus XnStrategy_Find(const char* key, XnHandle* out);
  * @note `opts` 的实际类型由策略决定，故本入口取 `const void*` 语义
  *       （以 `const XnStratOptsBase*` 传入）。**布局由 `structSize` 自证**，
  *       不做静默重解释——传错布局必须显式失败。
+ *
+ * @note **rev2（2026-10-19，负责人裁决 D-10）**：新增 `common` 形参，
+ *       把**通用参数**与**族特有参数**分开传。原设计只有 `const void* opts`
+ *       一个入口，导致通用参数（弦高公差/刀轨间距/走刀次数/安全面/自检开关）
+ *       只能"复制进每个族的 opts"——10 个族复制 6 个字段，改一次改 10 处。
+ *       现在通用参数有**单一归属** `XN/Strategy/Common.h` 的 `XnStratCommon`，
+ *       族选项只放本族特有量。
+ *       **为什么现在改成本为零**：ABI 基线是 0.1.0 且**尚未发布**；
+ *       等 L6 落地后再改就是一次带迁移说明的破坏性变更。
  */
 XnStatus XnStrategy_Run(int32_t part, XnHandle strat, XnHandle op,
-                        const void* opts, XnArena* arena,
-                        XnStockModel* stock, XnToolpath** out);
+                        const XnStratCommon* common, const void* opts,
+                        XnArena* arena, XnStockModel* stock, XnToolpath** out);
 
 /**
  * @brief 查询策略的参数描述表。[STABLE]

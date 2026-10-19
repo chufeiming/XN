@@ -125,7 +125,7 @@ typedef struct XnGeomSet {
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（`out`/`arena` 为空）。
  * @retval XN_STALE_HANDLE 体引用悬空。
- * @retval XN_PREP_NONMANIFOLD 缝合配对不自洽（《04 篇》§3.1 Step 3 的非流形检查）。
+ * @retval XN_PREPFAULT_NONMANIFOLD 缝合配对不自洽（《04 篇》§3.1 Step 3 的非流形检查）。
  * @retval XN_OOM Arena 配额不足（百万面零件的分组数组可到数十 MB）。
  * @retval XN_NOT_IMPLEMENTED 未链接 XK（`XN_HAVE_XK` 未定义）时的**降级返回**。
  * @note **不做几何简化**（《04 篇》§2.1 核心裁决）：本入口只建立索引与标注，

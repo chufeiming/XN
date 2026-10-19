@@ -200,15 +200,43 @@ typedef enum XnSeverity {
 
 /** L4 几何准备段的结构化失败分类（`XN_PREP_FAULT` 的原因出参）。[STABLE] */
 typedef enum XnPrepFault {
-    XN_PREP_OK             = 0,  ///< 无失败
-    XN_PREP_NO_BODY        = 1,  ///< 输入体缺失或句柄悬空
-    XN_PREP_TOL_BAD        = 2,  ///< 容差非法（<= 0，或与最小壁厚冲突）
-    XN_PREP_NONMANIFOLD    = 3,  ///< 非流形：缝合配对不自洽
-    XN_PREP_STOCK_SMALL    = 4,  ///< 毛坯装不下零件（棒料装不下 / 夹头夹不住）
-    XN_PREP_MERGE_REJECTED = 5,  ///< 合并全部候选被保形约束否决
-    XN_PREP_UNREACHABLE    = 6,  ///< 检出不可达特征（原因见 `XnUnreach` 出参）
-    XN_PREP_OTHER          = 7   ///< 其它
+    XN_PREPFAULT_OK             = 0,  ///< 无失败
+    XN_PREPFAULT_NO_BODY        = 1,  ///< 输入体缺失或句柄悬空
+    XN_PREPFAULT_TOL_BAD        = 2,  ///< 容差非法（<= 0，或与最小壁厚冲突）
+    XN_PREPFAULT_NONMANIFOLD    = 3,  ///< 非流形：缝合配对不自洽
+    XN_PREPFAULT_STOCK_SMALL    = 4,  ///< 毛坯装不下零件（棒料装不下 / 夹头夹不住）
+    XN_PREPFAULT_MERGE_REJECTED = 5,  ///< 合并全部候选被保形约束否决
+    XN_PREPFAULT_UNREACHABLE    = 6,  ///< 检出不可达特征（原因见 `XnUnreach` 出参）
+    XN_PREPFAULT_OTHER          = 7   ///< 其它
 } XnPrepFault;
+
+/** L6 刀路策略段的结构化失败分类（`XN_STRAT_FAULT` 的原因出参）。[STABLE]
+ *
+ *  @note 与 `XnPrepFault` 同理**下沉 L0**：C 不能前向声明 enum，
+ *        而策略段的失败分类需被 L6/L9/L10 共同引用（诊断、仿真、后处理
+ *        都要把策略失败翻译成人话）。故与 `XnPrepFault` 并列置于本头。
+ */
+typedef enum XnStratFault {
+    XN_STRATFAULT_OK           = 0,  ///< 无失败
+    XN_STRATFAULT_NO_GEOM      = 1,  ///< 目标几何缺失或句柄悬空
+    XN_STRATFAULT_EMPTY        = 2,  ///< 加工区域为空（无材料可去除）
+    XN_STRATFAULT_UNREACHABLE  = 3,  ///< 区域不可达（刀具/余量/夹具约束）
+    XN_STRATFAULT_TOL          = 4,  ///< 离散公差无法满足（严于几何能力）
+    XN_STRATFAULT_STOCK        = 5,  ///< 残料模型不足或不可信（见 `XnStockModel.predicted`）
+    XN_STRATFAULT_PARAM        = 6,  ///< 策略参数非法或相互冲突
+    XN_STRATFAULT_MACHINE      = 7,  ///< 机床能力不足（如需五轴而机床非五轴）
+    XN_STRATFAULT_OTHER        = 8   ///< 其它
+} XnStratFault;
+
+/**
+ * @brief 取刀路策略段失败的文本描述。[STABLE]
+ * @param[in] fault 失败种类。
+ * @return 文本常量，恒非 NULL；未登记值返回 `XN_STRAT_` 族名 + `UNKNOWN`
+ *         拼成的哨兵文本（**该串是字面量、不是符号**）。
+ * @note 与 `XnStatus_Text` 同风格：诊断路径上不得再失败。
+ * @see XnStratFault
+ */
+const char* XnStrat_FaultText(XnStratFault fault);
 
 /**
  * @brief 取几何准备段失败的文本描述。[STABLE]

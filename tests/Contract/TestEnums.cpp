@@ -95,16 +95,33 @@ XN_TEST(Enums, Core)
     XN_CHECK_ENUM_VALUE(XN_DIAG_ASSERT, 4);   // 末值锚
 
     /* XnPrepFault：几何准备的结构化失败分类（Status.h rev2 追加；`XN_PREP_FAULT`
-     * 的原因出参）。**表尾追加**（见 Completeness 的索引锚说明）。 */
+     * 的原因出参）。**表尾追加**（见 Completeness 的索引锚说明）。
+     * ⚠️ 2026-10-19 rev2：枚举值前缀由 `XN_PREP_*` 改为 `XN_PREPFAULT_*`。
+     * 原因：段失败枚举值与**同段的错误码宏**共用 `XN_PREP_` 前缀会撞名——
+     * 编译器在枚举体内展开宏即语法错误（`XN_STRAT_UNREACHABLE` 已实测炸过）。
+     * ⇒ 段失败枚举一律用 `XN_<SEG>FAULT_*`，与错误码宏 `XN_<SEG>_*` 分离。 */
     XN_CHECK_ENUM_WIDTH(XnPrepFault);
-    XN_CHECK_ENUM_VALUE(XN_PREP_OK, 0);
-    XN_CHECK_ENUM_VALUE(XN_PREP_NO_BODY, 1);
-    XN_CHECK_ENUM_VALUE(XN_PREP_TOL_BAD, 2);
-    XN_CHECK_ENUM_VALUE(XN_PREP_NONMANIFOLD, 3);
-    XN_CHECK_ENUM_VALUE(XN_PREP_STOCK_SMALL, 4);
-    XN_CHECK_ENUM_VALUE(XN_PREP_MERGE_REJECTED, 5);
-    XN_CHECK_ENUM_VALUE(XN_PREP_UNREACHABLE, 6);
-    XN_CHECK_ENUM_VALUE(XN_PREP_OTHER, 7);    // 末值锚
+    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_OK, 0);
+    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_NO_BODY, 1);
+    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_TOL_BAD, 2);
+    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_NONMANIFOLD, 3);
+    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_STOCK_SMALL, 4);
+    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_MERGE_REJECTED, 5);
+    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_UNREACHABLE, 6);
+    XN_CHECK_ENUM_VALUE(XN_PREPFAULT_OTHER, 7);    // 末值锚
+
+    /* XnStratFault：刀路策略段的结构化失败分类（Status.h rev3 追加；
+     * `XN_STRAT_FAULT` 的原因出参）。前缀规则同 XnPrepFault。 */
+    XN_CHECK_ENUM_WIDTH(XnStratFault);
+    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_OK, 0);
+    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_NO_GEOM, 1);
+    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_EMPTY, 2);
+    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_UNREACHABLE, 3);
+    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_TOL, 4);
+    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_STOCK, 5);
+    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_PARAM, 6);
+    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_MACHINE, 7);
+    XN_CHECK_ENUM_VALUE(XN_STRATFAULT_OTHER, 8);   // 末值锚
 }
 
 // ── Math/Pos.h ─────────────────────────────────────────────────────────────
@@ -399,5 +416,5 @@ XN_TEST(Enums, Completeness)
     XN_CHECK_EQ(static_cast<long long>(XN_DIALECT_CUSTOM), kSpans[21].last);
     XN_CHECK_EQ(static_cast<long long>(XN_POST_OTHER), kSpans[22].last);
     XN_CHECK_EQ(static_cast<long long>(XN_EV_COMMENT), kSpans[23].last);
-    XN_CHECK_EQ(static_cast<long long>(XN_PREP_OTHER), kSpans[24].last);
+    XN_CHECK_EQ(static_cast<long long>(XN_PREPFAULT_OTHER), kSpans[24].last);
 }
