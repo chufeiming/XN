@@ -57,8 +57,22 @@
  *         处置——本用例把原"降级路径"断言改为**写入端被拒**（`MotionIrStats` 内
  *         的两处 + 同用例末尾的"写入端圆弧几何门"七组断言）；弧长统计里的退化
  *         分支降为**纵深防御**（正常路径不应再触发）。
- *         待裁——无（D-56 已裁决）；连带发现：进刀段 `Entry.cpp` 的圆弧/螺旋进刀
- *         与该判据冲突（终点在刀轴上、不在圆上），已在实现侧文件头缺口 ⑦ 登记。
+ *         待裁——无（D-56 已裁决）；连带发现：进刀段 `Entry.cpp` 的圆弧进刀与该判据
+ *         冲突（终点在刀轴上、不在圆上）——**已处置**（圆弧进刀改为"下切直线 +
+ *         平面圆弧"两段式 ⇒ 起点与终点**同在圆上**）；螺旋进刀**不受**该判据约束
+ *         （作用域按几何语义限定为 `XN_MOVE_ARC`），其终点不自洽是**另一个**独立
+ *         缺口（IR 缺"螺旋起止方位角/螺距"字段），见 `src/Motion/Entry.cpp` 文件头
+ *         缺口 ①。
+ *      ④ 现象——圆弧进刀的长度预估原用**斜边式** `sqrt((ρ·ψ)² + depth²)`（出自"单条
+ *         复合路径"的旧设想），与实际产出的两条 Move（"下切直线 + 平面圆弧"）不符
+ *         ⇒ **系统性偏小**（低估路径长对工时估算与碰撞路径长度是**不安全**的方向）。
+ *         依据——负责人裁决 **D-79**（登记于 `23 篇`）：预估改按**两段式实际路径长
+ *         之和** `depth + ρ·ψ`（弧段用 D-55 的**真实扫角**口径），冻结头
+ *         `include/XN/Motion/Entry.h` 的 @note 同步订正（**纯注释、零 ABI**）。
+ *         处置——本用例断言：预估与实际产出两段的长度之和**逐位相同**（容差 0 ⇒
+ *         位模式相同）、旧斜边式口径**偏小**（差值 > 0）、其余三种进刀
+ *         （插入/斜坡/螺旋）的 `LeadLength` **逐位不变**。
+ *         待裁——无（D-79 已裁决）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/{Entry,Toolpath}.h
@@ -70,6 +84,16 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  **D-79** 长度口径回归断言并入 `Unit.MotionEntryBuildDeterminism`：
+ *                     断言 `XN_ENTRY_ARC` 的预估 == 实际产出两段的长度之和（**逐位**
+ *                     相同，容差 0）、旧斜边式口径**偏小**（差值 > 0）、错向检查
+ *                     （预估 ≤ 实际路径总长）、插入/斜坡/螺旋三种的 `LeadLength`
+ *                     **逐位不变**
+ *      2026-10-20  rev3  圆弧进刀**两段式**回归用例并入 `Unit.MotionEntryBuildDeterminism`
+ *                     （新增用例须登记在 `tests/Framework/TestMain.cpp`，该文件不在本组
+ *                     路权 ⇒ 按纪律并入已登记用例）：断言弧段起点/终点**同在圆上**
+ *                     （D-56 判据）、终点 = 主体首点、切向 = 主体行进方向、扫角 = ψ
+ *                     （弧长 = ρ·ψ）
  *      2026-10-20  rev2  弧长用例改造（D-55）：以"同一对端点、只换旋向"的 90°/270°
  *                     对照组替代原"现行小角差口径"的固化断言；畸形弧（起点落在圆心）
  *                     的降级路径单列一条显式断言
@@ -228,6 +252,29 @@ XnMove MoveAt(const XnToolpath* tp, int32_t i)
         return empty;
     }
     return *mv;
+}
+
+/// 两点距离（3D，mm）。
+double VecDist(const XnVec3& a, const XnVec3& b)
+{
+    const double dx = a.x - b.x;
+    const double dy = a.y - b.y;
+    const double dz = a.z - b.z;
+    return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+/// 向量长度（3D）。
+double VecLen(const XnVec3& v)
+{
+    return sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+}
+
+/// 双精度值的 IEEE-754 位模式（取证用：证明两个 double **逐位**相同）。
+unsigned long long DoubleBits(double v)
+{
+    unsigned long long u = 0;
+    memcpy(&u, &v, sizeof(u));
+    return u;
 }
 
 } // namespace
@@ -699,7 +746,7 @@ XN_TEST(Unit, MotionEntryLeadLength)
                        XN_MOTION_LEAD_INFEASIBLE);
     XN_CHECK_EQ(fault, XN_ENTRY_FAULT_LENGTH);
 
-    /* ── 圆弧进刀：弧半径 ≥ R，长度 = sqrt(sweep² + depth²) ───────────── */
+    /* ── 圆弧进刀：弧半径 ≥ R，长度 = **两段式实际路径长之和**（D-79）───────── */
     XnEntryOpts arc = opts;
     arc.kind = XN_ENTRY_ARC;
     arc.arcAngleDeg = 90.0;
@@ -708,9 +755,14 @@ XN_TEST(Unit, MotionEntryLeadLength)
     XN_CHECK_STATUS(XnEntry_LeadLength(&arc, &tool, 2.0, &length, &fault));
     XN_CHECK_EQ(fault, XN_ENTRY_FAULT_NONE);
     {
-        const double sweep = (90.0 / 360.0) * 2.0 * kPi * 3.0;
-        XN_CHECK_NEAR(length, sqrt(sweep * sweep + 4.0), 1e-12,
-                      "圆弧进刀长度 = sqrt(sweep² + depth²)");
+        /* D-79：口径 = 下切段（`depth`）＋ 平面弧段（半径 × **真实扫角** ψ，ψ 以弧度
+         * 计）。原为**斜边式** `sqrt(sweep² + depth²)`，出自"单条复合路径"的旧设想
+         * ⇒ 与实际产出的两条 Move（"下切直线 + 平面圆弧"）不符、**系统性偏小**。 */
+        const double arcLen = 3.0 * ((90.0 / 360.0) * 2.0 * kPi);
+        XN_CHECK_NEAR(length, 2.0 + arcLen, 0.0,
+                      "D-79：圆弧进刀长度 = depth + 半径 × 真实扫角（逐位相同，容差 0）");
+        /* 旧斜边式口径**偏小**（差值 > 0）⇒ 订正后不再低估路径长（低估方向不安全） */
+        XN_CHECK_TRUE(length > sqrt(arcLen * arcLen + 4.0));
     }
 
     /* 弧半径小于刀具半径 ⇒ 报半径不可行（不偷偷放大弧半径）。 */
@@ -822,6 +874,224 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
     XN_CHECK_EQ(MoveAt(out1, 2).arcPlane, XN_ARC_NONE);
     /* 关节角恒为 0（L7 不产出关节角，那是 L8 的职责） */
     XN_CHECK_EQ(MoveAt(out1, 2).jointValid, 0);
+
+    /* ── 圆弧进刀：**两段式**（下切直线 `LEAD_IN` + 平面圆弧 `ARC`）──────────
+     * 背景（D-56 写入端圆弧几何门）：平面圆弧的**起点**（前一条 Move 的 `pt`）与
+     * **终点**到 `center` 的距离必须等于 `radius` ⇒ 圆弧进刀若把主体首点（刀轴
+     * 上）当作弧终点，终点到圆心 = depth ≠ radius ⇒ **写入端必拒**（`XnEntry_Build`
+     * 以 `XN_MATH_DEGENERATE` 失败 ⇒ 圆弧进刀整条路径不可用）。
+     * ⇒ 产出侧改为两段：① 沿刀轴下切到**圆上的弧起点**；② 平面圆弧**终点 = 主体
+     * 首点**（亦在圆上）⇒ 起点与终点**同在圆上** ⇒ 通过 D-56 校验。
+     *
+     * 本例的几何（刀轴 +Z ⇒ 基准面 XY；主体首点 p0 = (10,0,0)；主体行进方向 +X ⇒
+     * 进刀水平方向 h = (1,0,0)；弧半径 ρ = 6；弧角 ψ = 90°；下切深度 = 2）：
+     *   圆心   c = p0 + ρ·(n×h) = (10, 6, 0)
+     *   弧起点 S = c + ρ·(−(n×h)·cos ψ − h·sin ψ) = (4, 6, 0)
+     *   接近点 A = S + depth·z = (4, 6, 2)
+     *   圆弧段 S→p0（逆时针，扫角 = ψ）⇒ 弧长 = ρ·ψ = 3π
+     */
+    XnEntryOpts arc = opts;
+    arc.kind = XN_ENTRY_ARC;
+    arc.arcAngleDeg = 90.0;
+    arc.arcRadius = 6.0;                             // ρ = 6 ≥ 刀具半径 R = 3
+    arc.length = 2.0;                                // 下切深度 = 2 mm
+    arc.stepDown = 0.0;                              // 名义切深未知 ⇒ 跳过切深比例校验
+    arc.maxGrowFactor = 0.0;                         // 不限膨胀预算
+    XnToolpath* arcOut = nullptr;
+    XnToolpath* arcOut2 = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &arcOut));
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &arcOut2));
+    XN_REQUIRE_TRUE(arcOut != nullptr && arcOut2 != nullptr);
+    fault = XN_ENTRY_FAULT_BUDGET;
+    XN_CHECK_STATUS(XnEntry_Build(&arc, &tool, in, arcOut, &fault));
+    XN_CHECK_EQ(fault, XN_ENTRY_FAULT_NONE);
+    /* 确定性：同一输入两次构造 ⇒ 逐字节相同 */
+    fault = XN_ENTRY_FAULT_BUDGET;
+    XN_CHECK_STATUS(XnEntry_Build(&arc, &tool, in, arcOut2, &fault));
+    XN_CHECK_EQ(fault, XN_ENTRY_FAULT_NONE);
+    XN_CHECK_TRUE(SameStream(arcOut, arcOut2));
+
+    /* 产出条数 = 输入 3 条 + 接近快移 + 下切直线段 + 平面圆弧 + 退刀段 = 7 */
+    XN_CHECK_EQ(XnToolpath_Count(arcOut), 7);
+    XN_CHECK_EQ(MoveAt(arcOut, 0).kind, XN_MOVE_RAPID);      // 输入自带的快移
+    XN_CHECK_EQ(MoveAt(arcOut, 1).kind, XN_MOVE_RAPID);      // 接近快移
+    XN_CHECK_EQ(MoveAt(arcOut, 2).kind, XN_MOVE_LEAD_IN);    // 下切直线段
+    XN_CHECK_EQ(MoveAt(arcOut, 3).kind, XN_MOVE_ARC);        // 平面圆弧段
+    XN_CHECK_EQ(MoveAt(arcOut, 4).kind, XN_MOVE_FEED);       // 切削主体首条
+    XN_CHECK_EQ(MoveAt(arcOut, 6).kind, XN_MOVE_LEAD_OUT);   // 退刀段
+
+    /* ── **几何自洽**：弧的起点与终点**同在圆上**（D-56 的判据本身）────────── */
+    const XnMove arcMv = MoveAt(arcOut, 3);
+    const XnMove leadMv = MoveAt(arcOut, 2);
+    XN_CHECK_NEAR(VecDist(leadMv.pt, arcMv.center), arcMv.radius, 1e-9,
+                  "圆弧段起点（= 前一条 Move 的 pt）落在圆上");
+    XN_CHECK_NEAR(VecDist(arcMv.pt, arcMv.center), arcMv.radius, 1e-9,
+                  "圆弧段终点落在圆上");
+    XN_CHECK_NEAR(arcMv.radius, 6.0, 0.0, "圆弧半径 = opts.arcRadius");
+    XN_CHECK_EQ(arcMv.arcPlane, XN_ARC_XY);
+    XN_CHECK_EQ(arcMv.arcSense, XN_ARC_CCW);
+    XN_CHECK_EQ(arcMv.arcFull, 0);
+    /* 圆心 = 主体首点 + ρ·(n×h) */
+    XN_CHECK_NEAR(arcMv.center.x, 10.0, 1e-12, "圆心 X");
+    XN_CHECK_NEAR(arcMv.center.y, 6.0, 1e-12, "圆心 Y");
+    XN_CHECK_NEAR(arcMv.center.z, 0.0, 1e-12, "圆心 Z");
+    /* 圆弧终点 = 切削主体首点 ⇒ 进刀段与主体**首尾相接**（无跳变） */
+    XN_CHECK_NEAR(arcMv.pt.x, 10.0, 1e-12, "圆弧终点 = 主体首点 X");
+    XN_CHECK_NEAR(arcMv.pt.y, 0.0, 1e-12, "圆弧终点 = 主体首点 Y");
+    XN_CHECK_NEAR(arcMv.pt.z, 0.0, 1e-12, "圆弧终点 = 主体首点 Z");
+    /* 下切直线段：沿刀轴、长度 = depth，终点 = 弧起点（与主体首点同高） */
+    XN_CHECK_NEAR(VecDist(MoveAt(arcOut, 1).pt, leadMv.pt), 2.0, 1e-12,
+                  "下切直线段长度 = depth");
+    XN_CHECK_NEAR(leadMv.pt.x, 4.0, 1e-9, "弧起点 X");
+    XN_CHECK_NEAR(leadMv.pt.y, 6.0, 1e-9, "弧起点 Y");
+    XN_CHECK_NEAR(leadMv.pt.z, 0.0, 1e-12, "弧起点 Z（与主体首点同高）");
+    /* 下切直线段不带圆弧字段（无圆弧的 kind 写零值圆弧字段） */
+    XN_CHECK_NEAR(leadMv.radius, 0.0, 0.0, "无圆弧的 kind 写零值圆弧字段");
+    XN_CHECK_EQ(leadMv.arcPlane, XN_ARC_NONE);
+    /* 弧在主体首点处的切向 = 进刀水平方向 h = 主体行进方向（**相切进刀**） */
+    {
+        const XnVec3 u = {arcMv.pt.x - arcMv.center.x, arcMv.pt.y - arcMv.center.y,
+                           arcMv.pt.z - arcMv.center.z};
+        const double ul = VecLen(u);
+        XN_REQUIRE_TRUE(ul > 0.0);
+        const XnVec3 tan = {-u.y, u.x, 0.0};         // 切向 = n×u（n = 基准面正方向 +Z）
+        XN_CHECK_NEAR(VecLen(tan) / ul, 1.0, 1e-12, "切向与半径向量等长且正交");
+        XN_CHECK_NEAR(tan.x / ul, 1.0, 1e-9, "弧在主体首点处的切向 = +X（主体行进方向）");
+        XN_CHECK_NEAR(tan.y / ul, 0.0, 1e-9, "弧在主体首点处的切向 = +X（主体行进方向）");
+    }
+    /* 扫角 = ψ（不是 2π−ψ）⇒ 弧长 = ρ·ψ：由切削总长反证（若为 2π−ψ 则差 ρ·π） */
+    {
+        XnToolpathStats arcStats;
+        memset(&arcStats, 0, sizeof(arcStats));
+        arcStats.structSize = static_cast<int32_t>(sizeof(XnToolpathStats));
+        XN_CHECK_STATUS(XnToolpath_Stats(arcOut, &arcStats));
+        /* 退刀段长度取自产出流（退刀镜像口径见 Entry.cpp 文件头缺口 ④），
+         * 使本断言只锁定**圆弧段**的扫角，不绑定退刀几何。 */
+        const double leadOutLen = VecDist(MoveAt(arcOut, 6).pt, MoveAt(arcOut, 5).pt);
+        const double expectCut = 2.0 + 6.0 * (kPi * 0.5) + 0.0 + 10.0 + 0.0 + leadOutLen;
+        XN_CHECK_NEAR(arcStats.cutLength, expectCut, 1e-9,
+                      "圆弧段扫角 = ψ = 90° ⇒ 弧长 = ρ·ψ（若为 2π−ψ 则差 ρ·π）");
+    }
+
+    /* ── **D-79：长度预估 = 实际产出两段的长度之和**（"预估即事实"）────────────
+     * 旧口径 `sqrt((ρ·ψ)² + depth²)`（**斜边式**）出自"单条复合路径"的旧设想，与
+     * 实际产出的两条 Move 不符 ⇒ **系统性偏小**（低估路径长对工时估算与碰撞路径
+     * 长度是**不安全**的方向）⇒ 预估改按**两段之和**（下切段 + 平面弧段）。
+     * 本例：ρ = 6、ψ = 90°、depth = 2 ⇒ 弧段长 = 6·(π/2)，下切段长 = 2。 */
+    {
+        double leadLen = -1.0;                        // 哨兵
+        fault = XN_ENTRY_FAULT_BUDGET;
+        XN_CHECK_STATUS(XnEntry_LeadLength(&arc, &tool, 2.0, &leadLen, &fault));
+        XN_CHECK_EQ(fault, XN_ENTRY_FAULT_NONE);
+        /* 实际产出：接近快移 + 下切直线段 + 平面圆弧段 ⇒ 单独汇总得"两段之和" */
+        XnToolpath* seg = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &seg));
+        XN_REQUIRE_TRUE(seg != nullptr);
+        const XnMove mvApproach = MoveAt(arcOut, 1);    // 接近快移
+        const XnMove mvLead = MoveAt(arcOut, 2);        // 下切直线段
+        const XnMove mvArc = MoveAt(arcOut, 3);          // 平面圆弧段
+        XN_CHECK_STATUS(XnToolpath_Push(seg, &mvApproach));
+        XN_CHECK_STATUS(XnToolpath_Push(seg, &mvLead));
+        XN_CHECK_STATUS(XnToolpath_Push(seg, &mvArc));
+        XnToolpathStats segStats;
+        memset(&segStats, 0, sizeof(segStats));
+        segStats.structSize = static_cast<int32_t>(sizeof(XnToolpathStats));
+        XN_CHECK_STATUS(XnToolpath_Stats(seg, &segStats));
+        /* 预估 == 实际两段之和（**逐位**相同 ⇒ 相对误差 = 0） */
+        XN_CHECK_NEAR(leadLen, segStats.cutLength, 0.0,
+                      "D-79：预估 = 实际产出两段的长度之和（逐位相同，容差 0 = 位模式相同）");
+        /* 新口径 = depth + 半径 × 真实扫角（ψ 以弧度计） */
+        const double arcLen = 6.0 * ((90.0 / 360.0) * 2.0 * kPi);
+        XN_CHECK_NEAR(leadLen, 2.0 + arcLen, 0.0,
+                      "D-79：新口径 = depth + 半径 × 真实扫角（逐位相同，容差 0）");
+        /* 旧口径（斜边式）**偏小** ⇒ 差值恒为正（低估方向不安全） */
+        const double oldLen = sqrt(arcLen * arcLen + 2.0 * 2.0);
+        XN_CHECK_TRUE(leadLen > oldLen);
+        /* 错向检查：预估覆盖**进刀两段**（不含接近快移）⇒ 不超过实际路径总长 */
+        XN_CHECK_TRUE(leadLen <= segStats.cutLength + segStats.rapidLength);
+        XN_NOTE("D-79 长度口径实测：预估 = %.17g（位模式 0x%016llx）= 下切段 2 + 平面"
+                "弧段 %.17g；旧斜边式口径 = %.17g ⇒ 旧口径比新口径小 %.17g（小 %.3f%%）；"
+                "实际两段之和 = %.17g（位模式 0x%016llx）",
+                leadLen, DoubleBits(leadLen), arcLen, oldLen, leadLen - oldLen,
+                100.0 * (leadLen - oldLen) / leadLen, segStats.cutLength,
+                DoubleBits(segStats.cutLength));
+    }
+
+    /* ── D-79：跨多组弧角的"预估 = 实际"（扫角恢复与解析角逐位一致）────────────
+     * 预估的弧段用**解析扫角**（ψ），而统计侧用**扫角恢复**（atan2 还原）⇒ 需证明
+     * 两者在弧角全域**逐位一致**（否则预估与实际会差 1 ulp）。 */
+    {
+        const double psis[3] = {45.0, 120.0, 270.0};
+        for (int32_t i = 0; i < 3; ++i) {
+            XnEntryOpts a = arc;
+            a.arcAngleDeg = psis[i];
+            XnToolpath* o2 = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &o2));
+            XN_REQUIRE_TRUE(o2 != nullptr);
+            fault = XN_ENTRY_FAULT_BUDGET;
+            XN_CHECK_STATUS(XnEntry_Build(&a, &tool, in, o2, &fault));
+            XN_CHECK_EQ(fault, XN_ENTRY_FAULT_NONE);
+            double l2 = -1.0;                          // 哨兵
+            fault = XN_ENTRY_FAULT_BUDGET;
+            XN_CHECK_STATUS(XnEntry_LeadLength(&a, &tool, 2.0, &l2, &fault));
+            XN_CHECK_EQ(fault, XN_ENTRY_FAULT_NONE);
+            XnToolpath* s2 = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &s2));
+            XN_REQUIRE_TRUE(s2 != nullptr);
+            const XnMove mvAp2 = MoveAt(o2, 1);
+            const XnMove mvLd2 = MoveAt(o2, 2);
+            const XnMove mvAr2 = MoveAt(o2, 3);
+            XN_CHECK_STATUS(XnToolpath_Push(s2, &mvAp2));
+            XN_CHECK_STATUS(XnToolpath_Push(s2, &mvLd2));
+            XN_CHECK_STATUS(XnToolpath_Push(s2, &mvAr2));
+            XnToolpathStats st2;
+            memset(&st2, 0, sizeof(st2));
+            st2.structSize = static_cast<int32_t>(sizeof(XnToolpathStats));
+            XN_CHECK_STATUS(XnToolpath_Stats(s2, &st2));
+            XN_CHECK_NEAR(l2, st2.cutLength, 0.0,
+                          "D-79：跨弧角的预估 = 实际两段之和（逐位相同，容差 0）");
+            /* 旧斜边式口径在任意弧角都**偏小** */
+            const double arcLen2 = 6.0 * ((psis[i] / 360.0) * 2.0 * kPi);
+            XN_CHECK_TRUE(l2 > sqrt(arcLen2 * arcLen2 + 4.0));
+            XN_NOTE("D-79 跨弧角实测：ψ = %.1f° ⇒ 预估 = %.17g（0x%016llx）= 实际两段"
+                    "之和 %.17g（0x%016llx）；旧斜边式 = %.17g",
+                    psis[i], l2, DoubleBits(l2), st2.cutLength, DoubleBits(st2.cutLength),
+                    sqrt(arcLen2 * arcLen2 + 4.0));
+        }
+    }
+
+    /* ── D-79：**其余三种进刀的长度口径逐位不变**（插入/斜坡/螺旋本轮均未动）── */    {
+        XnEntryOpts plungeOpts = opts;
+        plungeOpts.kind = XN_ENTRY_PLUNGE;
+        XnEntryOpts rampOpts = opts;
+        rampOpts.kind = XN_ENTRY_RAMP;
+        XnEntryOpts helixOpts = opts;
+        helixOpts.kind = XN_ENTRY_HELIX;
+        helixOpts.helixPitch = 1.0;                    // 螺距可确定（否则报长度不可行）
+        double lenPlunge = -1.0;
+        double lenRamp = -1.0;
+        double lenHelix = -1.0;
+        fault = XN_ENTRY_FAULT_BUDGET;
+        XN_CHECK_STATUS(XnEntry_LeadLength(&plungeOpts, &tool, 2.5, &lenPlunge, &fault));
+        XN_CHECK_EQ(fault, XN_ENTRY_FAULT_NONE);
+        XN_CHECK_NEAR(lenPlunge, 2.5, 0.0,
+                      "插入进刀长度 = depth（逐位不变，容差 0）");
+        fault = XN_ENTRY_FAULT_BUDGET;
+        XN_CHECK_STATUS(XnEntry_LeadLength(&rampOpts, &tool, 2.5, &lenRamp, &fault));
+        XN_CHECK_EQ(fault, XN_ENTRY_FAULT_NONE);
+        XN_CHECK_NEAR(lenRamp, 2.5 / sin(5.0 / kDegPerRad), 0.0,
+                      "斜坡进刀长度 = depth / sin α（逐位不变，容差 0）");
+        fault = XN_ENTRY_FAULT_BUDGET;
+        XN_CHECK_STATUS(XnEntry_LeadLength(&helixOpts, &tool, 2.0, &lenHelix, &fault));
+        XN_CHECK_EQ(fault, XN_ENTRY_FAULT_NONE);
+        {
+            /* 圈数 N = ceil(depth/p) = 2、螺距 p = depth/N = 1、ρ = 1.5·R = 4.5 */
+            const double rho = 1.5 * 3.0;
+            const double circ = 2.0 * kPi * rho;
+            XN_CHECK_NEAR(lenHelix, 2.0 * sqrt(circ * circ + 1.0 * 1.0), 0.0,
+                          "螺旋进刀长度 = N·sqrt((2πρ)² + p²)（真实螺旋弧长，逐位不变）");
+        }
+    }
 
     /* ── 确定性：同一输入两次构造 ⇒ 产出**逐字节相同** ─────────────────── */
     XN_CHECK_TRUE(SameStream(out1, out2));

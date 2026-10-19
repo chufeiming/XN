@@ -26,13 +26,15 @@
  *      但输出流可能已含部分 Move，调用方须按 Arena 整体回滚纪律丢弃它。
  *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
- *      ① **螺旋/圆弧进刀的终点几何不自洽**：`XnMove` 的圆弧字段（center /
+ *      ① **螺旋进刀的终点几何不自洽（仍未关闭）**：`XnMove` 的圆弧字段（center /
  *         radius / arcPlane / arcFull）只能表达**等半径的圆柱面螺旋**——其终点
  *         位于半径 ρ 处而**不在刀轴上**；而冻结头要求进刀 Move 的 `pt` 是
  *         "切削主体的首点"（在刀轴上）。二者不可同时满足。本实现按**冻结头**
  *         写 `pt`（轴上的主体首点），圆弧字段按"以刀轴为轴的圆柱螺旋"填写，
  *         并把该不自洽登记在此：IR 缺"螺旋起止方位角/螺距"字段。待裁：给 IR
  *         追加螺距与起始方位角字段，或改约定（`pt` 写螺旋终点）。
+ *         ⚠ 螺旋**不受写入端 D-56 圆弧几何门约束**（该门按**几何语义**限定作用域
+ *         为 `XN_MOVE_ARC`）⇒ 螺旋进刀当前仍可用，本轮**未动**螺旋路径。
  *      ② **斜坡角上限公式与默认角不自洽**：《08 篇》§3.2 与 `Entry.h` 的
  *         @note 给出 α ≤ 2·arctan(fz_max / 2R)，而 `XnEntry_Default` 的默认
  *         `rampAngleDeg` 是 5°。对常见刀具（fz_max ≈ 0.05 mm/z、R ≈ 5 mm）
@@ -44,17 +46,53 @@
  *         切深 ≤ 名义切深的 50%"，而名义切深只能由调用方经 `opts->stepDown`
  *         给出（<= 0 表示未知、跳过校验）。本实现按此执行：未知即跳过（不
  *         代为猜测切深）。
- *      ④ **退刀段的镜像口径**：冻结头只说"与进刀段同构"，未定义退刀的几何。
- *         本实现取**位移镜像**：退刀的位移向量 = 进刀的位移向量（A − P0），
- *         施于切削主体的末点 Pc 上（E = Pc + (A − P0)）——对插入进刀即纯轴向
- *         抬刀，对斜坡即"上抬 + 反向退出"。待裁：明确退刀是否应沿切削方向的
- *         延长线（切出）而非镜像。
+ *      ④ **退刀段的镜像口径**（**含圆弧进刀的退刀**；D-79 裁定：与本条**合并**，
+ *         排入下一波处置，**本轮不做**）：
+ *         现象——冻结头只说"与进刀段同构"，未定义退刀的几何。本实现取**位移镜像**：
+ *         退刀的位移向量 = 进刀的位移向量（A − P0），施于切削主体的末点 Pc 上
+ *         （E = Pc + (A − P0)）——对插入进刀即纯轴向抬刀，对斜坡即"上抬 + 反向
+ *         退出"；**对圆弧进刀，退刀是一条**直线**（不是镜像弧）** ⇒ 圆弧进刀的
+ *         "进退对称"在 IR 里**不成立**（进是"直线 + 平面弧"两段，退是一条直线）。
+ *         依据——冻结头 `Entry.h` 的"退刀沿用同一构造，按镜像方向执行"；《08 篇》§3.1。
+ *         处置——本轮**不动**（不静默改语义）：保持既有镜像口径，并在此如实登记。
+ *         待裁——退刀是否应改为"镜像两段式"（直线 + 镜像弧）、或沿切削方向的延长线
+ *         （切出）而非镜像；两条路都要公共头 @note 澄清 ⇒ 需负责人批准头变更。
  *      ⑤ **收缩预算的"写出需求数"无处落地**：工程纪律要求 `XN_OVERFLOW` 必须
  *         写出需求数，但本入口无承载该数的出参。待裁同 `Smooth.cpp` 缺口 ⑤。
  *      ⑥ **刀轴夹角约束在本构造下恒为 0**：`Entry.h` 要求"进刀段内的刀轴夹角
  *         不得超过 `maxAxisTiltDeg`"，但本层构造的进刀段**整体沿用切削主体的
  *         刀轴**（单一姿态），段内夹角恒为 0 ⇒ 该约束在本构造下**不产生约束
  *         作用**。本实现仍显式计算并校验（值恒为 0），把"约束空转"登记待裁。
+ *      ⑦ **圆弧进刀必须拆成"轴向下切直线 + 平面圆弧"两段**（D-56 写入端校验的
+ *         连带处置；本轮已处置，残留缺口见末）：
+ *         现象——《08 篇》§3.1 的圆弧进刀是"XY 圆弧 + Z 下降"的**复合**运动，
+ *         而 IR 的 `XN_MOVE_ARC` 是**平面**圆弧（圆弧平面 ⟂ 刀轴 ⇒ 平面内的轴向
+ *         下沉量恒 0）⇒ 单条 ARC Move **表达不了**下沉量；而 D-56 的写入端校验
+ *         要求弧的**起点与终点都落在圆上** ⇒ 把主体首点（刀轴上）当作弧终点必然
+ *         被拒（终点到圆心 = depth ≠ radius）⇒ 圆弧进刀整条路径不可用。
+ *         依据——《08 篇》§3.1；负责人裁决 D-56（写入端**通用**拒绝畸形弧，作用域
+ *         限定 `XN_MOVE_ARC`）；`src/Motion/Toolpath.cpp` 文件头缺口 ⑦ 的"待裁"条。
+ *         处置——**修产出侧**（不放宽校验、不特判、不改公共头）：圆弧进刀改为
+ *         **两段**——① 一条 `XN_MOVE_LEAD_IN` 直线段，沿刀轴把刀尖由接近点 A 下切
+ *         到**圆上的弧起点 S**（下切量 = depth）；② 一条 `XN_MOVE_ARC` 平面圆弧，
+ *         **终点 = 切削主体首点 p0**（p0 亦在圆上）⇒ 起点与终点**同时**落在圆上 ⇒
+ *         通过 D-56 校验，且进刀段与主体**首尾相接**（无跳变）。圆心取
+ *         `p0 + ρ·(n×h)`（n = 基准面正方向、h = 进刀水平方向）⇒ 弧在 p0 处的切向
+ *         = h ⇒ **进刀与主体行进方向相切**（真正的"侧向进刀"）。
+ *         残留缺口——① **长度口径不一致** ⇒ **已由负责人裁决 D-79 关闭**：预估改按
+ *         **两段式实际路径长之和** `depth + ρ·ψ`（弧段用 D-55 的**真实扫角**口径），
+ *         冻结头 `Entry.h` 的 @note 同步订正（**纯注释、零 ABI**）⇒ 预估即**事实**。
+ *         ② 《08 篇》§3.1 的"XY 圆弧 + Z 下降"仍是**复合**语义，IR 无复合表达 ⇒
+ *         资料与实现的差异在此如实登记（负责人裁定 **D-78**：这是**IR 表达能力缺口**
+ *         （缺口 ①：缺螺距/起始方位角字段）逼出来的，**不是**实现问题；与螺旋缺口
+ *         ① **合并**排入后续公共头变更）。
+ *         ③ R1（《08 篇》§2.2）原文写"`LEAD_IN` 必须**紧邻**切削主体"：两段式进刀
+ *         下 `LEAD_IN` 与主体之间隔着一条 ARC（**中间没有 RAPID** ⇒ R1 的"不得跨
+ *         RAPID"成立，"紧邻"字面不成立）——此差异在此登记待裁。
+ *         **长度口径为何螺旋与圆弧不同**（D-79 的定调）——螺旋是**单条连续路径**
+ *         （圆弧 + Z 同步）⇒ 有**真实螺旋弧长** `N·sqrt((2πρ)²+p²)`；圆弧进刀因
+ *         IR 无"平面弧 + 轴向下沉"的复合表达而**落成两段** ⇒ 长度只能是**两段之和**
+ *         `depth + ρ·ψ`。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、tool/tool、motion/toolpath、motion/entry
  *  导出:   XnEntry_Default / _Build / _LeadLength
@@ -63,6 +101,16 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  **D-79**：圆弧进刀的长度预估改按**两段式实际路径长之和**
+ *                     （`depth + ρ·ψ`，弧段用 D-55 的**真实扫角**口径）⇒ 消除
+ *                     斜边式旧口径的**系统性偏小**（低估路径长不安全）；冻结头
+ *                     `Entry.h` 的 @note 同步订正（纯注释、零 ABI）。同时登记：
+ *                     退刀段的**位移镜像**缺口与圆弧进刀"退刀非镜像弧"**合并**
+ *                     （缺口 ④，下一波处置，本轮不做）
+ *      2026-10-20  rev2  圆弧进刀改为**两段式**（下切直线 `LEAD_IN` + 平面圆弧
+ *                     `ARC`）：圆弧段的起点与终点**同时**落在圆上 ⇒ 通过写入端
+ *                     D-56 校验（此前圆弧进刀整条路径不可用）；直线进刀、螺旋
+ *                     进刀与其它进刀种类**逐位不变**
  *      2026-10-19  rev1  初版（L7 运动合成实现组：进退刀四法构造与失败语义）
  *============================================================================*/
 #include "XN/Core/Status.h"
@@ -168,6 +216,30 @@ bool sMachinePlaneForAxis(const XnAxis& z, XnArcPlane* plane)
         return true;
     }
     return false;
+}
+
+// ── 基准面正方向（右手定则）：G17/+Z、G18/+Y、G19/+X ─────────────────────
+//
+// ⚠ 与 `src/Motion/Toolpath.cpp` 的 `sArcBaseAxis` **同源同值**：IR 的 `arcSense`
+//    表达的是 G02/G03，即相对**基准面正方向**的旋向（不是"平面内看起来的逆时针"）
+//    ⇒ 圆弧的几何构造（圆心方位、弧起点方位、扫角方向）必须用同一个基准，否则
+//    产出侧与统计侧会按相反的旋向解读同一条弧。
+XnVec3 sArcBaseAxis(XnArcPlane plane)
+{
+    XnVec3 n = {0.0, 0.0, 0.0};
+    switch (plane) {
+    case XN_ARC_XZ:
+        n.y = 1.0;                                 // G18 基准面法向 +Y
+        break;
+    case XN_ARC_YZ:
+        n.x = 1.0;                                 // G19 基准面法向 +X
+        break;
+    case XN_ARC_XY:
+    default:
+        n.z = 1.0;                                 // G17 基准面法向 +Z
+        break;
+    }
+    return n;
 }
 
 /// 与刀轴垂直的确定性单位向量（用于在无进刀方向时取默认方向）
@@ -399,8 +471,17 @@ extern "C" XnStatus XnEntry_LeadLength(const XnEntryOpts* opts, const XnTool* to
             local = XN_ENTRY_FAULT_ANGLE;
             break;
         }
-        const double sweep = (opts->arcAngleDeg / 360.0) * 2.0 * kPi * arcR;
-        result = sqrt(sweep * sweep + depth * depth);
+        // 圆弧进刀是**两段式**（见文件头缺口 ⑦）：① 沿刀轴的下切直线段（长度 =
+        // `depth`）＋ ② 平面圆弧段（长度 = 半径 × **真实扫角**；D-55 口径 ⇒ 扫角
+        // 就是 ψ，**不是**端点的带符号小角差）⇒ 预估 = **两段之和**，即实际产出的
+        // 两条 Move 的长度之和（"预估即事实"：两段的长度只由选项决定，与点位/方向
+        // 无关——下切段沿刀轴长 `depth`，平面弧段的扫角由 ψ 唯一确定）。
+        // ⚠ **不再用斜边式** `sqrt((ρ·ψ)² + depth²)`：那是"单条复合路径"（XY 圆弧
+        // + Z 下降）的旧设想，与实际产出的两条 Move 不符 ⇒ **系统性偏小**（低估
+        // 路径长是**不安全**的方向：该数进入工时估算与碰撞路径长度）⇒ 已由负责人
+        // 裁决 **D-79** 订正（冻结头 `Entry.h` 的 @note 同步订正，纯注释、零 ABI）。
+        const double arcLen = arcR * ((opts->arcAngleDeg / 360.0) * 2.0 * kPi);
+        result = depth + arcLen;
         break;
     }
     default:
@@ -421,6 +502,8 @@ extern "C" XnStatus XnEntry_LeadLength(const XnEntryOpts* opts, const XnTool* to
 struct XnEntryPlan {
     XnVec3     approach;  ///< 接近点 A（进刀段的起点）
     XnMove     move;      ///< 进刀 Move（LEAD_IN / HELIX / ARC）
+    XnMove     lead;      ///< 进刀的**直线段**（仅圆弧进刀用；其余种类为零填充）
+    int32_t    hasLead;   ///< 非 0 = 需在 `move` 之前额外产出 `lead`（见文件头缺口 ⑦）
     XnEntryFault fault;    ///< 失败分类（XN_ENTRY_FAULT_NONE = 构造成功）
 };
 
@@ -443,6 +526,8 @@ bool sPlanEntry(const XnEntryOpts* o, const XnTool* tool, double radius,
 {
     plan->fault  = XN_ENTRY_FAULT_NONE;
     plan->move   = body0;
+    plan->lead   = body0;
+    plan->hasLead = 0;
     plan->approach = body0.pt;
     const XnAxis& z = body0.axis;
     const XnVec3& p0 = body0.pt;
@@ -570,15 +655,56 @@ bool sPlanEntry(const XnEntryOpts* o, const XnTool* tool, double radius,
             plan->fault = XN_ENTRY_FAULT_LENGTH;
             return false;
         }
-        const XnVec3 c = {p0.x + depth * z.x, p0.y + depth * z.y, p0.z + depth * z.z};
-        plan->approach = XnVec3{c.x + arcR * h.x, c.y + arcR * h.y, c.z + arcR * h.z};
+        // ── 圆弧进刀 = **两段**：① 沿刀轴的下切直线（LEAD_IN）+ ② 平面圆弧（ARC）──
+        //
+        // 为什么必须拆：《08 篇》§3.1 的圆弧进刀是"XY 圆弧 + Z 下降"的**复合**
+        // 运动，而 IR 的 `XN_MOVE_ARC` 是**平面**圆弧（圆弧平面 ⟂ 刀轴 ⇒ 平面内
+        // 的轴向下沉量恒 0）⇒ 单条 ARC Move **表达不了**下沉量。且写入端 D-56 要求
+        // 弧的**起点与终点都落在圆上** ⇒ 把主体首点（刀轴上）当作弧终点必然被拒
+        // （终点到圆心 = depth ≠ radius）⇒ 圆弧进刀整条路径不可用。
+        // ⇒ **修产出侧**（不放宽校验、不特判、不改公共头）：下沉量放进直线段，
+        //    弧段只留**平面**圆弧。
+        //
+        // 几何（记 h = 进刀水平方向（⟂ 刀轴）、n = 基准面正方向、ρ = 弧半径、
+        //       ψ = 弧角、p0 = 切削主体首点）：
+        //   圆心     c = p0 + ρ·(n×h)         ⇒ p0 落在圆上（|p0 − c| = ρ）
+        //   弧起点   S = c + ρ·Rot(−(n×h), −ψ) ⇒ S 亦落在圆上（|S − c| = ρ）
+        //   切向     p0 处 = n×(p0 − c)/ρ = h  ⇒ **进刀与主体行进方向相切**
+        //   接近点   A = S + depth·z           ⇒ 下切直线段 A→S 沿刀轴、长度 = depth
+        //   圆弧段   S→p0（逆时针，扫角 = ψ） ⇒ 终点 = 主体首点 ⇒ 首尾相接无跳变
+        const XnVec3 n = sArcBaseAxis(plane);        // 基准面正方向（G17/+Z…）
+        const XnVec3 w = sCross(n, h);                // 平面内：h 逆时针转 90°
+        const XnVec3 c = {p0.x + arcR * w.x, p0.y + arcR * w.y, p0.z + arcR * w.z};
+        const double psi = o->arcAngleDeg / kDegPerRad;
+        const double cosPsi = cos(psi);
+        const double sinPsi = sin(psi);
+        // 弧起点方向：Rot(u, −ψ)，其中 u = (p0 − c)/ρ = −w，且 n×u = +h
+        const XnVec3 sdir = {-w.x * cosPsi - h.x * sinPsi,
+                             -w.y * cosPsi - h.y * sinPsi,
+                             -w.z * cosPsi - h.z * sinPsi};
+        const XnVec3 arcStart = {c.x + arcR * sdir.x, c.y + arcR * sdir.y,
+                                 c.z + arcR * sdir.z};
+        // 接近点 A（沿刀轴上方 depth 处）⇒ 下切直线段 A → 弧起点
+        plan->approach = XnVec3{arcStart.x + depth * z.x, arcStart.y + depth * z.y,
+                                arcStart.z + depth * z.z};
+        // 进刀直线段：`LEAD_IN`（A → 弧起点）；无圆弧的 kind 写零值圆弧字段
+        plan->lead = mv;
+        plan->lead.kind = XN_MOVE_LEAD_IN;
+        plan->lead.pt = arcStart;
+        plan->lead.arcPlane = XN_ARC_NONE;
+        plan->lead.arcSense = XN_ARC_CCW;
+        plan->lead.arcFull = 0;
+        plan->lead.center = XnVec3{0.0, 0.0, 0.0};
+        plan->lead.radius = 0.0;
+        plan->hasLead = 1;
+        // 圆弧段：`ARC`（弧起点 → 主体首点 p0）；圆心与半径使起点与终点**同在圆上**
         mv.kind = XN_MOVE_ARC;
         mv.pt = p0;
         mv.center = c;
         mv.radius = arcR;
         mv.arcPlane = plane;
         mv.arcSense = XN_ARC_CCW;
-        mv.arcFull = 0;
+        mv.arcFull = (o->arcAngleDeg >= 360.0) ? 1 : 0;   // 整圆（起终点重合）
         break;
     }
     default:
@@ -751,6 +877,14 @@ extern "C" XnStatus XnEntry_Build(const XnEntryOpts* opts, const XnTool* tool,
                 return st;
             }
             // 进刀 Move（与切削主体紧邻 ⇒ 满足 R1）
+            if (plan.hasLead != 0) {
+                // 圆弧进刀的**两段式**：先下切直线段（LEAD_IN），再平面圆弧（ARC）
+                //（中间**没有 RAPID** ⇒ R1 的"不得跨 RAPID"成立；见文件头缺口 ⑦）
+                st = emit(plan.lead);
+                if (st != XN_OK) {
+                    return st;
+                }
+            }
             XnMove entry = plan.move;
             st = emit(entry);
             if (st != XN_OK) {
