@@ -19,12 +19,18 @@
  *
  *      **输出格式（benchgate 的解析契约）**：
  *        · `#` 开头为元数据行（键 : 值），人可读、工具可读；
- *        · 非 `#` 非空行为数据行，字段以 `|` 分隔，共 9 列：
- *              id | name | metric | target | min_ms | median_ms | max_ms | samples | status
+ *        · 非 `#` 非空行为数据行，字段以 `|` 分隔，共 **12 列**：
+ *              id | name | metric | target
+ *              | wall_min_ms | wall_median_ms | wall_max_ms
+ *              | cpu_min_ms  | cpu_median_ms  | cpu_max_ms
+ *              | samples | status
  *          `status` 取 `OK` / `XK_PENDING` / `NOT_IMPL` / `PARTIAL` / `FAIL`。
+ *          **wall 与 CPU 两组统计量的采样数相同**（同一批样本，逐次同时采）。
  *      **`MISSING` 不再是合法状态**：它表示"套件根本没实现"，而本框架的每一个
  *      套件都真实调用引擎公共 API；跑不出来的套件**如实报自己的失败原因**
  *      （`XK_PENDING` 等），不静默当作"没实现"——那会让门禁对未测到的路径假绿。
+ *      旧版 9 列报告（只有 wall）仍被门禁解析器**兼容接受**（走 wall 单判据，
+ *      更严 ⇒ 不会假绿）。
  *
  *      **为什么只有 release 构型的数字有意义**（01 篇 §1.2 / 13 篇 §2）：
  *      G6 是门禁，唯一有效构型是 release。非 release 下框架仍可运行（供自检），
@@ -34,6 +40,13 @@
  *      `int (*)(void*)`（返回 `BenchStatus`），使"执行失败"成为**可报告的事实**
  *      而不是被吞掉的沉默；新增 `BenchCtx`（携带规模档位与自述）、`Options.sizeTier`
  *      （`--size small|medium|large`）与 `Options.strict`。
+ *
+ *      **rev3（2026-10-20，W44 组 · 负责人裁决 D-68）——CPU 时间主判据**：
+ *      报告**同时记录 wall time 与 CPU time**（`CLOCK_PROCESS_CPUTIME_ID`）。
+ *      理由：wall time 会被**调度争抢**抬高（别的进程占着 CPU 时本进程被换出，
+ *      墙钟照走而 CPU 钟不走）⇒ 机器变忙会伪装成"代码变慢"；CPU 时间对争抢免疫。
+ *      门禁以 **CPU 时间为主判据、wall 时间为第二判据，两者都回退才判红**。
+ *      数据行由 9 列扩为 **12 列**（见下"输出格式"）。
  *------------------------------------------------------------------------------
  *  依赖:   <cstddef>（仅标准库；基准框架零第三方依赖）
  *  导出:   xnb::BenchStatus / xnb::BenchCtx / xnb::Suite / xnb::Options /
@@ -53,6 +66,13 @@
 #include <string>
 
 namespace xnb {
+
+/// **采样下限**（负责人裁决 D-68）：基线与判定**各自至少 11 次取 min**。
+/// @note 低于此数的运行**不作判定**——`tools/benchgate.py` 报"采样不足，不判定"
+///       并返回专用退出码（3），**既不判绿也不判红**。理由：min 本身是极值统计量，
+///       样本太少时它随机器状态漂移（实测 5 样本时同一用例 min 波动 15%~35%），
+///       拿它当基线等于拿噪声当事实。
+constexpr int kMinSamples = 11;
 
 /// 套件自报状态（`BenchFn` 的返回值；0 = 成功）。
 /// @note **除 `XNB_OK` 外一律不进基线**：`tools/benchgate.py --write-baseline`

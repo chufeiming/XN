@@ -1,0 +1,28 @@
+# ============================================================
+# XN G6 性能门禁 —— 自造样例（非真实 xn_bench 输出）
+# 文件:   report-ok-cpu.txt
+# 用途:   与 baseline-cpu.json 完全一致的 12 列报告 → 期望通过
+# 说明:   rev2（D-68）格式：id|name|metric|target|wall_min|wall_median|wall_max
+#         |cpu_min|cpu_median|cpu_max|samples|status
+#         wall 与 CPU 两组统计量**用同一批样本**（采样数必然一致）。
+# ============================================================
+# XN bench report v1
+# build_type : Release
+# build_tag  : synthetic-fixture-cpu
+# compiler   : synthetic-fixture
+# cpu_model  : synthetic-fixture
+# cpu_cores  : 8
+# samples    : 11
+# warmup     : 1
+# size       : medium
+# aggregate  : min
+# cpu_clock  : CLOCK_PROCESS_CPUTIME_ID（进程 CPU 时间；对调度争抢免疫）
+# criterion  : cpu_primary（CPU 时间主判据 + wall 时间第二判据，两者都回退才判红；D-68）
+# load1      : 2.00
+# load_ratio : 0.25（load1 / 核数；> 1 = 机器上有其它负载，wall 数字不可作门禁依据）
+# fp_contract: off (synthetic fixture)
+# columns    : id|name|metric|target|wall_min_ms|wall_median_ms|wall_max_ms|cpu_min_ms|cpu_median_ms|cpu_max_ms|samples|status
+T-01|轮廓(1000点)|ms|< 1 s|100.000|101.000|102.000|99.000|99.500|100.000|11|OK
+T-02|型腔(5000点)|ms|< 3 s|250.000|251.000|252.000|248.000|248.500|249.000|11|OK
+N-02|模态压缩前后语义等价性|check|PASS|1.000|1.000|1.000|1.000|1.000|1.000|11|OK
+# suites=3 implemented=3 missing=0

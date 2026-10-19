@@ -1,0 +1,27 @@
+# ============================================================
+# XN G6 性能门禁 —— 自造样例（非真实 xn_bench 输出）
+# 文件:   report-slow-cpu.txt
+# 用途:   T-02 的 **wall 与 CPU 同时回退 20%**（250→300 ms / 248→297.6 ms）
+#         ⇒ 期望判红（真回归；D-68 的 AND 判据两路都超阈）
+# 说明:   数字是自造的：CPU 时间与 wall 时间按同比例回退，模拟"代码真的变慢"。
+# ============================================================
+# XN bench report v1
+# build_type : Release
+# build_tag  : synthetic-fixture-cpu
+# compiler   : synthetic-fixture
+# cpu_model  : synthetic-fixture
+# cpu_cores  : 8
+# samples    : 11
+# warmup     : 1
+# size       : medium
+# aggregate  : min
+# cpu_clock  : CLOCK_PROCESS_CPUTIME_ID（进程 CPU 时间；对调度争抢免疫）
+# criterion  : cpu_primary（CPU 时间主判据 + wall 时间第二判据，两者都回退才判红；D-68）
+# load1      : 2.00
+# load_ratio : 0.25（load1 / 核数；> 1 = 机器上有其它负载，wall 数字不可作门禁依据）
+# fp_contract: off (synthetic fixture)
+# columns    : id|name|metric|target|wall_min_ms|wall_median_ms|wall_max_ms|cpu_min_ms|cpu_median_ms|cpu_max_ms|samples|status
+T-01|轮廓(1000点)|ms|< 1 s|100.000|101.000|102.000|99.000|99.500|100.000|11|OK
+T-02|型腔(5000点)|ms|< 3 s|300.000|302.000|305.000|297.600|299.000|301.000|11|OK
+N-02|模态压缩前后语义等价性|check|PASS|1.000|1.000|1.000|1.000|1.000|1.000|11|OK
+# suites=3 implemented=3 missing=0
