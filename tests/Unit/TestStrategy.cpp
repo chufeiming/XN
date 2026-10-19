@@ -43,6 +43,14 @@
  *      填充器）**不做**非有限拒绝——它们没有入参可校验。
  *      机理：NaN 与任何值比较**恒为 false** ⇒ 穿过所有 `> tol` 类判据 ⇒
  *      **判据静默失效**（不是"值不准"）；`+Inf` 穿得过 `!(x > 0.0)` 这类判据。
+ *
+ *      **族入口自己的守卫**（W60 / D-94 第三类浮点入参）：统一入口
+ *      `XnStrategy_Run` 在分派前已审过一遍通用参数（`Strategy.cpp` 的
+ *      `sValidateCommon`）⇒ **只有直调族入口**才能证明"族入口自己的守卫"生效。
+ *      本文件为此直接声明四个族（HSM / Contour / Flowline / Parallel）的
+ *      **导出 C 符号**——它们**不在公共头里**（公共头只给族特有侧的数据与
+ *      缺省）⇒ 本文件的声明是**测试专用**的外部声明，**不构成公共 API 承诺**，
+ *      也不改变公共头的 ABI 契约。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Handle.h、
  *           XN/Core/Mem.h、XN/Strategy/ 下的 11 个族契约头 + 注册表 + 通用参数
@@ -53,6 +61,12 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W60：四个族（HSM / Contour / Flowline / Parallel）的
+ *                    **族入口**通用参数校验（**并入既有用例**，不新增用例名）：
+ *                    **直调族入口**的通用参数 NaN / ±Inf 矩阵（3 字段 × 3 坏值
+ *                    × 4 族 = 36 组）⇒ XN_BAD_PARAM + 出参哨兵未改写；既有
+ *                    "非正"那支错误码**不变**；HSM 的 `rc` 分流与 `stepDown`
+ *                    非有限拒绝。
  *      2026-10-20  rev3  W58：非有限浮点入参的契约（**并入既有用例**，不新增
  *                    用例名）：通用参数 / 三个族选项 / 参数表边界的 NaN 与
  *                    ±Inf 矩阵 ⇒ XN_BAD_PARAM + 出参哨兵未改写；参数表边界的
@@ -85,6 +99,23 @@
 
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
+
+// ── 族生成入口（族内实现文件的**导出 C 符号**；**未列入公共头**）────────────────
+// @note **为何在测试里直接声明它们**：族入口是**导出的 C 符号**，可被直接链接
+//       调用（D-103 的族入口审计口径）；统一入口 `XnStrategy_Run` 在分派前已
+//       审过一遍通用参数（`Strategy.cpp` 的 `sValidateCommon`）⇒ **只有直调
+//       族入口**才能证明"族入口自己的守卫"是否生效。
+// @note ⚠️ 这些符号**不在公共头里**（公共头只给族特有侧的数据与缺省，见
+//       `Strategy.h` 说明段）⇒ 本文件的声明是**测试专用**的外部声明，
+//       **不构成公共 API 承诺**，也不改变公共头的 ABI 契约。
+extern "C" XnStatus XnHsm_Generate(const void* opts, const XnStratCommon* common,
+                                   XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnContour_Generate(const void* opts, const XnStratCommon* common,
+                                       XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnFlowline_Generate(const void* opts, const XnStratCommon* common,
+                                        XnHandle op, XnArena* arena, XnToolpath** out);
+extern "C" XnStatus XnParallelStrat_Generate(const void* opts, const XnStratCommon* common,
+                                             XnHandle op, XnArena* arena, XnToolpath** out);
 
 namespace {
 
@@ -322,6 +353,76 @@ void CheckTrochoidOptsNonFinite(XnArena* arena, XnHandle op, XnHandle strat,
             XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
             XN_CHECK_TRUE(SentinelIntact(&s));
         }
+    }
+}
+
+/// 族生成入口的函数类型（四个族的族入口同签名）。
+typedef XnStatus (*FamilyGenerate)(const void* opts, const XnStratCommon* common,
+                                   XnHandle op, XnArena* arena, XnToolpath** out);
+
+/// 族入口的**通用参数非有限矩阵**（W60 / D-94 第三类浮点入参）：逐字段 × 逐坏值。
+/// @param gen  族生成入口（**直调** ⇒ 绕开统一入口自己那遍校验 ⇒ 验的是
+///              **族入口自己的守卫**）。
+/// @param opts 该族的**合法**选项块（族自身要能通过校验 ⇒ 失败只可能由
+///              "通用参数坏了"造成，而不是"族选项坏了"）。
+/// @note `safeZ` 的**负值合法**（负值 = 取毛坯顶面）⇒ 只拒**非有限**、不拒负值。
+void CheckFamilyCommonNonFinite(FamilyGenerate gen, const void* opts)
+{
+    struct FieldRef
+    {
+        const char*            name;
+        double XnStratCommon::* p;
+    };
+    const FieldRef fields[] = {
+        { "chordTol", &XnStratCommon::chordTol },
+        { "stepover", &XnStratCommon::stepover },
+        { "safeZ",    &XnStratCommon::safeZ },
+    };
+    for (size_t f = 0; f < sizeof(fields) / sizeof(fields[0]); ++f) {
+        for (int b = 0; b < 3; ++b) {
+            XnStratCommon c;
+            XN_CHECK_STATUS(XnStratCommon_Default(&c));
+            c.*(fields[f].p) = kBadValues[b].v;
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            const XnStatus st = gen(opts, &c, XN_HANDLE_NULL, nullptr, &s.out);
+            XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+    }
+}
+
+/// 族入口的**既有"非正"那支**：判据与错误码**一字不改**（D-102）⇒ 有限但非正
+/// 的 `chordTol` / `stepover` / `passes` 仍报**同一个**错误码（`XN_BAD_PARAM`）。
+/// @note 这条断言是"**加强不是放松**"的护栏：新增的非有限拒绝不得顺手把既有
+///       判据的错误码改成别的。
+void CheckFamilyCommonNonPositive(FamilyGenerate gen, const void* opts)
+{
+    struct Case
+    {
+        const char* name;
+        double      chordTol;
+        double      stepover;
+        int32_t     passes;
+    };
+    const Case cases[] = {
+        { "chordTol=0",  0.0,   1.0, 1 },
+        { "chordTol<0", -0.01,  1.0, 1 },
+        { "stepover=0",  0.02,  0.0, 1 },
+        { "stepover<0",  0.02, -0.01, 1 },
+        { "passes=0",    0.02,  1.0, 0 },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        XnStratCommon c;
+        XN_CHECK_STATUS(XnStratCommon_Default(&c));
+        c.chordTol = cases[i].chordTol;
+        c.stepover = cases[i].stepover;
+        c.passes = cases[i].passes;
+        ToolpathSentinel s;
+        SentinelInit(&s);
+        const XnStatus st = gen(opts, &c, XN_HANDLE_NULL, nullptr, &s.out);
+        XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+        XN_CHECK_TRUE(SentinelIntact(&s));
     }
 }
 
@@ -697,6 +798,121 @@ XN_TEST(Unit, StrategyRunLayoutGuard)
                 XN_CHECK_STATUS_EQ(st, XN_NOT_IMPLEMENTED);
                 XN_CHECK_TRUE(SentinelIntact(&s));
             }
+        }
+    }
+
+    /* ── W60：四个族的**族入口**通用参数校验（D-94 第三类浮点入参） ────────────
+     * 防的回归：族入口的通用参数判据写作 `c->chordTol <= 0.0 || c->stepover <= 0.0`
+     * ⇒ **NaN 与任何值比较恒为 false** ⇒ 整个判据的**开关恒假** ⇒ NaN / ±Inf
+     * 穿过 ⇒ 离散步长与抬刀判据**静默失效**（且 `safeZ` 此前**根本没查**）。
+     * ⇒ 族入口对 `chordTol` / `stepover` / `safeZ` 的 NaN 与 ±Inf 一律
+     *   `XN_BAD_PARAM`，**失败时出参逐字节未改写**。
+     * ⚠️ **直调族入口**（不是统一入口）：统一入口 `XnStrategy_Run` 在分派前已审过
+     *   一遍通用参数 ⇒ 只有直调才能验"族入口自己的守卫"。*/
+    {
+        XnHsmOpts hsmOpts;
+        XnHsm_DefaultOpts(&hsmOpts);
+        XnContourOpts contourOpts;
+        XnContour_DefaultOpts(&contourOpts);
+        XnFlowlineOpts flowlineOpts;
+        XnFlowline_DefaultOpts(&flowlineOpts);
+        XnParallelStratOpts parallelOpts;
+        XnParallelStrat_DefaultOpts(&parallelOpts);
+
+        const FamilyGenerate gens[4] = {
+            &XnHsm_Generate, &XnContour_Generate,
+            &XnFlowline_Generate, &XnParallelStrat_Generate,
+        };
+        const void* optsList[4] = {
+            &hsmOpts, &contourOpts, &flowlineOpts, &parallelOpts,
+        };
+
+        /* 通用参数的 NaN / ±Inf 矩阵（3 字段 × 3 坏值 × 4 族 = 36 组）。 */
+        for (size_t i = 0; i < 4; ++i) {
+            CheckFamilyCommonNonFinite(gens[i], optsList[i]);
+        }
+        /* 既有"非正"那支：错误码**不变**（加强不是放松）。 */
+        for (size_t i = 0; i < 4; ++i) {
+            CheckFamilyCommonNonPositive(gens[i], optsList[i]);
+        }
+        /* **合法入参**：族入口仍走到诚实桩（`XN_NOT_IMPLEMENTED`）且出参未改写
+         * ⇒ 新增的有限性校验**没有误伤**合法入参。 */
+        for (size_t i = 0; i < 4; ++i) {
+            XnStratCommon c;
+            XN_CHECK_STATUS(XnStratCommon_Default(&c));
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            XN_CHECK_STATUS_EQ(gens[i](optsList[i], &c, XN_HANDLE_NULL, nullptr, &s.out),
+                                XN_NOT_IMPLEMENTED);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+
+        /* HSM：`rc` 的"非有限 vs 实现半径非法"**分流**（D-103 派工第 2 条）。 */
+        {
+            XnStratCommon c;
+            XN_CHECK_STATUS(XnStratCommon_Default(&c));
+            for (int b = 0; b < 3; ++b) {
+                XnHsmOpts o = hsmOpts;
+                o.rc = kBadValues[b].v;                 // 实现半径非有限 ⇒ 入参不是数
+                ToolpathSentinel s;
+                SentinelInit(&s);
+                XN_CHECK_STATUS_EQ(XnHsm_Generate(&o, &c, XN_HANDLE_NULL, nullptr, &s.out),
+                                    XN_BAD_PARAM);
+                XN_CHECK_TRUE(SentinelIntact(&s));
+            }
+            /* 有限但 `rc <= 0` ⇒ **既有错误码不变**（`XN_MATH_SELF_INTERSECT`）。 */
+            const double badRc[2] = { 0.0, -0.5 };
+            for (int i = 0; i < 2; ++i) {
+                XnHsmOpts o = hsmOpts;
+                o.rc = badRc[i];
+                ToolpathSentinel s;
+                SentinelInit(&s);
+                XN_CHECK_STATUS_EQ(XnHsm_Generate(&o, &c, XN_HANDLE_NULL, nullptr, &s.out),
+                                    XN_MATH_SELF_INTERSECT);
+                XN_CHECK_TRUE(SentinelIntact(&s));
+            }
+            /* `stepDown` 非有限 ⇒ `XN_BAD_PARAM`（此前**根本不审**该字段）。 */
+            for (int b = 0; b < 3; ++b) {
+                XnHsmOpts o = hsmOpts;
+                o.stepDown = kBadValues[b].v;
+                ToolpathSentinel s;
+                SentinelInit(&s);
+                XN_CHECK_STATUS_EQ(XnHsm_Generate(&o, &c, XN_HANDLE_NULL, nullptr, &s.out),
+                                    XN_BAD_PARAM);
+                XN_CHECK_TRUE(SentinelIntact(&s));
+            }
+        }
+
+        /* 统一入口路径上的同一契约（**族选项由族自己审** ⇒ 统一入口不重复审）。 */
+        {
+            XnHandle hsm = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_HSM, &hsm));
+
+            XnHsmOpts o = hsmOpts;
+            o.stepDown = kBadValues[0].v;               // NaN 层高
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            XN_CHECK_STATUS_EQ(XnStrategy_Run(0, hsm, op, &common, &o, arena, nullptr,
+                                              &s.out),
+                                XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+
+            XnHsmOpts oRc = hsmOpts;
+            oRc.rc = kBadValues[0].v;                   // NaN 实现半径
+            ToolpathSentinel sRc;
+            SentinelInit(&sRc);
+            XN_CHECK_STATUS_EQ(XnStrategy_Run(0, hsm, op, &common, &oRc, arena, nullptr,
+                                              &sRc.out),
+                                XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&sRc));
+
+            /* 合法 HSM 选项经统一入口 ⇒ 仍是诚实桩（`XN_NOT_IMPLEMENTED`）。 */
+            ToolpathSentinel sOk;
+            SentinelInit(&sOk);
+            XN_CHECK_STATUS_EQ(XnStrategy_Run(0, hsm, op, &common, &hsmOpts, arena, nullptr,
+                                              &sOk.out),
+                                XN_NOT_IMPLEMENTED);
+            XN_CHECK_TRUE(SentinelIntact(&sOk));
         }
     }
 

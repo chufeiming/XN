@@ -48,6 +48,11 @@
  *  线程:   ctx-confined（纯数据 + 纯函数；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W60：族入口的**通用参数非有限拒绝**（D-94 第三类浮点
+ *                      入参）——`XnStratCommon` 的 `chordTol` / `stepover` /
+ *                      `safeZ` 非有限 ⇒ `XN_BAD_PARAM`（原先只查 `> 0`，NaN 穿过
+ *                      ⇒ 离散步长与抬刀判据静默失效；`safeZ` 原先**根本没查**）。
+ *                      既有"非正"那支的**错误码不变**（仍 `XN_BAD_PARAM`）。零 ABI。
  *      2026-10-19  rev1  初版（L6 策略实现组：平行加工族实现；几何段为诚实桩）
  *============================================================================*/
 
@@ -310,8 +315,24 @@ extern "C" XnStatus XnParallelStrat_ResolveSpeed(const XnSpeedIn* base, double s
 // ── 参数校验（纯算术：不依赖任何几何量） ─────────────────────────────────────
 static XnStatus sValidateOpts(const XnParallelStratOpts* o, const XnStratCommon* c)
 {
-    if (c->chordTol <= 0.0 || c->stepover <= 0.0 || c->passes < 1) {
+    /* **通用参数也是本族入口的入参**（`const XnStratCommon*`）⇒ 按 D-94 第三类
+       浮点入参的规约，本族入口必须审它的**全部**浮点字段：`chordTol` / `stepover`
+       / `safeZ`。`XnStrategy_Run` 在分派前已审过一遍（`Strategy.cpp` 的
+       `sValidateCommon`），此处**再审一遍**是因为族入口本身是**导出的 C 符号**、
+       可被直接链接调用——统一入口不是它唯一的调用者。
+       NaN 穿过 `> 0` 类判据（比较恒假）⇒ 离散步长判据静默失效；`safeZ` 决定
+       抬刀/快移参考高度，非有限 ⇒ 抬刀判据失效（抬不过腔口 ⇒ 快移穿工件）。*/
+    if (!isfinite(c->chordTol) || !(c->chordTol > 0.0)) {
         return XN_BAD_PARAM;
+    }
+    if (!isfinite(c->stepover) || !(c->stepover > 0.0)) {
+        return XN_BAD_PARAM;
+    }
+    if (c->passes < 1) {
+        return XN_BAD_PARAM;                // 走刀次数至少 1
+    }
+    if (!isfinite(c->safeZ)) {
+        return XN_BAD_PARAM;                // 安全面高度必须有限（负值 = 毛坯顶面）
     }
     if (!isfinite(o->cutAngle) || o->cutAngle < 0.0 || o->cutAngle > 360.0) {
         return XN_BAD_PARAM;

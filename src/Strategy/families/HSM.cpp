@@ -85,6 +85,13 @@
  *  线程:   ctx-confined（纯数据 + 纯函数；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W60：① 族入口的**通用参数非有限拒绝**（D-94 第三类浮点
+ *                      入参）——`XnStratCommon` 的 `chordTol` / `stepover` /
+ *                      `safeZ` 非有限 ⇒ `XN_BAD_PARAM`（`safeZ` 原先**根本没查**）；
+ *                      ② 实现半径 `rc` 的**非有限**与**有限非法**分流——非有限 ⇒
+ *                      `XN_BAD_PARAM`（入参不是数），有限且 `<= 0` ⇒ 仍报
+ *                      `XN_MATH_SELF_INTERSECT`（本头明文）；③ 补 `stepDown` 的
+ *                      **非有限**拒绝（此前**根本不审**该字段）。零 ABI。
  *      2026-10-20  rev1  初版（L6 策略实现组 W21b2：HSM 族实现；几何段为诚实桩）
  *      2026-10-20  rev2  补 `hsm_stepdown` 参数条目与缺省（负责人裁定 D-37：
  *                      共享 opts 末尾追加 z 向层高），参数布局版本 1u → 2u
@@ -117,6 +124,16 @@
 //    处置：该判据以**显式入参**的层内入口承载（切深比例上限、切厚上限），生成
 //          路径接入时由能读刀具实体的层补齐实参。
 //    待裁：分派面是否向族生成入口增补刀具实参（属公共头改动）。
+// ④ **层高 `stepDown` 的区间口径与摆线族不一致 —— 待裁**
+//    现象：摆线族 `sValidateOpts` 拒 `stepDown < 0` 与 `> 50 mm`（上界与参数表
+//          `tc_stepdown` 的 [0, 50] 逐字一致），本族只拒**非有限**：负值与越界
+//          值仍能进族入口。
+//    依据：Trochoid.cpp 的 `kTrochoidStepDownMaxMm`；本文件 `sValidateOpts`。
+//    处置：本轮**只补非有限拒绝**（D-103 派工范围：既有判据一律不动 ⇒ 新增
+//          "负值 / 越上界"拒绝会让此前被接受的入参改判，属**破坏性**语义变更，
+//          须版本递增 + 既有 @retval 同步 + 测试同步）。
+//    待裁：是否把两族的层高区间口径收敛为一致（D-10 的"跨族同义"判据 ⇒ 同一
+//          个字段名 `stepDown` 在两族同为"z 向层高"，语义同义 ⇒ 口径理应一致）。
 
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
@@ -415,10 +432,35 @@ extern "C" XnStatus XnHsm_PlanMoves(int32_t nArcs, XnHsmMovePlan* out)
 // ── 参数校验（纯算术：不依赖任何几何量） ─────────────────────────────────────
 static XnStatus sValidateOpts(const XnHsmOpts* o, const XnStratCommon* c)
 {
-    if (c->chordTol <= 0.0 || c->stepover <= 0.0 || c->passes < 1) {
+    /* **通用参数也是本族入口的入参**（`const XnStratCommon*`）⇒ 按 D-94 第三类
+       浮点入参的规约，本族入口必须审它的**全部**浮点字段：`chordTol` / `stepover`
+       / `safeZ`。`XnStrategy_Run` 在分派前已审过一遍（`Strategy.cpp` 的
+       `sValidateCommon`），此处**再审一遍**是因为族入口本身是**导出的 C 符号**、
+       可被直接链接调用——统一入口不是它唯一的调用者。
+       NaN 穿过 `> 0` 类判据（比较恒假）⇒ 离散步长判据静默失效；`safeZ` 决定
+       抬刀/快移参考高度，非有限 ⇒ 抬刀判据失效（抬不过腔口 ⇒ 快移穿工件）。*/
+    if (!isfinite(c->chordTol) || !(c->chordTol > 0.0)) {
         return XN_BAD_PARAM;
     }
-    if (!isfinite(o->rc) || !(o->rc > 0.0)) {
+    if (!isfinite(c->stepover) || !(c->stepover > 0.0)) {
+        return XN_BAD_PARAM;
+    }
+    if (c->passes < 1) {
+        return XN_BAD_PARAM;                // 走刀次数至少 1
+    }
+    if (!isfinite(c->safeZ)) {
+        return XN_BAD_PARAM;                // 安全面高度必须有限（负值 = 毛坯顶面）
+    }
+    /* 实现半径：**非有限**与**有限但非法**是两类失败，**不可混用**：
+       ① 非有限（NaN / ±Inf）⇒ 入参不是数 ⇒ `XN_BAD_PARAM`（与摆线族**同一
+          口径**：先判有限、再判幅度）；
+       ② 有限但 `rc <= 0` ⇒ 实现半径非法 ⇒ `XN_MATH_SELF_INTERSECT`（本头明文：
+          数学段，不伪装成策略段失败）——那是**工艺/几何**问题，不是入参问题，
+          两者混用会让调用方把"垃圾输入"误读成"这把刀实现不了恒径向切深"。*/
+    if (!isfinite(o->rc)) {
+        return XN_BAD_PARAM;             // 实现半径非有限 ⇒ 入参非法
+    }
+    if (!(o->rc > 0.0)) {
         return XN_MATH_SELF_INTERSECT;   // 实现半径非法：数学段（不伪装成策略段失败）
     }
     if (!isfinite(o->apRad) || o->apRad <= 0.0) {
@@ -444,6 +486,15 @@ static XnStatus sValidateOpts(const XnHsmOpts* o, const XnStratCommon* c)
     }
     if (!isfinite(o->fz) || o->fz < 0.0) {
         return XN_BAD_PARAM;
+    }
+    /* z 向层高（D-37 的共享字段）：本族此前**根本不审**它 ⇒ NaN / ±Inf 穿过
+       （该字段已在参数表与缺省里存在，坏值却能进族入口）⇒ 补**非有限**拒绝。
+       @note 本族**尚未**把层高接进任何计算（层序列仍是待接线）⇒ 本条是
+       **契约级**拒绝；不夹值、不换缺省。**不新增**"负值 / 越上界"的拒绝
+       （既有判据一律不动）——与摆线族 `stepDown` 区间口径的差异见文件头
+       "契约缺口登记"④（待裁）。*/
+    if (!isfinite(o->stepDown)) {
+        return XN_BAD_PARAM;             // 层高非有限 ⇒ 入参非法
     }
     return XN_OK;
 }
