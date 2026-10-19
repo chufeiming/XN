@@ -48,6 +48,24 @@
  *      ④ `XnArchive_AskMarks` 与 `XnArchive_ReplayToMark` 之外，冻结头未给
  *         归档**版本协商**细则：本实现以 `XnArchiveMeta.versionMajor` 为主
  *         版本（不同即拒读）、`versionMinor` 为次版本（高于读取端即拒读）。
+ *      ⑤ **`XnFormatLimits` 的"宿主可收紧"契约已兑现**（rev3；负责人裁定
+ *         D-115）：冻结头 `XNFormat.h:183-191` 承诺六个上限字段"`<= 0` = 引擎
+ *         默认"且"宿主可收紧、**不可放宽到超过引擎默认**"。rev2 的
+ *         `ResolveLimits` 只归一化前三个（`maxBytes` / `maxSectionBytes` /
+ *         `maxSections`）⇒ 宿主在 `maxRecords` / `maxDepth` / `maxStringBytes`
+ *         上的收紧被**静默忽略**（值恒为引擎默认）⇒ "宿主可收紧"只兑现了一半。
+ *         rev3 补齐三项归一化（逐字段 `min(宿主, 默认)`）⇒ 两条规则同时兑现。
+ *         本层的**比较点**：`maxRecords` 在 `XnArchive_Read`（`PAYLD` 段的记录
+ *         数 = 标记表项数 + 操作表项数，**分配前**判定）与
+ *         `XnArchive_ReplayToMark`（快照区记录数）；`maxDepth` 在
+ *         `XnArchive_ReplayToMark` 的**祖先链**（祖先链长度 = 目标标记在标记
+ *         树里的深度 ⇒ 本层**唯一**的层级深度概念；`maxDepth` 此前全树无人
+ *         施加，是一条**空头支票**）；`maxStringBytes` 在本层**无适用点**
+ *         （归档格式里没有字符串字段——标记/操作全是数值）⇒ 归一化已接上，
+ *         但**无比较点**（如实登记，不凭空造字符串）。
+ *         ⚠️ **待裁**：`XnArchive_AskMarks` / `XnArchive_ReplayToMark` 的冻结
+ *         签名**没有 `limits` 参数** ⇒ 宿主在这两个入口**无法收紧**任何上限
+ *         （只能用引擎默认）；公共头已冻结 ⇒ 本组无权改签名。
  *
  *      **回放结果不带"存活记录数"**（rev2，clang 构型暴露的死变量清理）：内容区
  *      的快照区**没有条数字段**——记录区由**内容区长度**界定（读侧自己重数，见
@@ -63,6 +81,16 @@
  *  线程:   immutable（纯编解码与回放，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  兑现 `XnFormatLimits` 的"宿主可收紧"契约（D-115）：
+ *                    `ResolveLimits` 补齐 `maxRecords` / `maxDepth` /
+ *                    `maxStringBytes` 三项归一化（逐字段 `min(宿主, 默认)`
+ *                    ⇒ "`<= 0` = 引擎默认"与"不可放宽到超过引擎默认"两条规则
+ *                    同时兑现），并补两个比较点——`XnArchive_Read` 的 `PAYLD`
+ *                    段记录数（**分配前**判定 ⇒ 宿主收紧 `maxRecords` 可拒读）
+ *                    与 `XnArchive_ReplayToMark` 的标记树嵌套深度（`maxDepth`
+ *                    ⇒ 深度 > 归一后的上限即 `XN_IO_LIMIT`；判据放在**成环
+ *                    判定之后** ⇒ 损坏分级不变）。`maxStringBytes` 在归档格式
+ *                    里无适用点（无字符串字段）⇒ 如实登记。
  *      2026-10-20  rev2  删死变量 `nAlive`（回放结果的快照区无条数字段 ⇒ 该
  *                    计数无消费方；clang 构型暴露，gcc 不报）——零行为变更。
  *      2026-10-20  rev1  初版（W25 实现组：L12 归档容器实现）
@@ -150,6 +178,17 @@ XnFormatLimits DefaultLimits() {
 }
 
 /// 逐字段取 `min(宿主值, 引擎默认)`。
+///
+/// @param in 宿主给定的上限（可空 ⇒ 返回全默认）。
+/// @return 归一化后的上限副本（**局部副本**；绝不改写调用方的结构体）。
+///
+/// @note 冻结头 `XNFormat.h:183-191` 承诺"`<= 0` = 引擎默认"与"宿主可收紧、
+///       **不可放宽到超过引擎默认**"两条规则 ⇒ 逐字段 `min(宿主, 默认)` **同时**
+///       兑现这两条：宿主传 0/负数 ⇒ 取默认；宿主传小于默认的值 ⇒ 取宿主的；
+///       宿主传大于默认的值 ⇒ 取默认（**不放宽**）。
+/// @note **六个字段全部归一化**（rev3 补齐 `maxRecords` / `maxDepth` /
+///       `maxStringBytes`）：rev2 只覆盖前三个 ⇒ 宿主在这三项上的收紧被**静默
+///       忽略**（值恒为引擎默认），"宿主可收紧"这条契约只兑现了一半。
 XnFormatLimits ResolveLimits(const XnFormatLimits* in) {
     XnFormatLimits out = DefaultLimits();
     if (in == nullptr) {
@@ -161,6 +200,15 @@ XnFormatLimits ResolveLimits(const XnFormatLimits* in) {
     }
     if (in->maxSections > 0 && in->maxSections < out.maxSections) {
         out.maxSections = in->maxSections;
+    }
+    if (in->maxRecords > 0 && in->maxRecords < out.maxRecords) {
+        out.maxRecords = in->maxRecords;
+    }
+    if (in->maxDepth > 0 && in->maxDepth < out.maxDepth) {
+        out.maxDepth = in->maxDepth;
+    }
+    if (in->maxStringBytes > 0 && in->maxStringBytes < out.maxStringBytes) {
+        out.maxStringBytes = in->maxStringBytes;
     }
     return out;
 }
@@ -408,6 +456,17 @@ XnStatus XnArchive_Read(const uint8_t* data, int64_t len, const XnFormatLimits* 
     if (static_cast<int64_t>(cv.nMarks) != meta.nMarks) {
         return XN_IO_FAULT;
     }
+    // ── 段记录数上限（`XNFormat.h:189`："单段记录数上限"）────────────────
+    //   `PAYLD` 段的记录数 = 标记表项数 + 操作表项数（快照区的记录数由内容区
+    //   **长度**界定，不在头部声明 ⇒ 不计入本判据）。
+    //   **分配前**判定（ADR-11）：标记表要按 `nMarks` 份 `XnArchiveMark` 申请
+    //   Arena 内存 ⇒ 先判上限再申请（一个伪造的超大 `nMarks` 不得先吃内存再失败）。
+    //   本判据是**宿主可收紧**的那一半（`lim` 已由 `ResolveLimits` 归一化 ⇒
+    //   宿主的更小值生效、更大值被夹到引擎默认 1e8）。
+    const int64_t recCount = static_cast<int64_t>(cv.nMarks) + static_cast<int64_t>(cv.nOps);
+    if (recCount > lim.maxRecords) {
+        return XN_IO_LIMIT;
+    }
     XnArchiveMark* marks = nullptr;
     if (cv.nMarks > 0) {
         st = XN_ARENA_NEW(arena, XnArchiveMark, cv.nMarks, &marks);
@@ -572,6 +631,15 @@ XnStatus XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId
         if (steps > cv.nMarks) {
             return XN_IO_MALFORMED;   // 标记链成环
         }
+    }
+    // ── 标记树的**嵌套深度**上限（`XNFormat.h:190`）────────────────────────
+    //   祖先链长度 = 目标标记在标记树里的深度（根 = 1）⇒ 这就是本层**唯一**的
+    //   "层级深度"概念（`maxDepth` 此前全树无人施加 ⇒ 一条**空头支票**）。
+    //   **放在成环判定之后**：成环是**损坏**（`XN_IO_MALFORMED`）、超深是**限额**
+    //   （`XN_IO_LIMIT`）——两者的分级不得互相吞掉（D-102 ①：既有守卫判据与
+    //   错误码不动）。
+    if (steps > lim.maxDepth) {
+        return XN_IO_LIMIT;
     }
     // ── 走操作表（定位快照区起点）────────────────────────────────────────
     int64_t pos = cv.opsOffset;

@@ -54,6 +54,17 @@
  *         这一事实仍由本节 ② 与段标题注释载明）。**观察项**（不在本轮裁决范围）：
  *         读端**不校验**段长是否恰为 64（多出的尾字节会被忽略）——严格化须改
  *         行为（拒读），已报负责人。
+ *      ⑤ **`maxStringBytes` 的"宿主可收紧"契约已兑现**（rev4；负责人裁定
+ *         D-115）：冻结头 `XNFormat.h:191` 承诺该字段"`<= 0` = 引擎默认
+ *         4096"且"宿主可收紧"。rev3 的读端比较点用的是**本地常量**
+ *         `kMaxStringBytes`（恒 4096）——归一化**算出了**宿主的值，比较点却
+ *         **不吃它** ⇒ 宿主的收紧被静默忽略。rev4 把**归一化后的**
+ *         `lim.maxStringBytes` 沿读取游标 `Rd` 下发到每个记录读函数 ⇒ 宿主
+ *         可收紧；默认路径（4096）**逐位不变**。
+ *         **观察项**（不在本轮裁决范围）：**写端不施加**该上限（`BinStr` 只写
+ *         长度不判上限）⇒ 宿主收紧后仍可写出**读不回来**的工程文件（写出的
+ *         串长 > 读端上限）。补写端判据会改写端行为（默认路径上 > 4096 字节
+ *         的串将从"写得进"变成"写不进"），已报负责人待裁。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、math/pos、tool/tool、machine/machine、
  *           setup/setup、io/xnformat、io/cl
@@ -64,6 +75,14 @@
  *  线程:   immutable（纯编解码与校验，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  兑现 `maxStringBytes` 的"宿主可收紧"契约（D-115）：
+ *                    读端的单字符串上限比较点从**本地常量** `kMaxStringBytes`
+ *                    改为**归一化后的** `lim.maxStringBytes`——沿读取游标 `Rd`
+ *                    下发（`Rd` 新增 `maxStringBytes` 字段；`ReadTable` /
+ *                    `ReadMeta` 各增一个参数；7 个表段读入口同步传
+ *                    `lim.maxStringBytes`）⇒ 宿主的收紧生效。默认路径
+ *                    （4096）**逐位不变**；入参 `limits` **不被就地改写**
+ *                    （归一化只产生局部副本）。
  *      2026-10-20  rev3  删死常量 `kMetaBytes`（`META` 段的 64 字节定长由字段表
  *                    结构保证，不靠常量；clang 构型暴露，gcc 不报）——零行为变更。
  *      2026-10-20  rev2  补记**段标签编码**（6 bit/字符打包，与 `Archive.cpp`
@@ -313,6 +332,10 @@ struct Rd {
     const uint8_t* data;  ///< 段字节（借用视图）
     int64_t size;         ///< 段字节数
     int64_t pos;          ///< 当前游标
+    /// 单字符串字节上限（**归一化后的** `lim.maxStringBytes`；`XNFormat.h:191`）。
+    /// ⚠️ **每个构造点必须显式给值**：留 0 会拒掉一切非空串（⇒ 立刻可见的
+    /// 失败，而不是静默放宽）。
+    int32_t maxStringBytes;
 };
 
 /// 取 `u32`。
@@ -371,7 +394,10 @@ bool RdStr(Rd* r, XnArena* arena, const char** out) {
     if (!RdU32(r, &len)) {
         return false;
     }
-    if (len > static_cast<uint32_t>(kMaxStringBytes)) {
+    // 单字符串字节上限（`XNFormat.h:191`）：用**归一化后的**上限
+    // （`lim.maxStringBytes`）⇒ 宿主可收紧；rev4 前这里用的是**本地常量**
+    // `kMaxStringBytes`（恒 4096）⇒ 宿主的收紧被静默忽略。
+    if (len > static_cast<uint32_t>(r->maxStringBytes)) {
         return false;
     }
     if (r->pos < 0 || r->pos > r->size - static_cast<int64_t>(len)) {
@@ -506,8 +532,8 @@ XnStatus WriteTable(BinBuf* bb, const T* items, int32_t n, F writer) {
 /// 读一张表（记录体由 `reader` 逐字段读出）。
 template <typename T, typename F>
 XnStatus ReadTable(const uint8_t* data, int64_t size, XnArena* arena, int32_t maxCount,
-                   const T** out, int32_t* count, F reader) {
-    Rd r{data, size, 0};
+                   int32_t maxStringBytes, const T** out, int32_t* count, F reader) {
+    Rd r{data, size, 0, maxStringBytes};
     uint32_t n = 0;
     if (!RdU32(&r, &n)) {
         return XN_IO_MALFORMED;
@@ -530,7 +556,7 @@ XnStatus ReadTable(const uint8_t* data, int64_t size, XnArena* arena, int32_t ma
         if (static_cast<int64_t>(len) > size - r.pos) {
             return XN_IO_MALFORMED;
         }
-        Rd rec{r.data + r.pos, static_cast<int64_t>(len), 0};
+        Rd rec{r.data + r.pos, static_cast<int64_t>(len), 0, maxStringBytes};
         if (!reader(&rec, &items[i], arena)) {
             return XN_IO_MALFORMED;
         }
@@ -912,10 +938,10 @@ XnStatus WriteMeta(BinBuf* bb, const XnProjectMeta* m) {
     return st;
 }
 
-bool ReadMeta(const uint8_t* data, int64_t size, XnProjectMeta* m) {
+bool ReadMeta(const uint8_t* data, int64_t size, int32_t maxStringBytes, XnProjectMeta* m) {
     memset(m, 0, sizeof(*m));
     m->structSize = static_cast<int32_t>(sizeof(XnProjectMeta));
-    Rd r{data, size, 0};
+    Rd r{data, size, 0, maxStringBytes};
     int32_t unit = 0;
     int32_t feedUnit = 0;
     if (!RdI32(&r, &m->versionMajor) || !RdI32(&r, &m->versionMinor)) {
@@ -1309,7 +1335,7 @@ XnStatus XnProject_Read(const uint8_t* data, int64_t len, const XnFormatLimits* 
     XnProject proj;
     memset(&proj, 0, sizeof(proj));
     proj.structSize = static_cast<int32_t>(sizeof(XnProject));
-    if (!ReadMeta(sec[0], secLen[0], &proj.meta)) {
+    if (!ReadMeta(sec[0], secLen[0], lim.maxStringBytes, &proj.meta)) {
         SetDiag(&out->diag, XN_IOFAULT_MALFORMED, -1, -1, "元信息段结构非法");
         return XN_IO_MALFORMED;
     }
@@ -1321,44 +1347,44 @@ XnStatus XnProject_Read(const uint8_t* data, int64_t len, const XnFormatLimits* 
         SetDiag(&out->diag, XN_IOFAULT_UNSUPPORTED, -1, -1, "工程文件次版本高于读取端");
         return XN_IO_VERSION;
     }
-    st = ReadTable(sec[1], secLen[1], arena, lim.maxRecords, &proj.resources,
+    st = ReadTable(sec[1], secLen[1], arena, lim.maxRecords, lim.maxStringBytes, &proj.resources,
                     &proj.nResources,
                     [](Rd* r, XnProjectResource* v, XnArena* a) {
                         return ReadResource(r, v, a);
                     });
     if (XN_SUCCEEDED(st)) {
-        st = ReadTable(sec[2], secLen[2], arena, lim.maxRecords, &proj.machines,
+        st = ReadTable(sec[2], secLen[2], arena, lim.maxRecords, lim.maxStringBytes, &proj.machines,
                         &proj.nMachines,
                         [](Rd* r, XnProjectMachine* v, XnArena* a) {
                             return ReadMachine(r, v, a);
                         });
     }
     if (XN_SUCCEEDED(st)) {
-        st = ReadTable(sec[3], secLen[3], arena, lim.maxRecords, &proj.tools,
+        st = ReadTable(sec[3], secLen[3], arena, lim.maxRecords, lim.maxStringBytes, &proj.tools,
                         &proj.nTools, [](Rd* r, XnProjectTool* v, XnArena* a) {
                             return ReadTool(r, v, a);
                         });
     }
     if (XN_SUCCEEDED(st)) {
-        st = ReadTable(sec[4], secLen[4], arena, lim.maxRecords, &proj.setups,
+        st = ReadTable(sec[4], secLen[4], arena, lim.maxRecords, lim.maxStringBytes, &proj.setups,
                         &proj.nSetups, [](Rd* r, XnProjectSetup* v, XnArena* a) {
                             return ReadSetup(r, v, a);
                         });
     }
     if (XN_SUCCEEDED(st)) {
-        st = ReadTable(sec[5], secLen[5], arena, lim.maxRecords, &proj.groups,
+        st = ReadTable(sec[5], secLen[5], arena, lim.maxRecords, lim.maxStringBytes, &proj.groups,
                         &proj.nGroups, [](Rd* r, XnProjectGroup* v, XnArena* a) {
                             return ReadGroup(r, v, a);
                         });
     }
     if (XN_SUCCEEDED(st)) {
-        st = ReadTable(sec[6], secLen[6], arena, lim.maxRecords, &proj.operations,
+        st = ReadTable(sec[6], secLen[6], arena, lim.maxRecords, lim.maxStringBytes, &proj.operations,
                         &proj.nOperations, [](Rd* r, XnProjectOperation* v, XnArena* a) {
                             return ReadOperation(r, v, a);
                         });
     }
     if (XN_SUCCEEDED(st)) {
-        st = ReadTable(sec[7], secLen[7], arena, lim.maxRecords, &proj.paths,
+        st = ReadTable(sec[7], secLen[7], arena, lim.maxRecords, lim.maxStringBytes, &proj.paths,
                         &proj.nPaths, [](Rd* r, XnProjectPath* v, XnArena* a) {
                             return ReadPath(r, v, a);
                         });

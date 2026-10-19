@@ -48,9 +48,18 @@
  *         ② 传 0 ≠ "上限为 0"（否则 1 段容器会被拒）；
  *         ③ 夹取可观察（宿主要 5000 段 > 引擎默认 4096 ⇒ 4097 段仍被拒）；
  *         ④ 归一化**不得就地改写调用方的 `XnClOpts`**（入参不可改写）。
+ *      ⑦ **"宿主可收紧"这条契约必须可观察**（rev3 补）：`XNFormat.h:183-191`
+ *         承诺六个上限字段"宿主可收紧"，而 rev2 的实现只兑现了一半——
+ *         `Archive.cpp` 的归一化漏了 `maxRecords` / `maxDepth` /
+ *         `maxStringBytes`（宿主的收紧被静默忽略）；`Project.cpp` 的字符串
+ *         比较点吃**本地常量**（宿主的收紧算出来了却不吃）；`CL.cpp` 的
+ *         **文本导入**根本不施加 `maxBytes`（`CL.h:177` 明写该字段覆盖
+ *         "导出结果 / **输入数据**"）。本用例把三条**钉成可观察**的行为：
+ *         宿主收紧 ⇒ 必须被拒（且**不改写调用方出参**、**不改写入参**），
+ *         而**宽松**上限 ⇒ 结果与默认路径**逐字节相同**（合法路径逐位不变）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
- *           XN/IO/{Archive,CL,XNFormat}.h、XN/Motion/Toolpath.h
+ *           XN/IO/{Archive,CL,Project,XNFormat}.h、XN/Motion/Toolpath.h
  *  导出:   用例 Unit.IoFormatContainer、Unit.IoFormatScalars、
  *          Unit.IoFormatFailurePaths、Unit.IoArchiveMarks
  *  不变量: 小端 + 8 字节对齐 + 三级 CRC；损坏分级精确；失败不改写出参；
@@ -58,6 +67,13 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  补"宿主可收紧"三条缺口的回归覆盖（说明段 ⑦）：在既有
+ *                    用例 `Unit.IoFormatFailurePaths` 内新增 ⑪（归档
+ *                    `maxRecords` / 工程文件 `maxStringBytes` / CL 文本导入
+ *                    `maxBytes` 三条收紧路径：必须被拒 + 出参哨兵未改写 +
+ *                    入参未被就地改写）与 ⑫（**宽松**上限 ⇒ 与默认路径
+ *                    **逐字节相同**）两节——**未新增用例名**（用例声明清单在
+ *                    `tests/Framework/TestMain.cpp`，不在本组独占范围）。
  *      2026-10-20  rev2  补"`<= 0` = 引擎默认"限额契约的回归覆盖（说明段 ⑥）：
  *                    在既有用例 `Unit.IoFormatFailurePaths` 内新增 ⑨（CL 侧：文本/
  *                    二进制的导出、导入、等价性比对）与 ⑩（XNFormat 侧：默认值与
@@ -70,6 +86,7 @@
 #include "XN/Core/Status.h"
 #include "XN/IO/Archive.h"
 #include "XN/IO/CL.h"
+#include "XN/IO/Project.h"
 #include "XN/IO/XNFormat.h"
 #include "XN/Motion/Toolpath.h"
 
@@ -729,6 +746,376 @@ XN_TEST(Unit, IoFormatFailurePaths)
         memset(&out, 0, sizeof(out));
         out.structSize = static_cast<int32_t>(sizeof(XnBytes));
         XN_CHECK_STATUS_EQ(XnFormat_Build(many, 4097, &lim, arena, &out), XN_IO_LIMIT);
+    }
+
+    /* ── ⑪ 三处限额契约缺口（rev3；负责人裁定 D-115）───────────────────────
+     *   契约真值源：`XNFormat.h:183-191`（六个上限字段"`<= 0` = 引擎默认" +
+     *   "宿主可收紧、**不可放宽到超过引擎默认**"）与 `CL.h:177`（`maxBytes`
+     *   覆盖"导出结果 / **输入数据**"）。
+     *   ① 缺口①（`Archive.cpp` 的 `ResolveLimits` 只归一化三个字段）：宿主把
+     *      `maxRecords` 收紧到 1 ⇒ 归档**读入**必须被拒（`XN_IO_LIMIT`）。
+     *   ② 缺口②（`Project.cpp` 的字符串比较点吃**本地常量** `kMaxStringBytes`）：
+     *      宿主把 `maxStringBytes` 收紧到 8 ⇒ 超长串必须被拒。
+     *   ③ 缺口③（`CL.cpp` 的**文本导入**不施加 `maxBytes`）：宿主把 `maxBytes`
+     *      收紧到 16 ⇒ 文本导入必须被拒。
+     *   三条都断言**失败路径不改写调用方出参**（哨兵保持原值）与
+     *   **入参不被就地改写**（归一化只产生局部副本）。 */
+    {
+        /* ⑪-a 归档：造一个 **200 标记成链**的归档（内容区按格式规范**逐字段手写**）。
+         *   标记数取 200 是为了两件事：① 标记表分配 = 200×32 = 6400 字节 ⇒
+         *   可用"Arena 增量 < 6400"证明**上限判定在标记表分配之前**；
+         *   ② 祖先链长 200 > 引擎默认深度 64 ⇒ 可验 `maxDepth` 的施加点。 */
+        const int32_t kMarkBytes = 32;
+        const int32_t kMarkCount = 200;
+        const int32_t kContentBytes = 4 + kMarkCount * kMarkBytes + 4;
+        uint8_t content[kContentBytes];
+        memset(content, 0, sizeof(content));
+        PutLe32(content + 0, static_cast<uint32_t>(kMarkCount));      // nMarks = 200
+        for (int32_t i = 0; i < kMarkCount; ++i) {
+            uint8_t* e = content + 4 + i * kMarkBytes;
+            PutLe64(e + 0, static_cast<uint64_t>(i + 1));              // markId
+            PutLe64(e + 8, (i == 0) ? static_cast<uint64_t>(-1)
+                                    : static_cast<uint64_t>(i));       // parentMarkId（成链）
+            PutLe32(e + 16, static_cast<uint32_t>(XN_ARCHREC_MARK));
+            PutLe32(e + 20, 0u);                                       // opCount
+            PutLe64(e + 24, 0u);                                       // contentBytes
+        }
+        PutLe32(content + 4 + kMarkCount * kMarkBytes, 0u);           // nOps = 0
+
+        XnArchiveMeta arcMeta;
+        memset(&arcMeta, 0, sizeof(arcMeta));
+        arcMeta.structSize = static_cast<int32_t>(sizeof(XnArchiveMeta));
+        arcMeta.versionMajor = 1;
+        arcMeta.versionMinor = 0;
+        arcMeta.baseMarkId = 1;
+        arcMeta.nMarks = kMarkCount;
+        arcMeta.nOps = 0;
+        arcMeta.createdUnixMs = 1700000000000ll;            // **固定时间戳**（不取宿主时钟）
+        XnArchivePayload arcPayload;
+        memset(&arcPayload, 0, sizeof(arcPayload));
+        arcPayload.structSize = static_cast<int32_t>(sizeof(XnArchivePayload));
+        arcPayload.data = content;
+        arcPayload.bytes = kContentBytes;
+        XnBytes arcBytes;
+        memset(&arcBytes, 0, sizeof(arcBytes));
+        arcBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+        XN_CHECK_STATUS(XnArchive_Write(&arcMeta, &arcPayload, nullptr, arena, &arcBytes));
+        XN_REQUIRE_TRUE(arcBytes.bytes > 0);
+
+        /* ⑪-a-1 合法路径：默认上限 ⇒ 读得出来（200 个标记）。 */
+        XnArchiveContent arcOk;
+        memset(&arcOk, 0, sizeof(arcOk));
+        arcOk.structSize = static_cast<int32_t>(sizeof(XnArchiveContent));
+        XN_CHECK_STATUS(XnArchive_Read(arcBytes.data, arcBytes.bytes, nullptr, arena, &arcOk));
+        XN_CHECK_EQ(arcOk.nMarks, kMarkCount);
+
+        /* ⑪-a-2 缺口①：宿主收紧 `maxRecords = 1`（归档有 200 条记录）⇒ 必须被拒；
+         *   且**标记表分配之前**中止（Arena 增量 < 200×32 = 6400 字节）、
+         *   **不改写调用方出参**。 */
+        XnFormatLimits arcLim;
+        memset(&arcLim, 0, sizeof(arcLim));
+        arcLim.structSize = static_cast<int32_t>(sizeof(XnFormatLimits));
+        arcLim.maxRecords = 1;
+        XnArchiveContent arcTight;
+        memset(&arcTight, 0, sizeof(arcTight));
+        arcTight.structSize = static_cast<int32_t>(sizeof(XnArchiveContent));
+        arcTight.nMarks = 777;                              // 哨兵
+        const int64_t arcBefore = XnArena_Bytes(arena);
+        XN_CHECK_STATUS_EQ(XnArchive_Read(arcBytes.data, arcBytes.bytes, &arcLim, arena, &arcTight),
+                           XN_IO_LIMIT);
+        XN_CHECK_EQ(arcTight.nMarks, 777);                 // 失败不改写调用方出参
+        XN_CHECK_TRUE(XnArena_Bytes(arena) - arcBefore < kMarkCount * kMarkBytes);
+        XN_CHECK_EQ(arcLim.maxRecords, 1);                  // 入参未被就地改写
+
+        /* ⑪-a-3 `maxDepth` 的施加点：祖先链 = 标记树深度（`XNFormat.h:190`）。
+         *   深度 10（≤ 引擎默认 64）⇒ 回放成功；深度 100（> 64）⇒ 拒（限额）。 */
+        {
+            XnArchiveContent deep;
+            memset(&deep, 0, sizeof(deep));
+            deep.structSize = static_cast<int32_t>(sizeof(XnArchiveContent));
+            deep.nMarks = 777;                              // 哨兵
+            XN_CHECK_STATUS(XnArchive_ReplayToMark(arcBytes.data, arcBytes.bytes, 10, arena, &deep));
+            XN_CHECK_EQ(deep.nMarks, 0);                    // 成功路径：产出纯快照（标记表为空）
+
+            XnArchiveContent tooDeep;
+            memset(&tooDeep, 0, sizeof(tooDeep));
+            tooDeep.structSize = static_cast<int32_t>(sizeof(XnArchiveContent));
+            tooDeep.nMarks = 777;                           // 哨兵
+            XN_CHECK_STATUS_EQ(XnArchive_ReplayToMark(arcBytes.data, arcBytes.bytes, 100, arena,
+                                                      &tooDeep),
+                               XN_IO_LIMIT);
+            XN_CHECK_EQ(tooDeep.nMarks, 777);               // 失败不改写调用方出参
+        }
+
+        /* ⑪-b 工程文件：一条 13 字节的相对路径（宿主收紧到 8 ⇒ 超限）。 */
+        XnProjectResource res;
+        memset(&res, 0, sizeof(res));
+        res.structSize = static_cast<int32_t>(sizeof(XnProjectResource));
+        res.id = 1;
+        res.relPath = "part-0001.stp";                      // 13 字节 > 8
+        res.uri = nullptr;
+        res.bytes = 0;
+        res.crc = 0;
+        XnProject proj;
+        memset(&proj, 0, sizeof(proj));
+        proj.structSize = static_cast<int32_t>(sizeof(XnProject));
+        proj.meta.structSize = static_cast<int32_t>(sizeof(XnProjectMeta));
+        proj.meta.versionMajor = 1;
+        proj.meta.versionMinor = 0;
+        proj.meta.unit = XN_UNIT_MM;
+        proj.meta.feedUnit = XN_UNIT_MM_MIN;
+        proj.meta.strategyVersion = 1;
+        proj.nResources = 1;
+        proj.resources = &res;
+        XnBytes projBytes;
+        memset(&projBytes, 0, sizeof(projBytes));
+        projBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+        XN_CHECK_STATUS(XnProject_Write(&proj, nullptr, arena, &projBytes));
+        XN_REQUIRE_TRUE(projBytes.bytes > 0);
+
+        /* ⑪-b-1 合法路径：默认上限 ⇒ 读得出来，串原样。 */
+        XnProjectLoad loadOk;
+        memset(&loadOk, 0, sizeof(loadOk));
+        loadOk.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+        XN_CHECK_STATUS(XnProject_Read(projBytes.data, projBytes.bytes, nullptr, arena, &loadOk));
+        XN_CHECK_EQ(loadOk.project.nResources, 1);
+        XN_REQUIRE_TRUE(loadOk.project.resources != nullptr);
+        XN_CHECK_TRUE(strcmp(loadOk.project.resources[0].relPath, "part-0001.stp") == 0);
+
+        /* ⑪-b-2 缺口②：宿主收紧 `maxStringBytes = 8` ⇒ 超长串必须被拒。
+         *   错误码是 `XN_IO_MALFORMED`（记录层读函数是 `bool` 粒度 ⇒ "串超长"
+         *   与"结构非法"同码；**如实断言实测码**，不假装是 `XN_IO_LIMIT`）。 */
+        XnFormatLimits projLim;
+        memset(&projLim, 0, sizeof(projLim));
+        projLim.structSize = static_cast<int32_t>(sizeof(XnFormatLimits));
+        projLim.maxStringBytes = 8;
+        XnProjectLoad loadTight;
+        memset(&loadTight, 0, sizeof(loadTight));
+        loadTight.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+        loadTight.project.nResources = 777;                // 哨兵
+        XN_CHECK_STATUS_EQ(XnProject_Read(projBytes.data, projBytes.bytes, &projLim, arena,
+                                           &loadTight),
+                           XN_IO_MALFORMED);
+        XN_CHECK_EQ(loadTight.project.nResources, 777);    // 失败不改写调用方出参
+        XN_CHECK_EQ(projLim.maxStringBytes, 8);            // 入参未被就地改写
+
+        /* ⑪-c CL 文本导入：宿主收紧 `maxBytes = 16` ⇒ 必须被拒。 */
+        XnToolpath* clTp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &clTp));
+        XN_REQUIRE_TRUE(clTp != nullptr);
+        for (int32_t i = 0; i < 2; ++i) {
+            XnMove mv;
+            memset(&mv, 0, sizeof(mv));
+            mv.structSize = static_cast<int32_t>(sizeof(XnMove));
+            mv.kind = XN_MOVE_FEED;
+            mv.tool = 1;
+            mv.pt = XnVec3{1.0 * static_cast<double>(i), 2.0, 3.0};
+            mv.axis = XnAxis{0.0, 0.0, 1.0};
+            mv.feed = 100.0;
+            mv.speedMode = XN_SPEED_RPM;
+            mv.rpm = 3000.0;
+            mv.comp = XN_COMP_OFF;
+            mv.link = XN_LINK_NONE;
+            XN_CHECK_STATUS(XnToolpath_Push(clTp, &mv));
+        }
+        XnClOpts clOpts;
+        memset(&clOpts, 0, sizeof(clOpts));
+        clOpts.structSize = static_cast<int32_t>(sizeof(XnClOpts));
+        clOpts.form = XN_CL_FORM_TEXT;
+        clOpts.maxBytes = 0;      // "<= 0" = 引擎默认 1 GiB
+        clOpts.maxMoves = 0;      // "<= 0" = 引擎默认 1e8
+        XnClResult clText;
+        memset(&clText, 0, sizeof(clText));
+        clText.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(clTp, &clOpts, arena, &clText));
+        XN_REQUIRE_TRUE(clText.bytes > 16);     // 文本远大于 16 字节
+
+        /* ⑪-c-1 合法路径：默认上限 ⇒ 文本导入成功（2 条 Move）。 */
+        XnClResult clImpOk;
+        memset(&clImpOk, 0, sizeof(clImpOk));
+        clImpOk.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Import(reinterpret_cast<const uint8_t*>(clText.text), clText.bytes,
+                                     &clOpts, arena, &clImpOk));
+        XN_CHECK_EQ(clImpOk.nMoves, 2);
+
+        /* ⑪-c-2 缺口③：宿主收紧 `maxBytes = 16` ⇒ 文本导入必须被拒。
+         *   失败路径**不写** `text` / `data` / `toolpath`（入口先把结果清零，
+         *   那是既有契约；此处断言"内容字段仍为空"，不是"哨兵 777 还在"）。 */
+        XnClOpts clTight = clOpts;
+        clTight.maxBytes = 16;
+        XnClResult clImpTight;
+        memset(&clImpTight, 0, sizeof(clImpTight));
+        clImpTight.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS_EQ(XnCl_Import(reinterpret_cast<const uint8_t*>(clText.text), clText.bytes,
+                                        &clTight, arena, &clImpTight),
+                           XN_IO_LIMIT);
+        XN_CHECK_EQ(clImpTight.nMoves, 0);
+        XN_CHECK_TRUE(clImpTight.toolpath == nullptr);
+        XN_CHECK_TRUE(clImpTight.text == nullptr);
+        XN_CHECK_EQ(clImpTight.fault, XN_IOFAULT_LIMIT);
+        XN_CHECK_EQ(clTight.maxBytes, 16);                 // 入参未被就地改写
+    }
+
+    /* ── ⑫ 合法路径**逐位不变** + 入参未被改写（rev3）─────────────────────
+     *   "宿主可收紧"不得反过来伤害**不触发上限**的合法路径：传一个**宽松**的
+     *   上限（大于实际用量）⇒ 结果必须与默认路径**逐字节相同**；且读路径
+     *   **不得就地改写**宿主的 `limits` / `opts`，也**不得改写**输入字节。 */
+    {
+        /* ⑫-a 归档：宽松 `maxRecords` ⇒ 与默认路径的读出结果**逐字段相同**。 */
+        XnFormatLimits arcLoose;
+        memset(&arcLoose, 0, sizeof(arcLoose));
+        arcLoose.structSize = static_cast<int32_t>(sizeof(XnFormatLimits));
+        arcLoose.maxRecords = 1000;                        // 宽松（归档只有 2 条记录）
+        XnArchiveContent arcLooseOut;
+        memset(&arcLooseOut, 0, sizeof(arcLooseOut));
+        arcLooseOut.structSize = static_cast<int32_t>(sizeof(XnArchiveContent));
+        XnArchiveContent arcDefOut;
+        memset(&arcDefOut, 0, sizeof(arcDefOut));
+        arcDefOut.structSize = static_cast<int32_t>(sizeof(XnArchiveContent));
+        /* 用同一段归档字节（重造一份，避免依赖上一块的局部变量）。 */
+        const int32_t kMarkBytes = 32;
+        const int32_t kContentBytes = 4 + 2 * kMarkBytes + 4;
+        uint8_t content[kContentBytes];
+        memset(content, 0, sizeof(content));
+        PutLe32(content + 0, 2u);
+        PutLe64(content + 4, 1u);
+        PutLe64(content + 12, static_cast<uint64_t>(-1));
+        PutLe32(content + 20, static_cast<uint32_t>(XN_ARCHREC_SNAPSHOT));
+        PutLe64(content + 4 + kMarkBytes, 2u);
+        PutLe64(content + 4 + kMarkBytes + 8, 1u);
+        PutLe32(content + 4 + 2 * kMarkBytes, 0u);
+        XnArchiveMeta meta2;
+        memset(&meta2, 0, sizeof(meta2));
+        meta2.structSize = static_cast<int32_t>(sizeof(XnArchiveMeta));
+        meta2.versionMajor = 1;
+        meta2.versionMinor = 0;
+        meta2.baseMarkId = 1;
+        meta2.nMarks = 2;
+        meta2.nOps = 0;
+        meta2.createdUnixMs = 1700000000000ll;
+        XnArchivePayload pay2;
+        memset(&pay2, 0, sizeof(pay2));
+        pay2.structSize = static_cast<int32_t>(sizeof(XnArchivePayload));
+        pay2.data = content;
+        pay2.bytes = kContentBytes;
+        XnBytes arc2;
+        memset(&arc2, 0, sizeof(arc2));
+        arc2.structSize = static_cast<int32_t>(sizeof(XnBytes));
+        XN_CHECK_STATUS(XnArchive_Write(&meta2, &pay2, nullptr, arena, &arc2));
+        uint8_t arcCopy[512];
+        XN_REQUIRE_TRUE(arc2.bytes <= 512);
+        memcpy(arcCopy, arc2.data, static_cast<size_t>(arc2.bytes));
+        XN_CHECK_STATUS(XnArchive_Read(arc2.data, arc2.bytes, nullptr, arena, &arcDefOut));
+        XN_CHECK_STATUS(XnArchive_Read(arc2.data, arc2.bytes, &arcLoose, arena, &arcLooseOut));
+        XN_CHECK_EQ(arcLooseOut.nMarks, arcDefOut.nMarks);
+        XN_CHECK_EQ(arcLooseOut.marks[0].markId, arcDefOut.marks[0].markId);
+        XN_CHECK_EQ(arcLooseOut.marks[1].parentMarkId, arcDefOut.marks[1].parentMarkId);
+        XN_CHECK_EQ(arcLooseOut.payload.bytes, arcDefOut.payload.bytes);
+        XN_CHECK_EQ(memcmp(arcLooseOut.payload.data, arcDefOut.payload.data,
+                            static_cast<size_t>(arcDefOut.payload.bytes)),
+                    0);
+        XN_CHECK_EQ(memcmp(arcCopy, arc2.data, static_cast<size_t>(arc2.bytes)), 0);  // 输入未被改写
+        XN_CHECK_EQ(arcLoose.maxRecords, 1000);                                      // 入参未被改写
+    }
+    {
+        /* ⑫-b 工程文件：宽松 `maxStringBytes` ⇒ 读出结果与默认路径**逐字节相同**。 */
+        XnProjectResource res;
+        memset(&res, 0, sizeof(res));
+        res.structSize = static_cast<int32_t>(sizeof(XnProjectResource));
+        res.id = 1;
+        res.relPath = "part-0001.stp";
+        res.uri = nullptr;
+        XnProject proj;
+        memset(&proj, 0, sizeof(proj));
+        proj.structSize = static_cast<int32_t>(sizeof(XnProject));
+        proj.meta.structSize = static_cast<int32_t>(sizeof(XnProjectMeta));
+        proj.meta.versionMajor = 1;
+        proj.meta.versionMinor = 0;
+        proj.meta.unit = XN_UNIT_MM;
+        proj.meta.feedUnit = XN_UNIT_MM_MIN;
+        proj.meta.strategyVersion = 1;
+        proj.nResources = 1;
+        proj.resources = &res;
+        XnBytes projBytes;
+        memset(&projBytes, 0, sizeof(projBytes));
+        projBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+        XN_CHECK_STATUS(XnProject_Write(&proj, nullptr, arena, &projBytes));
+        uint8_t projCopy[1024];
+        XN_REQUIRE_TRUE(projBytes.bytes <= 1024);
+        memcpy(projCopy, projBytes.data, static_cast<size_t>(projBytes.bytes));
+        XnFormatLimits projLoose;
+        memset(&projLoose, 0, sizeof(projLoose));
+        projLoose.structSize = static_cast<int32_t>(sizeof(XnFormatLimits));
+        projLoose.maxStringBytes = 4096;                  // 宽松（串只有 13 字节）
+        XnProjectLoad loadLoose;
+        memset(&loadLoose, 0, sizeof(loadLoose));
+        loadLoose.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+        XnProjectLoad loadDef;
+        memset(&loadDef, 0, sizeof(loadDef));
+        loadDef.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+        XN_CHECK_STATUS(XnProject_Read(projBytes.data, projBytes.bytes, nullptr, arena, &loadDef));
+        XN_CHECK_STATUS(XnProject_Read(projBytes.data, projBytes.bytes, &projLoose, arena,
+                                        &loadLoose));
+        XN_CHECK_EQ(loadLoose.project.nResources, loadDef.project.nResources);
+        XN_REQUIRE_TRUE(loadLoose.project.resources != nullptr);
+        XN_REQUIRE_TRUE(loadDef.project.resources != nullptr);
+        XN_CHECK_EQ(strlen(loadLoose.project.resources[0].relPath),
+                    strlen(loadDef.project.resources[0].relPath));
+        XN_CHECK_EQ(memcmp(loadLoose.project.resources[0].relPath,
+                           loadDef.project.resources[0].relPath,
+                           strlen(loadDef.project.resources[0].relPath) + 1),
+                    0);
+        XN_CHECK_EQ(memcmp(projCopy, projBytes.data, static_cast<size_t>(projBytes.bytes)), 0);
+        XN_CHECK_EQ(projLoose.maxStringBytes, 4096);       // 入参未被改写
+    }
+    {
+        /* ⑫-c CL：宽松 `maxBytes` ⇒ 导出的文本与默认路径**逐字节相同**，
+         *   且宽松上限下的文本导入结果不变。 */
+        XnToolpath* tp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+        XN_REQUIRE_TRUE(tp != nullptr);
+        XnMove mv;
+        memset(&mv, 0, sizeof(mv));
+        mv.structSize = static_cast<int32_t>(sizeof(XnMove));
+        mv.kind = XN_MOVE_FEED;
+        mv.tool = 1;
+        mv.pt = XnVec3{1.0, 2.0, 3.0};
+        mv.axis = XnAxis{0.0, 0.0, 1.0};
+        mv.feed = 100.0;
+        mv.speedMode = XN_SPEED_RPM;
+        mv.rpm = 3000.0;
+        mv.comp = XN_COMP_OFF;
+        mv.link = XN_LINK_NONE;
+        XN_CHECK_STATUS(XnToolpath_Push(tp, &mv));
+
+        XnClOpts defOpts;
+        memset(&defOpts, 0, sizeof(defOpts));
+        defOpts.structSize = static_cast<int32_t>(sizeof(XnClOpts));
+        defOpts.form = XN_CL_FORM_TEXT;
+        XnClResult defText;
+        memset(&defText, 0, sizeof(defText));
+        defText.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(tp, &defOpts, arena, &defText));
+        XN_REQUIRE_TRUE(defText.bytes > 0);
+
+        XnClOpts looseOpts = defOpts;
+        looseOpts.maxBytes = 1048576;                     // 宽松（文本远小于 1 MiB）
+        XnClResult looseText;
+        memset(&looseText, 0, sizeof(looseText));
+        looseText.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(tp, &looseOpts, arena, &looseText));
+        XN_CHECK_EQ(looseText.bytes, defText.bytes);
+        XN_REQUIRE_TRUE(looseText.text != nullptr);
+        XN_CHECK_EQ(memcmp(looseText.text, defText.text, static_cast<size_t>(defText.bytes)), 0);
+
+        XnClResult looseImp;
+        memset(&looseImp, 0, sizeof(looseImp));
+        looseImp.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Import(reinterpret_cast<const uint8_t*>(defText.text), defText.bytes,
+                                     &looseOpts, arena, &looseImp));
+        XN_CHECK_EQ(looseImp.nMoves, 1);
+        XN_CHECK_EQ(looseOpts.maxBytes, 1048576);          // 入参未被改写
+        XN_CHECK_EQ(defOpts.maxBytes, 0);                  // 入参未被改写
     }
 
     XnArena_Destroy(arena);

@@ -72,10 +72,11 @@
  *         宿主传 **> 0** 的值时**原样保留** ⇒ 合法路径行为与改前**逐位一致**。
  *         本层**不做**"不可放宽到超过引擎默认"的夹取——`CL.h` 只承诺"`<= 0` = 默认"；
  *         夹取契约（`XNFormat.h:183`）只属于 `XnFormatLimits`，由 `XNFormat.cpp` 的
- *         `ResolveLimits()` 兑现。**残留待裁**：**文本导入**不施加 `maxBytes` 上限
- *         （`ImportText` 全程未读该字段；`CL.h:177` 却写"导出结果 / **输入数据**"）
- *         ——补它会给"原本合法的路径"新增失败分支，违反"合法路径行为逐位不变"，故
- *         **不擅自改**，登记待裁。
+ *         `ResolveLimits()` 兑现。**rev5 已补上"文本导入"这一半**（rev4 的残留
+ *         待裁）：`ImportText` 现在**分配前**施加 `maxBytes`（`CL.h:177` 明写该
+ *         字段覆盖"导出结果 / **输入数据**"）⇒ 文本导入不再无字节上限。
+ *         ⚠️ **不夹取**：本层仍只兑现"`<= 0` = 默认"——宿主显式传大于引擎默认的
+ *         `maxBytes` 时**原样保留**（夹取会改变宿主显式传值时的行为）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、motion/toolpath、io/xnformat
  *  导出:   XnCl_Export、XnCl_Import、XnCl_Equivalent、XnCl_FieldText
@@ -85,6 +86,14 @@
  *  线程:   ctx-confined（写入器与导入结果均驻留调用方提供的 Arena）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  **兑现** `CL.h:177` 的"输入数据"那一半（文件头 ⑤ 的
+ *                    残留待裁）：`ImportText` **分配前**施加归一化后的
+ *                    `opts->maxBytes`（超限 ⇒ `XN_IO_LIMIT` +
+ *                    `XN_IOFAULT_LIMIT`）⇒ 文本导入不再无字节上限。
+ *                    `opts` 是 `XnCl_Import` 归一化后的**局部副本** ⇒ 入参
+ *                    **不被改写**；宿主传 **> 0** 的值**原样保留** ⇒ 合法路径
+ *                    与 rev4 **逐位一致**（只多出"输入字节数 > 宿主上限"这一个
+ *                    拒绝分支——而那正是宿主自己要的上限）。
  *      2026-10-20  rev4  **兑现** `XnClOpts` 的"引擎默认"限额契约（文件头 ⑤ 由
  *                    "待裁"改为"已修复"）：新增内部 `ResolveOpts()`（返回**局部副本**，
  *                    绝不改写调用方的 `XnClOpts`），在 `XnCl_Export` / `XnCl_Import` /
@@ -1229,8 +1238,19 @@ XnStatus ReadBinaryRecord(XnFormatReader* r, XnMove* mv, XnClResult* out,
 }
 
 /// 导入文本形态。
+///
+/// @param opts **归一化后的**选项副本（`XnCl_Import` 已用 `ResolveOpts()` 归一
+///        过一次 ⇒ `opts->maxBytes` / `opts->maxMoves` 恒 > 0）。
+///
+/// @note 输入字节上限（`CL.h:177`：`maxBytes` 覆盖"导出结果 / **输入数据**"）：
+///       **分配前**判定（ADR-11）——超限的输入连解析都不开始（rev5 补上；
+///       rev4 前**文本导入全程不读** `maxBytes` ⇒ 文本导入**无字节上限**）。
 XnStatus ImportText(const uint8_t* data, int64_t len, const XnClOpts* opts,
                     XnArena* arena, XnClResult* out) {
+    if (len > opts->maxBytes) {
+        out->fault = XN_IOFAULT_LIMIT;
+        return XN_IO_LIMIT;
+    }
     TextParser p;
     p.data = data;
     p.len = len;
