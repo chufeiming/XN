@@ -86,6 +86,10 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W62：补 3 个入口的"**刀具（`XnTool`）被读取的浮点字段
+ *                    非有限 ⇒ `XN_BAD_PARAM`**" `@retval`（**纯注释，零 ABI**，
+ *                    D-94 第三类浮点入参；守卫范围按**各入口实际读取的字段**
+ *                    划分 ⇒ `DeriveDepth` 不含 `maxFz`）
  *      2026-10-20  rev4  W56：补 3 个入口的"**结构体入参的浮点字段非有限 ⇒
  *                    `XN_BAD_PARAM`**" `@retval`（**纯注释，零 ABI**，D-94 第三类
  *                    浮点入参；`LeadLength` 另补标量入参 `depth` 的非有限拒绝）
@@ -190,6 +194,8 @@ XnStatus XnEntry_Default(XnEntryOpts* opts);
  *              `length` / `lengthFactor` / `rampAngleDeg` / `helixFactor` /
  *              `helixPitch` / `stepDown` / `arcAngleDeg` / `arcRadius` /
  *              `maxAxisTiltDeg` / `maxGrowFactor` / `entryDir` 的三分量。
+ * @retval XN_BAD_PARAM `tool` 的**被本入口读取的浮点字段非有限**（NaN/±Inf）：
+ *              `dia` / `cornerR` / `wearR`（刀具有效半径）/ `maxFz`（斜坡角上限）。
  * @retval XN_MOTION_LEAD_INFEASIBLE 进刀构造不可行（原因见 `fault`）。
  * @retval XN_OVERFLOW 产出膨胀超出 `opts->maxGrowFactor` 预算。
  * @retval XN_OOM 输出流的 Arena 配额不足。
@@ -245,6 +251,8 @@ XnStatus XnEntry_Build(const XnEntryOpts* opts, const XnTool* tool,
  *              `length` / `lengthFactor` / `rampAngleDeg` / `helixFactor` /
  *              `helixPitch` / `stepDown` / `arcAngleDeg` / `arcRadius` /
  *              `maxAxisTiltDeg` / `maxGrowFactor` / `entryDir` 的三分量。
+ * @retval XN_BAD_PARAM `tool` 的**被本入口读取的浮点字段非有限**（NaN/±Inf）：
+ *              `dia` / `cornerR` / `wearR`（刀具有效半径）/ `maxFz`（斜坡角上限）。
  * @retval XN_MOTION_LEAD_INFEASIBLE 构造不可行（原因见 `fault`）。
  * @note 长度口径：`XN_ENTRY_PLUNGE` 为 `depth`；`XN_ENTRY_RAMP` 为
  *       `depth / sin α`；`XN_ENTRY_HELIX` 为整圈数下的螺旋弧长
@@ -284,6 +292,9 @@ XnStatus XnEntry_LeadLength(const XnEntryOpts* opts, const XnTool* tool,
  *              `length` / `lengthFactor` / `rampAngleDeg` / `helixFactor` /
  *              `helixPitch` / `stepDown` / `arcAngleDeg` / `arcRadius` /
  *              `maxAxisTiltDeg` / `maxGrowFactor` / `entryDir` 的三分量。
+ * @retval XN_BAD_PARAM `tool` 的**被本入口读取的浮点字段非有限**（NaN/±Inf）：
+ *              `dia` / `cornerR` / `wearR`（刀具有效半径）。本入口**不读**
+ *              `maxFz`（斜坡域）⇒ 该字段非有限**不**被本入口拒绝。
  * @retval XN_MOTION_LEAD_INFEASIBLE 派生不出正深度（`opts->length` 与
  *         `lengthFactor`·R 均非正 ⇒ 进退刀构造不可行；与 `XnEntry_Build` 的
  *         `XN_ENTRY_FAULT_LENGTH` 同一条件）。

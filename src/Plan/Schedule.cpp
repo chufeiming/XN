@@ -41,6 +41,17 @@
  *
  *      **本层无几何依赖 ⇒ 无诚实桩**：换刀路径、工时汇总与寿命折算全是纯
  *      簿记与算术，全部真实实现；本文件**不返回** `XN_NOT_IMPLEMENTED`。
+ *
+ *      **结构体入参的浮点字段必须有限**（D-94 第三类浮点入参）：本层的三个
+ *      入参结构体（`XnChangeCost` / `XnTimeRecord` / `XnLifeModel`）都**以结构体
+ *      指针**承载浮点 ⇒ 只按入口签名枚举**必然漏掉**这一类。守卫范围按**各
+ *      入口实际读取的字段**划分（汇总读工时链四段；寿命读负荷域 ⇒ 互不误拒）；
+ *      非有限一律 `XN_BAD_PARAM`，**不自动修正**（不夹值、不换缺省、不静默
+ *      忽略），校验置于**任何落笔之前** ⇒ 失败时出参逐字节未改写。
+ *
+ *      **`XnTool` 在本层只被读一个非浮点字段**：`XnSchedule_ToolLife` 只取
+ *      `tool->kind`（写入 `out->toolKind`）⇒ `XnTool` 的 14 个 `double` 本层
+ *      **一个都不读** ⇒ 不拒（不误拒；台账记 `NA`）。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、tool/tool、machine/machine、plan/schedule
  *  导出:   XnSchedule_PlanToolChange、XnSchedule_SumTime、XnSchedule_ToolLife、
@@ -51,6 +62,8 @@
  *  线程:   ctx-confined（纯数据；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W62：结构体入参（`XnChangeCost` / `XnTimeRecord` /
+ *                     `XnLifeModel`）的浮点字段拒非有限 ⇒ `XN_BAD_PARAM`（D-94）
  *      2026-10-20  rev1  初版（L11 工艺规划实现组：换刀路径 / 工时汇总 /
  *                         刀具寿命估算）
  *============================================================================*/
@@ -126,6 +139,46 @@ int32_t sDistinctTools(const int32_t* toolSeq, int32_t n)
     return nDistinct;
 }
 
+// ── 结构体入参的浮点守卫（**第三类浮点入参**，D-94）──────────────────────────
+//
+// 口径（与 W59 的 `src/Motion/Corner.cpp` 同）：**按各入口实际读取的字段**
+// 划分 ⇒ 不误拒；非有限一律 `XN_BAD_PARAM`；**不自动修正**（不夹值、不换
+// 缺省、不静默忽略）；校验置于**任何落笔之前** ⇒ 失败时出参逐字节未改写。
+//
+// `XnTimeRecord` 的 6 个 `double`：`cutTimeSec` / `rapidTimeSec` /
+// `changeTimeSec` / `settleTimeSec`（工时链四段）/ `mrr`（负荷）/ `toolLifePct`
+// （L9 已给出的寿命消耗）⇒ **两个入口读的字段不同**（汇总读四段；寿命读
+// 折算域）⇒ 分域守卫，互不误拒。
+// `XnLifeModel` 的 3 个 `double`：`baseLifeSec` / `refMrr` / `matFactor`。
+// `XnChangeCost` 的 3 个 `double`：`timeSec` / `moveSecPerMm` / `pitchMm`。
+
+/// 换刀成本模型的浮点守卫（`XnSchedule_PlanToolChange` 读**全部三个**）
+bool sChangeCostFinite(const XnChangeCost* c)
+{
+    return isfinite(c->timeSec) && isfinite(c->moveSecPerMm) && isfinite(c->pitchMm);
+}
+
+/// 工时记录的**工时链四段**浮点守卫（`XnSchedule_SumTime` 只读这四个）
+bool sRecordTimeFinite(const XnTimeRecord* r)
+{
+    return isfinite(r->cutTimeSec) && isfinite(r->rapidTimeSec) &&
+           isfinite(r->changeTimeSec) && isfinite(r->settleTimeSec);
+}
+
+/// 工时记录的**寿命折算域**浮点守卫（`XnSchedule_ToolLife` 读 `mrr` /
+/// `toolLifePct` / `cutTimeSec`；`rapidTimeSec` / `changeTimeSec` /
+/// `settleTimeSec` 本入口**不读** ⇒ 不拒）
+bool sRecordToolLifeFinite(const XnTimeRecord* r)
+{
+    return isfinite(r->mrr) && isfinite(r->toolLifePct) && isfinite(r->cutTimeSec);
+}
+
+/// 寿命模型的浮点守卫（`baseLifeSec` / `refMrr`；`matFactor` 由**既有守卫**覆盖）
+bool sLifeModelFinite(const XnLifeModel* m)
+{
+    return isfinite(m->baseLifeSec) && isfinite(m->refMrr);
+}
+
 }  // namespace
 
 // ── 规划换刀路径并累计换刀代价（确定性：最近邻 + 平局取小刀位号）──────────
@@ -144,6 +197,15 @@ extern "C" XnStatus XnSchedule_PlanToolChange(const int32_t* toolSeq, int32_t n,
     /* XnAtc 无版本化打头（Machine.h 冻结如此），故只校验其余两个带打头的结构。*/
     if (layout->structSize != static_cast<int32_t>(sizeof(XnAtcLayout)) ||
         cost->structSize != static_cast<int32_t>(sizeof(XnChangeCost))) {
+        return XN_BAD_PARAM;
+    }
+    /* **第三类浮点入参（D-94）**：本入口读 `cost` 的**全部三个** `double`
+       （`pitchMm` 进行程换算、`timeSec` / `moveSecPerMm` 进换刀时间）⇒
+       非有限一律 `XN_BAD_PARAM`（不夹值、不换缺省、不静默忽略）。危害：
+       `pitchMm = NaN` ⇒ `travelMm` 变 `NaN` ⇒ 换刀时间与总工时**静默失真**；
+       `+Inf` ⇒ 行程时间变 `Inf`。校验置于**任何分配与落笔之前** ⇒ 失败时
+       不消耗 Arena 配额、调用方出参未改写。 */
+    if (!sChangeCostFinite(cost)) {
         return XN_BAD_PARAM;
     }
     if (layout->nStations <= 0 || layout->toolAt == nullptr) {
@@ -270,6 +332,14 @@ extern "C" XnStatus XnSchedule_SumTime(const XnTimeRecord* recs, int32_t n,
         if (recs[i].structSize != static_cast<int32_t>(sizeof(XnTimeRecord))) {
             return XN_BAD_PARAM;            // 失败路径不写调用方出参
         }
+        /* **第三类浮点入参（D-94）**：本入口**只**读工时链四段 ⇒ 守卫这四个
+           字段（`mrr` / `toolLifePct` 属负荷域，本入口**不读** ⇒ 不拒）。
+           非有限一律 `XN_BAD_PARAM`（不夹 0、不换缺省）：`NaN` 会沿求和传播
+           成"总工时未知"（显式失真），`±Inf` 则让总工时变成 ±Inf。校验置于
+           **任何落笔之前**（本入口的写回在循环之后）⇒ 失败时出参未改写。 */
+        if (!sRecordTimeFinite(&recs[i])) {
+            return XN_BAD_PARAM;
+        }
         cut += recs[i].cutTimeSec;
         rapid += recs[i].rapidTimeSec;
         change += recs[i].changeTimeSec;
@@ -304,6 +374,17 @@ extern "C" XnStatus XnSchedule_ToolLife(const XnTool* tool, const XnTimeRecord* 
         return XN_BAD_PARAM;
     }
     if (model->structSize != static_cast<int32_t>(sizeof(XnLifeModel))) {
+        return XN_BAD_PARAM;
+    }
+    /* **第三类浮点入参（D-94）**：本入口读 `rec` 的**寿命折算域**（`mrr` /
+       `toolLifePct` / `cutTimeSec`）与 `model` 的 `baseLifeSec` / `refMrr` ⇒
+       非有限一律 `XN_BAD_PARAM`（不夹值、不换缺省、不静默忽略）。危害：
+       `toolLifePct` 为 `NaN` ⇒ `> 0.0` 恒 false ⇒ **L9 已给出的消耗被静默
+       丢弃**（改走负荷折算）；`refMrr` 为 `+Inf` ⇒ 负荷比塌成 0 ⇒ 消耗被算成
+       0 ⇒ "不用换刀"；`cutTimeSec` 为 `NaN` ⇒ 折算结果为 `NaN`。
+       `model->matFactor` 与标量入参 `remainPct` 已由**既有守卫**覆盖（判据与
+       错误码原样保留）。校验置于**任何落笔之前** ⇒ 失败时 `out` 逐字节未改写。 */
+    if (!sRecordToolLifeFinite(rec) || !sLifeModelFinite(model)) {
         return XN_BAD_PARAM;
     }
     if (!isfinite(model->matFactor) || model->matFactor <= 0.0) {

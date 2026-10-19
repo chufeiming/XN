@@ -34,7 +34,7 @@
  *           XN/Core/Mem.h、XN/Core/Status.h、XN/Core/Store.h、
  *           XN/Core/Thread.h、XN/Machine/Machine.h、XN/Tool/Tool.h、
  *           XN/GeomPrep/Stock.h、XN/Setup/Setup.h、XN/Setup/StockQuery.h、
- *           XN/Strategy/Strategy.h、XN/Plan/Workflow.h
+ *           XN/Strategy/Strategy.h、XN/Plan/Schedule.h、XN/Plan/Workflow.h
  *  导出:   用例 Unit.ProcessStrategyReference / Unit.ProcessTreeRoundTrip /
  *          Unit.ProcessFailureContract / Unit.ProcessStockModelRuntime /
  *          Unit.ProcessStockValidate / Unit.ProcessSkipReason
@@ -44,6 +44,9 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W62：并入 D-94 第三类浮点入参的 **L11 排程族**矩阵
+ *                    （`XnChangeCost` / `XnTimeRecord` / `XnLifeModel` 按各入口
+ *                    实际读取的字段判；`XnTool` 的 14 个 double **不读 ⇒ 不拒**）
  *      2026-10-20  rev4  W53：新增 ⑨「**第三类浮点入参**（浮点字段藏在结构体
  *                    指针里，D-94）」段：`Corner`(4 字段) / `Reach`(3 字段) /
  *                    `Region`(盒域 6 分量) / `Create`(毛坯 `size`) 的 NaN/±Inf
@@ -71,6 +74,7 @@
 #include "XN/Core/Thread.h"
 #include "XN/GeomPrep/Stock.h"
 #include "XN/Machine/Machine.h"
+#include "XN/Plan/Schedule.h"
 #include "XN/Plan/Template.h"
 #include "XN/Plan/Workflow.h"
 #include "XN/Setup/Setup.h"
@@ -645,6 +649,264 @@ XN_TEST(Unit, ProcessFailureContract)
     n = kCountSentinel;
     XN_CHECK_STATUS_EQ(XnSetup_EnumerateGroups(fx.id, stale, nullptr, 0, &n), XN_STALE_HANDLE);
     XN_CHECK_EQ(n, kCountSentinel);
+
+    /* ── D-94 第三类浮点入参（结构体指针承载）· L11 排程族（`XnSchedule_*`）──
+     * **现象**——`XnSchedule_*` 的入参（`XnChangeCost` / `XnTimeRecord` /
+     * `XnLifeModel` / `XnTool`）**全是结构体指针** ⇒ 浮点藏在签名之外 ⇒ 只按
+     * 入口签名枚举**必然漏掉**这一类。修复前实测：非有限入参一律被**静默接受**
+     * 或产出**错数**（`pitchMm` = NaN ⇒ 换刀时间变 NaN；`toolLifePct` = NaN ⇒
+     * **L9 已给出的消耗被静默丢弃**（改走负荷折算）；`refMrr` = +Inf ⇒ 负荷比
+     * 塌成 0 ⇒ 消耗被算成 0 ⇒ "不用换刀"）。
+     * **依据**——《23 篇》D-94（结构体承载的浮点同样要判）、D-88。
+     * **处置**——逐字段 `isfinite` 守卫，置于**任何落笔之前**（失败时出参逐字节
+     * 未改写）；**不自动修正**：不夹值、不换缺省、不静默忽略。
+     * **守卫范围按各入口实际读取的字段划分**（⇒ 不误拒）：
+     *   · `XnSchedule_SumTime` 读工时链**四段**（`mrr` / `toolLifePct` 不读）；
+     *   · `XnSchedule_ToolLife` 读**折算域**（`mrr` / `toolLifePct` /
+     *     `cutTimeSec`）+ `XnLifeModel` 的 `baseLifeSec` / `refMrr`
+     *     （`matFactor` 与标量 `remainPct` 由**既有守卫**覆盖）；
+     *   · `XnSchedule_PlanToolChange` 读 `XnChangeCost` **全部三个**；
+     *   · `XnTool` 的 14 个 `double` 本层**一个都不读**（只取 `tool->kind`）
+     *     ⇒ **不拒**（下面显式断言"不误拒"）。 */
+    {
+        /* ── 共享的合法输入 ─────────────────────────────────────────────── */
+        XnTimeRecord rec;
+        memset(&rec, 0, sizeof(rec));
+        rec.structSize = static_cast<int32_t>(sizeof(XnTimeRecord));
+        rec.cutTimeSec = 100.0;
+        rec.rapidTimeSec = 10.0;
+        rec.changeTimeSec = 5.0;
+        rec.settleTimeSec = 2.0;
+        rec.mrr = 50.0;
+        rec.toolLifePct = 0.1;
+
+        XnLifeModel model;
+        memset(&model, 0, sizeof(model));
+        model.structSize = static_cast<int32_t>(sizeof(XnLifeModel));
+        model.baseLifeSec = 3600.0;
+        model.refMrr = 100.0;
+        model.matFactor = 1.0;
+
+        XnTool tool;
+        memset(&tool, 0, sizeof(tool));
+        tool.number = 1;
+        tool.kind = XN_TOOL_MILL;
+        tool.geom = XN_GEOM_FLAT;
+        tool.dia = 6.0;
+        tool.fluteLen = 30.0;
+        tool.fluteZ = 3.0;
+        tool.shankDia = 6.0;
+        tool.wearR = 0.0;
+
+        const double kBad[3] = {
+            std::numeric_limits<double>::quiet_NaN(),
+            std::numeric_limits<double>::infinity(),
+            -std::numeric_limits<double>::infinity(),
+        };
+
+        /* ① `XnSchedule_ToolLife`：合法入参 ⇒ 成功，且出参被写满 */
+        {
+            XnToolLife out;
+            memset(&out, 0xA5, sizeof(out));
+            out.structSize = static_cast<int32_t>(sizeof(XnToolLife));
+            XnToolLife sentinel = out;
+            XN_CHECK_STATUS(XnSchedule_ToolLife(&tool, &rec, &model, 1.0, &out));
+            XN_CHECK_TRUE(memcmp(&out, &sentinel, sizeof(out)) != 0);
+            XN_CHECK_NEAR(out.consumedPct, 0.1, 0.0, "L9 已给出的消耗被优先采信");
+            XN_CHECK_NEAR(out.remainingPct, 0.9, 0.0, "剩余寿命 = 1 - 消耗");
+            XN_CHECK_EQ(out.changeDue, 0);
+        }
+
+        /* ② `XnSchedule_ToolLife`：`XnTimeRecord` 的**被读字段**非有限 ⇒ 拒 */
+        {
+            double XnTimeRecord::* kRecFields[] = {
+                &XnTimeRecord::mrr, &XnTimeRecord::toolLifePct,
+                &XnTimeRecord::cutTimeSec,                    // 折算域：读 ⇒ 拒
+                &XnTimeRecord::rapidTimeSec, &XnTimeRecord::changeTimeSec,
+                &XnTimeRecord::settleTimeSec,                  // 本入口不读 ⇒ 不拒
+            };
+            const int kRecCount = static_cast<int>(sizeof(kRecFields) / sizeof(kRecFields[0]));
+            for (int f = 0; f < kRecCount; ++f) {
+                const bool recReads = (f < 3);
+                for (int b = 0; b < 3; ++b) {
+                    XnTimeRecord bad = rec;
+                    bad.*(kRecFields[f]) = kBad[b];
+                    XnToolLife out;
+                    memset(&out, 0xA5, sizeof(out));
+                    out.structSize = static_cast<int32_t>(sizeof(XnToolLife));
+                    XnToolLife sentinel = out;
+                    if (recReads) {
+                        XN_CHECK_STATUS_EQ(XnSchedule_ToolLife(&tool, &bad, &model, 1.0,
+                                                               &out), XN_BAD_PARAM);
+                        XN_CHECK_EQ(memcmp(&out, &sentinel, sizeof(out)), 0);
+                    } else {
+                        XN_CHECK_STATUS(XnSchedule_ToolLife(&tool, &bad, &model, 1.0, &out));
+                    }
+                }
+            }
+        }
+
+        /* ③ `XnSchedule_ToolLife`：`XnLifeModel` 的**被读字段**非有限 ⇒ 拒 */
+        {
+            double XnLifeModel::* kModFields[] = {
+                &XnLifeModel::baseLifeSec, &XnLifeModel::refMrr,   // 读 ⇒ 拒
+                &XnLifeModel::matFactor,                            // 既有守卫 ⇒ 也拒
+            };
+            const int kModCount = static_cast<int>(sizeof(kModFields) / sizeof(kModFields[0]));
+            for (int f = 0; f < kModCount; ++f) {
+                for (int b = 0; b < 3; ++b) {
+                    XnLifeModel bad = model;
+                    bad.*(kModFields[f]) = kBad[b];
+                    XnToolLife out;
+                    memset(&out, 0xA5, sizeof(out));
+                    out.structSize = static_cast<int32_t>(sizeof(XnToolLife));
+                    XnToolLife sentinel = out;
+                    XN_CHECK_STATUS_EQ(XnSchedule_ToolLife(&tool, &rec, &bad, 1.0, &out),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_EQ(memcmp(&out, &sentinel, sizeof(out)), 0);
+                }
+            }
+        }
+
+        /* ④ 标量入参 `remainPct` 非有限 ⇒ 拒（**既有守卫**，判据原样保留） */
+        for (int b = 0; b < 3; ++b) {
+            XnToolLife out;
+            memset(&out, 0xA5, sizeof(out));
+            out.structSize = static_cast<int32_t>(sizeof(XnToolLife));
+            XnToolLife sentinel = out;
+            XN_CHECK_STATUS_EQ(XnSchedule_ToolLife(&tool, &rec, &model, kBad[b], &out),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(memcmp(&out, &sentinel, sizeof(out)), 0);
+        }
+
+        /* ⑤ `XnTool` 的 14 个 `double` 本入口**一个都不读** ⇒ **不拒**（不误拒） */
+        {
+            double XnTool::* kToolFields[] = {
+                &XnTool::dia, &XnTool::cornerR, &XnTool::fluteLen, &XnTool::fluteZ,
+                &XnTool::shankDia, &XnTool::fluteToHolder, &XnTool::fluteRake,
+                &XnTool::fluteHelix, &XnTool::wearR, &XnTool::maxVc, &XnTool::maxFz,
+                &XnTool::maxAe, &XnTool::maxAp, &XnTool::balance,
+            };
+            const int kToolCount = static_cast<int>(sizeof(kToolFields) / sizeof(kToolFields[0]));
+            for (int f = 0; f < kToolCount; ++f) {
+                for (int b = 0; b < 3; ++b) {
+                    XnTool bad = tool;
+                    bad.*(kToolFields[f]) = kBad[b];
+                    XnToolLife out;
+                    memset(&out, 0xA5, sizeof(out));
+                    out.structSize = static_cast<int32_t>(sizeof(XnToolLife));
+                    XN_CHECK_STATUS(XnSchedule_ToolLife(&bad, &rec, &model, 1.0, &out));
+                }
+            }
+        }
+
+        /* ⑥ MILD 告警契约**不动**：消耗超剩余 ⇒ **先写满出参**再报过载 */
+        {
+            XnToolLife out;
+            memset(&out, 0xA5, sizeof(out));
+            out.structSize = static_cast<int32_t>(sizeof(XnToolLife));
+            XN_CHECK_STATUS_EQ(XnSchedule_ToolLife(&tool, &rec, &model, 0.05, &out),
+                               XN_TOOL_OVERLOAD);
+            XN_CHECK_EQ(out.changeDue, 1);
+            XN_CHECK_NEAR(out.consumedPct, 0.1, 0.0, "过载时出参仍写满（成功 + 告警）");
+            XN_CHECK_NEAR(out.remainingPct, 0.0, 0.0, "剩余寿命不记负值");
+        }
+
+        /* ⑦ `XnSchedule_SumTime`：工时链**四段**非有限 ⇒ 拒；负荷域不拒 */
+        {
+            double XnTimeRecord::* kSumFields[] = {
+                &XnTimeRecord::cutTimeSec, &XnTimeRecord::rapidTimeSec,
+                &XnTimeRecord::changeTimeSec, &XnTimeRecord::settleTimeSec,  // 读 ⇒ 拒
+                &XnTimeRecord::mrr, &XnTimeRecord::toolLifePct,              // 不读 ⇒ 不拒
+            };
+            const int kSumCount = static_cast<int>(sizeof(kSumFields) / sizeof(kSumFields[0]));
+            for (int f = 0; f < kSumCount; ++f) {
+                const bool sumReads = (f < 4);
+                for (int b = 0; b < 3; ++b) {
+                    XnTimeRecord bad = rec;
+                    bad.*(kSumFields[f]) = kBad[b];
+                    XnTimeSummary sum;
+                    memset(&sum, 0xA5, sizeof(sum));
+                    sum.structSize = static_cast<int32_t>(sizeof(XnTimeSummary));
+                    XnTimeSummary sentinel = sum;
+                    if (sumReads) {
+                        XN_CHECK_STATUS_EQ(XnSchedule_SumTime(&bad, 1, &sum), XN_BAD_PARAM);
+                        XN_CHECK_EQ(memcmp(&sum, &sentinel, sizeof(sum)), 0);
+                    } else {
+                        XN_CHECK_STATUS(XnSchedule_SumTime(&bad, 1, &sum));
+                    }
+                }
+            }
+            /* 合法记录 ⇒ 合计逐位精确（100 + 10 + 5 + 2 = 117） */
+            {
+                XnTimeSummary sum;
+                memset(&sum, 0, sizeof(sum));
+                sum.structSize = static_cast<int32_t>(sizeof(XnTimeSummary));
+                XN_CHECK_STATUS(XnSchedule_SumTime(&rec, 1, &sum));
+                XN_CHECK_NEAR(sum.totalTimeSec, 117.0, 0.0, "总工时 = 四段之和");
+                XN_CHECK_NEAR(sum.cutTimeSec, 100.0, 0.0, "切削时间如实汇总");
+            }
+        }
+
+        /* ⑧ `XnSchedule_PlanToolChange`：`XnChangeCost` 三个字段非有限 ⇒ 拒 */
+        {
+            XnChangeCost cost;
+            memset(&cost, 0, sizeof(cost));
+            cost.structSize = static_cast<int32_t>(sizeof(XnChangeCost));
+            cost.timeSec = 5.0;
+            cost.moveSecPerMm = 0.01;
+            cost.pitchMm = 100.0;
+
+            XnAtc atc;
+            memset(&atc, 0, sizeof(atc));
+            atc.capacity = 4;
+            atc.nStations = 4;
+            atc.initSta = 0;
+            atc.random = 0;
+
+            const int32_t kToolAt[4] = {1, 2, 3, 4};
+            XnAtcLayout layout;
+            memset(&layout, 0, sizeof(layout));
+            layout.structSize = static_cast<int32_t>(sizeof(XnAtcLayout));
+            layout.nStations = 4;
+            layout.toolAt = kToolAt;
+
+            const int32_t kSeq[2] = {1, 2};
+
+            double XnChangeCost::* kCostFields[] = {
+                &XnChangeCost::timeSec, &XnChangeCost::moveSecPerMm,
+                &XnChangeCost::pitchMm,          // 三个都读 ⇒ 拒
+            };
+            const int kCostCount = static_cast<int>(sizeof(kCostFields) / sizeof(kCostFields[0]));
+            for (int f = 0; f < kCostCount; ++f) {
+                for (int b = 0; b < 3; ++b) {
+                    XnChangeCost bad = cost;
+                    bad.*(kCostFields[f]) = kBad[b];
+                    XnArena* a2 = nullptr;
+                    XN_CHECK_STATUS(XnArena_Create(&a2, nullptr));
+                    XnToolChangePlan* plan = nullptr;
+                    XN_CHECK_STATUS_EQ(XnSchedule_PlanToolChange(kSeq, 2, &atc, &layout,
+                                                                &bad, a2, &plan),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_TRUE(plan == nullptr);   // 失败路径不交付出参
+                    XnArena_Destroy(a2);
+                }
+            }
+            /* 合法成本模型 ⇒ 产出计划（换刀 2 次、行程 100 mm） */
+            {
+                XnArena* a2 = nullptr;
+                XN_CHECK_STATUS(XnArena_Create(&a2, nullptr));
+                XnToolChangePlan* plan = nullptr;
+                XN_CHECK_STATUS(XnSchedule_PlanToolChange(kSeq, 2, &atc, &layout, &cost,
+                                                           a2, &plan));
+                XN_REQUIRE_TRUE(plan != nullptr);
+                XN_CHECK_EQ(plan->nChanges, 2);
+                XN_CHECK_NEAR(plan->travelMm, 100.0, 0.0, "行程 = 刀位差 × 间距");
+                XN_CHECK_NEAR(plan->changeTimeSec, 11.0, 0.0, "换刀时间 = 2×5 + 100×0.01");
+                XnArena_Destroy(a2);
+            }
+        }
+    }
 
     TeardownPartition(&fx);
 }

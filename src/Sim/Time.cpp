@@ -47,6 +47,14 @@
  *      `XnSimTime_Compute` 在**倍率归一之后**只发**一条**诊断（倍率是全局
  *      入参，逐 Move 发会把诊断环形缓冲冲掉，见 `XN_DIAG_MAX_RECORDS`）。
  *
+ *      **刀具直径必须有限**（D-94 第三类浮点入参，W62）：`tool` 是**结构体
+ *      指针** ⇒ 浮点藏在签名之外。恒线速段的进给反算读 `tool->dia`
+ *      （`f_rpm = π·D·n/1000`）⇒ 非有限时 `tool->dia > 0.0` 恒 false ⇒
+ *      **封顶判据被静默跳过**（退化为名义进给 ⇒ 该段工时被系统性低估 ⇒
+ *      进报价与排程）。旧入口沿 D-89 ③ 的既定口径"非有限 ⇒ 返回 NaN"（无
+ *      错误码通道）；新入口 `…Ex` 报 `XN_BAD_PARAM` 且**不改写出参**。
+ *      `XnTool` 的其余 13 个 `double` 本层**不读** ⇒ 不拒（不误拒）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **`capped` 的口径歧义**：`Time.h` 的 @note 写"capped 置位 ⟺ f < f_nom"，
  *         而同头的结构体字段写"**因封顶而降速**的 Move 数"。二者只在"进给倍率
@@ -99,6 +107,8 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W62：刀具侧（`tool->dia`）浮点入参——旧入口非有限 ⇒
+ *                     返回 NaN（D-89 ③ 同口径）；`…Ex` ⇒ `XN_BAD_PARAM`（D-94）
  *      2026-10-20  rev2  W55：进给倍率有限性判据（D-89 ③）——旧入口非有限
  *                     ⇒ 返回 NaN 并发诊断；只追加 `XnSimTime_EffectiveFeedEx`
  *                     （非有限 ⇒ `XN_BAD_PARAM`，失败不改写出参）；`Compute`
@@ -373,6 +383,22 @@ double XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool,
                       "XnSimTime_EffectiveFeedEx 以取得状态码");
         return sNaN();
     }
+    /* **第三类浮点入参（D-94）·刀具侧**：本入口读 `tool->dia`（恒线速段的进给
+       反算 `f_rpm = π·D·n/1000`）⇒ 非有限时 `tool->dia > 0.0` 恒 false ⇒
+       **恒线速封顶判据被静默跳过**（退化为名义进给 ⇒ 该段工时被系统性低估）。
+       旧入口**没有错误码通道**（返回 `double`）⇒ 沿 D-89 ③ 的既定口径
+       "非有限 ⇒ 返回 NaN"处理：NaN 是唯一能让"不知道"显式传出去的载体
+       （不夹 1.0 = 掩盖问题；不夹 0.0 = 机床不动）。 */
+    if (tool != nullptr && !std::isfinite(tool->dia)) {
+        if (capped != nullptr) {
+            *capped = 0;  // 出参仍被清零（不留调用方的旧值）
+        }
+        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
+                      "XnSimTime_EffectiveFeed: tool->dia 非有限（NaN/±Inf）"
+                      " ⇒ 返回 NaN（恒线速封顶判据失效，工时显式失真）；请改用 "
+                      "XnSimTime_EffectiveFeedEx 以取得状态码");
+        return sNaN();
+    }
     return sEffectiveFeed(mv, tool, spindle, feedOverride, capped);
 }
 
@@ -405,6 +431,15 @@ XnStatus XnSimTime_EffectiveFeedEx(const XnMove* mv, const XnTool* tool,
     }
     if (!std::isfinite(feedOverride)) {
         return XN_BAD_PARAM;  // 失败路径不改写调用方出参（out 与 capped 均不动）
+    }
+    /* **第三类浮点入参（D-94）·刀具侧**：本入口读 `tool->dia`（恒线速段的进给
+       反算 `f_rpm = π·D·n/1000`）⇒ 非有限一律 `XN_BAD_PARAM`（不夹值、不换
+       缺省、不静默忽略）。危害：非有限刀径使 `tool->dia > 0.0` 恒 false ⇒
+       **恒线速封顶判据被静默跳过** ⇒ 实际进给退化为名义进给 ⇒ 该段工时被
+       系统性低估。校验置于**任何落笔之前** ⇒ 失败时 `*out` 与 `*capped`
+       **逐字节未改写**。 */
+    if (tool != nullptr && !std::isfinite(tool->dia)) {
+        return XN_BAD_PARAM;
     }
     *out = sEffectiveFeed(mv, tool, spindle, feedOverride, capped);
     return XN_OK;

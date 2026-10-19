@@ -46,6 +46,9 @@
  *  线程:   ctx-confined（纯数据头；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W62：补 3 个入口的"**结构体入参的浮点字段非有限 ⇒
+ *                     `XN_BAD_PARAM`**" `@retval`（**纯注释，零 ABI**，D-94 第三
+ *                     类浮点入参；守卫范围按各入口实际读取的字段划分）
  *      2026-10-19  rev1  初版（阶段一：L11 工艺规划契约冻结；工艺规划组）
  *============================================================================*/
 #ifndef XN_PLAN_SCHEDULE_H
@@ -152,6 +155,8 @@ typedef struct XnToolLife {
  * @param[out] out     接收换刀计划（**借用视图**，随 Arena 生命周期）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 空指针或参数非法。
+ * @retval XN_BAD_PARAM `cost` 的**任一浮点字段非有限**（NaN/±Inf）：`timeSec` /
+ *         `moveSecPerMm` / `pitchMm`（本入口读**全部三个**）。
  * @retval XN_MACH_NO_TOOL 序列中的某把刀**不在刀库里**（机床段码：语义是
  *         "机床的刀库没有这把刀"，不是工艺层的问题）。
  * @note **求解规则是确定性的**：从 `atc.initSta` 出发，按刀具序列逐把取刀，
@@ -172,6 +177,9 @@ XnStatus XnSchedule_PlanToolChange(const int32_t* toolSeq, int32_t n,
  * @param[out] out  接收工时汇总（`out->structSize` 必须为 `sizeof(XnTimeSummary)`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 空指针或 `structSize` 不符。
+ * @retval XN_BAD_PARAM `recs` 的**被本入口读取的浮点字段非有限**（NaN/±Inf）：
+ *         `cutTimeSec` / `rapidTimeSec` / `changeTimeSec` / `settleTimeSec`
+ *         （工时链四段）。`mrr` / `toolLifePct` 属负荷域，本入口**不读**。
  * @note **总工时 = 切削 + 换刀 + 快移 + 定位稳定**（10 篇 §6）。空切时间
  *       计入快移，**不计入材料去除**——二者分开报（10 篇 §6 的材料利用率
  *       一节：空切不浪费材料但浪费工时）。
@@ -188,8 +196,16 @@ XnStatus XnSchedule_SumTime(const XnTimeRecord* recs, int32_t n, XnTimeSummary* 
  *                       `sizeof(XnToolLife)`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 空指针或 `structSize` 不符。
+ * @retval XN_BAD_PARAM `rec` 的**被本入口读取的浮点字段非有限**（NaN/±Inf）：
+ *         `mrr` / `toolLifePct` / `cutTimeSec`（寿命折算域）。`rapidTimeSec` /
+ *         `changeTimeSec` / `settleTimeSec` 本入口**不读**。
+ * @retval XN_BAD_PARAM `model` 的**被本入口读取的浮点字段非有限**（NaN/±Inf）：
+ *         `baseLifeSec` / `refMrr`（`matFactor` 的非有限由既有守卫拒绝）。
+ * @retval XN_BAD_PARAM `remainPct` 非有限（NaN/±Inf）。
  * @retval XN_TOOL_OVERLOAD 消耗超过剩余寿命（**MILD 级**：已成功执行并
  *         报告告警，不是失败）。
+ * @note **`tool` 只被读一个非浮点字段**（`tool->kind`）⇒ `XnTool` 的 14 个
+ *       `double` 本入口**一个都不读** ⇒ 其非有限值**不**被本入口拒绝。
  * @note **优先采信 L9 已给出的消耗**：`rec->toolLifePct > 0` 时直接采用
  *       （仿真已按实际工况算过）；否则按 `mrr / refMrr` 的负荷比与
  *       `matFactor` 折算（10 篇 §6）。

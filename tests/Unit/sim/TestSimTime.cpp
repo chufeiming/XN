@@ -29,15 +29,22 @@
  *      **总工时是 before/after 的判据**：倍率 `+Inf` 时，pristine 树的总工时
  *      是 **0**（静默低估），修复后是 **NaN**（显式失真）⇒ 0 ⇒ NaN 是
  *      **修正**（一眼就知道坏）而不是回归。
+ *
+ *      **刀具侧同理**（W62 / D-94 第三类）：`tool` 是**结构体指针** ⇒ 浮点藏在
+ *      签名之外。恒线速段的进给反算读 `tool->dia` ⇒ 非有限时封顶判据**静默失效**
+ *      （pristine 树返回名义进给 ⇒ 工时低估）。旧入口沿 D-89 ③ 的既定口径返回
+ *      **NaN**（无错误码通道），新入口 `…Ex` 返回 `XN_BAD_PARAM` 且不改写出参。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Diag,Mem,Status}.h、
- *           XN/Math/Pos.h、XN/Motion/Toolpath.h、XN/Sim/Time.h
+ *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/Toolpath.h、XN/Sim/Time.h
  *  导出:   用例 Unit.SimTimeFeedOverride
  *  不变量: 非有限倍率 ⇒ 旧入口返回 NaN、新入口返回 XN_BAD_PARAM 且不改写出参；
  *          合法倍率 ⇒ 两入口逐位相同；总工时对非有限倍率显式失真（NaN）
  *  线程:   单线程（测试工具；诊断环形缓冲是进程级全局，本用例独占其读写窗口）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W62：并入 D-94 第三类浮点入参的**刀具侧**断言
+ *                     （`tool->dia` 非有限 ⇒ 旧入口 NaN / 新入口 BAD_PARAM）
  *      2026-10-20  rev1  初版（W55 测试组：进给倍率有限性判据 + 新旧入口
  *                     失败契约 + 总工时 before/after；D-89 ③）
  *============================================================================*/
@@ -45,6 +52,7 @@
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
+#include "XN/Tool/Tool.h"
 #include "XN/Motion/Toolpath.h"
 #include "XN/Sim/Time.h"
 
@@ -135,6 +143,19 @@ int32_t CountDiagMentioning(const char* key)
         }
     }
     return hits;
+}
+
+/// 非有限浮点样本（D-94 的"坏值"全集：NaN / +Inf / −Inf；**逐个**喂不抽样）。
+///
+/// @param b 样本序号（0 = NaN；1 = +Inf；2 = −Inf）
+/// @return 样本值
+double kBadFloat(int b)
+{
+    if (b == 0) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    return (b == 1) ? std::numeric_limits<double>::infinity()
+                    : -std::numeric_limits<double>::infinity();
 }
 
 }  // namespace
@@ -278,7 +299,95 @@ XN_TEST(Unit, SimTimeFeedOverride)
                 static_cast<int>(CountDiagMentioning("feedOverride")));
     }
 
-    /* ── ⑧ 总工时 before/after：倍率 `+Inf` ⇒ 0（静默低估）⇒ **NaN** ─────
+    /* ── ⑧ 刀具侧（`XnTool`）的浮点入参（D-94 第三类）：`tool->dia` 非有限 ──
+     *    **现象**——`tool` 是**结构体指针** ⇒ 浮点藏在签名之外。恒线速段的
+     *    进给反算读 `tool->dia`（`f_rpm = π·D·n/1000`）⇒ 非有限时
+     *    `tool->dia > 0.0` 恒 false ⇒ **恒线速封顶判据被静默跳过**（实际进给
+     *    退化为名义进给 ⇒ 该段工时被**系统性低估** ⇒ 进报价与排程）。
+     *    pristine 树：旧入口返回**名义进给**（一个"看起来合理"的错数），
+     *    新入口返回**成功码**并交付该错数。
+     *    修复后：旧入口（无错误码通道）沿 D-89 ③ 的既定口径**返回 NaN**；
+     *    新入口 `…Ex` 返回 `XN_BAD_PARAM` 且**失败不改写出参**。 */
+    {
+        /* 恒线速段：名义进给 1000 mm/min、转速 3000 rpm ⇒ 有效刀径 D=10 时
+         * `f_rpm = π·10·3000/1000 = 94.24777960769379` < 1000 ⇒ **会被封顶**。 */
+        XnMove surf = MakeFeedMove(0.0, 0.0, 0.0, 1000.0);
+        surf.speedMode = XN_SPEED_SURFACE;
+        surf.rpm = 3000.0;
+        XnTool tool;
+        memset(&tool, 0, sizeof(tool));
+        tool.number = 1;
+        tool.geom = XN_GEOM_FLAT;
+        tool.dia = 10.0;                       // 合法刀径 ⇒ 封顶生效
+        tool.fluteLen = 30.0;
+        tool.fluteZ = 3.0;
+        tool.shankDia = 10.0;
+        tool.wearR = 0.0;
+
+        /* 合法刀径 ⇒ 封顶生效（实际进给 = f_rpm，且 `capped` 置位） */
+        {
+            int32_t capped = 0;
+            const double r = XnSimTime_EffectiveFeed(&surf, &tool, nullptr, 1.0, &capped);
+            XN_CHECK_EQ(capped, 1);
+            XN_CHECK_TRUE(r < 1000.0);
+            XN_NOTE("旧入口·合法刀径 ⇒ 实际进给 %.17g（封顶置位）", r);
+        }
+
+        /* 坏刀径（NaN / +Inf / −Inf）⇒ 旧入口返回 **NaN**（pristine：返回名义
+         * 进给 1000.0 ⇒ 封顶判据被静默跳过 ⇒ 工时低估）。 */
+        for (int b = 0; b < 3; ++b) {
+            XnTool bad = tool;
+            bad.dia = kBadFloat(b);
+            int32_t capped = 7;
+            const double r = XnSimTime_EffectiveFeed(&surf, &bad, nullptr, 1.0, &capped);
+            XN_CHECK_TRUE(std::isnan(r));
+            XN_CHECK_TRUE(BitsOf(&r) != BitsOf(&kHundred));
+            XN_CHECK_EQ(capped, 0);
+            XN_NOTE("旧入口·刀径坏值 ⇒ %.17g (isnan=1; pristine 树此处为 1000)", r);
+        }
+
+        /* 新入口 `…Ex`：坏刀径 ⇒ `XN_BAD_PARAM` 且出参**逐字节未改写**（哨兵） */
+        for (int b = 0; b < 3; ++b) {
+            XnTool bad = tool;
+            bad.dia = kBadFloat(b);
+            double out = kSentinel;
+            int32_t capped = 7;
+            const uint64_t bitsBefore = BitsOf(&out);
+            const XnStatus st = XnSimTime_EffectiveFeedEx(&surf, &bad, nullptr, 1.0,
+                                                          &capped, &out);
+            XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+            XN_CHECK_TRUE(BitsOf(&out) == bitsBefore);
+            XN_CHECK_TRUE(BitsOf(&out) == BitsOf(&kSentinel));
+            XN_CHECK_EQ(capped, 7);
+        }
+
+        /* 合法刀径 ⇒ 两入口**逐位相同**（封顶判据仍照常生效） */
+        {
+            int32_t cappedOld = 0;
+            const double old = XnSimTime_EffectiveFeed(&surf, &tool, nullptr, 1.0,
+                                                       &cappedOld);
+            double out = -1.0;
+            int32_t cappedNew = 7;
+            XN_CHECK_STATUS(XnSimTime_EffectiveFeedEx(&surf, &tool, nullptr, 1.0,
+                                                      &cappedNew, &out));
+            XN_CHECK_TRUE(BitsOf(&out) == BitsOf(&old));
+            XN_CHECK_EQ(cappedNew, cappedOld);
+            XN_CHECK_EQ(cappedNew, 1);
+        }
+
+        /* 诊断落点：旧入口对坏刀径**发诊断**（它没有状态码通道） */
+        {
+            XnDiag_Clear();
+            XnTool bad = tool;
+            bad.dia = kNan;
+            int32_t capped = 0;
+            const double r = XnSimTime_EffectiveFeed(&surf, &bad, nullptr, 1.0, &capped);
+            XN_CHECK_TRUE(std::isnan(r));
+            XN_CHECK_TRUE(CountDiagMentioning("tool->dia") >= 1);
+        }
+    }
+
+    /* ── ⑨ 总工时 before/after：倍率 `+Inf` ⇒ 0（静默低估）⇒ **NaN** ─────
      *    pristine 树：段长/inf = 0 ⇒ 总工时 **0.0**（一个"看起来合理"的错数，
      *    它会进报价与排程，代价到车间才结算）。
      *    修复后：有效进给非有限 ⇒ 该段工时**未知** ⇒ 显式传播 NaN。 */

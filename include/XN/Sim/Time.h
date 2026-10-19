@@ -66,6 +66,8 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W62：刀具侧（`tool->dia`）浮点入参的语义明文化——
+ *                     旧入口非有限 ⇒ 返回 NaN；`…Ex` ⇒ `XN_BAD_PARAM`（D-94）
  *      2026-10-20  rev2  进给倍率有限性判据（D-89 ③）：旧入口非有限 ⇒ 返回
  *                     NaN 并发诊断；只追加 `XnSimTime_EffectiveFeedEx`
  *      2026-10-19  rev1  初版（L9 仿真契约冻结：门面 `Sim.h` 的内部拆分之三）
@@ -216,6 +218,14 @@ typedef struct XnSimTimeOpts {
  *        NaN，两者均已被 D-89 ③ 明文否决。**调用方义务**：倍率必须有限；
  *        判据在**任何计算之前**、且在"该 Move 是否参与切削"判据**之前**
  *        （倍率是入参，它坏不坏与本 Move 是否切削无关）。
+ * @note **刀具直径必须有限**（D-94 第三类浮点入参，W62）：本入口读 `tool->dia`
+ *        （恒线速段的进给反算 `f_rpm = π·D·n/1000`）⇒ 非有限（NaN / ±Inf）时
+ *        `tool->dia > 0.0` 恒 false ⇒ **恒线速封顶判据被静默跳过**（实际进给
+ *        退化为名义进给 ⇒ 该段工时被系统性低估）。旧入口**没有错误码通道**
+ *        ⇒ 沿 D-89 ③ 的既定口径**返回 NaN**（并发一条诊断）：NaN 是唯一能
+ *        让"不知道"显式传出去的载体，**不**夹 1.0（掩盖）、**不**夹 0.0
+ *        （零进给 = 机床不动）。**需要区分错误请用 `XnSimTime_EffectiveFeedEx`**
+ *        （报 `XN_BAD_PARAM`）。
  * @note 本入口**没有错误码通道**（返回类型是 `double`）⇒ 需要状态码的调用方
  *        请用 `XnSimTime_EffectiveFeedEx`（只追加，不破 ABI）。
  */
@@ -233,6 +243,9 @@ double XnSimTime_EffectiveFeed(const XnMove* mv, const XnTool* tool,
  * @param[out] out          接收实际进给（mm/min；该 Move 不参与切削时为 0）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM `out` 为空，或 `feedOverride` 非有限（NaN / ±Inf）。
+ * @retval XN_BAD_PARAM `tool` 的**被本入口读取的浮点字段非有限**（NaN / ±Inf）：
+ *         `dia`（恒线速段的进给反算）。`XnTool` 的其余 13 个 `double` 本入口
+ *         **不读** ⇒ 不拒（不误拒）。
  * @note **与 `XnSimTime_EffectiveFeed` 同源**：两者走**同一条**计算路径 ⇒ 对
  *        **合法**入参，`*out` 与旧入口的返回值**逐位相同**（不是"约定相同"，
  *        是**同一条代码**的两次执行）。

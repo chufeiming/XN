@@ -57,8 +57,7 @@
  *         该语义**写进公共头 @note**（从"实现里的隐性行为"升为"契约里的明示行为"）。
  *         待裁——下一版候选："弧 + 直线**逆序回退**"（形状镜像），其**可构造性前提**
  *         是"主体末端刀轴姿态与进刀末端共面且同向"，前提不成立则**不构造**。
- *      ⑤ **收缩预算的"写出需求数"无处落地**：工程纪律要求 `XN_OVERFLOW` 必须
- *         写出需求数，但本入口无承载该数的出参。待裁同 `Smooth.cpp` 缺口 ⑤。
+ *      ⑤ **收缩预算的"写出需求数"无处落地**：`XN_OVERFLOW` 必须写出需求数，但本入口无承载该数的出参。待裁同 `Smooth.cpp` 缺口 ⑤。
  *      ⑥ **刀轴夹角约束在本构造下恒为 0**：`Entry.h` 要求"进刀段内的刀轴夹角
  *         不得超过 `maxAxisTiltDeg`"，但本层构造的进刀段**整体沿用切削主体的
  *         刀轴**（单一姿态），段内夹角恒为 0 ⇒ 该约束在本构造下**不产生约束
@@ -92,7 +91,7 @@
  *         （圆弧 + Z 同步）⇒ 有**真实螺旋弧长** `N·sqrt((2πρ)²+p²)`；圆弧进刀因 IR
  *         无"平面弧 + 轴向下沉"的复合表达而**落成两段** ⇒ 长度是**两段之和** `depth + ρ·ψ`。
  *      ⑧ **深度口径双轨**（D-84 §3 / D-92 缺口⑥）——四段全文落在 `sDeriveDepth` 函数头注释。
- *      ⑨ **第三类浮点入参（结构体指针承载）**（D-94）——四段全文落在 `sEntryOptsFinite` 函数头注释。
+ *      ⑨ **第三类浮点入参（结构体指针承载）**（D-94）——四段全文落在 `sEntryOptsFinite` 与两个刀具守卫的函数头注释。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、tool/tool、motion/toolpath、motion/entry
  *  导出:   XnEntry_Default / _Build / _LeadLength / _DeriveDepth
@@ -101,6 +100,7 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W62：刀具侧（`XnTool`）浮点入参拒非有限 ⇒ `XN_BAD_PARAM`（D-94 第三类）
  *      2026-10-20  rev5  W56：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）
  *      2026-10-20  rev4  **D-92 缺口⑥**：新增 `XnEntry_DeriveDepth`（**只追加**，零 ABI
  *                     破坏）⇒ 进刀深度的派生收敛到**内部唯一真源** `sDeriveDepth`，
@@ -363,6 +363,37 @@ bool sEntryOptsFinite(const XnEntryOpts* o)
            isfinite(o->entryDir.z);
 }
 
+/// 刀具侧守卫（**半径域**）：`sToolRadius` **真的读**的三个 `double` 字段
+///
+/// @note `sToolRadius` 读 `dia`（直径）/ `cornerR`（刀刃圆角半径，仅 BULL /
+///       BALL / SPHERE 几何取用）/ `wearR`（磨损半径）⇒ 这三个是本层从刀具
+///       取用的**全部**浮点量。`XnTool` 的其余 11 个 `double`（刃长 / 刃数 /
+///       刀柄 / 刃尖到刀柄 / 前角 / 螺旋角 / 切削限值 / 动平衡）本层**不读**
+///       ⇒ 不拒（不误拒；台账记 `NA`）。
+/// @note **口径**：`cornerR` 虽只在三种几何下取用，但与 `dia` / `wearR` 同属
+///       "半径"一组 ⇒ 与 `src/Motion/Corner.cpp` 的 `sToolFinite` **同口径**
+///       （统一守卫，不按几何分支分裂）。
+/// @note **危害**（非有限 ⇒ 半径非有限 ⇒ 比较判据恒 false ⇒ 判据静默失效）：
+///       ① `arcR < radius` 在 `radius` 为 `NaN` 时恒为 false ⇒ **圆弧进刀的
+///          弧半径约束被静默架空**（弧半径可以小于刀具半径而不报 `FAULT_RADIUS`
+///          ⇒ 外圈先切硬料）；② `radius > 0.0` 为 false ⇒ **斜坡角上限判据被
+///          跳过**（犁削崩刀的拦截消失）；③ `lengthFactor·R` 为 `NaN` ⇒ 进刀
+///          深度派生失败。
+bool sToolRadiusFinite(const XnTool* t)
+{
+    return isfinite(t->dia) && isfinite(t->cornerR) && isfinite(t->wearR);
+}
+
+/// 刀具侧守卫（**斜坡域**）：斜坡角上限判据读的 `maxFz`（单齿最大进给）
+///
+/// @note `maxFz` 只在 `XN_ENTRY_RAMP` 分支被读（上限公式 `2·arctan(fz_max/2R)`
+///       ⇒ 刀刃被"犁"而非"切"）⇒ 非有限时 `maxFz > 0.0` 恒 false ⇒ **上限
+///       判据被静默跳过** ⇒ 入口级守卫显式失败（不夹值、不换缺省）。
+bool sToolRampFinite(const XnTool* t)
+{
+    return isfinite(t->maxFz);
+}
+
 /// 公共入参校验
 XnStatus sValidateCommon(const XnEntryOpts* opts, const XnTool* tool,
                          const XnToolpath* in, XnToolpath* out)
@@ -522,6 +553,13 @@ extern "C" XnStatus XnEntry_LeadLength(const XnEntryOpts* opts, const XnTool* to
     if (!sEntryOptsFinite(opts)) {
         return XN_BAD_PARAM;
     }
+    /* **第三类浮点入参（D-94）·刀具侧**：本入口读**刀具半径域**的三个字段
+       （`dia` / `cornerR` / `wearR`）与**斜坡域**的 `maxFz` ⇒ 非有限一律
+       显式报错（不夹值、不换缺省、不静默忽略）。校验置于**任何落笔之前**
+       ⇒ 失败时 `*length` 逐字节未改写。 */
+    if (!sToolRadiusFinite(tool) || !sToolRampFinite(tool)) {
+        return XN_BAD_PARAM;
+    }
     const double radius = sToolRadius(*tool);
     double result = 0.0;
     XnEntryFault local = XN_ENTRY_FAULT_NONE;
@@ -629,6 +667,13 @@ extern "C" XnStatus XnEntry_DeriveDepth(const XnEntryOpts* opts, const XnTool* t
     /* **第三类浮点入参（D-94）**：校验置于**任何落笔之前** ⇒ 失败时
        `*outDepth` 逐字节未改写。 */
     if (!sEntryOptsFinite(opts)) {
+        return XN_BAD_PARAM;
+    }
+    /* **第三类浮点入参（D-94）·刀具侧**：本入口**只**读刀具的**有效半径**
+       （`sToolRadius` 的 `dia` / `cornerR` / `wearR`）⇒ 守卫范围仅此三项
+       （`maxFz` 属斜坡域，本入口**不读** ⇒ 不拒，不误拒）。校验置于**任何
+       落笔之前** ⇒ 失败时 `*outDepth` 逐字节未改写。 */
+    if (!sToolRadiusFinite(tool)) {
         return XN_BAD_PARAM;
     }
     const double radius = sToolRadius(*tool);
@@ -883,6 +928,13 @@ extern "C" XnStatus XnEntry_Build(const XnEntryOpts* opts, const XnTool* tool,
     /* **第三类浮点入参（D-94）**：校验置于**任何落笔之前**（本入口会往输出流里
        推 Move）⇒ 失败时输出流仍为空流、调用方原值未改写。 */
     if (!sEntryOptsFinite(opts)) {
+        return XN_BAD_PARAM;
+    }
+    /* **第三类浮点入参（D-94）·刀具侧**：本入口读**刀具半径域**的三个字段
+       （`dia` / `cornerR` / `wearR`）与**斜坡域**的 `maxFz` ⇒ 非有限一律
+       显式报错。校验置于**任何落笔之前**（本入口会往输出流里推 Move）⇒
+       失败时输出流仍为空流、调用方原值未改写。 */
+    if (!sToolRadiusFinite(tool) || !sToolRampFinite(tool)) {
         return XN_BAD_PARAM;
     }
     const XnEntryOpts* o = opts;
