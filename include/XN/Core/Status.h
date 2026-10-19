@@ -228,6 +228,19 @@ typedef enum XnStratFault {
     XN_STRATFAULT_OTHER        = 8   ///< 其它
 } XnStratFault;
 
+/* ───────────────────────────────────────────────────────────────────────────
+ * L12 数据交换段错误码
+ * 说明：本段码由 IO 组报出清单、负责人统一补入（2026-10-13）。
+ * 段内序号只追加不复用；`XnIoFault`（细分分类）定义在 `IO/XNFormat.h`，
+ * 与 `XnPrepFault` / `XnStratFault` 同一先例（同段失败枚举下沉到对应层头，
+ * 而**错误码宏**留在本头）。
+ * ──────────────────────────────────────────────────────────────────────── */
+#define XN_IO_FAULT      XN_MAKE_STATUS(XN_SEG_IO, 1)  ///< IO 段通用失败（细分见 XnIoFault）
+#define XN_IO_VERSION    XN_MAKE_STATUS(XN_SEG_IO, 2)  ///< 版本不兼容：主版本不同
+#define XN_IO_CRC        XN_MAKE_STATUS(XN_SEG_IO, 3)  ///< 校验和不符：头部或段内容损坏
+#define XN_IO_LIMIT      XN_MAKE_STATUS(XN_SEG_IO, 4)  ///< 超出安全上限（长度/实例数/深度）
+#define XN_IO_MALFORMED  XN_MAKE_STATUS(XN_SEG_IO, 5)  ///< 结构或记录非法（字段越界等）
+
 /**
  * @brief 取刀路策略段失败的文本描述。[STABLE]
  * @param[in] fault 失败种类。

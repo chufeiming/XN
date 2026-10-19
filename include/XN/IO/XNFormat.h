@@ -40,6 +40,13 @@
  *      拖垮。故 `XnFormatLimits` 给出长度 / 段数 / 实例数 / 递归深度 / 字符串长度的
  *      限额，超限即 `XN_IO_LIMIT`，**在分配发生前**中止。
  *
+ *      **表段编码约定（各格式的"表"统一按此编码）**：`u32 count`（记录数），其后
+ *      逐条 `u32 bytes`（该记录字节数）+ 该记录字节；记录体内部按各格式定义的
+ *      字段顺序**逐字段显式编码**（`XnFormatScalar` 线型）。**变长记录自带长度**
+ *      ⇒ 读方不靠猜即可跳过未知字段（旧记录能被新读方安全跳过），而新记录不会被
+ *      旧读方错位解析——旧读方遇到超出预期的记录长度即报 `XN_IO_MALFORMED`。
+ *      字符串按 `u32 bytes` + UTF-8 字节编码（**不含结尾 NUL**）。
+ *
  *      **本头是 L12 的基座头**：IO 段的结构化失败分类（`XnIoFault`）与容器原语都在
  *      此，`CL.h` / `Archive.h` / `Project.h` 依赖它。**本层不碰文件系统**——
  *      读文件是宿主的责任（路径、权限、编码都由宿主掌控），本层只处理**字节**。
@@ -54,8 +61,8 @@
  *      定义生效，迁移本身不产生重定义告警。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem（L0 底座；不依赖任何其它层）
- *  导出:   XnIoFault、XnFormatScalar、XnFormatHeader、XnFormatEntry、
- *          XnFormatLimits、XnFormatChunk、XnFormatView、XnBytes、
+ *  导出:   XnIoFault、XnFormatScalar、XnFormatHeader、XnFormatChunk、
+ *          XnFormatLimits、XnFormatSegment、XnFormatView、XnBytes、
  *          XnFormatWriter、XnFormatReader、XnFormat_Crc32、XnFormat_ScalarBytes、
  *          XnFormat_Writer_*、XnFormat_Reader_*、XnFormat_Build、
  *          XnFormat_Parse、XnFormat_Section、XnFormat_FaultText
@@ -87,21 +94,12 @@ extern "C" {
  *      负责人并入 `Status.h` 后应删除此处定义（一次性迁移）。用 `#ifndef` 包裹
  *      是为了让"迁移前"与"迁移后"两个状态都只有一个定义生效。
  * ──────────────────────────────────────────────────────────────────────── */
-#ifndef XN_IO_FAULT
-#define XN_IO_FAULT     XN_MAKE_STATUS(XN_SEG_IO, 1)  ///< IO 段通用失败（细分见 XnIoFault）
-#endif
-#ifndef XN_IO_VERSION
-#define XN_IO_VERSION   XN_MAKE_STATUS(XN_SEG_IO, 2)  ///< 版本不兼容：主版本不同
-#endif
-#ifndef XN_IO_CRC
-#define XN_IO_CRC       XN_MAKE_STATUS(XN_SEG_IO, 3)  ///< 校验和不符：头部或段内容损坏
-#endif
-#ifndef XN_IO_LIMIT
-#define XN_IO_LIMIT     XN_MAKE_STATUS(XN_SEG_IO, 4)  ///< 超出安全上限（长度/实例数/深度）
-#endif
-#ifndef XN_IO_MALFORMED
-#define XN_IO_MALFORMED XN_MAKE_STATUS(XN_SEG_IO, 5)  ///< 结构或记录非法（字段越界等）
-#endif
+/* ⚠️ IO 段的 5 个错误码宏**已并入 `Core/Status.h`**（2026-10-13，负责人统一补入）。
+ * 此处原先的 `#ifndef` 临时定义**已删除**——保留会造成"错误码定义在两个地方"，
+ * 而 `Status.h` 是错误码的**唯一事实源**（`01 篇 §6`：错误码分层，公共头中定义）。
+ * 段失败细分枚举 `XnIoFault` 仍留在本头（与 `XnPrepFault` / `XnStratFault` 同一先例：
+ * 细分分类归对应层，错误码宏归 L0）。
+ */
 
 /* ───────────────────────────────────────────────────────────────────────────
  * 容器常量（属 ABI：文件布局的事实源，改动即改格式）
@@ -165,15 +163,15 @@ typedef struct XnFormatHeader {
  *        `24:u32 crc` / `28:u32 reserved(=0)`。
  *        `offset` 自**文件首字节**起算；`crc` 覆盖该段的 `bytes` 个字节。
  */
-typedef struct XnFormatEntry {
-    int32_t  structSize;    ///< 必须为 `sizeof(XnFormatEntry)`；版本化打头
+typedef struct XnFormatChunk {
+    int32_t  structSize;    ///< 必须为 `sizeof(XnFormatChunk)`；版本化打头
     uint32_t tag;           ///< 段标签（由各格式定义，如 "META" / "TOOL"）
     int32_t  flags;         ///< 段标志（当前恒 0；保留位）
     int64_t  offset;        ///< 段载荷在文件中的字节偏移（8 字节对齐）
     int64_t  bytes;         ///< 段载荷字节数
     uint32_t crc;           ///< 段载荷 CRC-32
     int32_t  reserved0;     ///< 显式填充（必须置 0；保持 8 字节对齐）
-} XnFormatEntry;
+} XnFormatChunk;
 
 /// 容器安全上限（版本化；宿主可收紧，**不可放宽到超过引擎默认**）[STABLE]
 typedef struct XnFormatLimits {
@@ -187,13 +185,13 @@ typedef struct XnFormatLimits {
 } XnFormatLimits;
 
 /// 容器段输入（组装用；`XnFormat_Build` 的元素）[STABLE]
-typedef struct XnFormatChunk {
-    int32_t   structSize;   ///< 必须为 `sizeof(XnFormatChunk)`；版本化打头
+typedef struct XnFormatSegment {
+    int32_t   structSize;   ///< 必须为 `sizeof(XnFormatSegment)`；版本化打头
     uint32_t  tag;          ///< 段标签（由各格式定义）
     int32_t   flags;        ///< 段标志（当前恒 0；保留位）
     const uint8_t* data;    ///< 段载荷（**借用视图**；可空 ⇒ 空段）
     int64_t   bytes;        ///< 段载荷字节数
-} XnFormatChunk;
+} XnFormatSegment;
 
 /// 容器解析视图（读入结果；段表数组随 Arena 生命周期）[STABLE]
 typedef struct XnFormatView {
@@ -201,7 +199,7 @@ typedef struct XnFormatView {
     XnFormatHeader header;  ///< 已校验的容器头（魔数/头部 CRC/版本均已通过）
     int32_t   nSections;    ///< 段数
     int32_t   badSection;   ///< 首个 CRC 不符的段下标（-1 = 全部段完好）
-    const XnFormatEntry* sections; ///< 段表（**借用视图**，随 Arena 生命周期）
+    const XnFormatChunk* sections; ///< 段表（**借用视图**，随 Arena 生命周期）
 } XnFormatView;
 
 /// 字节块视图（**借用**；生命周期随产生它的 Arena）[STABLE]
@@ -327,8 +325,8 @@ XnStatus XnFormat_Reader_Get(XnFormatReader* r, XnFormatScalar type,
 
 /**
  * @brief 组装 XNFormat 容器（头 + 段表 + 载荷区）。[STABLE]
- * @param[in]  chunks  段输入数组（`nChunks` 个；**借用视图**，本函数复制其内容）。
- * @param[in]  nChunks 段数（必须 > 0）。
+ * @param[in]  segments 段输入数组（`nSegments` 个；**借用视图**，本函数复制其内容）。
+ * @param[in]  nSegments 段数（必须 > 0）。
  * @param[in]  limits  安全上限（可空 ⇒ 用引擎默认）。
  * @param[in]  arena   Arena（容器字节在其中分配）。
  * @param[out] out     接收容器字节（借用视图，随 Arena 生命周期）。
@@ -336,10 +334,10 @@ XnStatus XnFormat_Reader_Get(XnFormatReader* r, XnFormatScalar type,
  * @retval XN_BAD_PARAM 参数非法。
  * @retval XN_IO_LIMIT 段数或某段字节数超出安全上限。
  * @retval XN_OOM Arena 配额不足。
- * @note 段载荷按 `XnFormatChunk` 的给出顺序排列，段偏移与每段 CRC 由本函数
+ * @note 段载荷按 `XnFormatSegment` 的给出顺序排列，段偏移与每段 CRC 由本函数
  *       计算——**调用方不得自行填写偏移**，那是本层唯一的偏移事实源。
  */
-XnStatus XnFormat_Build(const XnFormatChunk* chunks, int32_t nChunks,
+XnStatus XnFormat_Build(const XnFormatSegment* segments, int32_t nSegments,
                          const XnFormatLimits* limits, XnArena* arena, XnBytes* out);
 
 /**
