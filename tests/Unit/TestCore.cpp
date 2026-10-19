@@ -2,8 +2,10 @@
  *  XN — 工业级 CAM 加工引擎
  *------------------------------------------------------------------------------
  *  文件:   TestCore.cpp
- *  模块:   tests / Unit（L2 单元层）/ core（错误码文本化、严重级与段归属）
- *  职责:   对 src/Core/Status.cpp 的三个查表入口做**行为**断言（非契约常量）
+ *  模块:   tests / Unit（L2 单元层）/ core（错误码文本化、严重级、段归属、
+ *          以及 L0 并行槽位数据通道）
+ *  职责:   对 src/Core/Status.cpp 的三个查表入口与 src/Core/Thread.cpp 的
+ *          带槽并行入口做**行为**断言（非契约常量）
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -27,20 +29,41 @@
  *      **未登记码必须"响"地失败**（`Status.h` 的 @return 契约）：返回 NULL 会
  *      让宿主把"漏登记"当成"没有错误"，于是新码在日志里静默消失。正确行为是
  *      返回可 grep 的哨兵串 `XN_UNKNOWN` + 保守的 SERIOUS 严重级。
+ *
+ *      **带槽并行（`XnThread_RunChunksInto`，D-89 ①）**：L0 的"槽位数据通道"
+ *      ——任务体拿到**本块专属**的输出槽。四组断言：① 每块拿到的槽恰是
+ *      `slots + i * slotBytes` 且两两不同（专属 ⇒ 块间不覆盖 ⇒ 并行写不同块
+ *      不构成竞态）；② 并行度 1 与并行度 N 的槽内容**逐位一致**（P6 的落点，
+ *      也是本组的核心判据）；③ `XN_OVERFLOW` 的三条要求（写出需求数 / 不调用
+ *      任何任务体 / 不写任何槽，以哨兵实测）；④ 其余失败**不改写**调用方出参
+ *      （`nUsed` 哨兵 + 槽哨兵）。
+ *
+ *      **为何带槽断言并入既有用例而非新用例**：Runner 的清单交叉校验是**双向**
+ *      的（`Runner.cpp` 的 `CrossCheck`：已注册但未写进 `TestMain.cpp` 的声明
+ *      清单 ⇒ 判红）。新增 `XN_TEST` 必须同时改 `tests/Framework/TestMain.cpp`，
+ *      而该文件**不在本组路权内** ⇒ 断言体并入本文件里已登记的既有用例。
+ *      **建议**：负责人在 `TestMain.cpp` 登记专用用例名
+ *      `Unit.CoreThreadSlotChannel` 后，把 `sThreadSlotChannel()` 的调用搬进去
+ *      （纯搬迁，断言内容一字不改）。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Status.h
- *           及 MOTION/PLAN 段的错误码宏所在头
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Status.h、
+ *           XN/Core/Thread.h 及 MOTION/PLAN 段的错误码宏所在头
  *  导出:   用例 Unit.CoreStatusText / Unit.CoreStatusSeverity /
- *          Unit.CoreStatusLayer
+ *          Unit.CoreStatusLayer（后者附带 L0 带槽并行断言）
  *  不变量: 每个已登记码的文本恒等于其登记短名；未登记码恒返回
- *          "XN_UNKNOWN" 且严重级为 SERIOUS；段号恒等于其定义层层序
- *  线程:   单线程（测试工具）
+ *          "XN_UNKNOWN" 且严重级为 SERIOUS；段号恒等于其定义层层序；
+ *          带槽并行中每块只写自己的槽，并行度 1 与 N 的槽内容逐位一致
+ *  线程:   单线程（测试工具；带槽用例内部由被测实现起并行工作线程）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W27 测试组：把 `Unit.CoreStatusPending`
  *                    占位用例改写为对 src/Core/Status.cpp 的真实断言）
+ *      2026-10-20  rev2  增补 L0 带槽并行断言（`XnThread_RunChunksInto`，
+ *                    D-89 ①）：专属槽不互相覆盖 / 并行度 1 vs N 逐位一致 /
+ *                    `XN_OVERFLOW` 三条要求 / 失败不改写出参
  *============================================================================*/
 #include "XN/Core/Status.h"
+#include "XN/Core/Thread.h"
 #include "XN/Motion/Corner.h"
 #include "XN/Motion/Entry.h"
 #include "XN/Motion/Link.h"
@@ -158,7 +181,317 @@ const XnLayerRow kLayers[] = {
 /// 层表条目数。
 constexpr long long kLayerCount = static_cast<long long>(sizeof(kLayers) / sizeof(kLayers[0]));
 
+// ── 带槽并行（`XnThread_RunChunksInto`）的断言体 ────────────────────────────
+//
+// **主题**：L0 Core 的"槽位数据通道"（D-89 ①）——① 每块任务体拿到**本块专属**
+// 的输出槽（块间不重叠）；② 并行度 1 与并行度 N 的槽内容**逐位一致**（P6 的
+// 落点）；③ `XN_OVERFLOW` **不做部分执行**（不执行任务体、不写槽、只报需求数）；
+// ④ 其余失败**不改写**调用方出参（哨兵实测）。
+//
+// **为何并入既有用例**：Runner 的清单交叉校验是**双向**的（`Runner.cpp` 的
+// `CrossCheck`：已注册但未写进声明清单 ⇒ 判红）。新增 `XN_TEST` 必须同时改
+// `tests/Framework/TestMain.cpp`，而该文件**不在本组路权内** ⇒ 断言体并入本
+// 文件里已登记的既有用例。**建议**：负责人在 `TestMain.cpp` 登记专用用例名
+// `Unit.CoreThreadSlotChannel` 后，把 `sThreadSlotChannel()` 的调用搬进去
+// （纯搬迁，断言内容一字不改）。
+
+/// 每块槽字节数（64：探针 32 字节 + 32 字节"块专属图案"尾部）。
+constexpr int32_t kSlotBytes = 64;
+
+/// 夹具的块数上限（夹具固定 4 块；留余量防"块数写死"的隐含假设）。
+constexpr int32_t kMaxChunks = 8;
+
+/// 带槽任务体写入的槽内容（每块一份）。
+/// @note 比较面是**整块槽的字节**（`memcmp`）⇒ padding 与全部字段都在比较面内，
+///       杜绝"只比首字段"的弱断言。
+struct XnSlotProbe
+{
+    int32_t  chunkIndex;  ///< 任务体写回的块号（须恒等于自己的块号）
+    int32_t  begin;       ///< 任务体收到的块起点（含）
+    int32_t  end;         ///< 任务体收到的块终点（不含）
+    uint64_t sum;         ///< 块内元素摘要（只依赖块边界 ⇒ 与并行度无关）
+    uint64_t tail;        ///< 块专属图案（字节全 = 块号 + 1 ⇒ 重叠写立刻显形）
+};
+
+/// 带槽任务体的共享上下文。
+/// @note "按块分格"的数组里**不同元素是不同对象** ⇒ 并行写不同格不构成数据
+///       竞争（C++ 内存模型：race 只发生在同一对象上）。
+struct XnSlotCtx
+{
+    int32_t calls[kMaxChunks];    ///< 每块被调用次数（须恒为 1）
+    void*   slotPtr[kMaxChunks];  ///< 每块拿到的槽指针（须两两不同且各归其位）
+    char*   slotBase;             ///< 槽数组基址（供**旧**任务体自带基址用）
+    int32_t slotBytes;            ///< 每块槽字节数（只读）
+};
+
+/// 带槽任务体：把块号、区间与摘要写进**本块专属**的槽。
+/// @note 槽尾部再写一段"块专属图案"（字节 = 块号 + 1）：任何越界写或重叠写
+///       都会立刻在图案上显形（"各写各的首字段"挡不住这类缺陷）。
+void sSlotTask(int32_t chunkIndex, int32_t begin, int32_t end, void* slot, void* user)
+{
+    XnSlotCtx* ctx = static_cast<XnSlotCtx*>(user);
+    XnSlotProbe* probe = static_cast<XnSlotProbe*>(slot);
+    char* bytes = static_cast<char*>(slot);
+
+    probe->chunkIndex = chunkIndex;
+    probe->begin      = begin;
+    probe->end        = end;
+    uint64_t sum = 0;
+    for (int32_t i = begin; i < end; ++i) {
+        sum += static_cast<uint64_t>(i) * 2654435761u;   // 只依赖块边界的摘要
+    }
+    probe->sum  = sum;
+    probe->tail = 0x0101010101010101ull * static_cast<uint64_t>(chunkIndex + 1);
+
+    for (int32_t k = static_cast<int32_t>(sizeof(XnSlotProbe)); k < ctx->slotBytes; ++k) {
+        bytes[k] = static_cast<char>(chunkIndex + 1);
+    }
+
+    ctx->calls[chunkIndex] += 1;
+    ctx->slotPtr[chunkIndex] = slot;
+}
+
+/// 无槽任务体：只记录槽指针（用于 `opts == NULL` 的"无输出槽"形态）。
+void sNoSlotTask(int32_t chunkIndex, int32_t /*begin*/, int32_t /*end*/, void* slot,
+                 void* user)
+{
+    XnSlotCtx* ctx = static_cast<XnSlotCtx*>(user);
+    ctx->calls[chunkIndex] += 1;
+    ctx->slotPtr[chunkIndex] = slot;                 // 期望恒为 NULL
+}
+
+/// 旧任务体（`XnChunkTask`）：**签名里没有槽参数** ⇒ 只能自带基址（bench 的做法）。
+/// @note 它与 `sSlotTask` 写**完全相同**的内容 ⇒ 两条路径的槽内容可直接对拍，
+///       这就是"旧入口行为未被本轮改动波及"的**在测证据**。
+void sLegacyTask(int32_t chunkIndex, int32_t begin, int32_t end, void* user)
+{
+    XnSlotCtx* ctx = static_cast<XnSlotCtx*>(user);
+    char* bytes = ctx->slotBase + static_cast<int32_t>(chunkIndex) * ctx->slotBytes;
+    XnSlotProbe* probe = reinterpret_cast<XnSlotProbe*>(bytes);
+
+    probe->chunkIndex = chunkIndex;
+    probe->begin      = begin;
+    probe->end        = end;
+    uint64_t sum = 0;
+    for (int32_t i = begin; i < end; ++i) {
+        sum += static_cast<uint64_t>(i) * 2654435761u;
+    }
+    probe->sum  = sum;
+    probe->tail = 0x0101010101010101ull * static_cast<uint64_t>(chunkIndex + 1);
+
+    for (int32_t k = static_cast<int32_t>(sizeof(XnSlotProbe)); k < ctx->slotBytes; ++k) {
+        bytes[k] = static_cast<char>(chunkIndex + 1);
+    }
+
+    ctx->calls[chunkIndex] += 1;
+    ctx->slotPtr[chunkIndex] = bytes;
+}
+
 } // namespace
+
+// ── 槽位数据通道的断言体（详见文件内"带槽并行"说明块）──────────────────────
+static void sThreadSlotChannel()
+{
+    /* ── 夹具：40 个元素、块长 10 ⇒ 4 块（块边界只由 (total, chunkSize) 决定）── */
+    XnChunkPlan plan;
+    plan.structSize = static_cast<int32_t>(sizeof(XnChunkPlan));
+    XN_CHECK_STATUS(XnThread_PlanChunks(40, 10, &plan));
+    XN_CHECK_EQ(plan.nChunks, 4);
+    XN_CHECK_EQ(plan.chunkSize, 10);
+    XN_CHECK_EQ(plan.total, 40);
+
+    const int32_t nChunks  = plan.nChunks;
+    const int32_t usedBytes = nChunks * kSlotBytes;
+
+    alignas(XnSlotProbe) char bufSerial[kMaxChunks * kSlotBytes];
+    alignas(XnSlotProbe) char bufParallel[kMaxChunks * kSlotBytes];
+    alignas(XnSlotProbe) char bufLegacy[kMaxChunks * kSlotBytes];
+    memset(bufSerial, 0, sizeof(bufSerial));
+    memset(bufParallel, 0, sizeof(bufParallel));
+    memset(bufLegacy, 0, sizeof(bufLegacy));
+
+    XnSlotCtx ctxSerial;
+    XnSlotCtx ctxParallel;
+    XnSlotCtx ctxLegacy;
+    memset(&ctxSerial, 0, sizeof(ctxSerial));
+    memset(&ctxParallel, 0, sizeof(ctxParallel));
+    memset(&ctxLegacy, 0, sizeof(ctxLegacy));
+    ctxSerial.slotBytes   = kSlotBytes;
+    ctxParallel.slotBytes = kSlotBytes;
+    ctxLegacy.slotBytes   = kSlotBytes;
+    ctxLegacy.slotBase    = bufLegacy;
+
+    int32_t nUsedSerial   = -1;
+    int32_t nUsedParallel = -1;
+    int32_t nUsedLegacy   = -1;
+
+    XnParallelOpts optsSerial;
+    optsSerial.structSize = static_cast<int32_t>(sizeof(XnParallelOpts));
+    optsSerial.nThreads   = 1;                     // 串行
+    optsSerial.slotBytes  = kSlotBytes;
+    optsSerial.capSlots   = nChunks;
+    optsSerial.partition  = -1;                    // 不做取消检查
+    optsSerial.reserved0  = 0;
+    optsSerial.slots      = bufSerial;
+    optsSerial.nUsed      = &nUsedSerial;
+    optsSerial.reserved1  = 0;
+
+    XnParallelOpts optsParallel;
+    optsParallel.structSize = static_cast<int32_t>(sizeof(XnParallelOpts));
+    optsParallel.nThreads   = 8;                   // 真并行（4 块 ⇒ 3 工作线程 + 调用线程）
+    optsParallel.slotBytes  = kSlotBytes;
+    optsParallel.capSlots   = nChunks;
+    optsParallel.partition  = -1;
+    optsParallel.reserved0  = 0;
+    optsParallel.slots      = bufParallel;
+    optsParallel.nUsed      = &nUsedParallel;
+    optsParallel.reserved1  = 0;
+
+    XN_CHECK_STATUS(XnThread_RunChunksInto(&plan, &optsSerial, sSlotTask, &ctxSerial));
+    XN_CHECK_STATUS(XnThread_RunChunksInto(&plan, &optsParallel, sSlotTask, &ctxParallel));
+    XN_CHECK_EQ(nUsedSerial, nChunks);
+    XN_CHECK_EQ(nUsedParallel, nChunks);
+
+    /* ── ① 每块拿到的是**本块专属**的槽（块 i 的槽不被块 j 覆盖）──────────── */
+    for (int32_t i = 0; i < nChunks; ++i) {
+        /* 引擎交给任务体的槽地址必须**恰是** `slots + i * slotBytes` */
+        XN_CHECK_TRUE(ctxParallel.slotPtr[i] ==
+                      static_cast<void*>(bufParallel + i * kSlotBytes));
+        /* 各块槽地址两两不同（共享一个指针 ⇒ 并行写同一块 ⇒ 竞态） */
+        for (int32_t j = i + 1; j < nChunks; ++j) {
+            XN_CHECK_TRUE(ctxParallel.slotPtr[i] != ctxParallel.slotPtr[j]);
+        }
+        /* 每块恰好被调用一次（无重跑、无漏跑） */
+        XN_CHECK_EQ(ctxParallel.calls[i], 1);
+        XN_CHECK_EQ(ctxSerial.calls[i], 1);
+    }
+
+    /* 期望槽内容：**独立构造**（不依赖被测实现写出的结果）⇒ 逐字节对拍 */
+    alignas(XnSlotProbe) char bufExpect[kMaxChunks * kSlotBytes];
+    memset(bufExpect, 0, sizeof(bufExpect));
+    for (int32_t i = 0; i < nChunks; ++i) {
+        XnSlotProbe* probe = reinterpret_cast<XnSlotProbe*>(bufExpect + i * kSlotBytes);
+        probe->chunkIndex = i;
+        probe->begin      = i * 10;
+        probe->end        = (i + 1) * 10;
+        uint64_t sum = 0;
+        for (int32_t j = i * 10; j < (i + 1) * 10; ++j) {
+            sum += static_cast<uint64_t>(j) * 2654435761u;
+        }
+        probe->sum  = sum;
+        probe->tail = 0x0101010101010101ull * static_cast<uint64_t>(i + 1);
+        for (int32_t k = static_cast<int32_t>(sizeof(XnSlotProbe)); k < kSlotBytes; ++k) {
+            bufExpect[i * kSlotBytes + k] = static_cast<char>(i + 1);
+        }
+    }
+    XN_CHECK_EQ(memcmp(bufParallel, bufExpect, usedBytes), 0);
+    XN_CHECK_EQ(memcmp(bufSerial, bufExpect, usedBytes), 0);
+
+    /* ── ② 核心判据：并行度 1 与并行度 N 的槽内容**逐位一致**（P6 的落点）── */
+    XN_CHECK_EQ(memcmp(bufSerial, bufParallel, usedBytes), 0);
+
+    /* ── ③ 旧入口仍在，且与新入口写出**相同**的槽内容（旧入口未被波及）────── */
+    XnParallelOpts optsLegacy;
+    optsLegacy.structSize = static_cast<int32_t>(sizeof(XnParallelOpts));
+    optsLegacy.nThreads   = 1;
+    optsLegacy.slotBytes  = kSlotBytes;
+    optsLegacy.capSlots   = nChunks;
+    optsLegacy.partition  = -1;
+    optsLegacy.reserved0  = 0;
+    optsLegacy.slots      = bufLegacy;
+    optsLegacy.nUsed      = &nUsedLegacy;
+    optsLegacy.reserved1  = 0;
+    XN_CHECK_STATUS(XnThread_RunChunks(&plan, &optsLegacy, sLegacyTask, &ctxLegacy));
+    XN_CHECK_EQ(nUsedLegacy, nChunks);
+    XN_CHECK_EQ(memcmp(bufLegacy, bufExpect, usedBytes), 0);
+
+    /* ── ④ `XN_OVERFLOW`：容量不足 ⇒ 不执行、不写槽、只报需求数 ───────────── */
+    alignas(XnSlotProbe) char bufOverflow[kMaxChunks * kSlotBytes];
+    alignas(XnSlotProbe) char bufSentinel[kMaxChunks * kSlotBytes];
+    memset(bufOverflow, 0xA5, sizeof(bufOverflow));
+    memset(bufSentinel, 0xA5, sizeof(bufSentinel));
+
+    int32_t nUsedOverflow = 12345;                 // 哨兵：只有 OVERFLOW 才允许改写
+    XnSlotCtx ctxOverflow;
+    memset(&ctxOverflow, 0, sizeof(ctxOverflow));
+    ctxOverflow.slotBytes = kSlotBytes;
+
+    XnParallelOpts optsOverflow;
+    optsOverflow.structSize = static_cast<int32_t>(sizeof(XnParallelOpts));
+    optsOverflow.nThreads   = 4;
+    optsOverflow.slotBytes  = kSlotBytes;
+    optsOverflow.capSlots   = nChunks - 1;         // 3 < 4 ⇒ 容量不足
+    optsOverflow.partition  = -1;
+    optsOverflow.reserved0  = 0;
+    optsOverflow.slots      = bufOverflow;
+    optsOverflow.nUsed      = &nUsedOverflow;
+    optsOverflow.reserved1  = 0;
+
+    XN_CHECK_STATUS_EQ(XnThread_RunChunksInto(&plan, &optsOverflow, sSlotTask, &ctxOverflow),
+                        XN_OVERFLOW);
+    /* (a) 需求数被写出（两段式失败契约） */
+    XN_CHECK_EQ(nUsedOverflow, nChunks);
+    /* (b) 任务体一次都没被调用（不做部分执行） */
+    for (int32_t i = 0; i < nChunks; ++i) {
+        XN_CHECK_EQ(ctxOverflow.calls[i], 0);
+    }
+    /* (c) 槽内容一个字节都没被改写（哨兵 0xA5 仍在） */
+    XN_CHECK_EQ(memcmp(bufOverflow, bufSentinel, usedBytes), 0);
+
+    /* ── ⑤ 其余失败：一律不改写调用方出参、不写槽、不执行任务体 ───────────── */
+    int32_t nUsedBad = 12345;                      // 哨兵
+    alignas(XnSlotProbe) char bufBad[kMaxChunks * kSlotBytes];
+    alignas(XnSlotProbe) char bufBadRef[kMaxChunks * kSlotBytes];
+    memset(bufBad, 0x5A, sizeof(bufBad));
+    memset(bufBadRef, 0x5A, sizeof(bufBadRef));
+
+    XnSlotCtx ctxBad;
+    memset(&ctxBad, 0, sizeof(ctxBad));
+    ctxBad.slotBytes = kSlotBytes;
+
+    XnParallelOpts optsBad;
+    optsBad.structSize = static_cast<int32_t>(sizeof(XnParallelOpts));
+    optsBad.nThreads   = 4;
+    optsBad.slotBytes  = kSlotBytes;
+    optsBad.capSlots   = nChunks;
+    optsBad.partition  = -1;
+    optsBad.reserved0  = 0;
+    optsBad.slots      = bufBad;
+    optsBad.nUsed      = &nUsedBad;
+    optsBad.reserved1  = 0;
+
+    /* ① 任务体为 NULL */
+    XN_CHECK_STATUS_EQ(XnThread_RunChunksInto(&plan, &optsBad, nullptr, &ctxBad), XN_BAD_PARAM);
+    XN_CHECK_EQ(nUsedBad, 12345);
+    XN_CHECK_EQ(memcmp(bufBad, bufBadRef, usedBytes), 0);
+    /* ② 分块计划的 structSize 不符 */
+    XnChunkPlan badPlan = plan;
+    badPlan.structSize = static_cast<int32_t>(sizeof(XnChunkPlan)) - 1;
+    XN_CHECK_STATUS_EQ(XnThread_RunChunksInto(&badPlan, &optsBad, sSlotTask, &ctxBad),
+                        XN_BAD_PARAM);
+    XN_CHECK_EQ(nUsedBad, 12345);
+    XN_CHECK_EQ(memcmp(bufBad, bufBadRef, usedBytes), 0);
+    /* ③ 并行域选项的 structSize 不符 */
+    XnParallelOpts optsBadSize = optsBad;
+    optsBadSize.structSize = static_cast<int32_t>(sizeof(XnParallelOpts)) - 1;
+    XN_CHECK_STATUS_EQ(XnThread_RunChunksInto(&plan, &optsBadSize, sSlotTask, &ctxBad),
+                        XN_BAD_PARAM);
+    XN_CHECK_EQ(nUsedBad, 12345);
+    XN_CHECK_EQ(memcmp(bufBad, bufBadRef, usedBytes), 0);
+    /* 失败路径上任务体一次都没被调用 */
+    for (int32_t i = 0; i < nChunks; ++i) {
+        XN_CHECK_EQ(ctxBad.calls[i], 0);
+    }
+
+    /* ── ⑥ 无输出槽形态（`opts == NULL`）⇒ 任务体拿到的槽恒为 NULL ─────────── */
+    XnSlotCtx ctxNoSlot;
+    memset(&ctxNoSlot, 0, sizeof(ctxNoSlot));
+    XN_CHECK_STATUS(XnThread_RunChunksInto(&plan, nullptr, sNoSlotTask, &ctxNoSlot));
+    for (int32_t i = 0; i < nChunks; ++i) {
+        XN_CHECK_EQ(ctxNoSlot.calls[i], 1);
+        XN_CHECK_TRUE(ctxNoSlot.slotPtr[i] == nullptr);
+    }
+}
 
 // ── 文本化：已登记码必须逐字命中；未登记码必须"响"地失败 ───────────────────
 XN_TEST(Unit, CoreStatusText)
@@ -286,4 +619,18 @@ XN_TEST(Unit, CoreStatusLayer)
     /* 未登记码的段号仍确定（取高 16 位），不得越界或返回垃圾。 */
     XN_CHECK_EQ(static_cast<long long>(XnStatus_Layer(XN_MAKE_STATUS(XN_SEG_MATH, 99))),
                 static_cast<long long>(XN_SEG_MATH));
+}
+
+/// 槽位数据通道（L0 Core 并行槽，D-89 ① / D-99）
+///
+/// **独立成用例的原因**（负责人裁决）：本组初版把该组断言并入 `Unit.CoreStatusLayer`
+/// ——但那个用例讲的是**段号与层序的一致性**，与"分块输出槽"**毫无关系**
+/// ⇒ **用例名不副实比没有测试更危险**（后来者会误以为该用例覆盖了它）⇒ 独立成用例。
+///
+/// 覆盖：`XnThread_RunChunksInto` 的**每块专属槽**（不互相覆盖）、
+/// **并行度 1 vs N 逐位一致**（P6 确定性）、`XN_OVERFLOW` 的三条要求
+/// （写需求数 + 不执行任务体 + 不写槽）、**失败路径不改写调用方出参**。
+XN_TEST(Unit, CoreThreadSlotChannel)
+{
+    sThreadSlotChannel();
 }

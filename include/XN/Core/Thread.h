@@ -36,19 +36,35 @@
  *      块间无共享写、无跨块写、无锁。**写共享阶段（残料模型就地更新、实体表增删）一律
  *      不得并行化**——它同时破坏 P6 与并发安全（`01 篇 §8` 并发安全项）。分区内的跨区
  *      引用由 `XnThread_CheckPartition` 在入口拦截，返回 `XN_WRONG_PARTITION`。
+ *
+ *      **两个执行入口，一个并行语义**（D-89 ①）：`XnThread_RunChunks`（旧）与
+ *      `XnThread_RunChunksInto`（新，只追加）**块边界、取消检查点、容量契约、
+ *      归约纪律完全一致**，唯一差别是**任务体能否拿到自己的输出槽**：旧任务体
+ *      `XnChunkTask` 的签名里没有槽参数（**一字未改**），新任务体 `XnChunkSlotTask`
+ *      多带一个 `void* slot`，其值是**本块专属**的
+ *      `slots + chunkIndex * slotBytes`（不是共享的同一块 ⇒ 并行写不同块不构成竞态）。
+ *      旧入口保留的意义在于**不破 ABI**（D-38「只追加不重排」）：既有调用方与既有
+ *      二进制继续可用，迁移是**逐个调用点**的事，不是全树一次切换。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/host（同层向下：取消来源由宿主回调提供，无环）
  *  导出:   XnPartition、XnChunkPlan、XnParallelOpts、XnChunkTask、
  *          XnThread_PartitionId、XnThread_CheckPartition、XnThread_Bind、
  *          XnThread_Unbind、XnThread_Current、XnThread_PlanChunks、
  *          XnThread_ChunkRange、XnThread_RunChunks、XnThread_ReduceDoubles、
- *          XnThread_SumInt64、XnThread_CheckCancel
+ *          XnThread_SumInt64、XnThread_CheckCancel、XnChunkSlotTask、
+ *          XnThread_RunChunksInto
  *  不变量: 块边界是 (total, chunkSize) 的纯函数，与并行度无关；归约按块序号严格递增
- *          单线程累加；跨区引用必返 XN_WRONG_PARTITION；取消后已写槽位内容无效
+ *          单线程累加；跨区引用必返 XN_WRONG_PARTITION；取消后已写槽位内容无效；
+ *          带槽入口给每块**专属**槽（块 i 与块 j 的槽互不重叠）
  *  线程:   partition-confined（绑定/解绑/当前分区为线程局部状态；并行域内块间无共享写）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-13  rev1  初版（W1-O102：Partition、确定性并行原语与取消检查点契约冻结）
+ *      2026-10-20  rev2  **只追加**带槽新入口 `XnThread_RunChunksInto` + 任务体
+ *                    `XnChunkSlotTask`（D-89 ①）：把每块的**专属**输出槽交给任务体
+ *                    ⇒ `slots` / `slotBytes` 成为真正的数据通道；旧入口
+ *                    `XnThread_RunChunks` 与旧 typedef `XnChunkTask` **一字未改**
+ *                    （只追加 ⇒ ABI 不破，D-38）
  *============================================================================*/
 #ifndef XN_CORE_THREAD_H
 #define XN_CORE_THREAD_H
@@ -283,6 +299,56 @@ XnStatus XnThread_SumInt64(const int64_t* chunks, int32_t nChunks, int64_t* out)
  * @see XN_CANCELLED、XnHost_IsCancelRequested
  */
 XnStatus XnThread_CheckCancel(int32_t part);
+
+/**
+ * 带槽位的单块任务体：引擎派发一个块，并把**本块专属**的输出槽交给任务体。[STABLE]
+ *
+ *  @param[in] chunkIndex 块序号（`[0, plan->nChunks)`；**归约次序即此序号**）。
+ *  @param[in] begin      块起始元素下标（含）。
+ *  @param[in] end        块结束元素下标（不含）。
+ *  @param[in] slot       **本块专属**的输出槽（= `slots + chunkIndex * slotBytes`；
+ *                        `opts` 为 NULL 或 `slotBytes == 0` 时为 NULL）。
+ *  @param[in] user       调用方上下文（`XnThread_RunChunksInto` 原样回传）。
+ *  @note 槽是**每块一份**而非共享的一份：`slotBytes > 0` 时块 i 与块 j 的槽地址
+ *        相差 `slotBytes` 字节、互不重叠 ⇒ 并行写不同块**不构成竞态**。
+ *  @note 任务体**只写 `slot` 指向的那 `slotBytes` 字节**：越界即内存破坏，且使
+ *        结果依赖调度（与 `XnChunkTask` 的同款纪律）。
+ *  @note 单块耗时过长时（粗加工切屑计算级别），任务体应周期调用
+ *        `XnThread_CheckCancel` 并在收到 `XN_CANCELLED` 后**立即返回**——此时本槽
+ *        内容必须视为无效（引擎不代为清理，槽的所有权属于调用方）。
+ */
+typedef void (*XnChunkSlotTask)(int32_t chunkIndex, int32_t begin, int32_t end,
+                                void* slot, void* user);
+
+/**
+ * @brief 在固定分块计划上执行只读并行阶段，把**本块专属**的输出槽交给任务体。[STABLE]
+ * @param[in] plan 分块计划（只读；其 `chunkSize` 决定归约次序）。
+ * @param[in] opts 并行域选项（`opts->structSize` 必须为 `sizeof(XnParallelOpts)`；可空
+ *                = 默认串行、无输出槽、不做取消检查）。
+ * @param[in] task 任务体（必须非空；每块调用一次，块序由引擎调度**不保证**与序号同序）。
+ * @param[in] user 调用方上下文（`task` 内原样回传；引擎不解释其内容）。
+ * @return XnStatus 全部块完成返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 形参非法（`task` 为 NULL 或 `plan`/`opts` 的 `structSize` 不符）。
+ * @retval XN_OVERFLOW `opts->capSlots < plan->nChunks`；`*opts->nUsed` 写入所需槽数。
+ * @retval XN_CANCELLED 宿主经取消回调请求中止（见 `XnThread_CheckCancel`）。
+ * @note **本入口是 `XnThread_RunChunks` 的带槽版本**（D-89 ①，只追加 ⇒ 旧入口与
+ *       `XnChunkTask` 一字未改，ABI 不破）：任务体拿到的是**本块专属**的槽指针
+ *       （`slots + chunkIndex * slotBytes`），不是共享的同一块。
+ * @note **容量不足时不做部分执行**：不调用任何任务体、不写任何槽，只报需求数
+ *       （与旧入口同款：允许"写前 N 槽再报错"会让调用方拿到半真半假的块结果）。
+ * @note 块的**完成次序不保证**，这是刻意的：归约一律在任务返回**之后**由调用方用
+ *       `XnThread_ReduceDoubles` / `XnThread_SumInt64` 按块序号递增执行（见文件头）。
+ * @note **本入口不改分块**：块边界是 `(total, chunkSize)` 的纯函数（`opts` 无
+ *       `chunkSize` 入参，引擎**无法**重规划；重规划即"自动修正"⇒ 禁）。
+ * @warning 除 `XN_OVERFLOW`（写需求数）外，一切失败**不改写** `*opts->nUsed`、
+ *          不写任何槽内容。
+ * @warning 块任务体内**不得调用任何写共享的引擎入口**（实体表增删、残料更新）；
+ *          只读查询与诊断（`XN_DIAG_*`）是允许的。
+ * @warning `slots` 内存由调用方持有，其生命周期须覆盖本调用；引擎**不**释放、不清零。
+ * @see XnThread_RunChunks、XnThread_PlanChunks、XnThread_ReduceDoubles
+ */
+XnStatus XnThread_RunChunksInto(const XnChunkPlan* plan, const XnParallelOpts* opts,
+                                XnChunkSlotTask task, void* user);
 
 #ifdef __cplusplus
 } /* extern "C" */

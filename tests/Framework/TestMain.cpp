@@ -153,6 +153,11 @@ int main(int argc, char** argv)
         {"Unit", "SimVoxelUnitSemantics"},
         {"Unit", "SimVoxelAutoDerive"},
         {"Unit", "SimFailureContract"},
+        /* L0 Core：分块输出槽数据通道（tests/Unit/TestCore.cpp；D-89 ① / D-99） */
+        {"Unit", "CoreThreadSlotChannel"},
+        /* L9 仿真：进给倍率的有限性契约（tests/Unit/sim/TestSimTime.cpp；
+         * D-89 ③ 旧入口非有限 ⇒ NaN + 诊断，新入口 …Ex ⇒ XN_BAD_PARAM） */
+        {"Unit", "SimTimeFeedOverride"},
     };
 
     return xntest::RunAll(kDeclared,

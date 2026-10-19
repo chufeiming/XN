@@ -57,16 +57,20 @@
  *      部分执行）。**"任务无输出槽"模式**（`slotBytes == 0` + `slots == NULL`）
  *      仍然可用：此时 `capSlots` 只是"容量声明"，不指向任何数组。
  *
- *      **待裁（签名缺口，非数据缺口）**：`XnChunkTask` 的签名是
+ *      **槽位数据通道（rev3，已按裁决落地）**：`XnChunkTask` 的签名是
  *      `(chunkIndex, begin, end, user)`——**没有槽位参数** ⇒ 引擎**无从**把
  *      "每块自己的那一块输出槽"交给任务体（任务体只能经 `user` 自带基址，
- *      如 bench 的做法）。故 `slots` / `slotBytes` 在冻结签名内**只能是资源契约
- *      项**（本层据此校验），不可能成为数据通道。最小修法二选一（**须公共头裁决**，
- *      本组无权改公共头）：▸ `XnChunkTask` 增一个 `void* slot` 入参（改签名 ⇒
- *      ABI 破坏 ⇒ 版本递增；反向风险：全部调用方与任务体签名同步改）；▸ **只追加**
- *      新入口 `XnThread_RunChunksInto(plan, opts, task2, user)`，其中 `task2` 多带
- *      一个槽位参数（ABI 不破；反向风险：两套任务体签名并存，调用方需迁移）。
- *      **反向风险（本层已做的校验）**：`slotBytes == 0` 与"给了槽数组"被判为矛盾，
+ *      如 bench 的做法）。**依据**：D-85/T1 与 D-89 ① 裁决——**只追加**新入口
+ *      `XnThread_RunChunksInto(plan, opts, taskInto, user)`，其任务体
+ *      `XnChunkSlotTask` 多带一个 `void* slot` 入参，值 = **本块专属**的
+ *      `slots + chunkIndex * slotBytes`；**旧入口与旧 typedef 一字未改**
+ *      （只追加 ⇒ ABI 不破，D-38）。**处置**：本文件据此把 `slots` /
+ *      `slotBytes` 从"只被校验的资源契约"升格为**真正的数据通道**——新入口把
+ *      每块的专属槽指针交给任务体；块 i 与块 j 的槽地址相差 `slotBytes`、
+ *      互不重叠 ⇒ 并行写不同块**不构成竞态**。**待裁**：无（"`XnChunkTask`
+ *      增参数"那条路已被裁决否决：改签名 ⇒ ABI 破坏 ⇒ 版本递增，且全部调用方
+ *      与任务体须同步改）。
+ *      **反向风险（保留的校验）**：`slotBytes == 0` 与"给了槽数组"仍被判为矛盾，
  *      若既有调用方把 `slotBytes` 留 0 却仍传了数组，将被判 `XN_BAD_PARAM`——这是
  *      **契约歧义的暴露**，不是行为退化（全树调用方仅 bench 一处，已核对一致）。
  *------------------------------------------------------------------------------
@@ -74,14 +78,14 @@
  *  导出:   XnThread_PartitionId、XnThread_CheckPartition、XnThread_Bind、
  *          XnThread_Unbind、XnThread_Current、XnThread_PlanChunks、
  *          XnThread_ChunkRange、XnThread_RunChunks、XnThread_ReduceDoubles、
- *          XnThread_SumInt64、XnThread_CheckCancel；
+ *          XnThread_SumInt64、XnThread_CheckCancel、XnThread_RunChunksInto；
  *          另含两个**仅供 Core 层内部使用**的跨 TU 访问器
  *          （`xn_core_store_partition_id` 由 `Store.cpp` 提供、
  *          `xn_core_thread_parallel_depth` 由本文件提供）——不在公共头导出、不属 ABI
  *  不变量: 块边界只由 (total, chunkSize) 决定；归约按块序号严格递增；跨区引用必返
  *          XN_WRONG_PARTITION；被取消的阶段不写 nUsed（产物一律作废）；槽位契约
  *          不自洽（有槽无数组 / 无槽有数组 / 容量与数组不符）必返 XN_BAD_PARAM
- *          或 XN_OVERFLOW（只报错，不修正）
+ *          或 XN_OVERFLOW（只报错，不修正）；带槽入口给每块**专属**槽且槽间不重叠
  *  线程:   partition-confined（绑定状态为线程局部；并行域内块间无共享写）
  *------------------------------------------------------------------------------
  *  变更:
@@ -90,6 +94,11 @@
  *                    `slots` / `capSlots` 由"只声明不消费"改为**契约校验**——不自洽
  *                    的组合一律报 `XN_BAD_PARAM`（容量不足仍报 `XN_OVERFLOW` 并写
  *                    需求槽数）；签名缺口（任务体拿不到自己的输出槽）如实登记待裁
+ *      2026-10-20  rev3  **只追加**带槽新入口 `XnThread_RunChunksInto`（D-89 ①）：
+ *                    任务体拿到**本块专属**的输出槽 ⇒ `slots` / `slotBytes` 从
+ *                    "资源契约"升格为**数据通道**；两个入口共用同一执行核
+ *                    （块边界 / 取消检查点 / 容量契约 / 归约纪律完全一致），
+ *                    旧入口 `XnThread_RunChunks` 行为**逐位不变**
  *============================================================================*/
 #include "XN/Core/Thread.h"
 
@@ -116,9 +125,12 @@ constexpr int32_t kMaxWorkers = 64;
 /// 单块任务上下文（并行域的共享状态；只含"块在哪"与取消标志，不含块边界）。
 struct XnChunkJob {
     const XnChunkPlan* plan;      ///< 分块计划（只读；块边界的唯一来源）
-    XnChunkTask task;             ///< 任务体（每块调用一次）
+    XnChunkTask task;             ///< 旧任务体（非空 ⇒ 旧路径；每块调用一次）
+    XnChunkSlotTask taskInto;     ///< 新任务体（非空 ⇒ 带槽路径；多带本块专属槽）
     void* user;                   ///< 调用方上下文（原样回传）
     int32_t partition;            ///< 归属分区号（< 0 = 不做取消检查）
+    char* slotBase;               ///< 槽数组基址（NULL = 本次无输出槽）
+    int32_t slotBytes;            ///< 每块槽字节数（<= 0 = 本次无输出槽）
     std::atomic<int32_t> cursor;  ///< 下一个待取块号（只决定"谁做哪块"）
     std::atomic<int32_t> cancelled; ///< 取消标志（非 0 = 已请求取消）
 };
@@ -138,6 +150,23 @@ void sChunkRange(const XnChunkPlan* plan, int32_t chunkIndex, int32_t* begin,
                           : limit;
     *begin = static_cast<int32_t>(b);
     *end = static_cast<int32_t>(e);
+}
+
+// ── 块槽定位：本块**专属**的输出槽（块 i 与块 j 的槽互不重叠）─────────────
+//
+// 槽地址 = `slots + chunkIndex * slotBytes`：块 i 与块 j 的地址相差 `slotBytes`
+// 字节 ⇒ 并行写不同块**不构成竞态**。这正是"给所有块同一个指针"的反面：共享
+// 一个指针 ⇒ 并行写同一块 ⇒ 竞态 ⇒ 结果依赖调度（P6 即破）。
+// 偏移用 64 位算：`chunkIndex * slotBytes` 的两个因子都是调用方给的，极端组合
+// 会在 32 位乘法里溢出（溢出即写到别的块或越界 ⇒ 静默的错块结果）。
+void* sSlotFor(const XnChunkJob* job, int32_t chunkIndex)
+{
+    if (job->slotBase == nullptr || job->slotBytes <= 0) {
+        return nullptr;                              // 本次无输出槽：任务体不得写
+    }
+    const int64_t off = static_cast<int64_t>(chunkIndex) *
+                        static_cast<int64_t>(job->slotBytes);
+    return static_cast<void*>(job->slotBase + off);
 }
 
 // ── 执行循环：从固定的块序列上取号，逐块调用任务体 ───────────────────────
@@ -166,7 +195,12 @@ void sRunChunks(XnChunkJob* job)
         int32_t begin = 0;
         int32_t end = 0;
         sChunkRange(job->plan, idx, &begin, &end);
-        job->task(idx, begin, end, job->user);
+        if (job->taskInto != nullptr) {
+            // 带槽路径：交给任务体的是**本块专属**的槽（`slots + idx * slotBytes`）
+            job->taskInto(idx, begin, end, sSlotFor(job, idx), job->user);
+        } else {
+            job->task(idx, begin, end, job->user);
+        }
     }
     t_parallelDepth--;
 }
@@ -176,6 +210,117 @@ void sChunkWorker(void* arg)
 {
     XnChunkJob* job = static_cast<XnChunkJob*>(arg);
     sRunChunks(job);
+}
+
+// ── 执行核：两个入口共用（块边界 / 取消检查点 / 容量契约 / 归约纪律同源）──
+//
+// `legacyTask` 与 `intoTask` **恰有一个非空**：非空者决定任务体形态，其余全是
+// 同一段代码。旧入口 `XnThread_RunChunks` 由此**逐位不变**（同一循环、同一取号、
+// 同一容量校验、同一取消语义）——"只追加"要的真追加，不许顺手改旧行为。
+// ⚠️ 容量不足时**不做部分执行**：不调用任何任务体、不写任何槽，只报需求数
+//    （`XN_OVERFLOW` 是唯一允许写 `*opts->nUsed` 的失败，见文件头）。
+XnStatus sRunChunksCore(const XnChunkPlan* plan, const XnParallelOpts* opts,
+                        XnChunkTask legacyTask, XnChunkSlotTask intoTask, void* user)
+{
+    if (plan == nullptr || (legacyTask == nullptr && intoTask == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    if (plan->structSize != static_cast<int32_t>(sizeof(XnChunkPlan))) {
+        return XN_BAD_PARAM;
+    }
+
+    int32_t nThreads  = 1;
+    int32_t partition = -1;
+    char*   slotBase  = nullptr;
+    int32_t slotBytes = 0;
+    if (opts != nullptr) {
+        if (opts->structSize != static_cast<int32_t>(sizeof(XnParallelOpts))) {
+            return XN_BAD_PARAM;
+        }
+        // ── 槽位资源契约（rev2）：`slotBytes` / `slots` / `capSlots` 真的被消费 ──
+        //
+        // 这三项是**调用方对引擎的资源承诺**（见文件头"槽位资源契约由本层校验"）。
+        // 本层只**校验并报错**，绝不修正、绝不裁剪（`00 篇` §1 P3：不自动修正）。
+        if (opts->slotBytes < 0) {
+            return XN_BAD_PARAM;                    // 负的槽字节数：非法
+        }
+        if ((opts->slotBytes == 0) && (opts->slots != nullptr)) {
+            // `slotBytes == 0` = 任务无输出槽（头注），却给了槽数组 ⇒ 契约矛盾
+            return XN_BAD_PARAM;
+        }
+        if ((opts->slotBytes > 0) && (opts->slots == nullptr)) {
+            // 每块有输出槽（`slotBytes > 0`），却没有槽数组 ⇒ 任务体无处可写
+            return XN_BAD_PARAM;
+        }
+        if (opts->capSlots < plan->nChunks) {
+            // 容量不足：**不做部分执行**（不调用任何任务体、不写任何槽），只报需求数
+            if (opts->nUsed != nullptr) {
+                *opts->nUsed = plan->nChunks;
+            }
+            return XN_OVERFLOW;
+        }
+        nThreads  = opts->nThreads;
+        partition = opts->partition;
+        // 带槽路径的数据通道：基址与槽长交给任务体定位"本块专属"的那一格
+        slotBase  = static_cast<char*>(opts->slots);
+        slotBytes = opts->slotBytes;
+    }
+
+    // 同线程重入保护：并行域内不得再开并行域（宿主回调里再调引擎 API 属此列）
+    if (t_parallelDepth > 0) {
+        return XN_BAD_PARAM;
+    }
+    if (plan->nChunks <= 0) {
+        if (opts != nullptr && opts->nUsed != nullptr) {
+            *opts->nUsed = 0;
+        }
+        return XN_OK;
+    }
+
+    XnChunkJob job;
+    job.plan      = plan;
+    job.task      = legacyTask;
+    job.taskInto  = intoTask;
+    job.user      = user;
+    job.partition = partition;
+    job.slotBase  = slotBase;
+    job.slotBytes = slotBytes;
+    job.cursor.store(0, std::memory_order_relaxed);
+    job.cancelled.store(0, std::memory_order_relaxed);
+
+    // 线程数只决定"谁做哪块"：工作线程数 = 建议并行度 - 1（调用线程也参与）
+    int32_t workers = nThreads - 1;
+    if (workers < 0) {
+        workers = 0;
+    }
+    if (workers > plan->nChunks - 1) {
+        workers = plan->nChunks - 1;                // 每块至多一个线程
+    }
+    if (workers > kMaxWorkers) {
+        workers = kMaxWorkers;
+    }
+
+    // 工作线程数组：默认构造（非 joinable），无动态分配、无异常
+    std::thread threads[kMaxWorkers];
+    for (int32_t i = 0; i < workers; ++i) {
+        threads[i] = std::thread(sChunkWorker, &job);
+    }
+
+    sRunChunks(&job);                               // 调用线程同样参与
+
+    for (int32_t i = 0; i < workers; ++i) {
+        if (threads[i].joinable()) {
+            threads[i].join();                     // 必须汇合：否则工作线程访问已失效的栈
+        }
+    }
+    if (job.cancelled.load(std::memory_order_relaxed) != 0) {
+        // 被取消：产物一律作废 ⇒ **不写** nUsed（调用方据"未写"判定结果不完整）
+        return XN_CANCELLED;
+    }
+    if (opts != nullptr && opts->nUsed != nullptr) {
+        *opts->nUsed = plan->nChunks;
+    }
+    return XN_OK;
 }
 
 }  // namespace
@@ -286,97 +431,19 @@ XnStatus XnThread_ChunkRange(const XnChunkPlan* plan, int32_t chunkIndex,
 XnStatus XnThread_RunChunks(const XnChunkPlan* plan, const XnParallelOpts* opts,
                             XnChunkTask task, void* user)
 {
-    if (plan == nullptr || task == nullptr) {
-        return XN_BAD_PARAM;
-    }
-    if (plan->structSize != static_cast<int32_t>(sizeof(XnChunkPlan))) {
-        return XN_BAD_PARAM;
-    }
+    return sRunChunksCore(plan, opts, task, nullptr, user);
+}
 
-    int32_t nThreads  = 1;
-    int32_t partition = -1;
-    if (opts != nullptr) {
-        if (opts->structSize != static_cast<int32_t>(sizeof(XnParallelOpts))) {
-            return XN_BAD_PARAM;
-        }
-        // ── 槽位资源契约（rev2）：`slotBytes` / `slots` / `capSlots` 真的被消费 ──
-        //
-        // 这三项是**调用方对引擎的资源承诺**（见文件头"槽位资源契约由本层校验"）。
-        // 本层只**校验并报错**，绝不修正、绝不裁剪（`00 篇` §1 P3：不自动修正）。
-        if (opts->slotBytes < 0) {
-            return XN_BAD_PARAM;                    // 负的槽字节数：非法
-        }
-        if ((opts->slotBytes == 0) && (opts->slots != nullptr)) {
-            // `slotBytes == 0` = 任务无输出槽（头注），却给了槽数组 ⇒ 契约矛盾
-            return XN_BAD_PARAM;
-        }
-        if ((opts->slotBytes > 0) && (opts->slots == nullptr)) {
-            // 每块有输出槽（`slotBytes > 0`），却没有槽数组 ⇒ 任务体无处可写
-            return XN_BAD_PARAM;
-        }
-        if (opts->capSlots < plan->nChunks) {
-            // 容量不足：**不做部分执行**（不调用任何任务体、不写任何槽），只报需求数
-            if (opts->nUsed != nullptr) {
-                *opts->nUsed = plan->nChunks;
-            }
-            return XN_OVERFLOW;
-        }
-        nThreads  = opts->nThreads;
-        partition = opts->partition;
-    }
-
-    // 同线程重入保护：并行域内不得再开并行域（宿主回调里再调引擎 API 属此列）
-    if (t_parallelDepth > 0) {
-        return XN_BAD_PARAM;
-    }
-    if (plan->nChunks <= 0) {
-        if (opts != nullptr && opts->nUsed != nullptr) {
-            *opts->nUsed = 0;
-        }
-        return XN_OK;
-    }
-
-    XnChunkJob job;
-    job.plan      = plan;
-    job.task      = task;
-    job.user      = user;
-    job.partition = partition;
-    job.cursor.store(0, std::memory_order_relaxed);
-    job.cancelled.store(0, std::memory_order_relaxed);
-
-    // 线程数只决定"谁做哪块"：工作线程数 = 建议并行度 - 1（调用线程也参与）
-    int32_t workers = nThreads - 1;
-    if (workers < 0) {
-        workers = 0;
-    }
-    if (workers > plan->nChunks - 1) {
-        workers = plan->nChunks - 1;                // 每块至多一个线程
-    }
-    if (workers > kMaxWorkers) {
-        workers = kMaxWorkers;
-    }
-
-    // 工作线程数组：默认构造（非 joinable），无动态分配、无异常
-    std::thread threads[kMaxWorkers];
-    for (int32_t i = 0; i < workers; ++i) {
-        threads[i] = std::thread(sChunkWorker, &job);
-    }
-
-    sRunChunks(&job);                               // 调用线程同样参与
-
-    for (int32_t i = 0; i < workers; ++i) {
-        if (threads[i].joinable()) {
-            threads[i].join();                     // 必须汇合：否则工作线程访问已失效的栈
-        }
-    }
-    if (job.cancelled.load(std::memory_order_relaxed) != 0) {
-        // 被取消：产物一律作废 ⇒ **不写** nUsed（调用方据"未写"判定结果不完整）
-        return XN_CANCELLED;
-    }
-    if (opts != nullptr && opts->nUsed != nullptr) {
-        *opts->nUsed = plan->nChunks;
-    }
-    return XN_OK;
+// ── 执行只读并行阶段（把**本块专属**的输出槽交给任务体）────────────────────
+//
+// D-89 ①：**只追加**的新入口。旧入口 `XnThread_RunChunks` 与旧任务体
+// `XnChunkTask` 一字未改（⇒ ABI 不破）；本入口与旧入口共用同一执行核，差别
+// 仅在于任务体多拿到一个 `void* slot`——其值是 `slots + chunkIndex * slotBytes`，
+// 即**本块专属**的那一格（块间不重叠 ⇒ 并行写不同块不构成竞态）。
+XnStatus XnThread_RunChunksInto(const XnChunkPlan* plan, const XnParallelOpts* opts,
+                                XnChunkSlotTask task, void* user)
+{
+    return sRunChunksCore(plan, opts, nullptr, task, user);
 }
 
 // ── 归约：按块序号严格递增的单线程累加（浮点）─────────────────────────────
