@@ -31,6 +31,9 @@
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W80：订正 `XnStep_Adaptive` 的 `@retval` —— 补上**非有限**
+ *                    浮点入参（`rho` / `rEff` / `chordTol` ⇒ `XN_MATH_DEGENERATE`）
+ *                    这一实现已兑现的语义（**纯注释，零 ABI**）。
  *      2026-10-19  rev1  初版（L1 数学契约补齐组：由 CAM 原型冻结而来）
  *============================================================================*/
 #ifndef XN_MATH_STEP_H
@@ -65,12 +68,15 @@ typedef struct XnStepOpts {
  * @param[out] rhoCenterOut 接收刀心轨迹曲率半径（mm；可空，为空则不回报）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（空指针或 `structSize` 不符）。
- * @retval XN_MATH_DEGENERATE 退化几何（曲率半径或弦高公差非正、有效半径为负、
- *         或刀心轨迹曲率半径归零）。
+ * @retval XN_MATH_DEGENERATE 退化几何（曲率半径或弦高公差非正或**非有限**、有效半径
+ *         为负或**非有限**、或刀心轨迹曲率半径归零）。
  * @retval XN_STRAT_UNREACHABLE 凹面曲率半径小于刀具有效半径（这把刀够不着
  *         该凹角——**工艺问题而非数值问题**，见 `03 篇` §6.1）。
  * @note **公式**：刀心轨迹曲率半径 `rho_c = rho + rEff`（凸面外偏）/
  *       `|rho − rEff|`（凹面内偏）；步长 `Δ ≈ sqrt(8·rho_c·chordTol)`。
+ * @note **非有限浮点入参**：`rho` / `rEff` / `chordTol` 任一为 `NaN` 或 `±Inf` ⇒
+ *       `XN_MATH_DEGENERATE`（**不夹值、不换缺省**；`rEff = 0` 是合法值——FLAT 刀具，
+ *       不判非法；守卫只判非有限）。
  * @note **失败不改写**：失败路径上 `*stepOut` 与 `*rhoCenterOut` 保持调用方原值，
  *       调用方据此判定"本次未算出步长"，而不是拿到一个半写出的数值。
  * @warning 并发约束：immutable，本入口可被多线程并发调用。

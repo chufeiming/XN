@@ -3,7 +3,7 @@
  *------------------------------------------------------------------------------
  *  文件:   MathSelfTest.cpp
  *  模块:   math（L1 CAM 数学） / selfTest（数学契约自测）
- *  职责:   L1 数学契约的自测断言集与自测入口（103 条断言）
+ *  职责:   L1 数学契约的自测断言集与自测入口（136 条断言）
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -25,7 +25,7 @@
  *      公共头会让它进入 G5 的 ABI 快照，而契约稳定后它本就该并入公共测试并
  *      从生产库中消失。故此处只在实现层声明，由测试组按上面的原型自行声明。
  *
- *      **断言序号是稳定契约**：断言按下列七组顺序编号，自测失败时的序号
+ *      **断言序号是稳定契约**：断言按下列八组顺序编号，自测失败时的序号
  *      即可定位到组内位置；组序与组内顺序在本文件内只增不改。
  *------------------------------------------------------------------------------
  *  依赖:   math/pos、math/step、math/speed、math/axisField、math/entry
@@ -35,6 +35,11 @@
  *  线程:   immutable（纯函数，无共享可变状态；累加器为栈上局部对象）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W80：并入第 ⑧ 组（33 条）——第三类浮点入参（D-94）的
+ *                    非有限值矩阵：`XnStepOpts` 的 `rho` / `rEff` / `chordTol`
+ *                    与刀轴向量（`XnVec3`）的非有限分量 ⇒ 既有守卫
+ *                    `XN_MATH_DEGENERATE` 原样保留 + 出参哨兵未改写；并断言
+ *                    **0 值路径合法**（`rEff = 0` = FLAT 刀具）。
  *      2026-10-19  rev1  初版（L1 数学契约补齐组：由 CAM 原型迁入）
  *============================================================================*/
 
@@ -401,6 +406,107 @@ extern "C" int32_t XnMathSelfTest(int32_t* firstFail)
         Expect(&ctx, XnAxis_Slerp(&v0, &vneg, 0.5, &sOut) == XN_MATH_DEGENERATE);
         /* 参数越界 */
         Expect(&ctx, XnAxis_Slerp(&v0, &v1, 1.5, &sOut) == XN_BAD_PARAM);
+    }
+
+    // ⑧ 第三类浮点入参（D-94）：结构体承载的浮点字段非有限（33 条）
+    {
+        /* `XnStepOpts` 的三个浮点字段逐个喂非有限值：既有守卫的判据与错误码
+         * **原样保留**（`XN_MATH_DEGENERATE`；D-102 ① 禁改既有守卫），失败
+         * **不改写**出参（哨兵实测）。守卫**只判非有限**——`rEff = 0` 是合法值。 */
+        XnStepOpts opts = {};
+        opts.structSize = static_cast<int32_t>(sizeof(XnStepOpts));
+        opts.rho      = 50.0;
+        opts.rEff     = 10.0;
+        opts.chordTol = 0.01;
+        opts.convex   = 1;
+        double step = -98765.0;
+        double rhoCenter = -98765.0;
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double inf = std::numeric_limits<double>::infinity();
+
+        opts.rho = nan;
+        Expect(&ctx, XnStep_Adaptive(&opts, &step, &rhoCenter) == XN_MATH_DEGENERATE);
+        Expect(&ctx, step == -98765.0 && rhoCenter == -98765.0);
+        opts.rho = inf;
+        Expect(&ctx, XnStep_Adaptive(&opts, &step, &rhoCenter) == XN_MATH_DEGENERATE);
+        Expect(&ctx, step == -98765.0 && rhoCenter == -98765.0);
+        opts.rho = -inf;
+        Expect(&ctx, XnStep_Adaptive(&opts, &step, &rhoCenter) == XN_MATH_DEGENERATE);
+        Expect(&ctx, step == -98765.0 && rhoCenter == -98765.0);
+        opts.rho = 50.0;
+        opts.rEff = nan;
+        Expect(&ctx, XnStep_Adaptive(&opts, &step, &rhoCenter) == XN_MATH_DEGENERATE);
+        Expect(&ctx, step == -98765.0 && rhoCenter == -98765.0);
+        opts.rEff = inf;
+        Expect(&ctx, XnStep_Adaptive(&opts, &step, &rhoCenter) == XN_MATH_DEGENERATE);
+        Expect(&ctx, step == -98765.0 && rhoCenter == -98765.0);
+        opts.rEff = 10.0;
+        opts.chordTol = nan;
+        Expect(&ctx, XnStep_Adaptive(&opts, &step, &rhoCenter) == XN_MATH_DEGENERATE);
+        Expect(&ctx, step == -98765.0 && rhoCenter == -98765.0);
+        opts.chordTol = inf;
+        Expect(&ctx, XnStep_Adaptive(&opts, &step, &rhoCenter) == XN_MATH_DEGENERATE);
+        Expect(&ctx, step == -98765.0 && rhoCenter == -98765.0);
+        /* **凹面**（`convex = 0`）+ `rEff = +Inf`：若无输入侧非有限守卫，这里会落到
+         * `XN_STRAT_UNREACHABLE`（"够不着"）⇒ 守卫把**输入非法**与**工艺不可达**
+         * 分开（03 篇 §6.1 的分界）。只测凸面则这条分界测不出来。 */
+        opts.rho = 50.0;
+        opts.rEff = inf;
+        opts.chordTol = 0.01;
+        opts.convex = 0;
+        Expect(&ctx, XnStep_Adaptive(&opts, &step, &rhoCenter) == XN_MATH_DEGENERATE);
+        Expect(&ctx, step == -98765.0 && rhoCenter == -98765.0);
+        /* **0 值路径合法**：`rEff = 0`（FLAT 刀具）不是非法输入 ⇒ 步长照常解出
+         * （ρ_c = 0.5；Δ = sqrt(8·0.5·0.25) = 1）。 */
+        opts.convex = 1;
+        opts.chordTol = 0.25;
+        opts.rho = 0.5;
+        opts.rEff = 0.0;
+        step = 0.0;
+        rhoCenter = 0.0;
+        Expect(&ctx, XnStep_Adaptive(&opts, &step, &rhoCenter) == XN_OK);
+        ExpectNear(&ctx, step, 1.0, 1e-15);
+        ExpectNear(&ctx, rhoCenter, 0.5, 1e-15);
+    }
+    {
+        /* 刀轴向量（`XnVec3`）的**非有限分量** ⇒ 既有守卫 `XN_MATH_DEGENERATE`
+         * （判据与错误码原样保留），失败**不改写**出参。 */
+        const XnAxis ax0 = { 0.0, 0.0, 1.0 };
+        const XnAxis ax1 = { 0.0, 1.0, 0.0 };
+        const XnRoll rl = { 0.0, 1.0, 0.0 };
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double inf = std::numeric_limits<double>::infinity();
+
+        XnRoll tOut = { -98765.0, -98765.0, -98765.0 };
+        double angle = -98765.0;
+        XnAxis badAx0 = ax0;
+        badAx0.x = nan;
+        Expect(&ctx, XnAxis_Transport(&badAx0, &ax1, &rl, &tOut, &angle) == XN_MATH_DEGENERATE);
+        Expect(&ctx, tOut.x == -98765.0 && angle == -98765.0);
+        badAx0.x = inf;
+        Expect(&ctx, XnAxis_Transport(&badAx0, &ax1, &rl, &tOut, &angle) == XN_MATH_DEGENERATE);
+        Expect(&ctx, tOut.x == -98765.0 && angle == -98765.0);
+        XnAxis badAx1 = ax1;
+        badAx1.x = nan;
+        Expect(&ctx, XnAxis_Transport(&ax0, &badAx1, &rl, &tOut, &angle) == XN_MATH_DEGENERATE);
+        Expect(&ctx, tOut.x == -98765.0 && angle == -98765.0);
+        XnRoll badRl = rl;
+        badRl.x = nan;
+        Expect(&ctx, XnAxis_Transport(&ax0, &ax1, &badRl, &tOut, &angle) == XN_MATH_DEGENERATE);
+        Expect(&ctx, tOut.x == -98765.0 && angle == -98765.0);
+
+        XnAxis slOut = { -98765.0, -98765.0, -98765.0 };
+        XnAxis badV0 = ax0;
+        badV0.x = nan;
+        Expect(&ctx, XnAxis_Slerp(&badV0, &ax1, 0.5, &slOut) == XN_MATH_DEGENERATE);
+        Expect(&ctx, slOut.x == -98765.0);
+        badV0.x = inf;
+        Expect(&ctx, XnAxis_Slerp(&badV0, &ax1, 0.5, &slOut) == XN_MATH_DEGENERATE);
+        Expect(&ctx, slOut.x == -98765.0);
+        XnAxis badV1 = ax1;
+        badV1.x = nan;
+        Expect(&ctx, XnAxis_Slerp(&ax0, &badV1, 0.5, &slOut) == XN_MATH_DEGENERATE);
+        Expect(&ctx, slOut.x == -98765.0);
     }
 
     if (firstFail != nullptr) {

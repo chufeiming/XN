@@ -32,6 +32,13 @@
  *      断言**新增守卫的字段**返回 `XN_BAD_PARAM`、**既有守卫的字段**仍返回
  *      `XN_MATH_DEGENERATE`（既有守卫的判据与错误码原样保留），且两种失败都
  *      **不改写调用方出参**（哨兵实测）。
+ *
+ *      **W80 补齐 `XnStepOpts` 与 `XnVec3`（刀轴）两条结构体承载**：前者的
+ *      `rho` / `rEff` / `chordTol`、后者的三分量，逐字段喂非有限值 ⇒ 既有守卫
+ *      仍返回 `XN_MATH_DEGENERATE` 且出参哨兵未改写。**0 值路径合法**
+ *      （`rEff = 0` = FLAT 刀具）⇒ 守卫只判非有限，不把 0 判成非法。
+ *      **合法路径用位模式硬判据**（D-93）：精确可表示量（`rho_c = 0.5`、
+ *      `Δ = sqrt(1) = 1`、同向刀轴的 roll 原样保留）**逐位**比较，不用容差。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Math/Pos.h、
  *           XN/Math/Step.h、XN/Math/Speed.h、XN/Math/AxisField.h、XN/Math/Entry.h
@@ -43,6 +50,9 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W80：并入 `XnStepOpts` / `XnVec3`（刀轴）的第三类浮点
+ *                    入参非有限值矩阵（逐字段 `NaN` / `±Inf` ⇒ `XN_MATH_DEGENERATE`
+ *                    + 出参哨兵未改写）+ **0 值路径合法**与**位模式硬判据**断言
  *      2026-10-20  rev2  W56：并入第三类浮点入参（D-94）的非有限值矩阵
  *                    （`XnSpeedIn` / `XnHelixOpts` / `XnEntryTrochoidOpts` 逐字段）
  *      2026-10-20  rev1  初版（W27 测试组：把 `Unit.MathPending` 占位用例
@@ -53,6 +63,9 @@
 #include "XN/Math/Pos.h"
 #include "XN/Math/Speed.h"
 #include "XN/Math/Step.h"
+
+#include <stdint.h>
+#include <string.h>
 
 #include <limits>
 #include <math.h>
@@ -72,6 +85,16 @@ constexpr double kSentinel = -98765.0;
 bool IsNan(double v)
 {
     return v != v;
+}
+
+/// 浮点位模式（**位模式硬判据**，D-93）。
+/// @note 精确可表示量（90° / 45° / 0.5 …）逐位比较，**不用容差**——容差会把
+///       "差一个 ulp" 的回归放过，而位模式不会。FK 派生量（经 libm）才用容差 1e-9。
+uint64_t BitsOf(double v)
+{
+    uint64_t u = 0;
+    memcpy(&u, &v, sizeof(u));
+    return u;
 }
 
 /// 非有限浮点样本（第三类浮点入参的"坏值"全集：D-94）。
@@ -297,6 +320,53 @@ XN_TEST(Unit, MathStepAdaptive)
     step = kSentinel;
     XN_CHECK_STATUS_EQ(XnStep_Adaptive(&opts, &step, nullptr), XN_MATH_DEGENERATE);
     XN_CHECK_NEAR(step, kSentinel, 0.0, "解析：失败不改写出参 ⇒ 哨兵原样保留");
+
+    /* **第三类浮点入参（D-94）**：`XnStepOpts` 的**每个**浮点字段喂 `NaN` / `±Inf`
+     * ⇒ 既有守卫的判据与错误码**原样保留**（`XN_MATH_DEGENERATE`；D-102 ① 禁改
+     * 既有守卫），失败**不改写**调用方出参（哨兵实测）。
+     * ⚠️ `rEff = 0` 是**合法值**（FLAT 刀具）⇒ 守卫**只判非有限**，不把 0 判非法。
+     * ⚠️ **凹/凸两种几何都要过**：凹面（`convex = 0`）+ `rEff = +Inf` 若无守卫会落到
+     * `XN_STRAT_UNREACHABLE`（"够不着"）⇒ 守卫把**输入非法**与**工艺不可达**分开
+     * （03 篇 §6.1 的分界）；只测凸面则这条分界测不出来。 */
+    for (int field = 0; field < 3; ++field) {
+        for (int bi = 0; bi < 3; ++bi) {
+            for (int cv = 0; cv < 2; ++cv) {
+                XnStepOpts bad;
+                bad.structSize = static_cast<int32_t>(sizeof(XnStepOpts));
+                bad.rho = 50.0;
+                bad.rEff = 10.0;
+                bad.chordTol = 0.01;
+                bad.convex = cv;
+                double* target = &bad.rho;
+                if (field == 1) {
+                    target = &bad.rEff;
+                } else if (field == 2) {
+                    target = &bad.chordTol;
+                }
+                *target = kBadFloats[bi].value;
+                step = kSentinel;
+                rhoCenter = kSentinel;
+                XN_CHECK_STATUS_EQ(XnStep_Adaptive(&bad, &step, &rhoCenter),
+                                    XN_MATH_DEGENERATE);
+                XN_CHECK_NEAR(step, kSentinel, 0.0, "解析：失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(rhoCenter, kSentinel, 0.0, "解析：失败不改写出参 ⇒ 哨兵原样保留");
+            }
+        }
+    }
+
+    /* **0 值路径合法**：`rEff = 0`（FLAT 刀具）**不是**非法输入 ⇒ 步长照常解出。
+     * **位模式硬判据**（D-93）：`rho_c = 0.5 + 0 = 0.5` 精确可表示；
+     * `Δ = sqrt(8·0.5·0.25) = sqrt(1) = 1` 精确 ⇒ 出参**逐位**等于解析值（无容差）。 */
+    opts.structSize = static_cast<int32_t>(sizeof(XnStepOpts));
+    opts.rho = 0.5;
+    opts.rEff = 0.0;
+    opts.chordTol = 0.25;
+    opts.convex = 1;
+    step = 0.0;
+    rhoCenter = 0.0;
+    XN_CHECK_STATUS(XnStep_Adaptive(&opts, &step, &rhoCenter));
+    XN_CHECK_EQ(BitsOf(step), BitsOf(1.0));
+    XN_CHECK_EQ(BitsOf(rhoCenter), BitsOf(0.5));
 
     /* 版本自证：structSize 不符即 XN_BAD_PARAM（绝不按旧布局解释）。 */
     opts.rEff = 10.0;
@@ -771,6 +841,41 @@ XN_TEST(Unit, MathAxisTransport)
     XN_CHECK_STATUS_EQ(XnAxis_Transport(&from, &to, &zeroRoll, &out, nullptr),
                         XN_MATH_DEGENERATE);
     XN_CHECK_NEAR(out.x, kSentinel, 0.0, "解析：失败不改写出参 ⇒ 哨兵原样保留");
+
+    /* **第三类浮点入参（D-94）**：`XnVec3` 的**每个**分量喂 `NaN` / `±Inf` ⇒
+     * 既有守卫（`XN_MATH_DEGENERATE`）的判据与错误码**原样保留**（D-102 ① 禁改
+     * 既有守卫），失败**不改写**两个出参（哨兵实测）。
+     * ⚠️ 守卫**只判非有限**：`0` 分量本身合法（零长度刀轴另有 `XN_MATH_SINGULAR`）。 */
+    for (int arg = 0; arg < 3; ++arg) {
+        for (int bi = 0; bi < 3; ++bi) {
+            XnAxis badFrom = from;
+            XnAxis badTo = to;
+            XnRoll badRoll = roll;
+            double* target = &badFrom.x;
+            if (arg == 1) {
+                target = &badTo.x;
+            } else if (arg == 2) {
+                target = &badRoll.x;
+            }
+            *target = kBadFloats[bi].value;
+            out = Vec(kSentinel, kSentinel, kSentinel);
+            angle = kSentinel;
+            XN_CHECK_STATUS_EQ(XnAxis_Transport(&badFrom, &badTo, &badRoll, &out, &angle),
+                                XN_MATH_DEGENERATE);
+            XN_CHECK_NEAR(out.x, kSentinel, 0.0, "解析：失败不改写出参 ⇒ 哨兵原样保留");
+            XN_CHECK_NEAR(angle, kSentinel, 0.0, "解析：失败不改写出参 ⇒ 哨兵原样保留");
+        }
+    }
+
+    /* **位模式硬判据**（D-93）：同向刀轴 ⇒ `c = 1`、`s = 0` ⇒ roll 原样保留
+     * （1.0/1.0 精确），夹角 = `atan2(0, 1)` = 0（精确）⇒ 出参**逐位**等于解析值。 */
+    out = Vec(kSentinel, kSentinel, kSentinel);
+    angle = kSentinel;
+    XN_CHECK_STATUS(XnAxis_Transport(&from, &from, &roll, &out, &angle));
+    XN_CHECK_EQ(BitsOf(out.x), BitsOf(1.0));
+    XN_CHECK_EQ(BitsOf(out.y), BitsOf(0.0));
+    XN_CHECK_EQ(BitsOf(out.z), BitsOf(0.0));
+    XN_CHECK_EQ(BitsOf(angle), BitsOf(0.0));
 }
 
 // ── 球面插值：等角速度性质（与"归一化线性插值"严格区分）──────────────────
@@ -842,4 +947,30 @@ XN_TEST(Unit, MathAxisSlerp)
     const XnAxis notUnit = Vec(0.0, 0.0, 2.0);
     XN_CHECK_STATUS_EQ(XnAxis_Slerp(&notUnit, &v1, 0.5, &out), XN_MATH_DEGENERATE);
     XN_CHECK_NEAR(out.x, kSentinel, 0.0, "解析：失败不改写出参 ⇒ 哨兵原样保留");
+
+    /* **第三类浮点入参（D-94）**：`XnVec3` 的**每个**分量喂 `NaN` / `±Inf` ⇒
+     * 既有守卫（`XN_MATH_DEGENERATE`）的判据与错误码**原样保留**（D-102 ① 禁改
+     * 既有守卫），失败**不改写**出参（哨兵实测）。 */
+    for (int arg = 0; arg < 2; ++arg) {
+        for (int bi = 0; bi < 3; ++bi) {
+            XnAxis bad0 = v0;
+            XnAxis bad1 = v1;
+            double* target = &bad0.x;
+            if (arg == 1) {
+                target = &bad1.x;
+            }
+            *target = kBadFloats[bi].value;
+            out = Vec(kSentinel, kSentinel, kSentinel);
+            XN_CHECK_STATUS_EQ(XnAxis_Slerp(&bad0, &bad1, 0.5, &out), XN_MATH_DEGENERATE);
+            XN_CHECK_NEAR(out.x, kSentinel, 0.0, "解析：失败不改写出参 ⇒ 哨兵原样保留");
+        }
+    }
+
+    /* **位模式硬判据**（D-93）：同向刀轴 ⇒ 直接返回 `v0`（**逐位复制**，不经任何
+     * 浮点运算）⇒ 出参**逐位**等于入参。 */
+    out = Vec(kSentinel, kSentinel, kSentinel);
+    XN_CHECK_STATUS(XnAxis_Slerp(&v0, &v0, 0.5, &out));
+    XN_CHECK_EQ(BitsOf(out.x), BitsOf(v0.x));
+    XN_CHECK_EQ(BitsOf(out.y), BitsOf(v0.y));
+    XN_CHECK_EQ(BitsOf(out.z), BitsOf(v0.z));
 }
