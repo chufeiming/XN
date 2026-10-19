@@ -36,6 +36,17 @@
  *         语义填**首个**被锁死的链内关节号。
  *      ③ `XnToolpath_At` 只给出**只读**借用视图，而本层契约要求就地回填
  *         A/B/C 与 `jointValid`；冲突与处置见 `Inverse.cpp` 的缺口 ③。
+ *
+ *      **非有限浮点入参（D-88 / D-64 全树审计；rev2 已兑现）**：`XnIk_Forward`
+ *      的 `joints[]` **逐元素**须有限（NaN / ±Inf ⇒ `XN_BAD_PARAM`）。**为什么**
+ *      ——NaN 与任何值的比较恒为 false ⇒ NaN 关节角能**穿过**任何范围判据直入
+ *      FK 的链连乘 ⇒ **位姿失真**（`tip` / `axis` 变成 NaN，而后续所有判据恒
+ *      假 ⇒ 缺陷静默传播）。**实测**（W48 离屏探针，修复前）：`joints[0] = NaN`
+ *      ⇒ 返回 `XN_OK` 且 `tip` / `axis` 被写成 NaN。**处置**——只补校验、只报错，
+ *      **绝不修正**（不夹 0、不换缺省：那属"自动修正"，`00 篇` §3.3 禁）；校验
+ *      在 FK 之前 ⇒ **失败路径不改写调用方出参**（哨兵 0x5A5A5A5A 实测未被改
+ *      写）；**合法入参逐位不变**（修复前后出参位模式相同）。**校验口径**见本
+ *      文件 `XnIk_Forward` 处的注释。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik
@@ -48,6 +59,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（L8 运动学实现组：对外门面 / FK / 批量回填）
+ *      2026-10-20  rev2  D-88：正运动学拒非有限关节角（`XN_BAD_PARAM`；失败
+ *                    不改写出参；合法入参逐位不变）
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -56,6 +69,8 @@
 #include "XN/Motion/Toolpath.h"
 #include "XN/IK/IK.h"
 #include "XN/IK/Inverse.h"
+
+#include <cmath>
 
 namespace xn_ik {
 
@@ -116,6 +131,22 @@ extern "C" XnStatus XnIk_Forward(XnHandle mach, const double* joints, int32_t n,
     }
     if (n != machInfo.chain.nJoints) {
         return XN_BAD_PARAM;                            // 关节数须与链一致
+    }
+    // **D-88：关节角逐元素须有限**（NaN / ±Inf ⇒ 参数值非法 ⇒ `XN_BAD_PARAM`）。
+    //
+    // **为什么在这里、这个顺序**：
+    // ① 放在**关节数校核之后**——此刻 `n` 已等于链关节数（3..6）⇒ 遍历上界受
+    //    控，**绝不越界**读取调用方数组（若先遍历而 `n` 与链不符，遍历上界就是
+    //    调用方自己声明的长度，声明与实际不符时读越界）。
+    // ② 放在 **FK 之前** ⇒ 失败路径**不改写调用方出参**（`tip` / `axis` 保持调用
+    //    方原值；哨兵 0x5A5A5A5A 实测未被改写）。
+    // ③ **只报错、绝不修正**：不把 NaN 夹到 0、不替换成缺省——那属"自动修正"
+    //    （`00 篇` §3.3 禁），且会把"非法输入"伪装成"合法姿态"。
+    // ④ 合法入参的返回值与出参**逐位不变**（修复前后位模式相同）。
+    for (int32_t j = 0; j < n; ++j) {
+        if (!std::isfinite(joints[j])) {
+            return XN_BAD_PARAM;
+        }
     }
     xn_ik::FkChain(machInfo.chain, joints, tip, axis);
     return XN_OK;

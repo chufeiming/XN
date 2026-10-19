@@ -42,6 +42,20 @@
  *      ③ 逐刀位明细数组的长度**恒等于 Move 数**（含未解出的点），故调用方
  *         必须按 Move 数预分配；容量不足时本层返回 `XN_OVERFLOW` 并**写出
  *         需求数**（两段式失败契约）。
+ *
+ *      **非有限浮点入参（D-88 / D-64 全树审计；rev2 已兑现）**：
+ *      `XnIkXf_SwappedWcs` 的**全部浮点入参**——预旋转角 `rotaryDeg`、附加平移
+ *      `shift` 的三分量、以及基准工件坐标系 `base` 的全部浮点字段（`rotary` /
+ *      `shift[3]` / `frame` 的九个分量）——须有限；非有限 ⇒ `XN_BAD_PARAM`。
+ *      **为什么**——该函数把预旋转**落到工件坐标系**上，其结果直接决定**后处理
+ *      写 G54 时的轴向**；NaN 写进 G54 意味着程序里的工件坐标系与实际不符 ⇒
+ *      "工件转了但程序没转"（该类错误极难排查）。而 NaN 与任何值的比较恒为
+ *      false ⇒ 非有限值能**穿过**任何范围判据直入坐标变换 ⇒ 坐标跳变对调用方
+ *      不可见。**实测**（W48 离屏探针，修复前）：`rotaryDeg = NaN` / `shift.x =
+ *      NaN` ⇒ 返回 `XN_OK` 且 `out` 被写成 NaN。**处置**——只补校验、只报错，
+ *      **绝不修正**（不夹 0、不换缺省：那属"自动修正"，`00 篇` §3.3 禁）；校验
+ *      在**任何落笔之前** ⇒ **失败路径不改写调用方出参**（哨兵 0x5A5A5A5A 实测
+ *      未被改写）；**合法入参逐位不变**（修复前后出参位模式相同）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、ik/inverse
@@ -58,6 +72,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（L8 运动学实现组：坐标变换 / 工位 / 批量映射）
+ *      2026-10-20  rev2  D-88：等效替换落 WCS 拒非有限浮点入参
+ *                    （`XN_BAD_PARAM`；失败不改写出参；合法入参逐位不变）
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -67,6 +83,40 @@
 #include "XN/IK/IK.h"
 #include "XN/IK/Inverse.h"
 #include "XN/IK/PostXf.h"
+
+#include <cmath>
+
+namespace {
+
+/// 向量三分量是否**全为有限值**（NaN / ±Inf ⇒ 否）。
+/// @param v 待判向量。
+/// @return 真 iff 三个分量均有限。
+bool sVec3Finite(const XnVec3& v)
+{
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+/// 工件坐标系（`XnWcs`）的**全部浮点字段**是否有限。
+/// @param w 待判工件坐标系（基准坐标系）。
+/// @return 真 iff `rotary`、`shift[3]`、`frame` 的九个分量均有限。
+/// @note `frame` 的九个分量一并纳入：它们被**原样复制**进出参，而出参的后继
+///       用途是**写 G54 轴向**（见文件头说明的 D-88 条）⇒ 非有限值会一路走到
+///       NC 文本里。
+bool sWcsFinite(const XnWcs& w)
+{
+    if (!std::isfinite(w.rotary)) {
+        return false;
+    }
+    for (int32_t k = 0; k < 3; ++k) {
+        if (!std::isfinite(w.shift[k])) {
+            return false;
+        }
+    }
+    return sVec3Finite(w.frame.origin) && sVec3Finite(w.frame.z) &&
+           sVec3Finite(w.frame.x) && sVec3Finite(w.frame.y);
+}
+
+}  // namespace
 
 namespace xn_ik {
 
@@ -119,6 +169,24 @@ extern "C" XnStatus XnIkXf_SwappedWcs(const XnWcs* base, double rotaryDeg,
                                      const XnVec3* shift, XnWcs* out)
 {
     if (base == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    // **D-88：全部浮点入参须有限**（NaN / ±Inf ⇒ 参数值非法 ⇒ `XN_BAD_PARAM`）。
+    // 校验对象：预旋转角 `rotaryDeg`、附加平移 `shift`（可空 ⇒ 为空时不校验）、
+    // 以及基准坐标系 `base` 的全部浮点字段。**为什么**——出参是**后处理写 G54
+    // 的直接依据**（见文件头说明的 D-88 条）：NaN 写进去 ⇒ 程序里的工件坐标
+    // 系与实际不符 ⇒ "工件转了但程序没转"，极难排查。
+    // ① 放在**任何落笔之前**（下一行就是 `*out = *base;`）⇒ 失败路径**不改写
+    //    调用方出参**（哨兵 0x5A5A5A5A 实测未被改写）。
+    // ② **只报错、绝不修正**（不夹 0、不换缺省：`00 篇` §3.3 禁"自动修正"）。
+    // ③ 合法入参的返回值与出参**逐位不变**（修复前后位模式相同）。
+    if (!std::isfinite(rotaryDeg)) {
+        return XN_BAD_PARAM;
+    }
+    if (shift != nullptr && !sVec3Finite(*shift)) {
+        return XN_BAD_PARAM;
+    }
+    if (!sWcsFinite(*base)) {
         return XN_BAD_PARAM;
     }
     // ⚠️ 冻结头写"`out->structSize` 必须为 `sizeof(XnWcs)`"，但 `XnWcs`

@@ -38,6 +38,23 @@
  *      ② 冻结头未给 L8 段（`XN_SEG_IK`）定义任何错误码，故本层只能借用既有
  *         段码：`XN_MACH_AXIS_LOCK`（≥2 轴锁死）、`XN_BAD_PARAM`（入参非法）。
  *         段码缺失已登记（见 `Status.h` 的段码表）。
+ *
+ *      **非有限浮点入参（D-88 / D-64 全树审计；rev2 已兑现）**：
+ *      ① `XnSingular_Distance` 的 `axis`（刀轴）三分量须有限；②
+ *      `XnSingular_Resolve` 的 `prevJoints[]` **逐元素**须有限——非有限 ⇒
+ *      `XN_BAD_PARAM`。**为什么**——NaN 与任何值的比较恒为 false ⇒ NaN 刀轴
+ *      穿过 `acos(|dot|)` 得 NaN 奇异距离（而"距离恒非负"的不变量随即失效，
+ *      离奇优化器会拿 NaN 参与比较）；NaN 上一刀位角则被**原样回填**进
+ *      `joints[]` ⇒ 被锁轴角速度出现 NaN 跳变（NC 只写角度、不写角速度 ⇒ 该
+ *      跳变在程序里**不可见** ⇒ 现场表现为莫名抖动甚至撞刀）。
+ *      **实测**（W48 离屏探针，修复前）：两入口对 NaN / ±Inf 一律返回 `XN_OK`
+ *      且出参被改写。**处置**——只补校验、只报错，**绝不修正**（不夹 0、不换缺
+ *      省：那属"自动修正"，`00 篇` §3.3 禁）；校验在落笔之前 ⇒ **失败路径不
+ *      改写调用方出参**（哨兵 0x5A5A5A5A 实测未被改写）；**合法入参逐位不变**。
+ *      **校验口径**：只管**本入口读取的浮点入参**——`XnKinChain` 内部（关节零位
+ *      轴等）属**机床自有数据**，由机床层在创建时校验（`XnMachine_Create`），
+ *      不在本层重复校验；`XnSingularReport.singDist` 不被本层读取（它由
+ *      `XnSingular_Detect` 产出、只随报告携带），故不纳入。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、ik/ik、
  *           ik/singular
@@ -54,6 +71,8 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（L8 运动学实现组：奇异判别 / 奇异距离 / 锁轴回填）
+ *      2026-10-20  rev2  D-88：奇异距离与锁轴回填拒非有限浮点入参
+ *                    （`XN_BAD_PARAM`；失败不改写出参；合法入参逐位不变）
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -154,6 +173,14 @@ extern "C" XnStatus XnSingular_Distance(const XnKinChain* chain, const XnAxis* a
     if (chain == nullptr || axis == nullptr || outDeg == nullptr) {
         return XN_BAD_PARAM;
     }
+    // **D-88：刀轴三分量须有限**（NaN / ±Inf ⇒ 参数值非法 ⇒ `XN_BAD_PARAM`）。
+    // 放在**任何落笔之前**（`nRot == 0` 的"不适用"分支也写 `*outDeg`）⇒ 失败
+    // 路径**不改写调用方出参**（哨兵 0x5A5A5A5A 实测未被改写）。
+    // **只报错、绝不修正**（不夹 0、不换缺省：`00 篇` §3.3 禁"自动修正"）。
+    // 合法入参的返回值与出参**逐位不变**。
+    if (!std::isfinite(axis->x) || !std::isfinite(axis->y) || !std::isfinite(axis->z)) {
+        return XN_BAD_PARAM;
+    }
     int32_t idx[3] = { -1, -1, -1 };
     const int32_t nRot = xn_ik::RotJointIdx(*chain, idx);
     if (nRot == 0) {
@@ -187,6 +214,20 @@ extern "C" XnStatus XnSingular_Resolve(const XnSingularReport* rep, const double
     }
     if (nPrev < 0 || nJoints < 0) {
         return XN_BAD_PARAM;
+    }
+    // **D-88：上一刀位的关节角逐元素须有限**（NaN / ±Inf ⇒ `XN_BAD_PARAM`）。
+    //
+    // **为什么必须逐元素**：被锁轴的角**直接取自** `prevJoints[j]` ⇒ 非有限值
+    // 被**原样回填**进 `joints[]` ⇒ 该轴角速度出现 NaN 跳变（NC 只写角度、不写
+    // 角速度 ⇒ 该跳变在程序里**不可见** ⇒ 现场表现为莫名抖动甚至撞刀）。
+    // 放在**回填之前** ⇒ 失败路径**不改写调用方出参**（`joints[]` 逐字节保持调
+    // 用方原值，哨兵实测未被改写）；**只报错、绝不修正**（不夹 0、不换缺省：
+    // `00 篇` §3.3 禁"自动修正"）；合法入参的返回值与出参**逐位不变**。
+    // 遍历上界取 `nPrev`（`prevJoints` 的**声明有效长度**）⇒ 不越界读取。
+    for (int32_t j = 0; j < nPrev; ++j) {
+        if (!std::isfinite(prevJoints[j])) {
+            return XN_BAD_PARAM;
+        }
     }
     const XnIkLockedMask mask = rep->lockedMask;
     for (int32_t j = 0; j < 32; ++j) {

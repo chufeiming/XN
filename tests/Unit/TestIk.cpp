@@ -28,22 +28,49 @@
  *      **三轴机的刀轴是机床属性，不是刀路属性**（ADR-5）：三轴机的 IK 退化为
  *      恒等映射，链的零位刀轴即其唯一可达刀轴；目标刀轴与之不匹配即无解
  *      （`XN_MACH_LIMIT`），而不是"解出一个歪的刀轴来"。这条单独断言。
+ *
+ *      **D-88：非有限浮点入参必被拒**（rev3 新增）。审计方法论沿用 D-88 的
+ *      **"探针优先于读码"**：每条判定都来自**实际喂值后的真实返回码**，不采信
+ *      读码推断；出参埋 `0x5A5A5A5A` 哨兵验"失败不改写出参"。被钉住的四个
+ *      缺口（修复前实测：NaN / ±Inf 一律返回 `XN_OK` **且出参被改写**）：
+ *      ① `XnIk_Forward` 的关节角无逐元素校验 ⇒ NaN 进 FK 链连乘 ⇒ **位姿失真**
+ *      （而 NaN 与任何值的比较恒为 false ⇒ 后续判据**静默失效**）；②
+ *      `XnSingular_Distance` 的刀轴无校验 ⇒ NaN 穿进 `acos(|dot|)` ⇒ 奇异距离
+ *      变 NaN（"奇异距离恒非负"的不变量失效）；③ `XnSingular_Resolve` 的上一刀位
+ *      关节角无逐元素校验 ⇒ NaN 被**原样回填**进 `joints[]` ⇒ 被锁轴角速度出现
+ *      NaN 跳变（NC 只写角度、不写角速度 ⇒ 该跳变在程序里**不可见**）；④
+ *      `XnIkXf_SwappedWcs` 的预旋转角与附加平移无校验 ⇒ NaN 写进工件坐标系 ⇒
+ *      后处理写出的 G54 轴向是 NaN ⇒ "工件转了但程序没转"。
+ *
+ *      **判据是加强不是放松**：除"非有限被拒"外，本组还断言 **① 失败时出参
+ *      逐字节未改写**（哨兵）、**② 合法入参的返回值与出参逐位等于修复前实测
+ *      基线**（位模式常量，见文件末尾 `RunNonFiniteInputRejected` 内的登记）——
+ *      即"修复只加校验、不动合法路径的数值行为"。该断言体**并入已登记的**
+ *      `Unit.IkFailureContract` 用例（而非新增用例）：`TestMain.cpp` 的用例
+ *      声明清单是全仓共享文件（W49 / W50 同在改），新增用例须改它 ⇒ 本组
+ *      **不跨组改文件**。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Store.h、
  *           XN/Core/Thread.h、XN/Core/Mem.h、XN/IK/IK.h、XN/IK/Inverse.h、
- *           XN/IK/PostXf.h、XN/Machine/Machine.h、XN/Motion/Toolpath.h
+ *           XN/IK/PostXf.h、XN/IK/Singular.h、XN/Machine/Machine.h、
+ *           XN/Motion/Toolpath.h
  *  导出:   用例 Unit.IkThreeAxisAnalytic / Unit.IkFkIkRoundTrip /
  *          Unit.IkFailureContract / Unit.IkBatchPathLongToolpathStackSafety /
  *          Unit.IkBatchPathBadPointContract
+ *          （`RunNonFiniteInputRejected` 是**用例内部的断言体**，非用例 ⇒ 不
+ *            登记于 `TestMain.cpp` 的用例声明清单——该清单是全仓共享文件）
  *  不变量: FK(IK(FK(q))) 的刀尖与刀轴与 FK(q) 一致（在 1e-9 容差内）；
  *          批量解算的逐刀位结果与逐点解算**逐位相同**（`memcmp` 比位模式），
- *          且 `XnIkPathStat` 与逐点解算的聚合一致
+ *          且 `XnIkPathStat` 与逐点解算的聚合一致；非有限浮点入参 ⇒
+ *          `XN_BAD_PARAM` 且出参逐字节未改写
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-20  rev1  初版（W27 测试组：L8 运动学的 FK/IK 往返数值断言）
  *      2026-10-20  rev2  W41 P0 回归：长刀路（33 / 100 / 10000 Move）的栈安全、
  *                    批量 vs 逐点**逐位一致**、统计自洽；坏点失败契约
+ *      2026-10-20  rev3  D-88：NaN / ±Inf 入参必被拒（`XN_BAD_PARAM`）+ 失败
+ *                    不改写出参（哨兵）+ 合法路径逐位等于修复前基线
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -53,9 +80,11 @@
 #include "XN/IK/IK.h"
 #include "XN/IK/Inverse.h"
 #include "XN/IK/PostXf.h"
+#include "XN/IK/Singular.h"
 #include "XN/Machine/Machine.h"
 #include "XN/Motion/Toolpath.h"
 
+#include <cmath>
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -230,6 +259,14 @@ XnIkOpts BaseIkOpts()
     return o;
 }
 
+/// D-88 非有限浮点入参矩阵的断言体（由 `Unit.IkFailureContract` 调用）。
+///
+/// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
+/// @note 独立成函数而非独立用例：`tests/Framework/TestMain.cpp` 的**用例声明
+///       清单**是全仓共享文件（W49 / W50 同在改），新增用例须改它 ⇒ 会与在飞
+///       组员撞写。本组**不跨组改文件**，故把断言并入已登记的失败契约用例。
+void RunNonFiniteInputRejected(XnTestPartition& fx);
+
 } // namespace
 
 // ── 三轴机：解析基准（FK 是恒等映射，IK 退化为线性解）────────────────────
@@ -402,6 +439,12 @@ XN_TEST(Unit, IkFailureContract)
     XN_CHECK_STATUS_EQ(XnIk_Forward(mach, q, 3, nullptr, &outAxis), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnIk_Forward(mach, q, 3, &outTip, nullptr), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnIk_Forward(stale, q, 3, &outTip, &outAxis), XN_STALE_HANDLE);
+
+    /* **D-88：非有限浮点入参矩阵**（NaN / +Inf / −Inf ⇒ `XN_BAD_PARAM`；失败不改
+     * 写出参；合法路径逐位等于修复前基线）。断言体见文件末尾的
+     * `RunNonFiniteInputRejected`（独立成函数而非独立用例：`TestMain.cpp` 的
+     * 用例声明清单是全仓共享文件，本组不跨组改它）。 */
+    RunNonFiniteInputRejected(fx);
 
     TeardownPartition(&fx);
 }
@@ -811,3 +854,286 @@ XN_TEST(Unit, IkBatchPathBadPointContract)
     XnArena_Destroy(arena);
     TeardownPartition(&fx);
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  D-88：非有限浮点入参必被拒（NaN / +Inf / −Inf ⇒ XN_BAD_PARAM）
+// ═══════════════════════════════════════════════════════════════════════════
+//
+//  **判据来源**：D-88 的全树浮点入参审计（方法论：**探针优先于读码**——判定只
+//  来自实际喂值后的真实返回码；出参埋 `0x5A5A5A5A` 哨兵验"失败不改写出参"）。
+//
+//  **修复前实测**（pristine HEAD 构建的离屏探针，W48）：下列 **60 组**非有限
+//  入参**全部**返回 `XN_OK`（`ret=0`）**且出参被改写**（哨兵被破坏）——
+//  NaN 与任何值的比较恒为 false ⇒ 非有限值穿过一切范围判据直入位姿计算。
+//
+//  **本组用例钉住三件事**（判据是加强不是放松）：
+//  ① **非有限必被拒**：每个浮点入参槽位 × {NaN, +Inf, −Inf} ⇒ `XN_BAD_PARAM`。
+//  ② **失败不改写出参**：出参埋哨兵 ⇒ 失败后**逐字节**仍是哨兵。
+//  ③ **合法路径没变**：合法入参返回 `XN_OK`，且出参**位模式**等于**修复前实测
+//     基线**（下方常量，逐位相同 ⇒ 修复只加校验、不动合法路径的数值行为）。
+//
+//  **数组长度来源**（不得臆造新来源）：`XnIk_Forward` 用其**既有**长度形参 `n`
+//  （且实现先校核 `n == chain.nJoints` 再遍历 ⇒ 上界受控、不越界）；本组的
+//  `XnSingular_Resolve` 用其**既有**长度形参 `nPrev`（`prevJoints` 的声明有效
+//  长度）。
+
+namespace {
+
+/// 非有限值样例（诊断用名 + 值）。
+struct NonFiniteSample
+{
+    const char* name;  ///< 样例名（NaN / +Inf / −Inf）
+    double      value; ///< 样例值
+};
+
+/// 出参哨兵字节（`0x5A5A5A5A` 的逐字节形态）。
+constexpr unsigned char kOutSentinel = 0x5A;
+
+/// 逐字节填充哨兵。
+/// @param p 目标缓冲区。
+/// @param n 字节数。
+void FillSentinel(void* p, size_t n)
+{
+    memset(p, kOutSentinel, n);
+}
+
+/// 出参是否**逐字节**保持哨兵（未被改写）。
+/// @param p 出参缓冲区。
+/// @param n 字节数。
+/// @return 真 iff 全部字节仍为哨兵。
+bool AllSentinel(const void* p, size_t n)
+{
+    const unsigned char* b = static_cast<const unsigned char*>(p);
+    for (size_t k = 0; k < n; ++k) {
+        if (b[k] != kOutSentinel) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// 取 double 的位模式（`long long` 形态，供 `XN_CHECK_EQ` 逐位比对）。
+/// @param v 待取位模式的 double。
+/// @return 位模式（`uint64` 折叠为 `long long`；仅用于相等性比对）。
+long long BitsOf(double v)
+{
+    return static_cast<long long>(DoubleBits(v));
+}
+
+/// 构造基准工件坐标系（与修复前探针**逐字段同值** ⇒ 基线可比）。
+XnWcs ProbeBaseWcs()
+{
+    XnWcs w;
+    memset(&w, 0, sizeof(w));
+    w.frame.origin = XnVec3{ 12.0, -3.5, 7.25 };
+    w.frame.z = XnVec3{ 0.0, 0.0, 1.0 };
+    w.frame.x = XnVec3{ 1.0, 0.0, 0.0 };
+    w.frame.y = XnVec3{ 0.0, 1.0, 0.0 };
+    w.shift[0] = 1.5;
+    w.shift[1] = -2.5;
+    w.shift[2] = 3.25;
+    w.rotary = 17.5;
+    return w;
+}
+
+/// D-88 非有限浮点入参矩阵的断言体（由 `Unit.IkFailureContract` 调用）。
+/// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
+void RunNonFiniteInputRejected(XnTestPartition& fx)
+{
+    XnMachineOpts m = TableTableOpts();
+    XnHandle mach = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &m, &mach));
+
+    XnMachine machInfo;
+    memset(&machInfo, 0, sizeof(machInfo));
+    XN_CHECK_STATUS(XnMachine_Ask(mach, &machInfo));
+
+    const NonFiniteSample bad[3] = {
+        { "NaN", std::nan("") },
+        { "+Inf", HUGE_VAL },
+        { "-Inf", -HUGE_VAL }
+    };
+
+    // ═══ ① XnIk_Forward：关节角逐元素 ═════════════════════════════════════
+    //
+    // **合法基线**（修复前实测；同一 WSL 工具链下逐位可复现）：
+    //   joints = {10, 15, 100, 200, −50}，T-T 五轴机，n = 5
+    //   tip   = 99.08290343190433 / 206.1261175129397 / −13.949979446067168
+    //   axis  = 0.16773125949652065 / −0.2588190451025208 / 0.9512512425641978
+    //   （修复前实测位模式：tip 4058c54e4a323056 / 4069c409279830ec / c02be663b4b9761c；
+    //     axis 3fc57837c906f813 / bfd0907dc1930691 / 3fee70a67222f685）
+    //
+    // **判据口径（负责人裁决 D-93）**：FK 结果经 libm `sin`/`cos`，**依赖末位**——
+    // 换 glibc 版本可能差 1 ULP ⇒ **跨工具链硬编码位模式是"假红发生器"而不是判据**
+    // ⇒ FK 派生量改用**容差**（1e-9，与本仓 `IkFkIkRoundTrip` 同口径）。
+    // **"同工具链下逐位一致"的权威证据在离屏探针**（pristine 构建 vs 修复后构建，
+    // tip/axis 六项位模式 `diff` 为空）——那才是跨构建比对的正确形态。
+    // 下面 ③④⑤ 段里**精确可表示**的量（90°、45°、0.5/−0.25/0.125、11…55）
+    // 仍用**位模式硬判据**：它们不经过 libm ⇒ 与工具链无关 ⇒ 判据更强、且不该放松。
+    {
+        const double q[5] = { 10.0, 15.0, 100.0, 200.0, -50.0 };
+        XnVec3 tip;
+        XnAxis axis;
+        memset(&tip, 0, sizeof(tip));
+        memset(&axis, 0, sizeof(axis));
+        XN_CHECK_STATUS(XnIk_Forward(mach, q, 5, &tip, &axis));
+
+        /* ③ 合法路径落在修复前基线的容差内（"修复没动合法路径"的硬证据）。 */
+        XN_CHECK_NEAR(tip.x, 99.08290343190433, 1e-9, "FK 刀尖 x：与修复前基线一致（libm 末位容差）");
+        XN_CHECK_NEAR(tip.y, 206.1261175129397, 1e-9, "FK 刀尖 y：与修复前基线一致（libm 末位容差）");
+        XN_CHECK_NEAR(tip.z, -13.949979446067168, 1e-9, "FK 刀尖 z：与修复前基线一致（libm 末位容差）");
+        XN_CHECK_NEAR(axis.x, 0.16773125949652065, 1e-9, "FK 刀轴 x：与修复前基线一致（libm 末位容差）");
+        XN_CHECK_NEAR(axis.y, -0.2588190451025208, 1e-9, "FK 刀轴 y：与修复前基线一致（libm 末位容差）");
+        XN_CHECK_NEAR(axis.z, 0.9512512425641978, 1e-9, "FK 刀轴 z：与修复前基线一致（libm 末位容差）");
+
+        /* P6 确定性：同一输入两次求解 ⇒ 出参**逐位**相同。 */
+        XnVec3 tip2;
+        XnAxis axis2;
+        XN_CHECK_STATUS(XnIk_Forward(mach, q, 5, &tip2, &axis2));
+        XN_CHECK_TRUE(memcmp(&tip, &tip2, sizeof(tip)) == 0);
+        XN_CHECK_TRUE(memcmp(&axis, &axis2, sizeof(axis)) == 0);
+
+        /* ①② 逐槽位喂非有限值 ⇒ `XN_BAD_PARAM` + 出参逐字节未改写。 */
+        for (int slot = 0; slot < 5; ++slot) {
+            for (int b = 0; b < 3; ++b) {
+                double qq[5] = { 10.0, 15.0, 100.0, 200.0, -50.0 };
+                qq[slot] = bad[b].value;
+                XnVec3 t2;
+                XnAxis a2;
+                FillSentinel(&t2, sizeof(t2));
+                FillSentinel(&a2, sizeof(a2));
+                XN_CHECK_STATUS_EQ(XnIk_Forward(mach, qq, 5, &t2, &a2), XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinel(&t2, sizeof(t2)));
+                XN_CHECK_TRUE(AllSentinel(&a2, sizeof(a2)));
+            }
+        }
+    }
+
+    // ═══ ② XnSingular_Distance：刀轴三分量 ════════════════════════════════
+    //
+    // **合法基线**（修复前实测位模式）：axis = {0, 0, 1} ⇒ 奇异距离 90°
+    //   （= 4056800000000000）
+    {
+        const XnAxis legal = XnVec3{ 0.0, 0.0, 1.0 };
+        double d = 0.0;
+        XN_CHECK_STATUS(XnSingular_Distance(&machInfo.chain, &legal, &d));
+        XN_CHECK_EQ(BitsOf(d), static_cast<long long>(0x4056800000000000ULL));
+
+        for (int slot = 0; slot < 3; ++slot) {
+            for (int b = 0; b < 3; ++b) {
+                XnAxis ax = XnVec3{ 0.3, 0.4, 0.8660254037844386 };
+                if (slot == 0) { ax.x = bad[b].value; }
+                if (slot == 1) { ax.y = bad[b].value; }
+                if (slot == 2) { ax.z = bad[b].value; }
+                double d2 = 0.0;
+                FillSentinel(&d2, sizeof(d2));
+                XN_CHECK_STATUS_EQ(XnSingular_Distance(&machInfo.chain, &ax, &d2),
+                                   XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinel(&d2, sizeof(d2)));
+            }
+        }
+    }
+
+    // ═══ ③ XnSingular_Resolve：上一刀位关节角逐元素 ═══════════════════════
+    //
+    // **合法基线**（修复前实测位模式）：prev = {11, 22, 33, 44, 55}、掩码
+    //   0x1F（5 根轴全锁）⇒ joints[] 全部被回填为上一刀位的值。
+    {
+        XnSingularReport rep;
+        memset(&rep, 0, sizeof(rep));
+        rep.structSize = static_cast<int32_t>(sizeof(XnSingularReport));
+        rep.cause = XN_SING_AXIS_COLLINEAR;
+        rep.lockedMask = 0x1F;
+        rep.lockedAxis = 0;
+        rep.singDist = 0.0;
+
+        const double legalPrev[5] = { 11.0, 22.0, 33.0, 44.0, 55.0 };
+        double jl[5] = { 1.0, 2.0, 3.0, 4.0, 5.0 };
+        XN_CHECK_STATUS(XnSingular_Resolve(&rep, legalPrev, 5, jl, 5));
+        XN_CHECK_EQ(BitsOf(jl[0]), static_cast<long long>(0x4026000000000000ULL));
+        XN_CHECK_EQ(BitsOf(jl[1]), static_cast<long long>(0x4036000000000000ULL));
+        XN_CHECK_EQ(BitsOf(jl[2]), static_cast<long long>(0x4040800000000000ULL));
+        XN_CHECK_EQ(BitsOf(jl[3]), static_cast<long long>(0x4046000000000000ULL));
+        XN_CHECK_EQ(BitsOf(jl[4]), static_cast<long long>(0x404b800000000000ULL));
+
+        for (int slot = 0; slot < 5; ++slot) {
+            for (int b = 0; b < 3; ++b) {
+                double prev[5] = { 11.0, 22.0, 33.0, 44.0, 55.0 };
+                prev[slot] = bad[b].value;
+                double j2[5];
+                FillSentinel(j2, sizeof(j2));
+                XN_CHECK_STATUS_EQ(XnSingular_Resolve(&rep, prev, 5, j2, 5), XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinel(j2, sizeof(j2)));
+            }
+        }
+    }
+
+    // ═══ ④ XnIkXf_SwappedWcs：预旋转角 + 附加平移 + 基准坐标系 ═══════════
+    //
+    // **合法基线**（修复前实测位模式）：base.rotary = 17.5、base.shift =
+    //   {1.5, −2.5, 3.25}、rotaryDeg = 45、shift = {0.5, −0.25, 0.125}
+    //   ⇒ out.rotary = 62.5、out.shift = {2.0, −2.75, 3.375}
+    {
+        const XnWcs base = ProbeBaseWcs();
+        const XnVec3 shift = XnVec3{ 0.5, -0.25, 0.125 };
+        XnWcs out;
+        memset(&out, 0, sizeof(out));
+        XN_CHECK_STATUS(XnIkXf_SwappedWcs(&base, 45.0, &shift, &out));
+        XN_CHECK_EQ(BitsOf(out.rotary), static_cast<long long>(0x404f400000000000ULL));
+        XN_CHECK_EQ(BitsOf(out.shift[0]), static_cast<long long>(0x4000000000000000ULL));
+        XN_CHECK_EQ(BitsOf(out.shift[1]), static_cast<long long>(0xc006000000000000ULL));
+        XN_CHECK_EQ(BitsOf(out.shift[2]), static_cast<long long>(0x400b000000000000ULL));
+
+        /* 预旋转角：NaN / ±Inf ⇒ 拒。 */
+        for (int b = 0; b < 3; ++b) {
+            XnWcs o1;
+            FillSentinel(&o1, sizeof(o1));
+            XN_CHECK_STATUS_EQ(XnIkXf_SwappedWcs(&base, bad[b].value, &shift, &o1),
+                               XN_BAD_PARAM);
+            XN_CHECK_TRUE(AllSentinel(&o1, sizeof(o1)));
+        }
+        /* 附加平移：逐分量 NaN / ±Inf ⇒ 拒。 */
+        for (int slot = 0; slot < 3; ++slot) {
+            for (int b = 0; b < 3; ++b) {
+                XnVec3 sh = XnVec3{ 0.5, -0.25, 0.125 };
+                if (slot == 0) { sh.x = bad[b].value; }
+                if (slot == 1) { sh.y = bad[b].value; }
+                if (slot == 2) { sh.z = bad[b].value; }
+                XnWcs o2;
+                FillSentinel(&o2, sizeof(o2));
+                XN_CHECK_STATUS_EQ(XnIkXf_SwappedWcs(&base, 45.0, &sh, &o2), XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinel(&o2, sizeof(o2)));
+            }
+        }
+        /* 基准坐标系自身：`rotary` / `shift` / `frame` 的浮点字段 ⇒ 拒。 */
+        for (int b = 0; b < 3; ++b) {
+            XnWcs bs = base;
+            bs.rotary = bad[b].value;
+            XnWcs o3;
+            FillSentinel(&o3, sizeof(o3));
+            XN_CHECK_STATUS_EQ(XnIkXf_SwappedWcs(&bs, 45.0, &shift, &o3), XN_BAD_PARAM);
+            XN_CHECK_TRUE(AllSentinel(&o3, sizeof(o3)));
+        }
+        for (int b = 0; b < 3; ++b) {
+            XnWcs bs = base;
+            bs.shift[1] = bad[b].value;
+            XnWcs o4;
+            FillSentinel(&o4, sizeof(o4));
+            XN_CHECK_STATUS_EQ(XnIkXf_SwappedWcs(&bs, 45.0, &shift, &o4), XN_BAD_PARAM);
+            XN_CHECK_TRUE(AllSentinel(&o4, sizeof(o4)));
+        }
+        for (int b = 0; b < 3; ++b) {
+            XnWcs bs = base;
+            bs.frame.origin.y = bad[b].value;
+            XnWcs o5;
+            FillSentinel(&o5, sizeof(o5));
+            XN_CHECK_STATUS_EQ(XnIkXf_SwappedWcs(&bs, 45.0, &shift, &o5), XN_BAD_PARAM);
+            XN_CHECK_TRUE(AllSentinel(&o5, sizeof(o5)));
+        }
+    }
+
+    /* 覆盖矩阵如实披露（非有限样例 = %s / %s / %s；4 入口 × 各浮点槽位）。 */
+    XN_NOTE("D-88 非有限入参矩阵：%s / %s / %s", bad[0].name, bad[1].name, bad[2].name);
+}
+
+}  // namespace
