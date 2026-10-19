@@ -40,7 +40,11 @@
  *         **{ARC, HELIX, TROCHOID}**（`LEAD_IN` / `DRILL` / `DWELL` 不带圆弧
  *         字段）。二者直接冲突；本实现**跟随 IR 实现**（窄集合），因为按字面
  *         口径会把 `radius = 0` 的 `DRILL` 记录判为非法——而那恰是常规情形。
- *         待裁：统一 `Toolpath.h` 与 IR 实现的圆弧类集合口径。
+ *         **已由负责人裁定 D-39 关闭**：`Toolpath.h` 的不变量**措辞**是**范围
+ *         比较写错了**（`XN_MOVE_ARC = 2`，而 `kind >= 2` 还包括 LEAD_IN(5) /
+ *         LEAD_OUT(6) / DRILL(7) / DWELL(8) / ARC_MORPH(9)）——已改为枚举集合
+ *         口径「`kind ∈ {XN_MOVE_ARC, XN_MOVE_HELIX, XN_MOVE_TROCHOID}`」。
+ *         纯注释修正，**零 ABI 影响**；本实现的窄集合判定**无需改动**。
  *      ② `XnClOpts.crlf` 只规定**导出**用 CRLF；冻结头未规定导入对 CRLF 的
  *         处置。本实现导入时**同时接受** LF 与 CRLF（剥掉行尾的 `\r`）——行尾
  *         差异不是语义差异；待裁：是否要求导入严格匹配 `crlf`。

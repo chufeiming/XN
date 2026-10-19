@@ -814,7 +814,7 @@ XnFormatHeader { int32_t structSize ; uint32_t magic ; int32_t versionMajor ; in
 XnFormatLimits { int32_t structSize ; int64_t maxBytes ; int64_t maxSectionBytes ; int32_t maxSections ; int32_t maxRecords ; int32_t maxDepth ; int32_t maxStringBytes }
 XnFormatReader { int32_t structSize ; const uint8_t* data ; int64_t len ; int64_t pos }
 XnFormatSegment { int32_t structSize ; uint32_t tag ; int32_t flags ; const uint8_t* data ; int64_t bytes }
-XnFormatView { int32_t structSize ; XnFormatHeader header ; int32_t nSections ; int32_t badSection ; const XnFormatChunk* sections }
+XnFormatView { int32_t structSize ; XnFormatHeader header ; int32_t nSections ; int32_t badSection ; const XnFormatChunk* sections ; const uint8_t* base ; int64_t totalBytes }
 XnFormatWriter { <opaque> }
 XnFrame { XnVec3 origin ; XnAxis z ; XnVec3 x ; XnVec3 y }
 XnGeomSet { int32_t structSize ; int32_t nFace ; int32_t nCluster ; int32_t nDomain ; XnHandle body ; XnHandle sewBody ; int32_t nBase ; int32_t pad0 ; const int32_t* baseFaces ; int32_t nTop ; int32_t pad1 ; const int32_t* topFaces ; int32_t nWall ; int32_t pad2 ; const int32_t* wallFaces ; int32_t nMach ; int32_t pad3 ; const int32_t* machFaces ; int32_t nUnreach ; int32_t pad4 ; const XnUnreach* unreach ; double tolEff }

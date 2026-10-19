@@ -56,12 +56,15 @@
  *         的处置，本实现取宽松解（只要求"不少于"）；待裁：是否要求严格相等。
  *      ⑥ `XnFormatView` **没有承载"原始字节缓冲首地址"的字段**，而冻结头要求
  *         `XnFormat_Section` "取某段的载荷……复核该段 CRC"并"指向调用方原始
- *         字节缓冲"——没有基址就既取不到载荷、也无法复核 CRC。本实现的处置：
- *         `XnFormat_Parse` 在 Arena 中**一次性**分配 `[魔数][基址][段表]`，
- *         段表指针即 `view->sections`，基址由**紧邻段表之前的两个槽**派生；
- *         `XnFormat_Section` 先校验魔数，**不匹配即 `XN_BAD_PARAM`**（因此手
- *         工拼装的视图不会解引用野指针）。待裁：是否在公共头补一个基址字段
- *         （属 ABI 变更，须走冻结流程）。
+ *         字节缓冲"——没有基址就既取不到载荷、也无法复核 CRC。**已由负责人
+ *         裁定 D-39 关闭**：`XnFormatView` **末尾追加** `base` / `totalBytes`
+ *         两个字段（属 ABI 变更；基线 0.1.0 未发布故此刻追加零成本），
+ *         `XnFormat_Parse` 直接回填，视图**自足**，冻结契约可被直接满足。
+ *         本实现仍保留 Arena 中的 `[魔数][基址][段表]` 一次性分配与前置槽
+ *         魔数，但它们**降级为次级完整性护栏**（视图若非本层产出仍拒收），
+ *         **不再是取基址的必要路径**——原实现靠"紧邻段表之前的两个槽"派生
+ *         基址，那是**隐藏不变式**（视图不可自足、依赖分配布局），属"在实现
+ *         里偷偷绕过"，已按裁决改为契约直述的字段。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、io/xnformat
  *  导出:   XnFormat_Crc32、XnFormat_ScalarBytes、XnFormat_Writer_Create、
@@ -74,6 +77,11 @@
  *  线程:   immutable（纯编解码，无状态；写入器独占其 Arena）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  负责人裁定 D-39 落地：`XnFormatView` 末尾追加
+ *                    `base` / `totalBytes`，视图**自足**；`XnFormat_Section`
+ *                    改为**直接取视图的基址**并独立校验段区间落在容器内。
+ *                    前置槽魔数降级为次级完整性护栏（原实现靠它派生基址，
+ *                    属隐藏不变式）。同步关闭文件头缺口 ⑥。
  *      2026-10-20  rev2  修正 rev1 的一处**出参回填缺陷**：`XnFormat_Parse` 未把
  *                    文件里的 `headerCrc` 回填到 `out->header.headerCrc`（恒为 0）
  *                    ——实测"头部 CRC 现场复算一致"因此判红；已修正为回填存储值。
@@ -647,6 +655,11 @@ XnStatus XnFormat_Parse(const uint8_t* data, int64_t len, const XnFormatLimits* 
     out->nSections = 0;
     out->badSection = -1;
     out->sections = nullptr;
+    // rev2（D-39）：视图**自足**——基址与总长直接写进视图，`XnFormat_Section`
+    // 才能按冻结契约"复核该段 CRC"并返回指向原始缓冲的载荷指针。
+    // 早期实现靠内部前置槽魔数反推基址（隐藏不变式），现改为直接携带。
+    out->base = data;
+    out->totalBytes = len;
     XnFormatHeader hdr;
     memset(&hdr, 0, sizeof(hdr));
     hdr.structSize = static_cast<int32_t>(sizeof(XnFormatHeader));
@@ -806,22 +819,32 @@ XnStatus XnFormat_Section(const XnFormatView* view, uint32_t tag,
     if (view->nSections < 0 || view->sections == nullptr) {
         return XN_BAD_PARAM;
     }
-    // 魔数校验：确保视图出自本层的 `XnFormat_Parse`（否则不得解引用前缀槽）
+    // rev2（D-39）：基址**直接取自视图**——`XnFormat_Parse` 已把原始缓冲首地址
+    // 写进 `view->base`。早期实现靠内部前置槽魔数反推基址，那是**隐藏不变式**
+    // （视图不可自足、依赖分配布局），现改为契约直述的字段。
+    // 前置槽魔数仍作**次级完整性护栏**保留：视图若非本层产出，仍拒收。
+    const uint8_t* base = view->base;
+    if (base == nullptr) {
+        return XN_BAD_PARAM;
+    }
     const uint8_t* tableBase = reinterpret_cast<const uint8_t*>(view->sections);
-    if (reinterpret_cast<uintptr_t>(tableBase) < sizeof(uint64_t) * 2) {
-        return XN_BAD_PARAM;
+    if (reinterpret_cast<uintptr_t>(tableBase) >= sizeof(uint64_t) * 2) {
+        const uint64_t* magicSlot =
+            reinterpret_cast<const uint64_t*>(tableBase - 2 * sizeof(uint64_t));
+        if (*magicSlot != kViewMagic) {
+            return XN_BAD_PARAM;
+        }
     }
-    const uint64_t* magicSlot = reinterpret_cast<const uint64_t*>(tableBase - 2 * sizeof(uint64_t));
-    const uint8_t* const* baseSlot =
-        reinterpret_cast<const uint8_t* const*>(tableBase - sizeof(uint64_t));
-    if (*magicSlot != kViewMagic || *baseSlot == nullptr) {
-        return XN_BAD_PARAM;
-    }
-    const uint8_t* base = *baseSlot;
     for (int32_t i = 0; i < view->nSections; ++i) {
         const XnFormatChunk& c = view->sections[i];
         if (c.tag != tag) {
             continue;
+        }
+        // 段区间必须落在容器内（基址与总长来自视图，可独立校验）
+        if (c.offset < 0 || c.bytes < 0 ||
+            c.offset > view->totalBytes ||
+            c.bytes > view->totalBytes - c.offset) {
+            return XN_IO_FAULT;
         }
         // 复核该段 CRC（载荷已被改动即报 `XN_IO_CRC`）
         if (XnFormat_Crc32(base + c.offset, c.bytes) != c.crc) {

@@ -142,7 +142,15 @@ typedef enum XnLinkKind {
 /** 刀路 IR 记录（引擎的中端表示）[EVOLVING]
  *
  *  @invariant axis 恒为单位向量（策略生成时经 `XnAxis_Normalize` 强制）。
- *  @invariant `kind >= XN_MOVE_ARC` 时 center/radius/arcPlane/arcSense 均有效。
+ *  @invariant `kind ∈ {XN_MOVE_ARC, XN_MOVE_HELIX, XN_MOVE_TROCHOID}` 时
+ *            center/radius/arcPlane/arcSense 均有效。
+ *            **2026-10-20 修正措辞**（负责人裁定 D-39）：原文写「`kind >=
+ *            XN_MOVE_ARC` 时」——但 `XN_MOVE_ARC = 2`，而 `kind >= 2` 还包括
+ *            `LEAD_IN`(5) / `LEAD_OUT`(6) / `DRILL`(7) / `DWELL`(8) /
+ *            `ARC_MORPH`(9)，它们**并不带圆弧字段**（`radius = 0` 是常规情形）。
+ *            IR 实现（`src/Motion/Toolpath.cpp`）与 CL 导入（`src/IO/CL.cpp`）
+ *            一直用的是**枚举集合**口径，本条措辞是**范围比较写错了**。
+ *            纯注释修正，**零 ABI 影响**。
  *  @note 结构体以 `structSize` 打头并参与版本演进；**新增字段只能追加到末尾**，
  *       且必须同步提高 `XN_MOVE_VERSION`。
  */

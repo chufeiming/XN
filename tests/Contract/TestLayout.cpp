@@ -2494,12 +2494,14 @@ XN_TEST(Layout, Post)
     XN_CHECK_NO_RESERVED_HOLE(XnFormatSegment, flags, data);
 
     /* XnFormatView（IO/XNFormat.h） */
-    XN_CHECK_SIZE(XnFormatView, 64);
+    XN_CHECK_SIZE(XnFormatView, 80);
     XN_CHECK_OFFSET(XnFormatView, structSize, 0);
     XN_CHECK_OFFSET(XnFormatView, header, 8);
     XN_CHECK_OFFSET(XnFormatView, nSections, 48);
     XN_CHECK_OFFSET(XnFormatView, badSection, 52);
     XN_CHECK_OFFSET(XnFormatView, sections, 56);
+    XN_CHECK_OFFSET(XnFormatView, base, 64);        /* rev2：末尾追加基址（D-39）*/
+    XN_CHECK_OFFSET(XnFormatView, totalBytes, 72);  /* rev2：末尾追加容器总长 */
     XN_CHECK_ALIGN(XnFormatView, 8);
     XN_CHECK_NO_RESERVED_HOLE(XnFormatView, structSize, header);
 
