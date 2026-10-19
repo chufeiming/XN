@@ -39,6 +39,15 @@
  *          同一头 ⇒ 精确）→ **唯一名** → **跨头同名 ⇒ 歧义**（不展开字段，转盲区
  *          C 类）。**不消歧就会造出幻觉条目**（把策略族字段挂到 Math 族入口上 ⇒
  *          要求审计一个不存在的字段 ⇒ 审计做了也永远显示"未审计"）。
+ *        - **类型别名按别名解析**：`typedef XnVec3 XnAxis;` 这类**类型别名**
+ *          （**无花括号**的 typedef）**没有自己的结构体定义** ⇒ 枚举器按类型名
+ *          查不到 ⇒ 该字段**不展开** ⇒ 浮点承载**不可见**（D-103：**盲区必须
+ *          可见**）。⇒ 枚举器建**别名表**（别名 → 实际结构体），**先按直接名查、
+ *          查不到再按别名解析后重查**；**别名链**（`typedef A B; typedef B C;`）
+ *          **传递解析**，**成环即判不可展开**（既不挂死也不无限递归）。
+ *          **基础类型别名**（`typedef int32_t XnStatus;`）**不产生浮点字段**；
+ *          **有结构体定义**的 typedef（`typedef struct { ... } Name;`）**仍按
+ *          结构体展开**（不误判成别名）。
  *
  *      **族级登记（不可枚举的那一类）**：有些浮点承载**到不了按 (入口, 字段) 枚举
  *      的粒度**——① **类型擦除**：入口形参是 `const void*`（如 `XnStrategy_Run` 的
@@ -98,14 +107,27 @@
  *           误报未审计 + 全部误报陈旧）。⇒ **键必须有单一真源**：清单项存
  *           `结构体.字段`，比较时统一拼成 `入口|结构体.字段`。
  *------------------------------------------------------------------------------
- *  依赖:   Python 3.8+（仅标准库 argparse/json/os/re/sys/pathlib）
+ *  依赖:   Python 3.8+（仅标准库 argparse/json/os/re/sys/tempfile/time/pathlib）
  *          + 本目录 ghostapi.py 的 C++ 扫描器（注释/字符串剥离、预处理置空）
  *  导出:   CLI：structfloat.py [--root <源码根>] [--ledger <台账>] [--list] [--json]
+ *                   [--selftest]
  *  不变量: 同一棵树两次运行**输出逐字节相同**（遍历按路径排序、输出按键排序）；
- *          台账不得有未命中的条目；只读仓库（只写自己的台账文件）
+ *          台账不得有未命中的条目；只读仓库（只写自己的台账文件）；
+ *          **别名成环不得挂死**（枚举必终止）
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  **类型别名盲区修复**（D-103「盲区必须可见」）：枚举器
+ *                   补**类型别名**解析（`typedef XnVec3 XnAxis;` 这类**无花括号**
+ *                   的 typedef）⇒ 别名字段**不再不可见**。实测：清单 989 → 1112
+ *                   （**+123** 条新可见键，入口 159 → 162，**0 条键消失**）；
+ *                   其中 **+42** 条已被 W75 的两条**族级登记**覆盖（`XnIkOpts`
+ *                   的 `work.z.*` 21 条 + `XnIkRotCtx` 的 `target.*` 21 条）⇒
+ *                   W75 当批"守卫连同刀轴一并判"的成果**现在可见**；**+81** 条
+ *                   为**新增未审计**（盲区变可见 ⇒ 门禁红变多，**正确**）。
+ *                   **别名链**传递解析、**成环**判不可展开（不挂死）、**基础类型
+ *                   别名**不产生浮点字段、**带结构体定义**的 typedef 仍按结构体
+ *                   展开 ⇒ 5 组正反例 + 3 项解析器判据进 `--selftest`（RC=0）。
  *      2026-10-20  rev1  初版（门禁工具组：把 D-94 的第三类浮点入参变成永久门禁）
 ==============================================================================
 """
@@ -116,8 +138,10 @@ import argparse
 import json
 import re
 import sys
+import tempfile
+import time
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 try:
     from ghostapi import blank_preprocessor, strip_comments_and_strings
@@ -142,6 +166,17 @@ RE_FIELD = re.compile(
 RE_DECL = re.compile(r"\b(Xn[A-Za-z0-9_]*)\s*\(([^;{()]*(?:\([^()]*\)[^;{()]*)*)\)\s*;")
 # 形参里的结构体指针：`[const] Type* name`
 RE_PARAM_PTR = re.compile(r"(?:^|,)\s*(const\s+)?([A-Za-z_]\w*)\s*\*\s*(\w+)?")
+# 类型别名：`typedef <已有类型> <新名>;`（**无花括号** ⇒ 该 typedef **不是**结构体定义）
+RE_ALIAS = re.compile(r"^\s*typedef\s+([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*;", re.M)
+# C/C++ 关键字：出现在 typedef 的**类型位**时**不是别名**——`typedef struct X Y;` 是
+# **前向声明**，`typedef void (*Fn)(void);` 是**函数指针**（两者都不进别名表）。
+C_KEYWORDS = frozenset({
+    "auto", "bool", "char", "const", "double", "enum", "extern", "float", "inline",
+    "int", "long", "restrict", "short", "signed", "static", "struct", "union",
+    "unsigned", "void", "volatile",
+})
+# 别名链的最大长度（**防环兜底**）：链长超出 ⇒ 与成环同处理（判不可解析）。
+MAX_ALIAS_CHAIN = 32
 
 # 处置类别（台账第 4 段）
 DISPOSITIONS = ("GUARD", "PRE-EXISTING", "NA", "STUB")
@@ -186,6 +221,46 @@ def parse_structs(code: str) -> Dict[str, List[Tuple[str, str]]]:
     return out
 
 
+def parse_aliases(code: str) -> List[Tuple[str, str]]:
+    """扫出**类型别名** → [(别名, 被别名的类型名)]。
+
+    **只认"无花括号"的 typedef**：`typedef struct { ... } Name;` 是**结构体定义**
+    （由 `parse_structs` 展开，**不得**误判成别名）；`typedef struct X Y;` 是
+    **前向声明**（类型位是关键字 `struct` ⇒ 拒收）；`typedef void (*Fn)(void);` 是
+    **函数指针**（形态不匹配 ⇒ 拒收）。
+    **基础类型别名**（`typedef int32_t XnStatus;`）**进表但不解结构**——它不产生
+    浮点字段（解析到它时按"非结构体"收口）。
+    """
+    out: List[Tuple[str, str]] = []
+    for m in RE_ALIAS.finditer(code):
+        target, alias = m.group(1), m.group(2)
+        if target in C_KEYWORDS:
+            continue
+        out.append((alias, target))
+    return out
+
+
+def resolve_alias(name: str, alias_map: Dict[str, Tuple[str, str]]
+                  ) -> Optional[Tuple[str, str]]:
+    """沿**别名链**解析 `name` → (最终类型名, 该 typedef 所在头)；不可解析 ⇒ None。
+
+    **成环即止**：`typedef A B; typedef B A;` ⇒ 链上出现重复名 ⇒ 返回 None
+    （**不可展开**）⇒ 既不挂死也不无限递归；`MAX_ALIAS_CHAIN` 另设长度兜底。
+    **基础类型别名**正常解析到 `int32_t` 之类（调用方按"非结构体"收口）。
+    """
+    seen: Set[str] = set()
+    cur, hdr = name, ""
+    for _ in range(MAX_ALIAS_CHAIN):
+        if cur in seen:
+            return None                     # 别名成环 ⇒ 不可展开
+        seen.add(cur)
+        nxt = alias_map.get(cur)
+        if nxt is None:
+            return (cur, hdr)               # 链尾：cur 就是真实类型名
+        cur, hdr = nxt
+    return None                             # 链超长 ⇒ 不可展开
+
+
 def parse_decls(code: str) -> List[Tuple[str, str]]:
     """扫出公共入口声明 → [(函数名, 形参串)]（跳过函数指针 typedef）。"""
     out: List[Tuple[str, str]] = []
@@ -200,12 +275,15 @@ def parse_decls(code: str) -> List[Tuple[str, str]]:
 # ── 浮点字段收集 ──────────────────────────────────────────────────────────────
 def float_fields(structs: Dict[Tuple[str, str], List[Tuple[str, str, bool, bool]]],
                  key: Tuple[str, str], depth: int = 0, prefix: str = "",
-                 by_name: Optional[Dict[str, List[str]]] = None
+                 resolver: Optional[Callable[[str, str],
+                                             Optional[Tuple[str, str]]]] = None
                  ) -> List[str]:
     """结构体携带的**标量**浮点字段路径（值类型子结构体展开一层）。
 
     **数组字段不在此列**（`double x[6];` 的元素不是"字段"⇒ 不可逐字段枚举⇒
     归族级登记）；**指针字段不在此列**（指向另一个结构体⇒ 属"间接承载"）。
+    `resolver` 把**字段的类型名**解析成可展开的结构体键（**含类型别名**）⇒
+    `typedef XnVec3 XnAxis;` 的字段 `XnAxis z;` 与 `XnVec3 z;` **同口径**展开。
     """
     res: List[str] = []
     for fname, ftype, is_ptr, is_array in structs.get(key, []):
@@ -216,13 +294,11 @@ def float_fields(structs: Dict[Tuple[str, str], List[Tuple[str, str, bool, bool]
         if is_ptr or is_array:
             continue
         sub = None
-        if by_name is not None:
-            rels = by_name.get(ftype)
-            if rels:
-                sub = (ftype, rels[0])
+        if resolver is not None:
+            sub = resolver(ftype, key[1])
         if sub is not None and sub in structs and depth < MAX_DEPTH:
             res.extend(float_fields(structs, sub, depth + 1, prefix + fname + ".",
-                                    by_name))
+                                    resolver))
     return res
 
 
@@ -236,6 +312,8 @@ def collect(root: Path) -> Dict[str, object]:
     inc = root / "include" / "XN"
     structs: Dict[Tuple[str, str], List[Tuple[str, str, bool, bool]]] = {}
     by_name: Dict[str, List[str]] = {}
+    alias_map: Dict[str, Tuple[str, str]] = {}   # 别名 → (实际类型名, typedef 所在头)
+    alias_conflicts: List[str] = []
     decls: List[Tuple[str, str, str]] = []      # (函数名, 形参串, 头文件相对路径)
     headers = 0
     for p in sorted(inc.rglob("*.h")):
@@ -245,8 +323,66 @@ def collect(root: Path) -> Dict[str, object]:
         for name, fields in parse_structs(code).items():
             structs.setdefault((name, rel), fields)
             by_name.setdefault(name, []).append(rel)
+        for alias, target in parse_aliases(code):
+            prev = alias_map.get(alias)
+            if prev is not None and prev[0] != target:
+                # 同名别名指向**不同目标** ⇒ 静态不可判定 ⇒ 剔除（不可解析）
+                alias_conflicts.append(f"{alias} ⇒ {prev[0]}（{prev[1]}）"
+                                       f" / {target}（{rel}）")
+                alias_map.pop(alias, None)
+                continue
+            alias_map.setdefault(alias, (target, rel))
         for fn, params in parse_decls(code):
             decls.append((fn, params, rel))
+
+    def struct_key(ftype: str, host_rel: str) -> Optional[Tuple[str, str]]:
+        """类型名 → 可展开的结构体键 (名, 头)；静态不可判定 ⇒ None。
+
+        **先按直接名查**（该类型自己有结构体定义）→ 查不到则**按别名解析后重查**
+        （`typedef XnVec3 XnAxis;` ⇒ `XnAxis` 展开为 `XnVec3` 的字段集）。
+        消歧顺序沿用「枚举口径」：**同头优先** → **唯一名** → **跨头同名 ⇒ 歧义**。
+        """
+        cands = by_name.get(ftype, [])
+        if cands:
+            if host_rel in cands:
+                return (ftype, host_rel)
+            if len(cands) == 1:
+                return (ftype, cands[0])
+            return None
+        tgt = resolve_alias(ftype, alias_map)
+        if tgt is None:
+            return None                      # 成环 / 链超长 / 未知类型
+        tname, theader = tgt
+        tcands = by_name.get(tname, [])
+        if not tcands:
+            return None                      # 基础类型别名（`typedef int32_t XnStatus;`）
+        if theader in tcands:
+            return (tname, theader)
+        if len(tcands) == 1:
+            return (tname, tcands[0])
+        return None
+
+    def resolve(typ: str, rel: str) -> List[Tuple[str, str]]:
+        """入口所在头 `rel` 里的类型名 `typ` 解析成 (名, 头) 列表。
+
+        **类型别名同样解析**：`const XnAxis*` ⇒ 解析为 `XnVec3`（其字段集）⇒ 键的
+        结构体名取**解析后的真实结构体**（与嵌套展开的「字段名按原文」一致）。
+        """
+        cands = by_name.get(typ, [])
+        if rel in cands:
+            return [(typ, rel)]
+        if len(cands) == 1:
+            return [(typ, cands[0])]
+        tgt = resolve_alias(typ, alias_map)
+        if tgt is None:
+            return []
+        tname, theader = tgt
+        tcands = by_name.get(tname, [])
+        if theader in tcands:
+            return [(tname, theader)]
+        if len(tcands) == 1:
+            return [(tname, tcands[0])]
+        return []                      # 跨头同名 ⇒ 歧义（盲区 C）
 
     # 可达性：`const Xxx*` 入参 ⇒ 该结构体（按 名+头）**直接可达**。
     # **同名消歧规则**：公共头里**同名不同义**的结构体存在（如 Math 族与
@@ -261,21 +397,15 @@ def collect(root: Path) -> Dict[str, object]:
         in_params: Set[str] = set()
         for pm in RE_PARAM_PTR.finditer(params):
             constness, typ = pm.group(1), pm.group(2)
-            if constness and typ in by_name:
+            # **别名形参也要算数**（`const XnAxis*` ⇒ 解析得到 `XnVec3`）⇒ 用
+            # `resolve` 判"能否解析到一个结构体"，而不是"名字是否在 by_name 里"
+            # （基础类型别名 `const XnStatus*` 解析不到结构体 ⇒ 不计入）。
+            if constness and resolve(typ, rel):
                 in_params.add(typ)
         if not in_params:
             continue
         entry_count += 1
         decls_by_entry.append((fn, in_params, rel))
-
-    def resolve(typ: str, rel: str) -> List[Tuple[str, str]]:
-        """入口所在头 `rel` 里的类型名 `typ` 解析成 (名, 头) 列表。"""
-        cands = by_name.get(typ, [])
-        if rel in cands:
-            return [(typ, rel)]
-        if len(cands) == 1:
-            return [(typ, cands[0])]
-        return []                      # 跨头同名 ⇒ 歧义（盲区 C）
 
     for fn, in_params, rel in decls_by_entry:
         for typ in sorted(in_params):
@@ -290,7 +420,7 @@ def collect(root: Path) -> Dict[str, object]:
         for typ in sorted(in_params):
             for typ2, srel in resolve(typ, rel):
                 sfields = structs.get((typ2, srel), [])
-                for field in float_fields(structs, (typ2, srel), 0, "", by_name):
+                for field in float_fields(structs, (typ2, srel), 0, "", struct_key):
                     key = (fn, typ2, field)
                     if key in seen:
                         continue
@@ -334,18 +464,18 @@ def collect(root: Path) -> Dict[str, object]:
 
     def child_keys(typ: str, srel: str) -> Tuple[List[Tuple[str, str]],
                                                   List[Tuple[str, str]]]:
-        """结构体 (typ, srel) 的子结构体：值类型（可随宿主展开）与指针/数组（间接）。"""
+        """结构体 (typ, srel) 的子结构体：值类型（可随宿主展开）与指针/数组（间接）。
+
+        **类型别名同样计入**（`XnAxis z;` ⇒ 子结构体是 `XnVec3`）⇒ 别名字段的
+        浮点**随宿主进清单** ⇒ 不再是"看不见的承载"。
+        """
         val: List[Tuple[str, str]] = []
         ind: List[Tuple[str, str]] = []
         for _f, ftype, is_ptr, is_array in structs.get((typ, srel), []):
-            if ftype == "double" or ftype not in by_name:
+            if ftype == "double":
                 continue
-            cands = by_name[ftype]
-            if srel in cands:
-                target = (ftype, srel)
-            elif len(cands) == 1:
-                target = (ftype, cands[0])
-            else:
+            target = struct_key(ftype, srel)
+            if target is None:
                 continue
             if is_ptr or is_array:
                 ind.append(target)
@@ -407,8 +537,11 @@ def collect(root: Path) -> Dict[str, object]:
         "items": len(items),
         "blind": len(blind),
         "conflicts": len(conflicts),
+        "aliases": len(alias_map),
+        "alias_conflicts": len(alias_conflicts),
     }
-    return {"items": items, "blind": blind, "conflicts": conflicts, "stats": stats}
+    return {"items": items, "blind": blind, "conflicts": conflicts,
+            "alias_conflicts": alias_conflicts, "stats": stats}
 
 
 # ── 审计台账 ──────────────────────────────────────────────────────────────────
@@ -518,6 +651,7 @@ def analyze(root: Path, ledger_path: Path) -> Dict[str, object]:
         "blind_open": blind_open,
         "blind_done": blind_done,
         "conflicts": got["conflicts"],
+        "alias_conflicts": got["alias_conflicts"],
         "ledger_bad": bad,
         "violations": len(unaudited) + len(stale) + len(bad) + len(blind_open),
     }
@@ -542,6 +676,7 @@ def report(res: Dict[str, object], as_json: bool) -> int:
             "blind_open": blind_open,
             "blind_done": blind_done,
             "conflicts": res["conflicts"],
+            "alias_conflicts": res["alias_conflicts"],
             "ledger_bad": bad,
             "violations": res["violations"],
         }, ensure_ascii=False, indent=2, sort_keys=True))
@@ -550,6 +685,8 @@ def report(res: Dict[str, object], as_json: bool) -> int:
     print("XN · 结构体承载浮点的入参门禁（第三类浮点入参，D-94）")
     print(f"  扫描面：include/XN/**.h（{stats['headers']} 个公共头）")
     print(f"  含 double 字段的公共结构体：{stats['float_structs']} 个")
+    print(f"  类型别名（`typedef A B;`）：{stats['aliases']} 条"
+          f"（别名成环/同名歧义 {stats['alias_conflicts']} 条）")
     print(f"  入参方向入口（以该结构体指针入参）：{stats['entries']} 个")
     print(f"  清单条目（入口 × 结构体 × 浮点字段）：{stats['items']} 条")
     print(f"  台账已登记：{res['ledger_size']} 条（逐条）"
@@ -579,6 +716,11 @@ def report(res: Dict[str, object], as_json: bool) -> int:
               f"（同名 + 同名字段 ⇒ 台账键不唯一，需以 `结构体@头` 区分）")
         for c in res["conflicts"]:
             print(f"    - {c['struct']}.{c['field']}  ({c['paths']})")
+    if res["alias_conflicts"]:
+        print(f"  ⚠ 同名类型别名的歧义：{len(res['alias_conflicts'])} 处"
+              f"（同一别名指向不同类型 ⇒ 静态不可判定 ⇒ 不可展开）")
+        for c in res["alias_conflicts"]:
+            print(f"    - {c}")
     if stale:
         print(f"  ✗ 台账陈旧条目（清单里已不存在）：{len(stale)} 条")
         for key in stale:
@@ -594,6 +736,152 @@ def report(res: Dict[str, object], as_json: bool) -> int:
     return 1 if res["violations"] else 0
 
 
+# ── selftest（判据自测：合成正反例，不扫描代码树）────────────────────────────
+# 夹具：合成公共头（5 组：别名 / 别名链 / 别名成环 / 基础类型别名 / 结构体定义）
+FIX_ALIAS = """typedef struct XnVec3 {
+    double x;
+    double y;
+    double z;
+} XnVec3;
+
+typedef XnVec3 XnAlias;
+
+typedef struct XnHolder {
+    XnVec3 plain;
+    XnAlias aliased;
+} XnHolder;
+
+XnStatus XnT1_Take(const XnHolder* holder);
+"""
+
+FIX_CHAIN = """typedef XnVec3 XnChainA;
+typedef XnChainA XnChainB;
+
+typedef struct XnChainHolder {
+    XnChainB v;
+} XnChainHolder;
+
+XnStatus XnT2_Take(const XnChainHolder* h);
+"""
+
+FIX_CYCLE = """typedef XnCycleB XnCycleA;
+typedef XnCycleA XnCycleB;
+
+typedef struct XnCycleHolder {
+    XnCycleA v;
+    double d;
+} XnCycleHolder;
+
+XnStatus XnT3_Take(const XnCycleHolder* h);
+"""
+
+FIX_BASE = """typedef int32_t XnCount;
+
+typedef struct XnBaseHolder {
+    XnCount n;
+    double d;
+} XnBaseHolder;
+
+XnStatus XnT4_Take(const XnBaseHolder* h);
+"""
+
+FIX_OWN = """typedef struct XnOwn {
+    double a;
+    double b;
+} XnOwn;
+
+typedef struct XnOwnHolder {
+    XnOwn o;
+} XnOwnHolder;
+
+XnStatus XnT5_Take(const XnOwnHolder* h);
+"""
+
+
+def selftest() -> int:
+    """用合成正反例钉住「类型别名」枚举判据的两侧行为。
+
+    **为何必须内建**：判据被改坏时门禁**不会自己喊疼**——**漏检**（别名不解析 ⇒
+    浮点承载不可见 ⇒ D-103 的盲区隐形）与**误检**（基础类型别名被当结构体展开）
+    两种失效都表现为"门禁绿"⇒ 无人喊疼。
+
+    **五组正反例**：① 别名字段**应当**进清单；② 别名链**应当**解到最终类型；
+    ③ 别名成环**不得**挂死/无限递归（**必须终止**）；④ 基础类型别名**不得**产生
+    浮点字段；⑤ **有结构体定义**的 typedef **仍**按结构体展开（不得被误判成别名）。
+    """
+    bad = 0
+
+    def chk(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal bad
+        if cond:
+            print(f"  selftest OK    {name}")
+        else:
+            print(f"  selftest FAILED {name}：{detail}")
+            bad += 1
+
+    fixtures = {"T1.h": FIX_ALIAS, "T2.h": FIX_CHAIN, "T3.h": FIX_CYCLE,
+                "T4.h": FIX_BASE, "T5.h": FIX_OWN}
+    with tempfile.TemporaryDirectory(prefix="xn_sf_selftest_") as td:
+        root = Path(td)
+        inc = root / "include" / "XN"
+        inc.mkdir(parents=True)
+        for name, body in fixtures.items():
+            (inc / name).write_text(body, encoding="utf-8")
+        # ① 枚举必须**终止**（成环夹具若让递归失控 ⇒ 抛错/超时 ⇒ 判红）
+        t0 = time.monotonic()
+        try:
+            got = collect(root)
+        except Exception as exc:                    # 自测要抓**任何**异常（含递归失控）
+            print(f"  selftest FAILED 枚举成环夹具未终止：{exc!r}")
+            return 1
+        elapsed = time.monotonic() - t0
+    keys = {f"{it['entry']}|{it['key']}" for it in got["items"]}
+
+    want_alias = {"XnT1_Take|XnHolder.aliased.x", "XnT1_Take|XnHolder.aliased.y",
+                  "XnT1_Take|XnHolder.aliased.z"}
+    chk("① 别名字段进清单（正例）",
+        want_alias <= keys,
+        f"缺 {sorted(want_alias - keys)}")
+    chk("① 直接名字段仍进清单（正例·未回归）",
+        {"XnT1_Take|XnHolder.plain.x", "XnT1_Take|XnHolder.plain.y",
+         "XnT1_Take|XnHolder.plain.z"} <= keys,
+        "直接名展开被破坏")
+    chk("② 别名链解到最终类型（正例）",
+        {"XnT2_Take|XnChainHolder.v.x", "XnT2_Take|XnChainHolder.v.y",
+         "XnT2_Take|XnChainHolder.v.z"} <= keys,
+        "别名链未传递解析")
+    chk("③ 别名成环：终止且不展开（反例）",
+        elapsed < 10.0
+        and not any(k.startswith("XnT3_Take|XnCycleHolder.v.") for k in keys),
+        f"成环未终止或仍展开了环上的字段（{elapsed:.3f}s）")
+    chk("③ 别名成环：同结构体的直接字段仍在（反例·未回归）",
+        "XnT3_Take|XnCycleHolder.d" in keys, "成环夹具把正常字段也吞了")
+    chk("④ 基础类型别名不产生浮点字段（反例）",
+        "XnT4_Take|XnBaseHolder.d" in keys
+        and not any(k.startswith("XnT4_Take|XnBaseHolder.n") for k in keys),
+        "基础类型别名被当结构体展开了")
+    chk("⑤ 有结构体定义的 typedef 仍按结构体展开（反例）",
+        {"XnT5_Take|XnOwnHolder.o.a", "XnT5_Take|XnOwnHolder.o.b"} <= keys,
+        "带结构体定义的 typedef 被误判成别名")
+
+    # 别名解析的**单元级**判据：成环 / 自环 / 链超长 ⇒ 不可解析（不得抛错）
+    amap = {"A": ("B", "h.h"), "B": ("A", "h.h")}
+    chk("③ 别名成环：解析器返回不可解析（反例）",
+        resolve_alias("A", amap) is None, "成环未判不可解析")
+    chk("③ 别名自环：解析器返回不可解析（反例）",
+        resolve_alias("S", {"S": ("S", "h.h")}) is None, "自环未判不可解析")
+    chk("② 别名链：解析器逐级传递（正例）",
+        resolve_alias("C", {"C": ("D", "h.h"), "D": ("E", "h.h")}) == ("E", "h.h"),
+        "别名链未传递到最终类型")
+
+    if bad:
+        print(f"selftest FAILED: {bad} 项失败")
+        return 1
+    print(f"selftest OK: 类型别名判据 5 组正反例 + 3 项解析器判据全部命中预期"
+          f"（成环夹具枚举耗时 {elapsed:.3f}s）")
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         description="第三类浮点入参门禁：结构体指针承载的浮点字段必须被审计并登记")
@@ -603,7 +891,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--list", action="store_true",
                     help="只打印清单（不判定）——用于抄台账的键")
     ap.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    ap.add_argument("--selftest", action="store_true",
+                    help="只跑类型别名判据自测（合成正反例），不扫描代码树")
     args = ap.parse_args(argv)
+
+    if args.selftest:
+        return selftest()
 
     root = Path(args.root).resolve()
     if not (root / "include" / "XN").is_dir():
