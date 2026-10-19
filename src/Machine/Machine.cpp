@@ -1,0 +1,524 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Machine.cpp
+ *  模块:   machine（L3 机床模型） / machine（机床实体与运动链）
+ *  职责:   机床实体、运动链自洽校验、行程裁决与关节空间校核的实现
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **链的自洽性在创建时一次性校验**（`Machine.h` 的 @note）：机床定义通常
+ *      来自厂商规格书，错了要立刻发现，不能带着错配置跑完整条刀路。
+ *
+ *      **关节序列 = 物理串联序，不是"线性在前"**（`Machine.h` rev2 勘误）：
+ *      T-T 双摆台的物理序是 `[B][C][X][Y][Z]`（旋转轴在平移轴**之下**）。故本
+ *      文件**不做任何"线性在前"的假设**，而是按 `kin` 判构型。
+ *
+ *      **构型—链一致性判据表**（旋转关节 = 旋转 + 摆动两类，摆动关节同样绕轴
+ *      旋转，故计入；旋转关节相对平移块的分布按**物理串联序**判定）：
+ *
+ *      | 构型                | 旋转关节数 | 位置判据                | 判据来源       |
+ *      |---------------------|-----------|-------------------------|----------------|
+ *      | `XN_KIN_3AXIS`      | 0         | 关节数恰为 3 且全为平移  | 05 篇 §3.1     |
+ *      | `XN_KIN_TABLE_TABLE`| 2         | 全在平移块**之前**       | 05 篇 §3.2 C1' |
+ *      | `XN_KIN_TABLE_HEAD` | 2         | 平移块**前后各一个**     | 05 篇 §3.1     |
+ *      | `XN_KIN_HEAD_TABLE` | 2         | 平移块**前后各一个**     | 05 篇 §3.1     |
+ *      | `XN_KIN_HEAD_HEAD`  | 2         | 全在平移块**之后**       | 05 篇 §3.1     |
+ *      | `XN_KIN_MIXED`      | 1..3      | 不限（头 + 台 + 附加轴） | 头文件 rev3    |
+ *      | `XN_KIN_MILLTURN`   | 1..3      | 不限（主轴索引轴参与）   | 05 篇 §3.1     |
+ *
+ *      **台头与头台在链上不可区分**：`XnJoint` 没有"头 / 台"归属标签，故两种
+ *      构型的**结构判据相同**（一前一后夹住平移块）。这不是本层的取舍，而是
+ *      链模型表达力的边界，缺口在此登记。
+ *
+ *      **另两条设计建议级判据**（05 篇 §3.2 的 C3 / C4，标为"建议写入校验表"）：
+ *      ① 旋转轴的轴向必须单位化——非单位化的轴向会让 IK 解出错误的旋转角；
+ *      ② 相邻旋转轴的轴向不得平行——平行即双轴锁死构型子集。
+ *      本实现对**零轴向**（宿主未指定）放行并登记为缺口：零轴向在物理上无意义，
+ *      但据此拒绝会让"最小合法机床定义"无法建立；非零但不合法的轴向一律拒绝。
+ *
+ *      **校核在关节空间做**（`Machine.h` 的 @note）：笛卡尔空间校核需要可达性
+ *      包络，代价高且对奇异区不准确。有效行程取**最严者**（05 篇 §3.3）：机床
+ *      行程与关节自身限位的交集。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① 05 篇 §3.4 / §3.6 提出的主轴档位表与多工件坐标系数组属**未冻结**
+ *         契约，本层无法实现；`XnSpindle` 仍是单值功率 + 单值扭矩（恒功率包络）。
+ *      ② `XnMachine_CheckJoint` 的出参语义（越限时写什么）冻结头未写明，本层
+ *         定义为"首个越限关节的下标；全部在行程内时为 -1"，并按冻结头的
+ *         "详见 out" 措辞在**超限路径上写入**该值。
+ *      ③ 05 篇 §3.2 建议的"相邻旋转轴不得平行"与"轴向单位化"标为建议级，本层
+ *         已按建议实现，但对零轴向放行（见上方说明）。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/handle、core/status、core/store、core/thread、math/pos、
+ *          tool/tool、machine/machine
+ *  导出:   XnMachine_Create、XnMachine_Ask、XnMachine_CheckJoint
+ *  不变量: 成功路径下出参被完整写入；失败路径不改写调用方出参（超限路径按
+ *          冻结头"详见 out"写入首个越限关节下标）；同一输入 ⇒ 逐位相同的输出
+ *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-19  rev1  初版（L2 刀具 + L3 机床实现组：机床实体 / 链校验 /
+ *                        关节空间校核）
+ *============================================================================*/
+#include "XN/Core/Handle.h"
+#include "XN/Core/Status.h"
+#include "XN/Core/Store.h"
+#include "XN/Core/Thread.h"
+#include "XN/Math/Pos.h"
+#include "XN/Tool/Tool.h"
+#include "XN/Machine/Machine.h"
+
+#include <math.h>
+#include <string.h>
+
+namespace {
+
+// ── 载荷判别标签 ──────────────────────────────────────────────────────────
+constexpr int32_t kPayloadKindMachine = 1;  ///< 载荷类别：机床
+
+/// 旋转轴轴向的单位化容差（05 篇 §3.2 的 C3）。
+constexpr double kDirUnitTol = 1e-6;
+
+/// 相邻旋转轴轴向的平行判定容差（05 篇 §3.2 的 C4）。
+constexpr double kParallelTol = 1e-9;
+
+// ── 旋转关节相对平移块的分布 ────────────────────────────────────────────
+enum XnRotaryLayout {
+    XN_LAYOUT_NONE,      ///< 无旋转关节
+    XN_LAYOUT_FRONT,     ///< 旋转关节全在平移块之前
+    XN_LAYOUT_BACK,      ///< 旋转关节全在平移块之后
+    XN_LAYOUT_STRADDLE,  ///< 平移块前后各有旋转关节
+    XN_LAYOUT_MIXED,     ///< 旋转关节与平移关节交错
+    XN_LAYOUT_ALL_ROTARY ///< 全链皆为旋转关节
+};
+
+// ── 机床实体载荷：公共属性 + 紧随其后的名称缓冲（借用视图）───────────────
+typedef struct XnMachinePayload {
+    int32_t   kind;      ///< 载荷类别：1 = 机床
+    int32_t   reserved;  ///< 显式填充（保持 8 字节对齐）
+    XnMachine machine;   ///< 机床属性（名称指针指向载荷尾部缓冲）
+} XnMachinePayload;
+
+// ── 解析调用线程绑定的分区，并与请求的分区号比对 ─────────────────────────
+//
+// 实体表入口只接受分区指针，而本层入口的签名是**分区号**（已冻结）。引擎不设
+// 全局上下文注册表（D-08 裁决），故分区号 → 分区对象的唯一公共路径是**当前
+// 线程的绑定关系**。本函数与 `Tool.cpp` 的同名助手重复：两文件互不共享私有
+// 头（实现文件所有权按层切分），重复的是十行级的绑定解析，不共享可变状态。
+XnStatus sResolvePartition(int32_t part, XnPartition** out)
+{
+    XnPartition* current = nullptr;
+    XnStatus st = XnThread_Current(&current);
+    if (st != XN_OK) {
+        return st;
+    }
+    if (current == nullptr) {
+        return XN_BAD_PARAM;                      // 线程未绑定分区：先绑定再建实体
+    }
+    int32_t id = -1;
+    st = XnThread_PartitionId(current, &id);
+    if (st != XN_OK) {
+        return st;
+    }
+    if (id != part) {
+        return XN_WRONG_PARTITION;               // 跨区引用：唯一拦截点在此
+    }
+    *out = current;
+    return XN_OK;
+}
+
+// ── 取当前线程绑定的分区（供无分区号形参的入口反查）──────────────────────
+XnStatus sCurrentPartition(XnPartition** out)
+{
+    XnPartition* current = nullptr;
+    const XnStatus st = XnThread_Current(&current);
+    if (st != XN_OK) {
+        return st;
+    }
+    if (current == nullptr) {
+        return XN_BAD_PARAM;                      // 未绑定分区：无从解析句柄
+    }
+    *out = current;
+    return XN_OK;
+}
+
+// ── 句柄 → 机床载荷（世代 + 分区 + 类别三重校验）────────────────────────
+XnStatus sLookupMachine(XnPartition* partition, XnHandle h, XnMachinePayload** out)
+{
+    void* raw = nullptr;
+    const XnStatus st = XnStore_Lookup(partition, h, &raw);
+    if (st != XN_OK) {
+        return st;                                // 悬垂 ⇒ XN_STALE_HANDLE
+    }
+    XnStoreClass cls = XN_STORE_NONE;
+    const XnStatus clsSt = XnStore_ClassOf(partition, h, &cls);
+    if (clsSt != XN_OK) {
+        return clsSt;
+    }
+    if (cls != XN_STORE_MACHINE) {
+        return XN_BAD_PARAM;                      // 句柄不是机床类实体
+    }
+    XnMachinePayload* payload = static_cast<XnMachinePayload*>(raw);
+    if (payload->kind != kPayloadKindMachine) {
+        return XN_BAD_PARAM;
+    }
+    *out = payload;
+    return XN_OK;
+}
+
+// ── 判定向量是否全部有限 ─────────────────────────────────────────────────
+bool sVecFinite(const XnVec3& v)
+{
+    return isfinite(v.x) && isfinite(v.y) && isfinite(v.z);
+}
+
+// ── 向量模长 ──────────────────────────────────────────────────────────────
+double sVecLength(const XnVec3& v)
+{
+    return sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+}
+
+// ── 判定两个轴向是否平行（平行 ⇒ 双轴锁死构型子集，05 篇 §3.2 的 C4）─────
+bool sIsParallel(const XnVec3& a, const XnVec3& b)
+{
+    const double cx = a.y * b.z - a.z * b.y;
+    const double cy = a.z * b.x - a.x * b.z;
+    const double cz = a.x * b.y - a.y * b.x;
+    return sqrt(cx * cx + cy * cy + cz * cz) < kParallelTol;
+}
+
+// ── 关节类型是否合法 ─────────────────────────────────────────────────────
+bool sValidJointType(XnJointType type)
+{
+    switch (type) {
+    case XN_JOINT_LINEAR:
+    case XN_JOINT_ROTARY:
+    case XN_JOINT_MILLAR:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// ── 统计旋转关节与平移关节的数量（摆动关节计入旋转）──────────────────────
+void sCountJoints(const XnKinChain& chain, int32_t* nRotary, int32_t* nLinear)
+{
+    int32_t rotary = 0;
+    int32_t linear = 0;
+    for (int32_t i = 0; i < chain.nJoints; ++i) {
+        if (chain.joints[i].type == XN_JOINT_LINEAR) {
+            ++linear;
+        } else {
+            ++rotary;
+        }
+    }
+    *nRotary = rotary;
+    *nLinear = linear;
+}
+
+// ── 判定旋转关节相对平移块的分布（按物理串联序）──────────────────────────
+XnRotaryLayout sRotaryLayout(const XnKinChain& chain)
+{
+    int32_t firstRotary = -1;
+    int32_t lastRotary = -1;
+    int32_t firstLinear = -1;
+    int32_t lastLinear = -1;
+    for (int32_t i = 0; i < chain.nJoints; ++i) {
+        if (chain.joints[i].type == XN_JOINT_LINEAR) {
+            if (firstLinear < 0) {
+                firstLinear = i;
+            }
+            lastLinear = i;
+        } else {
+            if (firstRotary < 0) {
+                firstRotary = i;
+            }
+            lastRotary = i;
+        }
+    }
+    if (firstRotary < 0) {
+        return XN_LAYOUT_NONE;
+    }
+    if (firstLinear < 0) {
+        return XN_LAYOUT_ALL_ROTARY;
+    }
+    if (lastRotary < firstLinear) {
+        return XN_LAYOUT_FRONT;
+    }
+    if (firstRotary > lastLinear) {
+        return XN_LAYOUT_BACK;
+    }
+    if (firstRotary < firstLinear && lastRotary > lastLinear) {
+        return XN_LAYOUT_STRADDLE;
+    }
+    return XN_LAYOUT_MIXED;
+}
+
+// ── 构型—链一致性：旋转关节的数量与位置必须与 `kin` 声明相符 ─────────────
+XnStatus sCheckKinConsistency(const XnKinChain& chain, int32_t nRotary, int32_t nLinear)
+{
+    switch (chain.kin) {
+    case XN_KIN_3AXIS:
+        // 三轴：无旋转关节，且关节数恰为 3
+        if (nRotary != 0 || nLinear != 3) {
+            return XN_MACH_TOPO_BAD;
+        }
+        return XN_OK;
+    case XN_KIN_TABLE_TABLE:
+        // 台台：两个摆动工作台轴全在平移块之下（[B][C][X][Y][Z]）
+        if (nRotary != 2 || nLinear < 3) {
+            return XN_MACH_TOPO_BAD;
+        }
+        if (sRotaryLayout(chain) != XN_LAYOUT_FRONT) {
+            return XN_MACH_TOPO_BAD;
+        }
+        return XN_OK;
+    case XN_KIN_TABLE_HEAD:
+    case XN_KIN_HEAD_TABLE:
+        // 台头 / 头台：工作台轴在平移块之下、主轴头轴在其上（前后各一个）
+        if (nRotary != 2 || nLinear < 3) {
+            return XN_MACH_TOPO_BAD;
+        }
+        if (sRotaryLayout(chain) != XN_LAYOUT_STRADDLE) {
+            return XN_MACH_TOPO_BAD;
+        }
+        return XN_OK;
+    case XN_KIN_HEAD_HEAD:
+        // 头头：两个摆动主轴头轴全在平移块之上
+        if (nRotary != 2 || nLinear < 3) {
+            return XN_MACH_TOPO_BAD;
+        }
+        if (sRotaryLayout(chain) != XN_LAYOUT_BACK) {
+            return XN_MACH_TOPO_BAD;
+        }
+        return XN_OK;
+    case XN_KIN_MIXED:
+        // 混合：头 + 台 + 附加轴；旋转关节上限 3
+        if (nRotary < 1 || nRotary > 3) {
+            return XN_MACH_TOPO_BAD;
+        }
+        return XN_OK;
+    case XN_KIN_MILLTURN:
+        // 车铣复合：主轴索引轴参与，故至少一个旋转关节
+        if (nRotary < 1 || nRotary > 3) {
+            return XN_MACH_TOPO_BAD;
+        }
+        return XN_OK;
+    default:
+        return XN_BAD_PARAM;                       // 构型枚举越界
+    }
+}
+
+// ── 机床定义的自洽校验（创建时一次性完成）──────────────────────────────
+XnStatus sValidateMachine(const XnMachineOpts* opts)
+{
+    const XnKinChain& chain = opts->chain;
+    if (chain.nJoints < 3 || chain.nJoints > 6) {
+        return XN_MACH_TOPO_BAD;                   // 关节数 3..6
+    }
+    for (int32_t i = 0; i < chain.nJoints; ++i) {
+        const XnJoint& joint = chain.joints[i];
+        if (!sValidJointType(joint.type)) {
+            return XN_BAD_PARAM;                   // 关节类型枚举越界
+        }
+        if (!isfinite(joint.minT) || !isfinite(joint.maxT)) {
+            return XN_MACH_TOPO_BAD;               // 限位不得为 NaN / Inf
+        }
+        if (joint.minT > joint.maxT) {
+            return XN_MACH_TOPO_BAD;               // 限位上下界倒置
+        }
+        if (!sVecFinite(joint.origin)) {
+            return XN_MACH_TOPO_BAD;               // 轴间偏置必须有限
+        }
+        if (!sVecFinite(joint.dir)) {
+            return XN_MACH_TOPO_BAD;               // 轴向必须有限
+        }
+        const double len = sVecLength(joint.dir);
+        if (joint.type == XN_JOINT_LINEAR) {
+            // 平移轴的方向不必单位化（允许斜置轴），但不得为零向量
+            if (!(len > 0.0)) {
+                return XN_MACH_TOPO_BAD;
+            }
+        } else if (len > 0.0 && fabs(len - 1.0) > kDirUnitTol) {
+            // 旋转轴的零位轴向必须单位化（05 篇 §3.2 的 C3）
+            return XN_MACH_TOPO_BAD;
+        }
+    }
+    // 相邻旋转轴的轴向不得平行（05 篇 §3.2 的 C4）
+    for (int32_t i = 1; i < chain.nJoints; ++i) {
+        const XnJoint& prev = chain.joints[i - 1];
+        const XnJoint& curr = chain.joints[i];
+        if (prev.type == XN_JOINT_LINEAR || curr.type == XN_JOINT_LINEAR) {
+            continue;
+        }
+        if (!(sVecLength(prev.dir) > 0.0) || !(sVecLength(curr.dir) > 0.0)) {
+            continue;                               // 轴向未指定：不判平行
+        }
+        if (sIsParallel(prev.dir, curr.dir)) {
+            return XN_MACH_TOPO_BAD;               // 双轴锁死构型子集
+        }
+    }
+    // 构型—链一致性
+    int32_t nRotary = 0;
+    int32_t nLinear = 0;
+    sCountJoints(chain, &nRotary, &nLinear);
+    const XnStatus kin = sCheckKinConsistency(chain, nRotary, nLinear);
+    if (kin != XN_OK) {
+        return kin;
+    }
+    // 刀库：容量 > 0，装刀数不超过容量
+    if (opts->atc.capacity <= 0) {
+        return XN_MACH_TOPO_BAD;
+    }
+    if (opts->atc.nStations < 0 || opts->atc.nStations > opts->atc.capacity) {
+        return XN_MACH_TOPO_BAD;
+    }
+    if (opts->atc.initSta < 0 || opts->atc.initSta > opts->atc.capacity) {
+        return XN_MACH_TOPO_BAD;
+    }
+    // 主轴：转速区间自洽
+    if (opts->spindle.rpmMin <= 0 || opts->spindle.rpmMax < opts->spindle.rpmMin) {
+        return XN_MACH_TOPO_BAD;
+    }
+    if (!isfinite(opts->spindle.powerKw) || !isfinite(opts->spindle.torqueNm)) {
+        return XN_MACH_TOPO_BAD;
+    }
+    return XN_OK;
+}
+
+}  // namespace
+
+// ── 创建机床实体 ──────────────────────────────────────────────────────────
+extern "C" XnStatus XnMachine_Create(int32_t part, const XnMachineOpts* opts,
+                                    XnHandle* out)
+{
+    if (opts == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (opts->structSize != static_cast<int32_t>(sizeof(XnMachineOpts))) {
+        return XN_BAD_PARAM;                        // 绝不静默按旧布局解释
+    }
+    const XnStatus valid = sValidateMachine(opts);
+    if (valid != XN_OK) {
+        return valid;                               // 链自相矛盾 ⇒ MACH 段
+    }
+
+    XnPartition* partition = nullptr;
+    XnStatus st = sResolvePartition(part, &partition);
+    if (st != XN_OK) {
+        return st;
+    }
+
+    // 名称缓冲随实体载荷分配（借用视图的存活期 = 实体表的存活期）
+    const size_t nameLen = (opts->name != nullptr) ? strlen(opts->name) : 0;
+    const int64_t bytes = static_cast<int64_t>(sizeof(XnMachinePayload)) +
+                          static_cast<int64_t>(nameLen) + 1;
+    XnHandle h = XN_HANDLE_NULL;
+    st = XnStore_Create(partition, XN_STORE_MACHINE, bytes, &h);
+    if (st != XN_OK) {
+        return st;                                  // 分配失败 ⇒ XN_OOM（不终止）
+    }
+
+    void* raw = nullptr;
+    st = XnStore_Lookup(partition, h, &raw);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnMachinePayload* payload = static_cast<XnMachinePayload*>(raw);
+    payload->kind     = kPayloadKindMachine;
+    payload->reserved = 0;
+
+    XnMachine& machine = payload->machine;
+    machine = XnMachine{};
+    machine.chain          = opts->chain;
+    machine.limit          = opts->limit;
+    machine.spindle        = opts->spindle;
+    machine.atc            = opts->atc;
+    machine.wcs            = opts->wcs;
+    machine.feedOverride   = 1.0;                  // 进给倍率上限（1.0 = 100%）
+    machine.rapidOverride  = 1.0;                  // 快移倍率上限
+    machine.settleTimeMs   = 0;
+    machine.name           = nullptr;
+    if (nameLen > 0) {
+        char* buf = static_cast<char*>(raw) + sizeof(XnMachinePayload);
+        memcpy(buf, opts->name, nameLen);
+        buf[nameLen] = '\0';
+        machine.name = buf;
+    }
+
+    *out = h;
+    return XN_OK;
+}
+
+// ── 读取机床完整属性 ──────────────────────────────────────────────────────
+extern "C" XnStatus XnMachine_Ask(XnHandle h, XnMachine* out)
+{
+    if (out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    XnPartition* partition = nullptr;
+    XnStatus st = sCurrentPartition(&partition);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnMachinePayload* payload = nullptr;
+    st = sLookupMachine(partition, h, &payload);
+    if (st != XN_OK) {
+        return st;
+    }
+    *out = payload->machine;                       // 值拷贝
+    return XN_OK;
+}
+
+// ── 校核某刀位是否在机床可加工空间内（关节空间校核）─────────────────────
+extern "C" XnStatus XnMachine_CheckJoint(XnHandle h, const double* joints, int32_t n,
+                                        int32_t* out)
+{
+    if (joints == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    XnPartition* partition = nullptr;
+    XnStatus st = sCurrentPartition(&partition);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnMachinePayload* payload = nullptr;
+    st = sLookupMachine(partition, h, &payload);
+    if (st != XN_OK) {
+        return st;
+    }
+    const XnMachine& machine = payload->machine;
+    if (n != machine.chain.nJoints) {
+        return XN_BAD_PARAM;                        // 关节数须与链一致
+    }
+
+    for (int32_t i = 0; i < n; ++i) {
+        const XnJoint& joint = machine.chain.joints[i];
+        // 有效行程 = min(机床行程, 关节限位区间)：取最严者（05 篇 §3.3）。
+        // 机床行程 <= 0 视为"未设置"，此时只受关节自身限位约束。
+        double lo = joint.minT;
+        double hi = joint.maxT;
+        const double travel = machine.limit.travel[i];
+        if (travel > 0.0) {
+            if (lo < -travel) {
+                lo = -travel;
+            }
+            if (hi > travel) {
+                hi = travel;
+            }
+        }
+        const double value = joints[i];
+        if (!isfinite(value) || value < lo || value > hi) {
+            // 冻结头写明"超限（详见 out）"⇒ 越限路径上写出首个越限关节下标
+            if (out != nullptr) {
+                *out = i;
+            }
+            return XN_MACH_LIMIT;
+        }
+    }
+    if (out != nullptr) {
+        *out = -1;                                  // 全部在行程内
+    }
+    return XN_OK;
+}
