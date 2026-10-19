@@ -60,6 +60,14 @@
  *  变更:
  *      2026-10-19  rev1  初版（L2 刀具 + L3 机床实现组：机床实体 / 链校验 /
  *                        关节空间校核）
+ *      2026-10-20  rev2  增补**工件坐标系**的创建期校验与归一（`sNormalizeWcs`）：
+ *                        `XnWcs.frame.z` 为零向量视为"未设置"⇒ 归一为机床系
+ *                        （与 L8 `EffectiveWcs` 的既有约定一致，故零初始化
+ *                        `XnMachineOpts` 的调用方不会被拒）；`z` 非单位或 `x`
+ *                        为零向量 ⇒ 创建即报 `XN_MACH_TOPO_BAD`。
+ *                        起因：退化坐标系会让 L8 的坐标变换带缩放或出现零列，
+ *                        外部表现是"所有刀位都不可达"的**误导性**错误码。
+ *                        见《23_项目决策记录.md》D-35。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -186,6 +194,40 @@ bool sIsParallel(const XnVec3& a, const XnVec3& b)
     const double cy = a.z * b.x - a.x * b.z;
     const double cz = a.x * b.y - a.y * b.x;
     return sqrt(cx * cx + cy * cy + cz * cz) < kParallelTol;
+}
+
+// ── 工件坐标系：未设置 ⇒ 归一为机床系；已设置但畸形 ⇒ 创建即拒 ─────────────
+//
+// **为什么要在这里管**：`XnWcs.frame` 会被 L8 的坐标变换（`ComposeXf` →
+// `MatFromFrame`）直接消费。`MatFromFrame` 只对 `x` 做正交化并派生 `y = z × x`，
+// **但 `z` 原样使用**——所以 `z` 非单位化会让整个变换带缩放，坐标系退化。
+// 退化坐标系的外部表现是"所有刀位都不可达"（`XN_MACH_LIMIT`），是个
+// **误导性错误码**：真正的原因是机床定义错，不是刀路不可达。
+//
+// **处置**（与 `XnMachine_Create` 的 @note"链的自洽性在创建时一次性校验"同源）：
+// - `z` 为零向量 ⇒ 视为"**未设置**"⇒ 归一为机床系（z=+Z, x=+X, y=+Y）。
+//   这与 L8 `EffectiveWcs` 对 `XnIkOpts.work` 的既有约定一致（零向量 z 视为
+//   "未给"），故调用方零初始化 `XnMachineOpts` **不会**被拒。
+// - `z` 非零但未单位化 ⇒ **拒绝**（`XN_MACH_TOPO_BAD`）。
+// - `x` 为零向量 ⇒ 正交化后 x 仍是零 ⇒ 变换矩阵出现零列 ⇒ **拒绝**。
+// - `x` 非单位 / 与 `z` 不正交 ⇒ **不拒绝**：`MatFromFrame` 会正交化 `x`。
+XnStatus sNormalizeWcs(XnWcs* wcs)
+{
+    const double lz = sVecLength(wcs->frame.z);
+    if (!(lz > 0.0)) {
+        wcs->frame.origin = XnVec3{ 0.0, 0.0, 0.0 };
+        wcs->frame.z = XnVec3{ 0.0, 0.0, 1.0 };
+        wcs->frame.x = XnVec3{ 1.0, 0.0, 0.0 };
+        wcs->frame.y = XnVec3{ 0.0, 1.0, 0.0 };
+        return XN_OK;                                // 未设置 ⇒ 机床系
+    }
+    if (fabs(lz - 1.0) > kDirUnitTol) {
+        return XN_MACH_TOPO_BAD;                    // z 必须单位化
+    }
+    if (!(sVecLength(wcs->frame.x) > 0.0)) {
+        return XN_MACH_TOPO_BAD;                    // x 为零 ⇒ 变换矩阵退化
+    }
+    return XN_OK;
 }
 
 // ── 关节类型是否合法 ─────────────────────────────────────────────────────
@@ -399,7 +441,14 @@ extern "C" XnStatus XnMachine_Create(int32_t part, const XnMachineOpts* opts,
     if (opts->structSize != static_cast<int32_t>(sizeof(XnMachineOpts))) {
         return XN_BAD_PARAM;                        // 绝不静默按旧布局解释
     }
-    const XnStatus valid = sValidateMachine(opts);
+    // 工件坐标系：未设置 ⇒ 归一为机床系；畸形 ⇒ 创建即拒（见 `sNormalizeWcs`）。
+    // 在**副本**上归一，不改动调用方的结构。
+    XnMachineOpts norm = *opts;
+    const XnStatus wcsSt = sNormalizeWcs(&norm.wcs);
+    if (wcsSt != XN_OK) {
+        return wcsSt;                               // 坐标系自相矛盾 ⇒ MACH 段
+    }
+    const XnStatus valid = sValidateMachine(&norm);
     if (valid != XN_OK) {
         return valid;                               // 链自相矛盾 ⇒ MACH 段
     }
@@ -435,7 +484,7 @@ extern "C" XnStatus XnMachine_Create(int32_t part, const XnMachineOpts* opts,
     machine.limit          = opts->limit;
     machine.spindle        = opts->spindle;
     machine.atc            = opts->atc;
-    machine.wcs            = opts->wcs;
+    machine.wcs            = norm.wcs;
     machine.feedOverride   = 1.0;                  // 进给倍率上限（1.0 = 100%）
     machine.rapidOverride  = 1.0;                  // 快移倍率上限
     machine.settleTimeMs   = 0;
