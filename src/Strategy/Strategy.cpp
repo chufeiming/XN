@@ -67,6 +67,12 @@
  *          分区实体物化随该分区的锁域，调用线程须已绑定该分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W58：参数表边界/默认值的**非有限拒绝**（D-94 第三类
+ *                    浮点入参：入参是结构体指针 ⇒ 审它的全部浮点字段）——
+ *                    `XnStrategy_Register` 拒带非有限 `minVal` / `maxVal` /
+ *                    `defVal` 的参数表（`XN_BAD_PARAM`）；判据被架空的实测见
+ *                    `src/Plan/Batch.cpp` 的批处理越界判据（NaN 边界 ⇒ 越界值
+ *                    999.0 被静默接受）。零 ABI（公共头只加注释）。
  *      2026-10-20  rev2  D-49：双登记（引擎级键表 + 分区实体表惰性物化）、
  *                    句柄两形态自描述（分区实体句柄 / 引擎级句柄）
  *      2026-10-19  rev1  初版（L6 策略实现组：注册表 / 统一入口 / 族分派）
@@ -484,6 +490,22 @@ static XnStatus sValidateDesc(const XnStrategyDesc* desc)
         }
         if (p.offset < 0 || p.offset >= desc->optsSize) {
             return XN_BAD_PARAM;            // offset 必须落在宿主选项结构体内
+        }
+        /* **第三类浮点入参（D-94）**：参数表的三个 double 是**判据**，不是装饰。
+         *   ① `minVal` / `maxVal` 是**越界判据的两端**：`src/Plan/Batch.cpp` 的
+         *      批处理越界判据写作
+         *          `ranged && pd.minVal <= pd.maxVal &&
+         *           (value < pd.minVal || value > pd.maxVal)`
+         *      ——NaN 边界让**第一项恒为 false**（NaN 与任何值比较恒假）⇒
+         *      **整个越界判据被架空** ⇒ 越界值（实测 999.0 > maxVal 10.0）
+         *      被**静默接受**并写进参数集 ⇒ 判据静默失效（不是"值不准"）。
+         *   ② `defVal` 是**模板解析结果的"引擎默认值"**（`src/Plan/Template.cpp`
+         *      的 `rec.v = params[i].defVal`）⇒ NaN 默认值会一路进工艺参数集。
+         *   ⇒ 处置：**登记时一次拒**（`XN_BAD_PARAM`）——不夹值、不换缺省、不静默
+         *      忽略；坏描述符根本进不了注册表，被架空的判据即不可达。
+         *      边界须有限是**登记契约**的一部分（`Strategy.h` 的 @retval 已注）。*/
+        if (!isfinite(p.minVal) || !isfinite(p.maxVal) || !isfinite(p.defVal)) {
+            return XN_BAD_PARAM;            // 参数表的边界与默认值必须有限
         }
     }
     /* 参数表以 name == NULL 结尾是契约的一部分（表项数 = nParams，终止项在表内）。*/

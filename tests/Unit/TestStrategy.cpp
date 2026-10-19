@@ -34,15 +34,29 @@
  *      ⇒ 同一输入的返回码随栈内容漂移（P6 确定性被破坏）。
  *      ⇒ 本文件的宿主块按**最大族**定容（`kOptsBufBytes`），并**逐族断言**
  *        `desc.optsSize <= 容量`：新增族变大时**当场**判红，而不是等 ASan 报警。
+ *
+ *      **非有限浮点入参的契约**（W58 / D-94 第三类浮点入参）：入参方向的结构体
+ *      （`XnStratCommon` / `XnSwarfOpts` / `XnTrochoidOpts` / `XnZLevelOpts` /
+ *      `XnParamDesc`）的**每一个**浮点字段为 NaN / ±Inf ⇒ `XN_BAD_PARAM`，且
+ *      **失败时出参逐字节未改写**（哨兵同时查"指针变量"与"被指内存"两处）。
+ *      **出参方向**（`Xn*_DefaultOpts` / `XnStratCommon_Default` 这类默认值
+ *      填充器）**不做**非有限拒绝——它们没有入参可校验。
+ *      机理：NaN 与任何值比较**恒为 false** ⇒ 穿过所有 `> tol` 类判据 ⇒
+ *      **判据静默失效**（不是"值不准"）；`+Inf` 穿得过 `!(x > 0.0)` 这类判据。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Handle.h、
  *           XN/Core/Mem.h、XN/Strategy/ 下的 11 个族契约头 + 注册表 + 通用参数
  *  导出:   用例 Unit.StrategyRegistryAllFamilies /
  *          Unit.StrategyDuplicateRegister / Unit.StrategyRunLayoutGuard
- *  不变量: 11 个内建策略键全部可查；同名键不覆盖；失败路径不改写 `*out`
+ *  不变量: 11 个内建策略键全部可查；同名键不覆盖；失败路径不改写 `*out`；
+ *          非有限浮点入参一律 XN_BAD_PARAM
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W58：非有限浮点入参的契约（**并入既有用例**，不新增
+ *                    用例名）：通用参数 / 三个族选项 / 参数表边界的 NaN 与
+ *                    ±Inf 矩阵 ⇒ XN_BAD_PARAM + 出参哨兵未改写；参数表边界的
+ *                    登记时拒绝；摆动半径"非有限 vs 摆幅非法"的分流。
  *      2026-10-20  rev1  初版（W27 测试组：L6 策略注册表与统一入口的行为断言）
  *      2026-10-20  rev2  W41：修**宿主选项块欠容量**导致的栈越界读
  *                    （`optsBuf` 64 → 128 字节 + 逐族断言 `optsSize <= 容量`）
@@ -64,6 +78,9 @@
 #include "XN/Strategy/Trochoid.h"
 #include "XN/Strategy/ZLevel.h"
 
+#include <limits>
+#include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -136,6 +153,178 @@ bool IsRegisteredStatus(XnStatus st)
     return strcmp(XnStatus_Text(st), "XN_UNKNOWN") != 0;
 }
 
+// ── W58：非有限浮点入参的契约（D-94 第三类浮点入参） ─────────────────────────
+//
+//  **入参方向 vs 出参方向**：本文件断言的全部是**入参方向**的结构体
+//  （`XnStratCommon` / `XnSwarfOpts` / `XnTrochoidOpts` / `XnZLevelOpts` /
+//  `XnParamDesc`）⇒ 其浮点字段为 NaN/±Inf 时必须 `XN_BAD_PARAM`。
+//  **出参方向**（`XnStratCommon_Default` / `Xn*_DefaultOpts` 这类默认值填充器）
+//  **不**做非有限拒绝——它们没有入参可校验。
+
+/// 坏值全集：NaN / +Inf / −Inf（**不抽样**：D-88 的"探针优先于读码"口径）。
+struct BadValue
+{
+    const char* name;  ///< 坏值名（诊断用）
+    double      v;     ///< 坏值
+};
+
+const BadValue kBadValues[3] = {
+    { "NaN",  std::numeric_limits<double>::quiet_NaN() },
+    { "+Inf", HUGE_VAL },
+    { "-Inf", -HUGE_VAL },
+};
+
+/// 出参哨兵：64 字节全 0x5A ＋ 一个指向它的 `XnToolpath*`。
+/// @note 失败路径必须**两处都不动**：指针变量本身（实现可能改写 `*out`）与
+///       被指内存（实现可能写穿）。只查其一 ⇒ 半个哨兵，判据不完整。
+struct ToolpathSentinel
+{
+    unsigned char buf[64];  ///< 被指内存（哨兵填充）
+    XnToolpath*  out;       ///< 出参指针（哨兵填充）
+};
+
+/// 铺哨兵。
+void SentinelInit(ToolpathSentinel* s)
+{
+    memset(s->buf, 0x5A, sizeof(s->buf));
+    s->out = reinterpret_cast<XnToolpath*>(s->buf);
+}
+
+/// 哨兵是否**逐字节未改写**。
+bool SentinelIntact(ToolpathSentinel* s)
+{
+    if (s->out != reinterpret_cast<XnToolpath*>(s->buf)) {
+        return false;
+    }
+    for (size_t i = 0; i < sizeof(s->buf); ++i) {
+        if (s->buf[i] != 0x5A) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// 通用参数（`XnStratCommon`）的**非有限矩阵**：逐字段 × 逐坏值。
+/// @param opts 该族的**合法**选项块（族自身要能通过校验，才能证明失败是
+///             "通用参数坏了"造成的，而不是"族选项坏了"）。
+void CheckCommonNonFinite(XnArena* arena, XnHandle op, XnHandle strat, const void* opts)
+{
+    struct FieldRef
+    {
+        const char*              name;
+        double XnStratCommon::*   p;
+    };
+    const FieldRef fields[] = {
+        { "chordTol", &XnStratCommon::chordTol },
+        { "stepover", &XnStratCommon::stepover },
+        { "safeZ",    &XnStratCommon::safeZ },
+    };
+    for (size_t f = 0; f < sizeof(fields) / sizeof(fields[0]); ++f) {
+        for (int b = 0; b < 3; ++b) {
+            XnStratCommon c;
+            XN_CHECK_STATUS(XnStratCommon_Default(&c));
+            c.*(fields[f].p) = kBadValues[b].v;
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            const XnStatus st = XnStrategy_Run(0, strat, op, &c, opts, arena, nullptr, &s.out);
+            XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+    }
+}
+
+/// 等高铣选项（`XnZLevelOpts`，6 个 double）的**非有限矩阵**。
+void CheckZLevelOptsNonFinite(XnArena* arena, XnHandle op, XnHandle strat,
+                                const XnStratCommon* common)
+{
+    XnZLevelOpts base;
+    XnZLevel_DefaultOpts(&base);
+    struct FieldRef
+    {
+        const char*            name;
+        double XnZLevelOpts::*  p;
+    };
+    const FieldRef fields[] = {
+        { "stepDown", &XnZLevelOpts::stepDown }, { "stepOver", &XnZLevelOpts::stepOver },
+        { "cutAngle", &XnZLevelOpts::cutAngle }, { "rampAngle", &XnZLevelOpts::rampAngle },
+        { "helixDiaFactor", &XnZLevelOpts::helixDiaFactor },
+        { "steepAngle", &XnZLevelOpts::steepAngle },
+    };
+    for (size_t f = 0; f < sizeof(fields) / sizeof(fields[0]); ++f) {
+        for (int b = 0; b < 3; ++b) {
+            XnZLevelOpts o = base;
+            o.*(fields[f].p) = kBadValues[b].v;
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            const XnStatus st = XnStrategy_Run(0, strat, op, common, &o, arena,
+                                               nullptr, &s.out);
+            XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+    }
+}
+
+/// 侧铣选项（`XnSwarfOpts`，4 个 double）的**非有限矩阵**。
+void CheckSwarfOptsNonFinite(XnArena* arena, XnHandle op, XnHandle strat,
+                              const XnStratCommon* common)
+{
+    XnSwarfOpts base;
+    XnSwarf_DefaultOpts(&base);
+    struct FieldRef
+    {
+        const char*          name;
+        double XnSwarfOpts::*  p;
+    };
+    const FieldRef fields[] = {
+        { "leadAngle", &XnSwarfOpts::leadAngle }, { "trailAngle", &XnSwarfOpts::trailAngle },
+        { "offset", &XnSwarfOpts::offset }, { "resThk", &XnSwarfOpts::resThk },
+    };
+    for (size_t f = 0; f < sizeof(fields) / sizeof(fields[0]); ++f) {
+        for (int b = 0; b < 3; ++b) {
+            XnSwarfOpts o = base;
+            o.*(fields[f].p) = kBadValues[b].v;
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            const XnStatus st = XnStrategy_Run(0, strat, op, common, &o, arena,
+                                               nullptr, &s.out);
+            XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+    }
+}
+
+/// 摆线选项（`XnTrochoidOpts`，8 个 double）的**非有限矩阵**。
+void CheckTrochoidOptsNonFinite(XnArena* arena, XnHandle op, XnHandle strat,
+                                const XnStratCommon* common)
+{
+    XnTrochoidOpts base;
+    XnTrochoid_DefaultOpts(&base);
+    struct FieldRef
+    {
+        const char*             name;
+        double XnTrochoidOpts::*  p;
+    };
+    const FieldRef fields[] = {
+        { "rc", &XnTrochoidOpts::rc }, { "apRad", &XnTrochoidOpts::apRad },
+        { "apRatio", &XnTrochoidOpts::apRatio }, { "arcMinDeg", &XnTrochoidOpts::arcMinDeg },
+        { "arcMaxDeg", &XnTrochoidOpts::arcMaxDeg },
+        { "axisTiltDeg", &XnTrochoidOpts::axisTiltDeg }, { "fz", &XnTrochoidOpts::fz },
+        { "stepDown", &XnTrochoidOpts::stepDown },
+    };
+    for (size_t f = 0; f < sizeof(fields) / sizeof(fields[0]); ++f) {
+        for (int b = 0; b < 3; ++b) {
+            XnTrochoidOpts o = base;
+            o.*(fields[f].p) = kBadValues[b].v;
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            const XnStatus st = XnStrategy_Run(0, strat, op, common, &o, arena,
+                                               nullptr, &s.out);
+            XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+    }
+}
+
 } // namespace
 
 // ── 注册表：11 族全部接线，且键 / 族 / 参数表三者自洽 ─────────────────────
@@ -179,6 +368,17 @@ XN_TEST(Unit, StrategyRegistryAllFamilies)
             XN_CHECK_TRUE(params[k].name != nullptr);
             XN_CHECK_TRUE(params[k].offset >= 0);
             XN_CHECK_TRUE(params[k].offset < optsSize);
+            /* 参数表的三个 double（边界与默认值）**必须有限**（W58 / D-94）。
+             * 边界是**判据的两端**（下游 `src/Plan/Batch.cpp` 的越界判据写作
+             * `minVal <= maxVal && (value < minVal || value > maxVal)`）：
+             * NaN 边界让第一项**恒为 false** ⇒ **整个越界判据被架空** ⇒
+             * 越界值被静默接受（实测 999.0 > maxVal 10.0 被接受）；
+             * `defVal` 是模板解析结果的"引擎默认值" ⇒ NaN 会一路进工艺。
+             * ⇒ 内建族的表**必须**全有限：这一条对 11 个族逐个断言，
+             *   新增族写错边界时**当场**判红，而不是等下游静默答错。 */
+            XN_CHECK_TRUE(isfinite(params[k].minVal));
+            XN_CHECK_TRUE(isfinite(params[k].maxVal));
+            XN_CHECK_TRUE(isfinite(params[k].defVal));
         }
         XN_CHECK_TRUE(params[nParams].name == nullptr);
     }
@@ -287,6 +487,50 @@ XN_TEST(Unit, StrategyDuplicateRegister)
     /* 空指针：参数非法。 */
     XN_CHECK_STATUS_EQ(XnStrategy_Register(0, nullptr, &bad), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnStrategy_Register(0, &fresh, nullptr), XN_BAD_PARAM);
+
+    /* ── W58：参数表里的**非有限边界/默认值** ⇒ 登记即拒 ────────────────────
+     * 防的回归：带 NaN 边界的参数表进了注册表 ⇒ 下游 `src/Plan/Batch.cpp` 的
+     * 越界判据 `pd.minVal <= pd.maxVal && (...)` 的**第一项恒为 false**
+     * ⇒ **整个越界判据被架空** ⇒ 越界值（实测 999.0 > maxVal 10.0）被
+     * **静默接受**并写进参数集（危害证明见交付报告）。
+     * ⇒ 登记时一次拒（`XN_BAD_PARAM`），**失败时句柄出参逐字节未改写**。
+     * 依据：D-94（凡入参是结构体指针，必须审计该结构体的全部浮点字段）。*/
+    {
+        struct BoundRef
+        {
+            const char*             name;
+            double XnParamDesc::*     p;
+        };
+        const BoundRef bounds[] = {
+            { "minVal", &XnParamDesc::minVal },
+            { "maxVal", &XnParamDesc::maxVal },
+            { "defVal", &XnParamDesc::defVal },
+        };
+        int32_t caseIdx = 0;
+        for (size_t bi = 0; bi < sizeof(bounds) / sizeof(bounds[0]); ++bi) {
+            for (int b = 0; b < 3; ++b) {
+                XnParamDesc badParams[2];
+                memcpy(badParams, kDummyParams, sizeof(badParams));
+                badParams[0].*(bounds[bi].p) = kBadValues[b].v;
+
+                XnStrategyDesc badDesc = dup;
+                /* 键必须**静态存储**：注册表按值存描述符（`key` 指针会被留存），
+                   栈上的键在登记返回后即悬垂。*/
+                static char keys[9][32];
+                char* key = keys[caseIdx];
+                snprintf(key, sizeof(keys[0]), "w58_nonfinite_%d", caseIdx);
+                ++caseIdx;
+                badDesc.key = key;
+                badDesc.params = badParams;
+                badDesc.nParams = 1;
+                badDesc.optsSize = 16;
+
+                XnHandle h2 = kHandleSentinel;
+                XN_CHECK_STATUS_EQ(XnStrategy_Register(0, &badDesc, &h2), XN_BAD_PARAM);
+                XN_CHECK_EQ(h2, kHandleSentinel);
+            }
+        }
+    }
 }
 
 // ── 统一入口：布局自证 + 诚实桩 + 失败不改写出参 ──────────────────────────
@@ -390,6 +634,71 @@ XN_TEST(Unit, StrategyRunLayoutGuard)
                                           &tpOut);
     XN_CHECK_STATUS_EQ(stZl, XN_NOT_IMPLEMENTED);
     XN_CHECK_TRUE(tpOut == reinterpret_cast<XnToolpath*>(tpSentinel));
+
+    /* ── W58：非有限浮点入参的契约（D-94 第三类浮点入参） ────────────────────
+     * 防的回归：NaN 穿过所有 `> tol` 类判据（NaN 与任何值比较**恒为 false**）
+     * ⇒ **判据静默失效**（离散步长 / 抬刀高度判据失效能产出自交刀路）；
+     * `+Inf` 穿得过 `!(x > 0.0)` 这类判据。
+     * ⇒ 通用参数与族选项的**每一个**浮点字段为 NaN / ±Inf ⇒ `XN_BAD_PARAM`，
+     *   且**失败时 `*out` 逐字节未改写**（哨兵实测：指针 + 被指内存都查）。
+     *   **不夹值、不换缺省**（修法口径第 1、2 条）。*/
+    {
+        XnHandle sw = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_SWARF, &sw));
+        XnHandle tc = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_TROCHOID, &tc));
+
+        XnSwarfOpts swOpts;
+        XnSwarf_DefaultOpts(&swOpts);
+        XnTrochoidOpts tcOpts;
+        XnTrochoid_DefaultOpts(&tcOpts);
+
+        /* 通用参数（三个 float 字段 × 三个坏值 × 三个族）。 */
+        CheckCommonNonFinite(arena, op, zl, &zlOpts);
+        CheckCommonNonFinite(arena, op, sw, &swOpts);
+        CheckCommonNonFinite(arena, op, tc, &tcOpts);
+
+        /* 族选项（等高铣 6 + 侧铣 4 + 摆线 8 个 double）。 */
+        CheckZLevelOptsNonFinite(arena, op, zl, &common);
+        CheckSwarfOptsNonFinite(arena, op, sw, &common);
+        CheckTrochoidOptsNonFinite(arena, op, tc, &common);
+
+        /* **摆动半径的"非有限"与"摆幅非法"必须分开**（Trochoid.h 明文）：
+         * 有限但 `rc <= 0` ⇒ `XN_MATH_SELF_INTERSECT`（工艺/几何问题）；
+         * 非有限 ⇒ `XN_BAD_PARAM`（入参不是数）。
+         * 防的回归：把两者混为一谈 ⇒ 调用方把"垃圾输入"误读成"这把刀摆不动"，
+         * 于是去换刀而不是去查入参。 */
+        XnTrochoidOpts negRc = tcOpts;
+        negRc.rc = -0.5;
+        ToolpathSentinel negSentinel;
+        SentinelInit(&negSentinel);
+        const XnStatus stNegRc = XnStrategy_Run(0, tc, op, &common, &negRc, arena, nullptr,
+                                                &negSentinel.out);
+        XN_CHECK_STATUS_EQ(stNegRc, XN_MATH_SELF_INTERSECT);
+        XN_CHECK_TRUE(SentinelIntact(&negSentinel));
+
+        /* **合法入参的产出逐位不变**：三个族用**各自的默认选项**（全部有限合法）
+         * 走统一入口 ⇒ 同一个诚实桩返回码 + 同一个"出参未改写"。
+         * 防的回归：新增的有限性校验误伤了合法入参（把默认值当坏值）。 */
+        {
+            struct Legal { const char* key; const void* opts; };
+            const Legal legal[] = {
+                { XN_STRAT_KEY_ZLEVEL, &zlOpts },
+                { XN_STRAT_KEY_SWARF, &swOpts },
+                { XN_STRAT_KEY_TROCHOID, &tcOpts },
+            };
+            for (size_t li = 0; li < sizeof(legal) / sizeof(legal[0]); ++li) {
+                XnHandle h = XN_HANDLE_NULL;
+                XN_CHECK_STATUS(XnStrategy_Find(legal[li].key, &h));
+                ToolpathSentinel s;
+                SentinelInit(&s);
+                const XnStatus st = XnStrategy_Run(0, h, op, &common, legal[li].opts, arena,
+                                                   nullptr, &s.out);
+                XN_CHECK_STATUS_EQ(st, XN_NOT_IMPLEMENTED);
+                XN_CHECK_TRUE(SentinelIntact(&s));
+            }
+        }
+    }
 
     XnArena_Destroy(arena);
 }

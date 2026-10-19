@@ -32,6 +32,10 @@
  *  线程:   ctx-confined（注册须在引擎初始化期完成，运行期只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W58：补**非有限浮点入参的拒绝契约**（纯注释，零 ABI）——
+ *                    `XnStrategy_Register` 拒非有限的参数表边界/默认值；
+ *                    `XnStrategy_Run` 拒 `common` 与族选项的非有限浮点字段
+ *                    （D-94 第三类浮点入参）。
  *      2026-10-12  rev1  初版（阶段一：L6 策略契约冻结）
  *============================================================================*/
 #ifndef XN_STRATEGY_STRATEGY_H
@@ -74,6 +78,13 @@ typedef enum XnParamType {
 } XnParamType;
 
 /// 参数描述（参数面板与模板的自动来源）[STABLE]
+///
+/// @note **三个 double 字段必须有限**（登记契约，`XnStrategy_Register` 强制）：
+///        `minVal` / `maxVal` 是**越界判据的两端**，`defVal` 是**模板解析结果的
+///        "引擎默认值"**。NaN 边界会让下游的越界判据**整个被架空**（NaN 与任何值
+///        比较恒假 ⇒ `minVal <= maxVal` 恒不成立 ⇒ 越界值被静默接受），
+///        NaN 默认值会一路进工艺参数集 ⇒ 故登记时即拒（`XN_BAD_PARAM`），
+///        **不夹值、不换缺省**。
 typedef struct XnParamDesc {
     const char*   name;     ///< 参数键名（ASCII，<= 32，全局唯一于本策略）
     XnParamType   type;     ///< 类型
@@ -109,11 +120,22 @@ typedef struct XnStrategyDesc {
  * @param[in] desc 策略描述符（`desc->params` 生命周期须覆盖运行期）。
  * @param[out] out 接收策略句柄。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法（如 `key` 为空、params 无 NULL 结尾）。
+ * @retval XN_BAD_PARAM 参数非法（如 `key` 为空、params 无 NULL 结尾、
+ *         **参数表的 `minVal` / `maxVal` / `defVal` 非有限**）。
  * @retval XN_OVERFLOW 同名策略已注册（**不覆盖**：静默覆盖会让已存档的工艺
  *         文件指向错误的实现）。
  * @note **注册只在引擎初始化期允许**。运行期注册会使"策略键 → 实现"的映射
  *       在进程生命周期内漂移，破坏工艺存档的可复现性。
+ * @note **rev2 补注（D-103）——描述符里的**全部**指针都必须活得比注册表久**：
+ *       本入口把 `XnStrategyDesc` **按值**存入全局注册表 ⇒ `desc->key` /
+ *       `desc->name` / `desc->prereq` **以及** `desc->params` 指向的一切
+ *       （参数表本身与表内各 `XnParamDesc.name`）**都必须在注册表存活期间有效**。
+ *       此前本头只注了 `desc->params` 的生命周期 ⇒ **契约缺口**：
+ *       实测把 `key` 放在栈上、登记返回后即悬垂 ⇒ 后续登记会把该条目**误判成同名**
+ *       （`XN_OVERFLOW`），而真正的原因是**调用方违约**，不是"策略已存在" ⇒
+ *       诊断会误导。⇒ **登记时务必用静态存储期或与引擎同寿命的缓冲**。
+ *       下一版考虑"注册表**拷贝**字符串"或提供 `unregister`，本轮不改（属全局表
+ *       生命周期设计，且**破坏性**）。
  */
 XnStatus XnStrategy_Register(int32_t part, const XnStrategyDesc* desc,
                              XnHandle* out);
@@ -153,7 +175,8 @@ XnStatus XnStrategy_Find(const char* key, XnHandle* out);
  *                       **更新后 `predicted` 置 1**，见 Setup.h 更新纪律）。
  * @param[out]    out   接收刀路（借用视图，随 Arena 生命周期）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 与策略 `optsSize` 不符。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 与策略 `optsSize` 不符，
+ *         **或 `common` / 族选项的任一浮点字段非有限**（NaN / ±Inf）。
  * @retval XN_STRAT_EMPTY_REGION 加工区域为空。
  * @retval XN_STRAT_UNREACHABLE 区域不可达（刀具过小/余量不足/夹具阻挡）。
  * @retval XN_STRAT_TOL_NOT_MET  离散公差严于几何能力。
@@ -161,6 +184,12 @@ XnStatus XnStrategy_Find(const char* key, XnHandle* out);
  * @note `opts` 的实际类型由策略决定，故本入口取 `const void*` 语义
  *       （以 `const XnStratOptsBase*` 传入）。**布局由 `structSize` 自证**，
  *       不做静默重解释——传错布局必须显式失败。
+ * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：`common` 的
+ *       `chordTol` / `stepover` / `safeZ` 与族选项的全部浮点字段，任一为
+ *       NaN / ±Inf ⇒ `XN_BAD_PARAM`，且**失败时 `*out` 逐字节未改写**。
+ *       理由：NaN 与任何值比较**恒为 false** ⇒ NaN 穿过所有 `> tol` 类判据 ⇒
+ *       **判据静默失效**（离散步长 / 抬刀高度判据失效能产出自交刀路）；
+ *       `+Inf` 则穿得过 `!(x > 0.0)` 这类判据。**不夹值、不换缺省**。
  *
  * @note **rev2（2026-10-19，负责人裁决 D-10）**：新增 `common` 形参，
  *       把**通用参数**与**族特有参数**分开传。原设计只有 `const void* opts`

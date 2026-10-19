@@ -104,6 +104,13 @@
  *                      （XnTrochoid_PlanLayers 的 z 序列与层数）、进刀/退刀量
  *                      （层间 plunge 与 retract 均 = dz）。参数布局版本不变
  *                      （字段未增删，仅语义接通）。
+ *      2026-10-20  rev4  W58：① 族入口的**通用参数非有限拒绝**（D-94 第三类浮点
+ *                      入参）——`XnStratCommon` 的 `chordTol` / `stepover` /
+ *                      `safeZ` 非有限 ⇒ `XN_BAD_PARAM`（原先只查 `> 0`，NaN 穿过
+ *                      ⇒ 离散步长与抬刀判据静默失效；`safeZ` 原先**根本没查**）；
+ *                      ② 摆动半径 `rc` 的**非有限**与**有限非法**分流——非有限 ⇒
+ *                      `XN_BAD_PARAM`（入参不是数），有限且 `<= 0` ⇒ 仍按本头明文
+ *                      报 `XN_MATH_SELF_INTERSECT`（摆幅非法）。零 ABI。
  *============================================================================*/
 
 #include "XN/Tool/Tool.h"
@@ -523,11 +530,37 @@ extern "C" XnStatus XnTrochoid_PlanLayers(const XnTrochoidLayerInput* in,
 // ── 参数校验（纯算术：不依赖任何几何量） ───────────────────────────────────────
 static XnStatus sValidateOpts(const XnTrochoidOpts* o, const XnStratCommon* c)
 {
-    if (c->chordTol <= 0.0 || c->stepover <= 0.0 || c->passes < 1) {
+    /* **通用参数也是本族入口的入参**（`const XnStratCommon*`）⇒ 按 D-94 第三类
+       浮点入参的规约，本族入口必须审它的**全部**浮点字段：`chordTol` / `stepover`
+       / `safeZ`。`XnStrategy_Run` 在分派前已审过一遍（`Strategy.cpp` 的
+       `sValidateCommon`），此处**再审一遍**是因为族入口本身是**导出的 C 符号**、
+       可被直接链接调用——统一入口不是它唯一的调用者。
+       NaN 穿过 `> 0` 类判据（比较恒假）⇒ 离散步长判据静默失效；`safeZ` 决定
+       抬刀/快移参考高度，非有限 ⇒ 抬刀判据失效（抬不过腔口 ⇒ 快移穿工件）。*/
+    if (!isfinite(c->chordTol) || !(c->chordTol > 0.0)) {
         return XN_BAD_PARAM;
     }
-    if (!isfinite(o->rc) || !(o->rc > 0.0)) {
-        return XN_MATH_SELF_INTERSECT;    // 摆动幅度非法（Trochoid.h 明文）
+    if (!isfinite(c->stepover) || !(c->stepover > 0.0)) {
+        return XN_BAD_PARAM;
+    }
+    if (c->passes < 1) {
+        return XN_BAD_PARAM;                // 走刀次数至少 1
+    }
+    if (!isfinite(c->safeZ)) {
+        return XN_BAD_PARAM;                // 安全面高度必须有限（负值 = 毛坯顶面）
+    }
+    /* 摆动半径：**非有限**与**有限但非法**是两类失败，**不可混用**：
+       ① 非有限（NaN / ±Inf）⇒ 入参不是数 ⇒ `XN_BAD_PARAM`（与本文件内**约束
+          求解入口**同一口径：先判有限、再判幅度）；
+       ② 有限但 `rc <= 0` ⇒ 摆幅非法 ⇒ `XN_MATH_SELF_INTERSECT`（本头明文：
+          "摆动幅度非法（`rc <= 0`）返回 `XN_MATH_SELF_INTERSECT`"）——
+          那是**工艺/几何**问题，不是入参问题，两者混用会让调用方把
+          "垃圾输入"误读成"这把刀摆不动"。*/
+    if (!isfinite(o->rc)) {
+        return XN_BAD_PARAM;                // 摆动半径非有限 ⇒ 入参非法
+    }
+    if (!(o->rc > 0.0)) {
+        return XN_MATH_SELF_INTERSECT;      // 摆动幅度非法（Trochoid.h 明文）
     }
     if (!isfinite(o->apRad) || !(o->apRad > 0.0)) {
         return XN_BAD_PARAM;

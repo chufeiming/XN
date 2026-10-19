@@ -74,6 +74,8 @@
  *                      改判为通用层量）中取**追加到末尾**——只有末尾追加
  *                      不动既有字段的 `offset`。本族与 HSM 族的
  *                      `XnStrategyDesc.version` 随之递增（布局变更必须递增）。
+ *      2026-10-20  rev3  W58：补**非有限浮点入参的拒绝契约**与"`rc` 非有限 vs
+ *                      摆幅非法"的分流说明（纯注释，零 ABI；D-94 第三类浮点入参）。
  *============================================================================*/
 #ifndef XN_STRATEGY_TROCHOID_H
 #define XN_STRATEGY_TROCHOID_H
@@ -108,6 +110,17 @@ extern "C" {
  *        07 篇 §7.1 的几何关系导出；给出第二组自相矛盾的输入会造出两个真值源。
  *  @note **`rc` 与 `fz` 属本族**：`rc` 是摆动填充的定义量；`fz` 因约束④
  *        （单齿未切刃间距不得超过摆线提供的切深）而与本族几何量绑定。
+ *  @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：本结构的 8 个
+ *        double（`rc` / `apRad` / `apRatio` / `arcMinDeg` / `arcMaxDeg` /
+ *        `axisTiltDeg` / `fz` / `stepDown`）任一为 NaN / ±Inf ⇒ 消费方
+ *        （`XnStrategy_Run` 与本族族入口）返回 `XN_BAD_PARAM`，**失败时出参
+ *        逐字节未改写**。理由：NaN 与任何值比较**恒为 false** ⇒ 穿过所有
+ *        `> tol` 类判据 ⇒ **判据静默失效**（如弧角窗口判据失效能产出过载摆线）。
+ *        **不夹值、不换缺省**。
+ *        ⚠️ **与"摆幅非法"严格分开**：`rc` **有限**但 `<= 0` 仍按本头明文报
+ *        `XN_MATH_SELF_INTERSECT`（那是工艺/几何问题）；**非有限**才报
+ *        `XN_BAD_PARAM`（入参不是数）。两者混用会让调用方把垃圾输入误读成
+ *        "这把刀摆不动"。
  */
 typedef struct XnTrochoidOpts {
     int32_t structSize;  ///< 必须为 `sizeof(XnTrochoidOpts)`；版本化打头

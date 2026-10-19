@@ -68,6 +68,8 @@
  *  线程:   ctx-confined（纯数据头；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W58：补**非有限浮点入参的拒绝契约**（纯注释，零 ABI；
+ *                    D-94 第三类浮点入参）。
  *      2026-10-19  rev1  初版（阶段一：L6 策略契约冻结；策略组 A）
  *============================================================================*/
 #ifndef XN_STRATEGY_ZLEVEL_H
@@ -129,6 +131,13 @@ typedef enum XnZLevelRef {
  *  @note **本族不承载留量、离散公差、刀具半径与安全平面高度**：它们分别由
  *        `XnOperation.stockAllow`、`XnGeomSet.tolEff`、`XnTool` 与（尚缺的）
  *        通用层承担，重复定义会让同一工艺量出现两个真值源。
+ *  @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：本结构的 6 个
+ *        double（`stepDown` / `stepOver` / `cutAngle` / `rampAngle` /
+ *        `helixDiaFactor` / `steepAngle`）任一为 NaN / ±Inf ⇒ 消费方
+ *        （`XnStrategy_Run` 与本族族入口）返回 `XN_BAD_PARAM`，**失败时出参
+ *        逐字节未改写**。理由：NaN 与任何值比较**恒为 false** ⇒ 穿过所有
+ *        `> tol` 类判据 ⇒ **判据静默失效**（如层高/步距判据失效能产出自交刀路；
+ *        陡面阈值失效则陡面不分流 ⇒ 切深失控）。**不夹值、不换缺省**。
  */
 typedef struct XnZLevelOpts {
     int32_t      structSize;     ///< 必须为 `sizeof(XnZLevelOpts)`；版本化打头
