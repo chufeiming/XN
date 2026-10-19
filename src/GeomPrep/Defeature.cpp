@@ -181,7 +181,12 @@ constexpr int32_t kDefeatMaxLogs = 2048;  ///< 逐条判定日志容量（元素
 constexpr XnStatus kHonestStub = XN_NOT_IMPLEMENTED;
 
 // ── 角度容差的兜底值（rad）─────────────────────────────────────────
+// ⚠️ 该常量**只在 `XN_HAVE_XK` 块内被使用**（容差解析在 XK 路径里）
+//    ⇒ 必须与使用点同块，否则未接 XK 的构型下它是未使用常量
+//    ⇒ clang 的 `-Wunused-const-variable` 判红（gcc 默认不报 ⇒ 只有 clang 构型能发现）。
+#ifdef XN_HAVE_XK
 constexpr double kDefaultAngTol = 1e-6;
+#endif  // XN_HAVE_XK
 
 // ── 引擎默认判据（《04 篇》§2.2 的工程默认值）──────────────────────────
 constexpr double kDefaultApMin = 0.5;        ///< 引擎默认最小切深 A_p_min（mm）

@@ -146,6 +146,11 @@ namespace {
 constexpr int64_t kGeomSetMagic = 0x584E5F4745534554LL;  ///< "XN_GSET"
 
 // ── 几何准备默认参数族（《04 篇》§4.1；与 `Prep.cpp` 同值，同源）──────────
+// ⚠️ 以下四个常量**只在 `XN_HAVE_XK` 块内被使用**（面聚类/分类判据在
+//    `sFetchGeomData` 的 XK 路径里）⇒ 必须与使用点**同块**，否则**未接 XK 的
+//    构型**下它们是未使用常量 ⇒ clang 的 `-Wunused-const-variable` 判红
+//    （gcc 默认不报这个 ⇒ **只有 clang 构型能发现**，D-109 记录）。
+#ifdef XN_HAVE_XK
 constexpr double kDefaultBaseAngleDeg = 15.0; ///< 底面/侧壁分界角（度）
 constexpr double kDefaultMinFaceArea  = 0.5;  ///< 最小面面积（mm²）
 
@@ -154,6 +159,7 @@ constexpr double kDefaultAngTol = 1e-6;
 
 /// 圆周率（度 ↔ 弧度换算；不引 `<math.h>` 的 `M_PI`，其可移植性无保证）。
 constexpr double kPi = 3.14159265358979323846;
+#endif  // XN_HAVE_XK
 
 /// 诚实桩的**唯一**返回码（未接几何内核时"能力缺失"的标准表达）。
 constexpr XnStatus kHonestStub = XN_NOT_IMPLEMENTED;

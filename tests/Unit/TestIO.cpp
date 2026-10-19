@@ -388,7 +388,13 @@ XN_TEST(Unit, IoFormatFailurePaths)
     /* ── ② 头部被改（头 CRC 覆盖 [0,28)）⇒ XN_IO_CRC ──────────────────── */
     {
         uint8_t bad[kBufMax];
-        memcpy(bad, buf, static_cast<size_t>(container.bytes));
+        /* ⚠️ `container.bytes` 在本用例的前置步骤里**被故意改成负数**（头部损坏），
+           而编译器**无法证明**此处它为正 ⇒ 直接 `static_cast<size_t>(负值)` 得到
+           天文数字 ⇒ `memcpy` 的长度越界（`-Wstringop-overflow` 判红，且本质是 UB）。
+           ⇒ 显式**收窄到非负**：为正时长度**逐字节不变**（判据不动），
+           为非正时拷 0 字节（**不静默改判被测行为**）。 */
+        const size_t copyLen = (container.bytes > 0) ? static_cast<size_t>(container.bytes) : 0U;
+        memcpy(bad, buf, copyLen);
         bad[10] = static_cast<uint8_t>(bad[10] ^ 0x5Au);
         XnFormatView view;
         memset(&view, 0, sizeof(view));

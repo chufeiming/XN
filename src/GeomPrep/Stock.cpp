@@ -876,6 +876,12 @@ XnStatus XnStock_BuildClamp(int32_t part, const XnStock* stock,
 #endif
 }
 
+// ⚠️ `#pragma GCC diagnostic pop` 必须与 185 行的 `push` **在同一预处理分支内**
+//    （push 在 `#ifdef XN_HAVE_XK` 块**内**）。若把 pop 放在块**外**，
+//    则**未接 XK 的构型**下"push 被编译掉、pop 还在"
+//    ⇒ clang 报 `pragma diagnostic pop could not pop, no matching push`
+//    ⇒ **只有 clang 构型能发现**（gcc 容忍）。D-109 记录。
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
+}
