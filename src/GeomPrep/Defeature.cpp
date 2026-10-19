@@ -69,10 +69,29 @@
  *          `keepLog == 0` ⇒ 日志区不存在（`payload->logs == nullptr`、nLog = 0）
  *          且不发诊断；`keepLog != 0` ⇒ 日志条数与记录条数一一对应且同序
  *          （`logs[i].elem == recs[i].elem`）；
+ *          **每个面至多一条记录**（圆角 / 窄槽 / 壁三选一）⇒ 记录数 ≤ 面数；
  *          失败路径不改写调用方出参（XN_OVERFLOW 除外，它必须写需求数）
  *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  **兑现冻结头的"记录含'可加工'者"**（D-121 ④）+ **修好
+ *                    薄壁/台阶的"平面成对"判据**（D-121 ⑤）：
+ *                    ① **识别与判定分离**：`sCollectFeatures` 把**不违规**的壁
+ *                    特征也记一条（分类只看间隙落在 STEP 档还是 THINWALL 档，
+ *                    "够不够得着"由 `sJudgeRec` 判）⇒ `nRec` 兑现冻结头语义
+ *                    （"记录总数，含判定为'可加工'的特征"）⇒ 判决轨迹里
+ *                    `XN_DEFEAT_VERDICT_REACHABLE` **可达**（此前恒为 0：
+ *                    改前只记违规特征 ⇒ 记录集恒等于违规集）。
+ *                    ② **间隙量取修正**（薄壁/台阶实测一条不产的根因）：改前取
+ *                    "两个平面各自的沿法向位置之差"，而那两个位置都是从**各自
+ *                    平面上的原点**算的 ⇒ 两者恒 ≈ 0 ⇒ 每对平行面都被当成
+ *                    "重合/退化"跳过 ⇒ 薄壁/台阶**从不触发**。改后取两平面
+ *                    **面上一点之差沿法向的投影**（XK 解析面标架原点必在面上）。
+ *                    ③ 壁特征按"每个平面面取**最近**平行面"计量（改前"首个配对
+ *                    胜出"会漏掉更紧的一对）；**窄槽判定提前**（槽面已被认领 ⇒
+ *                    不再重复记壁特征）⇒ **既有窄槽记录逐字节不变**。
+ *                    ④ **不静默截断**：特征数超记录容量（2048）⇒ 如实报 `XN_OOM`
+ *                    （不产出实体、不改写调用方出参）——既有口径，非新创。
  *      2026-10-20  rev3  **判决轨迹读出口落地**（D-116，负责人裁决取"只追加式
  *                    入口"）：实现 `XnDefeat_AskLogs`（失败契约逐条对齐
  *                    `XnDefeat_AskRecs`；`keepLog == 0` ⇒ `XN_OK` 且 `*n = 0`，
@@ -395,7 +414,27 @@ XnStatus sResolveTolEff(XnPartition* partition, XnHandle body, double* outTolEff
 //    产出该类记录。判据本身（`sJudgeRec`）对全部六类都已完整实现，任何一类的
 //    记录进来都按同一套算术判定。
 //
+// **识别与判定分离**（D-121 ④；兑现冻结头"记录含'可加工'者"）：**分类**只回答
+//    "这是什么特征"（圆角 / 窄槽 / 薄壁 / 台阶），**判决**才回答"够不够得着"
+//    （`sJudgeRec`）。故**不违规的特征也要记一条**：壁特征（成对平行平面）无论
+//    间隙大小都记（间隙落在 STEP 档还是 THINWALL 档由《04 篇》§2.2 判定表的
+//    阈值先后决定），"可达 / 不可达 / 不可分层"由 `sJudgeRec` 给 ⇒ 宿主能读到
+//    **完整判定过程**（可达者也在报告里），`XN_DEFEAT_VERDICT_REACHABLE` 不再
+//    是一个永远取不到的状态。改前只记违规特征 ⇒ `nRec` 恒等于违规数。
+//
+// **壁特征的量化口径**：每个平面面取其**最近**的平行面（间隙最小的那一对）——
+//    最紧的那对才是该面的约束；改前的"首个配对胜出"会漏掉更紧的一对。间隙的
+//    **量取**必须是两平面**面上一点之差沿法向的投影**（XK 解析面标架的原点
+//    必在面上），**不是**"两个平面各自的有符号位置之差"（那两者都从各自平面
+//    上的原点算起 ⇒ 恒 ≈ 0 ⇒ 每对平行面都被误判成"重合/退化"而跳过 ⇒
+//    薄壁/台阶一条不产）。
+//
+// **窄槽判定先于壁判定**：槽面（横向尺寸 < 2·R_eff）已被认领 ⇒ 不再重复记
+//    壁特征 ⇒ **既有窄槽记录逐字节不变**（改前窄槽排在壁判定之后，但壁判定
+//    从未生效，故两者等价）。
+//
 // **输出按面下标升序**（确定性优先，《00 篇》P6：同一输入必得同一记录集）。
+// **每个面至多一条记录**（圆角 / 窄槽 / 壁三选一）⇒ 记录数 ≤ 面数。
 XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatEff& eff,
                           XnDefeatRec* recs, int32_t cap, XnDefeatScan* out)
 {
@@ -481,13 +520,15 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
         kinds[i] = XN_UNREACH_NONE;
         sizes[i] = 0.0;
     }
-    // 平面面的法向与位置（供 ⑤ 的平行成对判定）
+    // 平面面的法向与**面上一点**（供 ⑥ 的平行成对判定）
+    // ⚠️ 存的是**面上一点**（XK 解析面标架的原点），不是"沿法向的位置"——
+    //    后者对平面恒 ≈ 0（原点与质心都在面上）⇒ 两平面的间隙会被量成 0。
     double* planeN = nullptr;
-    double* planeP = nullptr;
+    double* planeO = nullptr;
     int32_t* planeIdx = nullptr;
     st = XN_ARENA_NEW(owned, double, nFace * 3, &planeN);
     if (st == XN_OK) {
-        st = XN_ARENA_NEW(owned, double, nFace, &planeP);
+        st = XN_ARENA_NEW(owned, double, nFace * 3, &planeO);
     }
     if (st == XN_OK) {
         st = XN_ARENA_NEW(owned, int32_t, nFace, &planeIdx);
@@ -530,16 +571,18 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
             continue;                             // 退化点：本层不判别（不猜）
         }
         if (ptype == XK_SURFPT_PLANAR) {
-            // 平面：记法向与沿法向的位置（供平行成对判定）
+            // 平面：记法向与**面上一点**（供 ⑥ 的平行成对判定量间隙）
             const double nx = axis.x;
             const double ny = axis.y;
             const double nz = axis.z;
             planeN[3 * nPlane + 0] = nx;
             planeN[3 * nPlane + 1] = ny;
             planeN[3 * nPlane + 2] = nz;
-            planeP[nPlane] = (metric[i].center[0] - origin.x) * nx +
-                             (metric[i].center[1] - origin.y) * ny +
-                             (metric[i].center[2] - origin.z) * nz;
+            // 标架原点**在平面上**（`XkPlane_Make` 的约定）⇒ 它是"面上一点"，
+            // 用它量两平面的间隙（沿法向的投影）才是真间隙。
+            planeO[3 * nPlane + 0] = origin.x;
+            planeO[3 * nPlane + 1] = origin.y;
+            planeO[3 * nPlane + 2] = origin.z;
             planeIdx[nPlane] = i;
             ++nPlane;
             continue;
@@ -582,51 +625,9 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
         kinds[i] = (dIn > dFace) ? XN_UNREACH_INFILLET : XN_UNREACH_OUTFILLET;
         sizes[i] = r;
     }
-    // ⑤ 平面成对判定：平行平面的间隙 ⇒ 薄壁 / 台阶
-    //    分组：法向与组轴 |n·u| >= cos(angTol) 的面归入同组（u 取组内首个法向）。
-    for (int32_t a = 0; a < nPlane; ++a) {
-        const double axn = planeN[3 * a + 0];
-        const double ayn = planeN[3 * a + 1];
-        const double azn = planeN[3 * a + 2];
-        for (int32_t b = a + 1; b < nPlane; ++b) {
-            const double bxn = planeN[3 * b + 0];
-            const double byn = planeN[3 * b + 1];
-            const double bzn = planeN[3 * b + 2];
-            const double dot = axn * bxn + ayn * byn + azn * bzn;
-            if (fabs(dot) < cosAng) {
-                continue;                           // 不平行
-            }
-            // 间隙：两个平面沿组轴 a 的法向的距离
-            const double gap = fabs(planeP[b] - planeP[a]);
-            if (!(gap > tolEff)) {
-                continue;                           // 重合 / 退化
-            }
-            const int32_t ia = planeIdx[a];
-            const int32_t ib = planeIdx[b];
-            if (gap < eff.apMin) {
-                // 台阶：高度差过小 ⇒ 不可分层
-                if (kinds[ia] == XN_UNREACH_NONE) {
-                    kinds[ia] = XN_UNREACH_STEP;
-                    sizes[ia] = gap;
-                }
-                if (kinds[ib] == XN_UNREACH_NONE) {
-                    kinds[ib] = XN_UNREACH_STEP;
-                    sizes[ib] = gap;
-                }
-            } else if (gap < 2.0 * eff.toolREff) {
-                // 薄壁：两侧不可同时加工
-                if (kinds[ia] == XN_UNREACH_NONE) {
-                    kinds[ia] = XN_UNREACH_THINWALL;
-                    sizes[ia] = gap;
-                }
-                if (kinds[ib] == XN_UNREACH_NONE) {
-                    kinds[ib] = XN_UNREACH_THINWALL;
-                    sizes[ib] = gap;
-                }
-            }
-        }
-    }
-    // ⑥ 窄槽：平面面自身的横向尺寸 < 2·R_eff
+    // ⑤ 窄槽：平面面自身的横向尺寸 < 2·R_eff（《04 篇》§2.2 判定表"窄槽宽 w"）
+    //    **先于壁判定**：槽面已被认领 ⇒ 不再重复记壁特征 ⇒ 既有窄槽记录
+    //    逐字节不变（改前窄槽排在壁判定之后，但壁判定从未生效 ⇒ 等价）。
     for (int32_t p = 0; p < nPlane; ++p) {
         const int32_t i = planeIdx[p];
         if (kinds[i] != XN_UNREACH_NONE) {
@@ -661,15 +662,81 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
             sizes[i] = trans;
         }
     }
+    // ⑥ 薄壁 / 台阶：成对平行平面的间隙 ⇒ 壁特征（《04 篇》§2.2 判定表）
+    //
+    //    **每个平面面取其最近的平行面**（间隙最小的那一对）——最紧的那对才是
+    //    该面的约束；改前的"首个配对胜出"会漏掉更紧的一对。
+    //
+    //    **间隙的量取**：两平面的**面上一点之差沿法向的投影**
+    //    （= 两平行面之间的真实距离）。⚠️ 改前取的是"两个平面各自的沿法向
+    //    位置之差"，而那两个位置都是从**各自平面上的原点**算的 ⇒ 两者恒 ≈ 0
+    //    ⇒ 每对平行面都被当成"重合/退化"跳过 ⇒ **薄壁/台阶一条不产**
+    //    （D-121 ⑤ 的根因）。
+    //
+    //    **分类只看间隙落在哪一档**（STEP 档 = 台阶 / THINWALL 档 = 薄壁），
+    //    "够不够得着"由 `sJudgeRec` 判 ⇒ **不违规的壁也记一条**（可达者也在
+    //    报告里 ⇒ 兑现冻结头"记录含'可加工'者"）。
+    for (int32_t p = 0; p < nPlane; ++p) {
+        const int32_t ip = planeIdx[p];
+        if (kinds[ip] != XN_UNREACH_NONE) {
+            continue;                               // 已被窄槽认领
+        }
+        const double nx = planeN[3 * p + 0];
+        const double ny = planeN[3 * p + 1];
+        const double nz = planeN[3 * p + 2];
+        double nearest = 0.0;
+        bool found = false;
+        for (int32_t q = 0; q < nPlane; ++q) {
+            if (q == p) {
+                continue;
+            }
+            const double dot = nx * planeN[3 * q + 0] + ny * planeN[3 * q + 1] +
+                               nz * planeN[3 * q + 2];
+            if (fabs(dot) < cosAng) {
+                continue;                           // 不平行
+            }
+            const double dx = planeO[3 * q + 0] - planeO[3 * p + 0];
+            const double dy = planeO[3 * q + 1] - planeO[3 * p + 1];
+            const double dz = planeO[3 * q + 2] - planeO[3 * p + 2];
+            const double gap = fabs(dx * nx + dy * ny + dz * nz);
+            if (!(gap > tolEff)) {
+                continue;                           // 重合 / 退化
+            }
+            if (!found || gap < nearest) {
+                nearest = gap;
+                found = true;
+            }
+        }
+        if (!found) {
+            continue;                               // 无平行伙伴：不是壁特征
+        }
+        kinds[ip] = (nearest < eff.apMin) ? XN_UNREACH_STEP : XN_UNREACH_THINWALL;
+        sizes[ip] = nearest;
+    }
     // ⑦ 输出（按面下标升序）
+    //    **不静默截断**：特征数超记录容量 ⇒ 如实报 `XN_OOM`（头契约的档位），
+    //    **不产出实体**（调用方拿到的是错误码，不是一份"少判了几百处"的报告）
+    //    且**不改写调用方出参**（AGENTS.md §3.3）。截断会让报告"少判了几百处"
+    //    （漏检级错误），故宁可不判。
+    //    **诊断消息用字面量**：`XnDiagRecord.msg` 是**借用视图**（本仓约定用
+    //    字面量，动态文本无处安放）⇒ 需求数不进消息；本路径是**报错**不是
+    //    **截断**，故"截断须置计数"的口径不适用。
+    int32_t demand = 0;
+    for (int32_t i = 0; i < nFace; ++i) {
+        if (kinds[i] != XN_UNREACH_NONE) {
+            ++demand;
+        }
+    }
+    if (demand > cap) {
+        XnDiag_Record(XN_DIAG_ERROR, XN_OOM,
+                      "去特征判定：特征数超出记录容量（2048 条）—— 如实报 OOM（不截断）");
+        XnArena_Destroy(owned);
+        return XN_OOM;                             // 记录数超配额：不截断（漏检级错误）
+    }
     int32_t nRec = 0;
     for (int32_t i = 0; i < nFace; ++i) {
         if (kinds[i] == XN_UNREACH_NONE) {
             continue;
-        }
-        if (nRec >= cap) {
-            XnArena_Destroy(owned);
-            return XN_OOM;                         // 记录数超配额：不截断（漏检级错误）
         }
         recs[nRec].kind = kinds[i];
         recs[nRec].elem = i;

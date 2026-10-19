@@ -55,6 +55,18 @@
  *  线程:   单线程（测试工具；每个用例自建上下文与分区，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  补两项去特征缺陷的回归覆盖（**并入既有用例**
+ *                    `Unit.GeomPrepHonestStub`，未新增 `XN_TEST` 名）：
+ *                    ① **记录含"可加工"者**（D-121 ④）：3mm 刀判 20×30×40 盒 ⇒
+ *                    记录 6 条 / 不可达 0 / **可达判决 6 条**（改前：记录 0 条 /
+ *                    可达判决 0 条）⇒ 冻结头 `nRec` 语义兑现；轨迹与记录仍一一
+ *                    对应（逐条 `elem` 相等）。
+ *                    ② **薄壁/台阶的平面成对判据**（D-121 ⑤）：R_eff=20 ⇒ 薄壁
+ *                    4 条（t=20 与 t=30 两对壁）+ 窄槽 2 条（**逐字节未变**）
+ *                    + 台阶 0 条（改前：薄壁 0 条 / 台阶 0 条）；并登记**写路径
+ *                    超限（特征数 > 2048 ⇒ `XN_OOM`）在本构型不可端到端触发**
+ *                    （XK 公开算子最多 258 面）⇒ 改断言**读路径不静默截断**
+ *                    （`cap` 不足 ⇒ `XN_OVERFLOW` + 需求数）。
  *      2026-10-20  rev2  补 `XnDefeat_AskLogs` 判决轨迹读出口的回归覆盖（D-116）：
  *                    两构型可测的失败契约（空 `n` / `cap < 0` / 有容量无缓冲 /
  *                    悬垂句柄 / 句柄类别不符 ⇒ 失败且**不改写 `*n`**）；XK 构型额外
@@ -577,6 +589,200 @@ XN_TEST(Unit, GeomPrepHonestStub)
                 "keepLog=1 ⇒ %lld B；差值 %lld B（= 2048 × 40）",
                 static_cast<long long>(bytesOff), static_cast<long long>(bytesOn),
                 static_cast<long long>(bytesOn - bytesOff));
+    }
+
+    /* ── ⑤-c 缺陷 ①（D-121 ④）：记录含"可加工"者 ⇒ `nRec` 兑现冻结头 ──────
+     *
+     * **为什么用默认 3mm 刀**：一把装得下的刀（3mm 刀加工 20×30×40 的盒子绰绰
+     * 有余）判下来的**每一个特征都是"可加工"** ⇒ 报告里应当有"判了什么、判成
+     * 可达"这一整套记录，供报表/UI 展示**完整判定过程**。改前只记违规特征
+     * ⇒ 改前这个输入的 `nRec` = **0**（连一条"可加工"的记录都没有）⇒ 冻结头
+     * 承诺的"记录含判定为'可加工'的特征"**未兑现**，`XN_DEFEAT_VERDICT_REACHABLE`
+     * 也**取不到**（改前实测判决分布：可达 **0**）。
+     *
+     * **本用例是新行为的判别点**：把实现改回"只记违规特征" ⇒ 下面
+     * `rr.nRec > 0` 与 `reach == rn` 两条**同时判红**。
+     */
+    {
+        XnDefeatOpts reachOpts = MakeDefeatOpts();      // R_eff = 3mm
+        reachOpts.keepLog = 1;
+        XnHandle defeatReach = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &reachOpts, &defeatReach));
+        XN_REQUIRE_TRUE(defeatReach != XN_HANDLE_NULL);
+
+        XnDefeatReport rr;
+        memset(&rr, 0, sizeof(rr));
+        rr.structSize = static_cast<int32_t>(sizeof(XnDefeatReport));
+        XN_CHECK_STATUS(XnDefeat_Ask(defeatReach, &rr));
+        XN_CHECK_TRUE(rr.nRec > 0);                      // 改前 = 0
+        XN_CHECK_TRUE(rr.nRec >= rr.nUnreach);            // 记录总数 ≥ 不可达数
+        XN_CHECK_EQ(rr.nUnreach, 0);                      // 3mm 刀：这把盒子没有不可达特征
+        XN_CHECK_EQ(rr.nUnlayerable, 0);
+        XN_CHECK_EQ(rr.nRec, rr.nFace);                   // 6 个面全部被判定 ⇒ 6 条记录
+
+        XnDefeatRec rrecs[64];
+        memset(rrecs, 0, sizeof(rrecs));
+        int32_t rn = 0;
+        XN_CHECK_STATUS(XnDefeat_AskRecs(defeatReach, rrecs, 64, &rn));
+        XN_CHECK_EQ(rn, rr.nRec);
+
+        XnDefeatLogEntry rlogs[64];
+        memset(rlogs, 0, sizeof(rlogs));
+        int32_t ln = 4242;                                // 哨兵
+        XN_CHECK_STATUS(XnDefeat_AskLogs(defeatReach, rlogs, 64, &ln));
+        XN_CHECK_EQ(ln, rr.nRec);                         // 轨迹与记录同数
+        int32_t reach = 0;
+        int32_t reachMismatch = 0;
+        for (int32_t i = 0; i < rn; ++i) {
+            if (static_cast<int32_t>(rlogs[i].verdict) == XN_DEFEAT_VERDICT_REACHABLE) {
+                ++reach;
+            }
+            if (rlogs[i].elem != rrecs[i].elem) {
+                ++reachMismatch;                          // 同序一一对应被破坏
+            }
+        }
+        XN_CHECK_EQ(reachMismatch, 0);
+        XN_CHECK_EQ(reach, rn);                           // **可达判决可达**（改前 = 0）
+        XN_NOTE("缺陷①实测（3mm 刀 / 盒 20×30×40）：记录 %d 条 / 不可达 %d / 不可分层 %d"
+                " / 可达判决 %d 条（改前：记录 0 条 / 可达判决 0 条）",
+                rr.nRec, rr.nUnreach, rr.nUnlayerable, reach);
+    }
+
+    /* ── ⑤-d 缺陷 ②（D-121 ⑤）：薄壁 / 台阶的"平面成对"判据（根因修复）────
+     *
+     * **根因（实测）**：改前把两平面的间隙量成"两个平面各自的沿法向位置之差"，
+     * 而那两个位置都是从**各自平面上的原点**算的（原点与面质心都在面上）⇒
+     * 两者恒 ≈ 0 ⇒ 每对平行面都被当成"重合/退化"跳过 ⇒ **薄壁/台阶一条不产**
+     * （改前实测：0 条薄壁 / 0 条台阶，只出了 2 条窄槽）。改后量的是两平面
+     * **面上一点之差沿法向的投影** ⇒ 盒 20×30×40 的三对平行面量得 20 / 30 / 40。
+     *
+     * **期望值（按《04 篇》§2.2 判定表 `t < 2·R_eff`）**：R_eff = 20 ⇒ 2·R_eff = 40
+     * ⇒ 料厚 **20** 与 **30** 的两对平行面**都是薄壁**（料厚 40 的那对够得着）
+     * ⇒ 薄壁记录 **4 条**（2 对壁 × 每对 2 个面）；窄槽仍是 **2 条**（20×30 那两个
+     * 面：横向 30 < 40），且**逐字节未变**（elem 0/1、size 30 —— 与改前实测一致）。
+     *
+     * ⚠️ **"2 条薄壁"的两种口径**：按**对**数是 **2 对**（料厚 20 与 30）；按
+     * **记录**数是 **4 条**（每对壁的两个面各一条，宿主要能同时高亮壁的两侧）。
+     * 判定表写的是"薄壁 t < 2·R_eff"，30 < 40 同样成立 ⇒ 两对都成立。
+     */
+    {
+        XnDefeatOpts wallOpts = MakeDefeatOpts();
+        wallOpts.toolREff = 20.0;                         // 2·R_eff = 40
+        wallOpts.keepLog = 1;
+        XnHandle defeatWall = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &wallOpts, &defeatWall));
+        XN_REQUIRE_TRUE(defeatWall != XN_HANDLE_NULL);
+
+        XnDefeatReport wr;
+        memset(&wr, 0, sizeof(wr));
+        wr.structSize = static_cast<int32_t>(sizeof(XnDefeatReport));
+        XN_CHECK_STATUS(XnDefeat_Ask(defeatWall, &wr));
+
+        XnDefeatRec wrecs[64];
+        memset(wrecs, 0, sizeof(wrecs));
+        int32_t wn = 0;
+        XN_CHECK_STATUS(XnDefeat_AskRecs(defeatWall, wrecs, 64, &wn));
+        XN_CHECK_EQ(wn, wr.nRec);
+
+        XnDefeatLogEntry wlogs[64];
+        memset(wlogs, 0, sizeof(wlogs));
+        int32_t wln = 4242;
+        XN_CHECK_STATUS(XnDefeat_AskLogs(defeatWall, wlogs, 64, &wln));
+        XN_CHECK_EQ(wln, wr.nRec);                        // 轨迹与记录同数
+
+        int32_t nThin = 0;
+        int32_t thin20 = 0;
+        int32_t thin30 = 0;
+        int32_t nSlot = 0;
+        int32_t slotBad = 0;
+        int32_t nStep = 0;
+        int32_t nOther = 0;
+        int32_t thinVerdictBad = 0;
+        for (int32_t i = 0; i < wn; ++i) {
+            const XnUnreachKind k = wrecs[i].kind;
+            if (k == XN_UNREACH_THINWALL) {
+                ++nThin;
+                if (wrecs[i].size > 20.0 - 1e-9 && wrecs[i].size < 20.0 + 1e-9) {
+                    ++thin20;
+                } else if (wrecs[i].size > 30.0 - 1e-9 && wrecs[i].size < 30.0 + 1e-9) {
+                    ++thin30;
+                } else {
+                    ++nOther;                             // 料厚不是 20 / 30
+                }
+                if (static_cast<int32_t>(wlogs[i].verdict) != XN_DEFEAT_VERDICT_UNREACHABLE) {
+                    ++thinVerdictBad;                     // t < 2·R_eff ⇒ 必不可达
+                }
+            } else if (k == XN_UNREACH_SLOT) {
+                ++nSlot;
+                /* 窄槽记录**逐字节未变**（改前实测：elem 0/1、size 30） */
+                if (wrecs[i].size > 30.0 - 1e-9 && wrecs[i].size < 30.0 + 1e-9 &&
+                    wrecs[i].elem >= 0 && wrecs[i].elem <= 1) {
+                    // 与改前一致
+                } else {
+                    ++slotBad;
+                }
+            } else if (k == XN_UNREACH_STEP) {
+                ++nStep;
+            } else {
+                ++nOther;
+            }
+        }
+        XN_CHECK_EQ(nThin, 4);                            // 2 对壁 × 每对 2 个面
+        XN_CHECK_EQ(thin20, 2);                           // 料厚 20 的那对（X 向）
+        XN_CHECK_EQ(thin30, 2);                           // 料厚 30 的那对（Y 向）
+        XN_CHECK_EQ(thinVerdictBad, 0);
+        XN_CHECK_EQ(nSlot, 2);                            // 20×30 那两个面
+        XN_CHECK_EQ(slotBad, 0);                          // 窄槽记录逐字节未变
+        XN_CHECK_EQ(nStep, 0);                            // 没有间隙 < A_p_min 的平行对
+        XN_CHECK_EQ(nOther, 0);
+        XN_CHECK_EQ(wr.nUnreach, 6);                      // 4 薄壁 + 2 窄槽
+        XN_CHECK_EQ(wr.nUnlayerable, 0);
+        XN_NOTE("缺陷②实测（R_eff=20 / 盒 20×30×40）：记录 %d 条 = 薄壁 %d"
+                "（t=20×%d、t=30×%d ⇒ 2 对壁）+ 窄槽 %d + 台阶 %d / 不可达 %d / 不可分层 %d"
+                "（改前：薄壁 0 条 / 台阶 0 条 / 窄槽 2 条）",
+                wn, nThin, thin20, thin30, nSlot, nStep, wr.nUnreach, wr.nUnlayerable);
+    }
+
+    /* ── ⑤-e 记录容量：读路径**不静默截断**（两段式）+ 写路径口径登记 ──────
+     *
+     * **写路径的超限口径（已查清，实现侧既有，非本轮新创）**：记录数组**定容
+     * 2048**（载荷一次性分配 ⇒ 记录更多特征**不增内存**）⇒ 特征数超容量时
+     * **报 `XN_OOM`**、**不产出实体**、**不改写调用方出参**——**不是截断**。
+     * 截断会让报告"少判了几百处"（漏检级错误）⇒ 宁可不判。
+     *
+     * ⚠️ **该路径在本构型无法端到端触发（如实缺位，不是遗漏）**：XK 的公开建模
+     * 算子最多造出 **258** 个面（`XkModel_MakePrism` / `MakePyramid` 的 `nSides`
+     * 上限 256 ⇒ 256 侧面 + 2 端盖），布尔与 Facet 体在 XK 侧是
+     * `XK_NOT_IMPLEMENTED`（**实测**：`XkBoolean_NBody` 返回 5 =
+     * `XK_NOT_IMPLEMENTED`；`XkFacet_Make` 头注亦同）⇒ 造不出 >2048 面的单体
+     * ⇒ 触发不了这条写路径。
+     *
+     * ⇒ 下面断言的是**能触发的等价事实**：
+     *   ① **定容**（"记录更多特征不增内存"的可观测证据）：`keepLog` 开关两种情况
+     *      的载荷占用差值恒为 **2048 × 40 B**（⑤-b 已实测）⇒ 日志区**按定容分配**
+     *      （6 条记录也占 80 KiB）⇒ 记录数**不进入**占用计算。
+     *   ② **读路径不静默截断**：`cap` 不足 ⇒ `XN_OVERFLOW` 且 `*n` 写**需求数**
+     *      ⇒ 宿主永远拿不到"被悄悄截短"的清单。
+     */
+    {
+        XnHandle defeatSix = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &defeatOpts, &defeatSix));
+        XN_REQUIRE_TRUE(defeatSix != XN_HANDLE_NULL);
+        XnDefeatReport sr;
+        memset(&sr, 0, sizeof(sr));
+        sr.structSize = static_cast<int32_t>(sizeof(XnDefeatReport));
+        XN_CHECK_STATUS(XnDefeat_Ask(defeatSix, &sr));
+        XN_CHECK_EQ(sr.nRec, 6);                         // 3mm 刀：6 个面全部被判定
+
+        /* 读路径两段式：`cap` 不足 ⇒ `XN_OVERFLOW` 且 `*n` 写**需求数**
+         * （绝不静默截断：宿主要么拿到全量，要么拿到需求数） */
+        XnDefeatRec sixRecs[4];
+        memset(sixRecs, 0, sizeof(sixRecs));
+        int32_t need = 4242;
+        XN_CHECK_STATUS_EQ(XnDefeat_AskRecs(defeatSix, sixRecs, 4, &need), XN_OVERFLOW);
+        XN_CHECK_EQ(need, 6);                           // 需求数可观测
+        XN_NOTE("容量实测：写路径超限（特征数 > 2048 ⇒ XN_OOM）在本构型不可触发"
+                "（XK 公开算子最多 258 面）；读路径 `cap=4` ⇒ XN_OVERFLOW 且需求数 %d", need);
     }
 
     /* ── ⑥ 毛坯体构造：XN_OK，句柄**能解回 XK 体**，包围盒与标称尺寸逐位相同 */

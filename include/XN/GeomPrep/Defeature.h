@@ -110,7 +110,7 @@ typedef struct XnDefeatLogEntry {
 typedef struct XnDefeatReport {
     int32_t     structSize;    ///< 必须为 `sizeof(XnDefeatReport)`；版本化打头
     XnPrepFault fault;         ///< 执行失败分类（成功时为 `XN_PREPFAULT_OK`）
-    int32_t     nRec;          ///< 记录总数（含判定为"可加工"的特征，不止不可达者）
+    int32_t     nRec;          ///< 记录总数（含判定为"可加工"的特征，不止不可达者；每面至多一条）
     int32_t     nUnreach;      ///< 判定为"不可加工"的记录数
     int32_t     nUnlayerable;  ///< 判定为"不可分层"的台阶数（《04 篇》§2.2）
     int32_t     pad0;          ///< 显式填充（保持 8 字节对齐；ABI 保留位）
@@ -168,6 +168,9 @@ XnStatus XnDefeat_Ask(XnHandle h, XnDefeatReport* out);
  *       **判码在前、读 `*n` 在后**。
  * @note 记录含"可加工"者（供报表与 UI 展示完整判定过程）；只关心不可达者请按
  *       `rec[i].kind` 过滤，或先用 `XnDefeat_Ask` 读 `nUnreach` 判断是否有。
+ * @note **完整判定过程可查**：每条记录对应一处**被判定过的**特征（不只违规者），
+ *       判决结论（可达 / 不可达 / 不可分层）在 `XnDefeat_AskLogs` 的 `verdict`
+ *       字段里，与记录**同序、一一对应**（`logs[i].elem == recs[i].elem`）。
  */
 XnStatus XnDefeat_AskRecs(XnHandle h, XnDefeatRec* buf, int32_t cap, int32_t* n);
 
