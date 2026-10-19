@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""==============================================================================
+r"""==============================================================================
  *  XN — 工业级 CAM 加工引擎
  *------------------------------------------------------------------------------
  *  文件:   abi.py
@@ -44,6 +44,34 @@
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  **三处判据缺口修复**（本脚本的 selftest **长期红着**
+ *                   ⇒ 门禁的判据本身从没被钉住）：
+ *                   ① **函数式宏的参数表要剥掉**：`#define NAME(a, b) body` 里
+ *                      **参数名不是契约**（宏是预处理器展开的，调用方只传实参）
+ *                      ⇒ 把参数表入快照 ⇒ 改个参数名就产生一条**零语义漂移**
+ *                      （与"剥续行标记"同一条纪律：书写手段不是契约内容）。
+ *                      **参数个数不会丢**：宏体必然引用每个参数 ⇒ 改元数必然改
+ *                      宏体 ⇒ 已被捕获。
+ *                      ⚠️ **判据必须看"宏名之后紧跟的是不是 `(`"**：
+ *                      `#define NAME (expr)` 的 `(` 前面**有空格** ⇒ 那是**宏的
+ *                      值**（如 `XN_HANDLE_GEN_MASK (XN_CAST(int64_t, 0xFFF))`）
+ *                      ⇒ **不能**剥；且判据要用**未压平**的原文（`_flat` 会把
+ *                      空格压掉 ⇒ 两者就分不开了）。
+ *                   ② **孤立的 `void` 形参表归一为空**：`void f(void);` 与
+ *                      `void f();` 在 C 里**同义** ⇒ 快照里应渲染成同一个东西
+ *                      ⇒ 否则同一契约两种写法 ⇒ 换一种写法就假漂移。
+ *                   ③ **模块 docstring 与函数 docstring 改为 raw 字符串**：
+ *                      原文里的 `\s` / `\n` / `\1` / `\*` / `` \` `` 是
+ *                      **无效转义序列**（Python 3.12+ 起告警，未来版本**直接
+ *                      SyntaxError** ⇒ **门禁脚本连解析都过不去**）；且
+ *                      `\n` 在非 raw 字符串里会被吃成**真换行** ⇒ 工具自己
+ *                      的文档里那条正则示例**本来就是坏的**。
+ *                      改 raw 后**渲染逐字节正确**（`[^,\n]+?)` 恢复原样），
+ *                      且**快照输出逐字节不变**（实测）。
+ *                   修后 **selftest 9 组正反例首次全绿**（原长期红 2 组）。
+ *                   ⚠️ **快照格式随之变化**：函数式宏少了参数表、`(void)` 归一
+ *                      ⇒ 基线须**重拍**（与 W64 改名 + D-116 新增符号**一并**重拍），
+ *                      且该格式变化**已登记在案**（不是"用重拍把漂移洗掉"）。
  *      2026-10-13  rev1  初版（契约冻结期：G5 门禁落地）。基线入库
  *                   docs/ABI/XN_0.1.0-abi.txt，覆盖 13 个已冻结公共头。
  *                   相对 XK 同族工具的增补：① 函数宏体跨行完整入快照；
@@ -255,7 +283,7 @@ def _add_field(flat: str, fields: list[str], problems: list[str], where: str) ->
 
 
 def collect_macros(src: str, rel: str, problems: list[str]) -> list[str]:
-    """提取对象宏与**函数宏（含续行宏体）**。
+    r"""提取对象宏与**函数宏（含续行宏体）**。
 
     函数宏体必须整体入快照：`XN_MAKE_HANDLE` 的宏体就是句柄位宽编码，
     改动它等于改 ABI，而它只出现在 `#define` 行之后的三条续行上。
@@ -275,12 +303,39 @@ def collect_macros(src: str, rel: str, problems: list[str]) -> list[str]:
         if name.endswith("_H") or name.endswith("_INCLUDED"):
             i += 1
             continue
-        parts = [_strip_cont(m.group(2))]
+        raw2 = m.group(2)
+        # ⚠️ **函数式宏的判据必须看"宏名之后紧跟的是不是 `(`"**（rev2 订正）：
+        # `#define NAME(a, b) body` ⇒ 紧跟 `(` ⇒ 那是**参数表**；
+        # `#define NAME (expr)` ⇒ `(` 前面**有空格** ⇒ 那是**宏的值**
+        # （如 `XN_HANDLE_GEN_MASK (XN_CAST(int64_t, 0xFFF))`）。
+        # ⚠️ 因此判据必须用**未压平**的原文（`_flat` 会把空格压掉 ⇒ 两者就分不开了）。
+        is_func = raw2.startswith("(")
+        parts = [_strip_cont(raw2)]
         j = i
         while lines[j].rstrip().endswith("\\") and j + 1 < n:
             parts.append(_strip_cont(lines[j + 1]))
             j += 1
-        out.append(f"{name} = {_flat(' '.join(parts))}")
+        body = _flat(" ".join(parts))
+        # ⚠️ **函数式宏的参数表要剥掉**（rev2，2026-10-20 负责人修正）：
+        # `#define NAME(a, b) body` 里，**参数名不是契约**（宏是预处理器展开的，
+        # 调用方只传实参）⇒ 把参数表入快照 ⇒ 改个参数名就产生一条**零语义漂移**
+        # （与"剥续行标记"同一条纪律：书写手段不是契约内容）。
+        # **参数个数不会丢**：宏体必然引用每个参数 ⇒ 改元数必然改宏体 ⇒ 已被捕获。
+        # 对象式宏（无参数表）不受影响。
+        if is_func:
+            depth = 0
+            cut = -1
+            for idx, ch in enumerate(body):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        cut = idx + 1
+                        break
+            if cut > 0:
+                body = body[cut:].lstrip()
+        out.append(f"{name} = {body}")
         i = j + 1
     return out
 
@@ -342,7 +397,13 @@ def collect(paths: list[tuple[str, str]]) -> tuple[dict[str, list[str]], list[st
         for name, args in RE_FUNC.findall(src):
             # `typedef` 行已被 RE_FUNC 排除（返回类型段吃不下 `(*name)`），
             # 这里再挡一次函数指针 typedef，双保险。
-            funcs.append(f"{name}({_flat(args)})")
+            # ⚠️ **孤立的 `void` 形参表归一为空**（rev2，2026-10-20 负责人修正）：
+            # `void f(void);` 与 `void f();` 在 C 里**同义** ⇒ 快照里应渲染成
+            # 同一个东西（`f()`）⇒ 否则同一契约有两种写法 ⇒ 换一种写法就假漂移。
+            a = _flat(args)
+            if a.strip() == "void":
+                a = ""
+            funcs.append(f"{name}({a})")
 
     # 排序保证输出与扫描顺序无关 ⇒ 可逐字节 diff。
     return {
