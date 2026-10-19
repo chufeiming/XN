@@ -68,6 +68,8 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W53：补 `Corner` / `Reach` / `Region` 的"**非有限浮点入参
+ *                    ⇒ `XN_BAD_PARAM`**" `@retval`（**纯注释，零 ABI**，D-94 第三类）
  *      2026-10-19  rev1  初版（阶段一：L5 残料查询契约冻结；残料模型组）
  *============================================================================*/
 #ifndef XN_SETUP_STOCKQUERY_H
@@ -375,6 +377,8 @@ XnStatus XnStockQuery_FaceMachined(const XnStockModel* model, XnHandle geomSet,
  * @param[out] stat   接收区域统计（`stat->structSize` 须为 `sizeof(XnStockRegionStat)`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_BAD_PARAM `region` 的**盒域两角任一分量非有限**（NaN/±Inf）：
+ *              `bbMin` / `bbMax`。
  * @retval XN_STALE_HANDLE `region->geomSet` 句柄悬空。
  * @note **"区域内无残料"是正常结果**：返回 `XN_OK` 且 `stat->hasResidual == 0`，
  *       厚度与体积各项均为 0。它与"查询失败"必须可区分。
@@ -395,6 +399,8 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容**不得依赖**。
  * @retval XN_BAD_PARAM 参数非法、`cap < 0` 或 `tMin` > `tMax`。
+ * @retval XN_BAD_PARAM `query` 的**任一浮点字段非有限**（NaN/±Inf）：
+ *              `prevToolR` / `tMin` / `tMax` / `minPocketR`。
  * @retval XN_STALE_HANDLE `query->geomSet` 句柄悬空。
  * @note **失败契约**：除 `XN_OVERFLOW` 外的一切失败**必须不**写 `*n` 与 `buf`
  *       ——写 0 与"没有角区"不可区分。
@@ -429,6 +435,8 @@ XnStatus XnStockQuery_Corner(const XnStockModel* model,
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容**不得依赖**。
  * @retval XN_BAD_PARAM 参数非法或 `cap < 0`。
+ * @retval XN_BAD_PARAM `query` 的**任一浮点字段非有限**（NaN/±Inf）：
+ *              `toolR` / `tMin` / `tMax`。
  * @note **失败契约**：除 `XN_OVERFLOW` 外的一切失败**必须不**写 `*n` 与 `buf`。
  * @note **不可达必须按本刀重算**：几何准备层判定的不可达是针对**当时那把刀**
  *       的（内圆角半径小于该刀有效半径 ⇒ 该刀进不去）。清根用的是**更小的刀**，

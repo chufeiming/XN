@@ -7,22 +7,17 @@
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **残料模型在本实现里是什么**：一个**逐列高度场**——把毛坯的全局包围盒
- *      切成 `nx × ny` 列，每列记着"当前材料顶面 `topZ`"与"已加工基准面
- *      `floorZ`"，外加一个"该列被切过没有"的标记。契约里的
- *      `XnStockProbe.topZ` / `floorZ` / `capThk` **本来就是列语义**
- *      （`XN/Setup/StockQuery.h:112-121`），本实现与之逐项对齐。
- *      《06 篇》§4.3 提的**分层体素 + RLE** 是存储层的优化（"内部结构尚未
- *      冻结，待 20 篇立项"），本实现不冒充那份未冻结的契约。
+ *      **残料模型在本实现里是什么**：一个**逐列高度场**——毛坯包围盒切成 `nx × ny`
+ *      列，每列记"材料顶面 `topZ`"/"已加工基准面 `floorZ`"+ 切过标记；契约的
+ *      `XnStockProbe.topZ`/`floorZ`/`capThk` **本就是列语义**（`StockQuery.h:112-121`）。
+ *      《06 篇》§4.3 的**分层体素 + RLE** 是存储层优化（内部结构未冻结），不冒充。
  *
- *      **内部表示怎么挂上去**：公共头只冻结了摘要字段（`XnStockModel` 的 8 个
- *      字段），没有放内部数据的指针 ⇒ 本实现用**"首成员 + 魔数"**：内部结构以
- *      `XnStockModel` 为首成员，对外交出 `&internal.head`；魔数用于识别"这是本
- *      实现创建的模型"，避免把调用方自造的摘要当成模型解读。
+ *      **内部表示怎么挂上去**：公共头只冻结了摘要字段（`XnStockModel` 的 8 个），
+ *      没有放内部数据的指针 ⇒ 用**"首成员 + 魔数"**：内部结构以 `XnStockModel` 为首
+ *      成员，对外交出 `&internal.head`；魔数识别"本实现创建的模型"。
  *
- *      **只依赖毛坯的解析包围盒**：盒与棒的包围盒可解析求出 ⇒ **不依赖几何
- *      内核**，残料模型可建、列高度场可算；实体/网格毛坯须 XK 的包围盒查询
- *      ⇒ 降级 `XN_NOT_IMPLEMENTED`（诚实桩，不臆造包围盒）。
+ *      **只依赖毛坯的解析包围盒**：盒与棒可解析求包围盒 ⇒ **不依赖几何内核**，残料
+ *      模型可建；实体/网格毛坯须 XK 包围盒查询 ⇒ 降级 `XN_NOT_IMPLEMENTED`（诚实桩）。
  *
  *      **诚实桩清单**（本工程以 `-DXN_WITH_XK=OFF` 构建）：
  *        ① `XnStockModel_Create`（实体/网格/无毛坯三种毛坯）：缺 **XK 的
@@ -92,11 +87,15 @@
  *         面标记是本头最要紧的一条"。处置——只有**权威来源**读出 `YES`/`NO`，
  *         预测与未指定一律 `NA`（**收紧**，不产生过切风险）；写面仍宽松（声明
  *         来源后可读）。**待裁**——写读宽严不对称是否收紧写面（不收紧）。
- *      ⑧ **非有限浮点入参**（NaN/±Inf）：一律 `XN_BAD_PARAM`——登记见 `TrimColumn`
+ *      ⑧ **非有限浮点入参**（NaN/±Inf）：一律 `XN_BAD_PARAM`——登记见 `TrimColumn` 与 ⑨
+ *      ⑨ **第三类浮点入参（结构体指针承载）**：现象——`Corner`/`Reach`/`Region` 的浮点
+ *         字段藏在结构体里，NaN 让窗口/范围判据**恒为 false** ⇒ 静默答错；`Create`
+ *         的毛坯 `size` 非有限会毒化包围盒。依据——D-94（按入口签名枚举 ⇒ 必然漏）。
+ *         处置——逐字段 `isfinite` 校验，置于**任何落笔之前**（失败时出参未改写）；
+ *         **待裁**——全树同类入口的普查待负责人另行派工（本组只覆盖 Setup 层本文件）。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、core/mem、math/pos、geomprep/stock
- *          （毛坯自洽性校验）、setup/setup（`XnStockModel` 摘要类型）、
- *          setup/stockquery（本层公共头）
+ *  依赖:   core/status、core/handle、core/mem、math/pos、geomprep/stock（毛坯自洽性
+ *          校验）、setup/setup（`XnStockModel` 摘要类型）、setup/stockquery（本层头）
  *  导出:   XnStockModel_Create、XnStockModel_Stats、XnStockModel_SetSource、
  *          XnStockModel_MarkMachinedFace、XnStockModel_MarkMachinedColumn、
  *          XnStockModel_TrimColumn；XnStockQuery_Source / _IsAuthoritative /
@@ -109,6 +108,7 @@
  *  线程:   partition-confined（残料模型是 Arena 借用视图，随调用方 Arena 存活）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W53：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）
  *      2026-10-20  rev3  W49：非有限浮点入参一律 `XN_BAD_PARAM`；`locateColumn` 消除 UB
  *      2026-10-20  rev2  W39：① 残料"还有没有料"改按**列顶相对毛坯底面**判
  *                    （与体量账同口径 ⇒ 堵死漏料/过切）；② "已加工面标记"在
@@ -161,6 +161,37 @@ bool pointFinite(double x, double y)
 bool vec3Finite(const XnVec3* v)
 {
     return std::isfinite(v->x) && std::isfinite(v->y) && std::isfinite(v->z);
+}
+
+/// 判定"角区查询"结构体的浮点字段是否全部有限（**第三类浮点入参**，D-94）
+///
+/// @note 入参本身是**结构体指针** ⇒ 浮点字段藏在**签名之外**，只按入口签名枚举
+///       **必然漏掉**这一类（D-94 的审计方法论补一条）。`NaN` 让窗口判据
+///       `tMin <= capThk <= tMax` **恒为 false** ⇒ **角区残料被静默漏判**
+///       ⇒ 漏料 ⇒ 过切；`±Inf` 则让窗口退化为"恒真/恒假"的无意义判据。
+/// @note 复用既有的 `pointFinite`（D-88 的两分量判据），不另造一套。
+bool cornerQueryFinite(const XnStockCornerQuery* q)
+{
+    return pointFinite(q->tMin, q->tMax) &&
+           std::isfinite(q->prevToolR) &&
+           std::isfinite(q->minPocketR);
+}
+
+/// 判定"可达性查询"结构体的浮点字段是否全部有限（**第三类浮点入参**，D-94）
+///
+/// @note `NaN` 让"按本刀重算可达性"静默失真 ⇒ **清根资格判定错误**。
+bool reachQueryFinite(const XnStockReachQuery* q)
+{
+    return pointFinite(q->tMin, q->tMax) && std::isfinite(q->toolR);
+}
+
+/// 判定"区域查询"结构体的浮点字段（盒域两角）是否全部有限（**第三类浮点入参**）
+///
+/// @note `NaN` 让范围判据 `cy < bbMin.y || cy > bbMax.y` **恒为 false** ⇒ 盒域
+///       过滤**被架空** ⇒ 区域外的列被计入统计（静默答错）。
+bool regionBoxFinite(const XnStockRegion* r)
+{
+    return vec3Finite(&r->bbMin) && vec3Finite(&r->bbMax);
 }
 
 /// 残料列（逐列高度场的最小单元）
@@ -257,6 +288,14 @@ XnStatus stockGlobalBox(const XnStock* stock, XnVec3* bbMin, XnVec3* bbMax)
     }
     if (!frameIsUnitOrtho(&stock->frame)) {
         return XN_BAD_PARAM;                    // 坐标系非法（不静默修正）
+    }
+    if (!vec3Finite(&stock->size)) {
+        // 毛坯尺寸非有限（**第三类浮点入参**：字段藏在 `XnStock` 里，D-94）：
+        // 包围盒会变成 NaN/±Inf ⇒ **残料模型整体被毒化**（列坐标全 NaN ⇒ 此后
+        // 一切合法推进恒被拒 ⇒ 残料模型永久楔死）。
+        // 而 `±Inf` 还会走到 `static_cast<int64_t>(ceil(Inf))` 的**未定义行为**
+        // （D-94 批准的 W49 处置口径：把"靠 UB 偶然兜住"换成**显式判据**）。
+        return XN_BAD_PARAM;
     }
     double lx0 = 0.0;
     double lx1 = 0.0;
@@ -852,6 +891,12 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
     if (stat->structSize != static_cast<int32_t>(sizeof(XnStockRegionStat))) {
         return XN_BAD_PARAM;
     }
+    if (!regionBoxFinite(region)) {
+        // 盒域两角非有限（**第三类浮点入参**，D-94）：`NaN` 让范围判据**恒为
+        // false** ⇒ 盒域过滤被架空 ⇒ 区域外的列被计入统计（静默答错）。
+        // 校验置于**任何落笔之前** ⇒ 失败时 `*stat` 逐字节未改写。
+        return XN_BAD_PARAM;
+    }
     if (region->face >= 0) {
         return XN_NOT_IMPLEMENTED;               // 缺"面 → 列"的几何映射
     }
@@ -948,6 +993,13 @@ XnStatus XnStockQuery_Corner(const XnStockModel* model,
     if (buf == nullptr && cap > 0) {
         return XN_BAD_PARAM;
     }
+    if (!cornerQueryFinite(query)) {
+        // 窗口/半径字段非有限（**第三类浮点入参**，D-94）：`NaN` 让窗口判据
+        // `tMin <= capThk <= tMax` **恒为 false** ⇒ 落在窗口内的角区残料被
+        // **静默漏判** ⇒ 漏料 ⇒ 过切。**不自动修正**（不夹 0、不换缺省）。
+        // 校验置于**任何落笔之前** ⇒ 失败时 `*n` 与 `buf` 逐字节未改写。
+        return XN_BAD_PARAM;
+    }
     if (query->tMin > query->tMax) {
         return XN_BAD_PARAM;
     }
@@ -972,6 +1024,12 @@ XnStatus XnStockQuery_Reach(const XnStockModel* model,
         return XN_BAD_PARAM;
     }
     if (buf == nullptr && cap > 0) {
+        return XN_BAD_PARAM;
+    }
+    if (!reachQueryFinite(query)) {
+        // 刀具半径/窗口字段非有限（**第三类浮点入参**，D-94）：`NaN` 让"按本刀
+        // 重算可达性"**静默失真** ⇒ **清根资格判定错误**。
+        // 校验置于**任何落笔之前** ⇒ 失败时 `*n` 与 `buf` 逐字节未改写。
         return XN_BAD_PARAM;
     }
     (void)query;

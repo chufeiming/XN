@@ -374,7 +374,12 @@ XnStatus XnOperation_Generate(int32_t part, XnHandle op, XnArena* arena,
  * @param[out]    out   接收残料模型（借用视图，随 Arena 生命周期）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法。
+ * @retval XN_PREP_FAULT 毛坯本身非法（`XnStock_Validate` 拦下：尺寸/包围盒越界或**非有限**）。
  * @retval XN_OOM 模型体积分辨率导致的体素量超出 Arena 配额。
+ * @note **D-98 补注**：本入口对**非有限**毛坯尺寸返回 `XN_PREP_FAULT`（**L4 校验拦下**，
+ *       非本层自判）⇒ 该码此前**未列在本入口的 `@retval` 里**（契约分叉）⇒ 现补上。
+ *       注意与 `XN_BAD_PARAM` 的分工：**参数形态非法**（空指针 / `structSize` 不符）⇒
+ *       `XN_BAD_PARAM`；**参数值非法**（尺寸非有限 / 越界）⇒ `XN_PREP_FAULT`（由 L4 判）。
  */
 XnStatus XnStockModel_Create(int32_t part, const XnStock* stock, XnArena* arena,
                              XnStockModel** out);

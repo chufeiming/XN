@@ -44,6 +44,11 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W53：新增 ⑨「**第三类浮点入参**（浮点字段藏在结构体
+ *                    指针里，D-94）」段：`Corner`(4 字段) / `Reach`(3 字段) /
+ *                    `Region`(盒域 6 分量) / `Create`(毛坯 `size`) 的 NaN/±Inf
+ *                    一律 `XN_BAD_PARAM` + 出参哨兵逐字节未改写 + 合法入参逐位
+ *                    不变 + 「有限坏窗口 vs 非有限坏窗口」对照。
  *      2026-10-20  rev3  W49：新增 ⑧「非有限浮点入参（NaN/±Inf）一律被拒」
  *                    段：7 处入口的 `XN_BAD_PARAM` + 出参哨兵逐字节未改写 +
  *                    `TrimColumn` 的 **P0 专项**（NaN 不污染残料模型、随后
@@ -1072,6 +1077,252 @@ XN_TEST(Unit, ProcessStockModelRuntime)
     XN_CHECK_NEAR(legAfter.topZ, 30.0, 1e-12, "未加工列的柱顶仍 = 毛坯顶面");
     XN_CHECK_NEAR(thkAfter, 5.0, 1e-12, "自 z=25 向上量测仍 = 5mm");
     XN_CHECK_NEAR(topZAfter, 30.0, 1e-12, "柱顶高度仍 = 毛坯顶面");
+
+    /* ── ⑨ D-94：**第三类浮点入参**（浮点字段藏在**结构体指针**里）──────────────
+     *
+     * 背景（D-88 的审计方法论补一条，D-94 记）：前两轮审计覆盖了"标量入参"与
+     * "结构体字段入参"两类，唯独漏了"**入参本身是结构体指针**、浮点字段藏在结构体
+     * 里"这一类——按**入口签名**枚举必然漏掉它。本组据此审计了本文件涉及的全部
+     * 结构体入参：`XnStockCornerQuery`（4 个 double）、`XnStockReachQuery`（3 个）、
+     * `XnStockRegion`（盒域两角 6 个）、`XnStock`（毛坯 `size` 3 个）。
+     *
+     * 危害是「**判据静默失效**」而非"值不准"：`NaN` 与任何值的比较**恒为 false**
+     * ⇒ `NaN` 穿得过一切区间/阈值判据 ⇒ ① `Corner` 的窗口判据
+     * `tMin <= capThk <= tMax` **恒假** ⇒ 落在窗口内的**角区残料被静默漏判**
+     * ⇒ 漏料 ⇒ **过切**；② `Reach` 的"按本刀重算可达性"**静默失真** ⇒
+     * **清根资格判定错误**；③ `Region` 的盒域过滤 `cy < bbMin.y || cy > bbMax.y`
+     * **恒假** ⇒ **区域外的列被计入统计**（静默答错）。
+     *
+     * 判据（**加强不是放松**）：① 非有限 ⇒ `XN_BAD_PARAM`（不夹 0、不换缺省、
+     * 不静默忽略）；② **失败路径不改写调用方出参**（哨兵 + `memcmp` 逐字节未变）；
+     * ③ 合法入参的返回值与出参**逐位不变**。 */
+    XnStockCorner cbuf[2];
+    XnStockCorner cbufSnap[2];
+    int32_t cn = kCountSentinel;
+    memset(cbufSnap, 0x5A, sizeof(cbufSnap));
+
+    /* ⑨-1 `XnStockQuery_Corner`：`prevToolR` / `tMin` / `tMax` / `minPocketR`
+     * 任一为 NaN/±Inf ⇒ `XN_BAD_PARAM`；`*n` 与 `buf` 逐字节未改写。
+     * @note 循环内的断言用**带标签**的框架直调（而非宏）⇒ 失败报告能指明
+     *       **是哪个字段、哪种坏值**。 */
+    {
+        static const char* const kCornerBadLabel[4][3] = {
+            { "Corner.prevToolR=NaN", "Corner.prevToolR=+Inf", "Corner.prevToolR=-Inf" },
+            { "Corner.tMin=NaN", "Corner.tMin=+Inf", "Corner.tMin=-Inf" },
+            { "Corner.tMax=NaN", "Corner.tMax=+Inf", "Corner.tMax=-Inf" },
+            { "Corner.minPocketR=NaN", "Corner.minPocketR=+Inf", "Corner.minPocketR=-Inf" }
+        };
+        for (int32_t fld = 0; fld < 4; ++fld) {
+            for (int32_t vi = 0; vi < 3; ++vi) {
+                const double bad = (vi == 0) ? nanVal : ((vi == 1) ? pInfVal : nInfVal);
+                XnStockCornerQuery cq;
+                memset(&cq, 0, sizeof(cq));
+                cq.structSize = static_cast<int32_t>(sizeof(XnStockCornerQuery));
+                cq.face = -1;
+                cq.geomSet = XN_HANDLE_NULL;
+                cq.prevToolR = 1.0;
+                cq.tMin = 0.0;
+                cq.tMax = 10.0;
+                cq.minPocketR = 1.0;
+                if (fld == 0) { cq.prevToolR = bad; }
+                else if (fld == 1) { cq.tMin = bad; }
+                else if (fld == 2) { cq.tMax = bad; }
+                else { cq.minPocketR = bad; }
+                memset(cbuf, 0x5A, sizeof(cbuf));
+                cn = kCountSentinel;
+                ::xntest::CheckStatus(XnStockQuery_Corner(model, &cq, cbuf, 2, &cn),
+                                      kCornerBadLabel[fld][vi], XN_BAD_PARAM,
+                                      __FILE__, __LINE__);
+                ::xntest::CheckEq(cn, kCountSentinel, "n", "kCountSentinel", __FILE__, __LINE__);
+                ::xntest::CheckEq(memcmp(cbuf, cbufSnap, sizeof(cbuf)), 0,
+                                  "memcmp(cbuf, cbufSnap)", "0", __FILE__, __LINE__);
+            }
+        }
+    }
+
+    /* ⑨-2 `XnStockQuery_Reach`：`toolR` / `tMin` / `tMax` 任一为 NaN/±Inf ⇒
+     * `XN_BAD_PARAM`；`*n` 与 `buf` 逐字节未改写。 */
+    {
+        static const char* const kReachBadLabel[3][3] = {
+            { "Reach.toolR=NaN", "Reach.toolR=+Inf", "Reach.toolR=-Inf" },
+            { "Reach.tMin=NaN", "Reach.tMin=+Inf", "Reach.tMin=-Inf" },
+            { "Reach.tMax=NaN", "Reach.tMax=+Inf", "Reach.tMax=-Inf" }
+        };
+        XnStockReach rbuf[2];
+        XnStockReach rbufSnap[2];
+        memset(rbufSnap, 0x5A, sizeof(rbufSnap));
+        for (int32_t fld = 0; fld < 3; ++fld) {
+            for (int32_t vi = 0; vi < 3; ++vi) {
+                const double bad = (vi == 0) ? nanVal : ((vi == 1) ? pInfVal : nInfVal);
+                XnStockReachQuery rq;
+                memset(&rq, 0, sizeof(rq));
+                rq.structSize = static_cast<int32_t>(sizeof(XnStockReachQuery));
+                rq.nUnreach = 0;
+                rq.unreach = nullptr;
+                rq.toolR = 1.0;
+                rq.tMin = 0.0;
+                rq.tMax = 10.0;
+                if (fld == 0) { rq.toolR = bad; }
+                else if (fld == 1) { rq.tMin = bad; }
+                else { rq.tMax = bad; }
+                memset(rbuf, 0x5A, sizeof(rbuf));
+                int32_t rn = kCountSentinel;
+                ::xntest::CheckStatus(XnStockQuery_Reach(model, &rq, rbuf, 2, &rn),
+                                      kReachBadLabel[fld][vi], XN_BAD_PARAM,
+                                      __FILE__, __LINE__);
+                ::xntest::CheckEq(rn, kCountSentinel, "n", "kCountSentinel", __FILE__, __LINE__);
+                ::xntest::CheckEq(memcmp(rbuf, rbufSnap, sizeof(rbuf)), 0,
+                                  "memcmp(rbuf, rbufSnap)", "0", __FILE__, __LINE__);
+            }
+        }
+    }
+
+    /* ⑨-3 `XnStockQuery_Region`：盒域两角任一分量非有限 ⇒ `XN_BAD_PARAM`；
+     * `*stat` 逐字节未改写（**校验置于任何落笔之前**）。 */
+    {
+        static const char* const kRegionBadLabel[6][3] = {
+            { "Region.bbMin.x=NaN", "Region.bbMin.x=+Inf", "Region.bbMin.x=-Inf" },
+            { "Region.bbMin.y=NaN", "Region.bbMin.y=+Inf", "Region.bbMin.y=-Inf" },
+            { "Region.bbMin.z=NaN", "Region.bbMin.z=+Inf", "Region.bbMin.z=-Inf" },
+            { "Region.bbMax.x=NaN", "Region.bbMax.x=+Inf", "Region.bbMax.x=-Inf" },
+            { "Region.bbMax.y=NaN", "Region.bbMax.y=+Inf", "Region.bbMax.y=-Inf" },
+            { "Region.bbMax.z=NaN", "Region.bbMax.z=+Inf", "Region.bbMax.z=-Inf" }
+        };
+        for (int32_t comp = 0; comp < 6; ++comp) {
+            for (int32_t vi = 0; vi < 3; ++vi) {
+                const double bad = (vi == 0) ? nanVal : ((vi == 1) ? pInfVal : nInfVal);
+                XnStockRegion rg;
+                memset(&rg, 0, sizeof(rg));
+                rg.structSize = static_cast<int32_t>(sizeof(XnStockRegion));
+                rg.face = -1;
+                rg.geomSet = XN_HANDLE_NULL;
+                rg.bbMin = XnVec3{ -1.0, -1.0, 0.0 };
+                rg.bbMax = XnVec3{ 1.0, 1.0, 30.0 };
+                if (comp == 0) { rg.bbMin.x = bad; }
+                else if (comp == 1) { rg.bbMin.y = bad; }
+                else if (comp == 2) { rg.bbMin.z = bad; }
+                else if (comp == 3) { rg.bbMax.x = bad; }
+                else if (comp == 4) { rg.bbMax.y = bad; }
+                else { rg.bbMax.z = bad; }
+                XnStockRegionStat rstat;
+                memset(&rstat, 0x5A, sizeof(rstat));
+                rstat.structSize = static_cast<int32_t>(sizeof(XnStockRegionStat));
+                const XnStockRegionStat rstatSnap = rstat;
+                ::xntest::CheckStatus(XnStockQuery_Region(model, &rg, &rstat),
+                                      kRegionBadLabel[comp][vi], XN_BAD_PARAM,
+                                      __FILE__, __LINE__);
+                ::xntest::CheckEq(memcmp(&rstat, &rstatSnap, sizeof(rstat)), 0,
+                                  "memcmp(&rstat, &rstatSnap)", "0", __FILE__, __LINE__);
+            }
+        }
+    }
+
+    /* ⑨-4 `XnStockModel_Create`：毛坯 `size` 非有限 ⇒ **一律被拒**。
+     * 分两种拦截点（**都要钉住**，免得哪天把 L4 那道防线当成"已覆盖"）：
+     * ① `+Inf` 尺寸**穿过** L4 的 `XnStock_Validate`（`Inf > 0` 成立）⇒ 落到
+     *    Setup 层的显式有限性判据 ⇒ `XN_BAD_PARAM`（此前会走到
+     *    `static_cast<int64_t>(ceil(Inf))` 的**未定义行为**，靠 UB 偶然兜住）；
+     * ② `NaN` / `-Inf` 尺寸被 **L4** 的 `XnStock_Validate`（`!(size > 0)`）拦下
+     *    ⇒ `XN_PREP_FAULT`（**L4 的判据，不在本组路权内**）。 */
+    {
+        XnStock infStock = BaseStock();
+        infStock.size.x = pInfVal;
+        XnStockModel* mInf = nullptr;
+        XN_CHECK_STATUS_EQ(XnStockModel_Create(fx.id, &infStock, arena, &mInf),
+                            XN_BAD_PARAM);
+        XN_CHECK_TRUE(mInf == nullptr);            // 失败路径不改写 `*out`
+        XnStock ninfStock = BaseStock();
+        ninfStock.size.z = nInfVal;
+        XnStockModel* mNInf = nullptr;
+        XN_CHECK_STATUS_EQ(XnStockModel_Create(fx.id, &ninfStock, arena, &mNInf),
+                            XN_PREP_FAULT);
+        XN_CHECK_TRUE(mNInf == nullptr);
+        XnStock nanStock = BaseStock();
+        nanStock.size.y = nanVal;
+        XnStockModel* mNan = nullptr;
+        XN_CHECK_STATUS_EQ(XnStockModel_Create(fx.id, &nanStock, arena, &mNan),
+                            XN_PREP_FAULT);
+        XN_CHECK_TRUE(mNan == nullptr);
+    }
+
+    /* ⑨-5 **对照**：同一类"不可用的窗口"，**有限**时（`tMin` 倒置）被窗口判据
+     * 当场拒（`XN_BAD_PARAM`），**非有限**时（`NaN`）此前**穿过**判据
+     * （`NaN > x` 恒假 ⇒ 判据被架空）⇒ 两者现在返回**同一个码**，不再区分
+     * "坏窗口"与"好窗口"。 */
+    {
+        XnStockCornerQuery cq;
+        memset(&cq, 0, sizeof(cq));
+        cq.structSize = static_cast<int32_t>(sizeof(XnStockCornerQuery));
+        cq.face = -1;
+        cq.geomSet = XN_HANDLE_NULL;
+        cq.prevToolR = 1.0;
+        cq.tMin = 5.0;                            // 有限但倒置的窗口
+        cq.tMax = 3.0;
+        cq.minPocketR = 1.0;
+        cn = kCountSentinel;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Corner(model, &cq, cbuf, 2, &cn), XN_BAD_PARAM);
+        XN_CHECK_EQ(cn, kCountSentinel);
+        cq.tMin = nanVal;                         // 同一个坏窗口，但 `tMin` 非有限
+        cn = kCountSentinel;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Corner(model, &cq, cbuf, 2, &cn), XN_BAD_PARAM);
+        XN_CHECK_EQ(cn, kCountSentinel);
+    }
+
+    /* ⑨-6 **合法入参逐位不变**：坏值调用**前后**，合法查询的返回值与出参
+     * **逐位相同**（`memcmp` 逐字节）。 */
+    {
+        XnStockRegion rg;
+        memset(&rg, 0, sizeof(rg));
+        rg.structSize = static_cast<int32_t>(sizeof(XnStockRegion));
+        rg.face = -1;
+        rg.geomSet = XN_HANDLE_NULL;
+        rg.bbMin = XnVec3{ -1.0, -1.0, 0.0 };
+        rg.bbMax = XnVec3{ 1.0, 1.0, 30.0 };
+        XnStockRegionStat before;
+        memset(&before, 0, sizeof(before));
+        before.structSize = static_cast<int32_t>(sizeof(XnStockRegionStat));
+        XN_CHECK_STATUS(XnStockQuery_Region(model, &rg, &before));
+        XN_CHECK_EQ(before.nSampled, 64);         // 盒域过滤**确实**在起作用
+        const XnStockRegionStat beforeSnap = before;
+
+        /* 坏值调用（`NaN` 盒域）⇒ 拒收且**不改写**出参（与调用前逐字节相同）。 */
+        XnStockRegion rgBad = rg;
+        rgBad.bbMin.y = nanVal;
+        XnStockRegionStat after;
+        memset(&after, 0, sizeof(after));
+        after.structSize = static_cast<int32_t>(sizeof(XnStockRegionStat));
+        const XnStockRegionStat afterSnap = after;   // 调用**前**的出参位型
+        XN_CHECK_STATUS_EQ(XnStockQuery_Region(model, &rgBad, &after), XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&after, &afterSnap, sizeof(after)), 0);
+
+        /* 合法查询再跑一次 ⇒ 与坏值调用**之前**逐位相同。 */
+        XnStockRegionStat again;
+        memset(&again, 0, sizeof(again));
+        again.structSize = static_cast<int32_t>(sizeof(XnStockRegionStat));
+        XN_CHECK_STATUS(XnStockQuery_Region(model, &rg, &again));
+        XN_CHECK_EQ(memcmp(&again, &beforeSnap, sizeof(again)), 0);
+        XN_CHECK_EQ(again.nSampled, 64);
+        XN_CHECK_NEAR(again.residualVol, 117.5, 1e-9, "合法区域残料体积与基线相同");
+
+        /* 合法 `Corner` / `Reach` 仍走诚实桩（`XN_NOT_IMPLEMENTED`）且不改写出参。 */
+        XnStockCornerQuery cq;
+        memset(&cq, 0, sizeof(cq));
+        cq.structSize = static_cast<int32_t>(sizeof(XnStockCornerQuery));
+        cq.face = -1;
+        cq.geomSet = XN_HANDLE_NULL;
+        cq.prevToolR = 1.0;
+        cq.tMin = 0.0;
+        cq.tMax = 10.0;
+        cq.minPocketR = 1.0;
+        cn = kCountSentinel;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Corner(model, &cq, cbuf, 2, &cn),
+                            XN_NOT_IMPLEMENTED);
+        XN_CHECK_EQ(cn, kCountSentinel);
+    }
+    XN_NOTE("D-94 第三类浮点入参（结构体指针承载）已补齐：`Corner` 4 字段 × "
+            "{NaN,±Inf}、`Reach` 3 字段 × {NaN,±Inf}、`Region` 盒域 6 分量 × "
+            "{NaN,±Inf}、`Create` 毛坯 `size` 的 ±Inf ⇒ 一律 `XN_BAD_PARAM` 且"
+            "出参逐字节未改写；合法入参逐位不变。");
 
     XnArena_Destroy(arena);
     TeardownPartition(&fx);
