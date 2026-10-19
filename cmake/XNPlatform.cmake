@@ -7,6 +7,19 @@
 
 include(CheckCXXSourceCompiles)
 
+# ⚠️ **rev2（2026-10-13，负责人修正）——所有探针先清缓存，保证瞬态失败可自愈**。
+# `check_cxx_source_compiles` 的结论会写进 `CMakeCache.txt` 并**永久复用**。
+# 于是"一次资源争用导致的 try_compile 失败"会把构建目录**永久锁死**，
+# 用户只能手动删缓存才能恢复——而这些探针本来的作用是**保护**构建。
+# ⇒ 每次 configure 先 `unset(... CACHE)`，让探针**重跑**：
+#   · 真失败 ⇒ 每次都失败，报错正确；
+#   · 瞬态失败 ⇒ 下一次 configure 自动恢复，**不需要人工干预**。
+# 代价：每次 configure 多几次 try_compile（约 1 秒），换取"自愈"。
+foreach(_xn_probe XN_HAVE_64BIT XN_HAVE_LP64_OR_LLP64 XN_HAVE_STACK_HEADROOM
+              XN_SANITIZE_LINK_OK)
+    unset(${_xn_probe} CACHE)
+endforeach()
+
 set(CMAKE_REQUIRED_FLAGS "")
 
 # ── 1. 整数模型 ─────────────────────────────────────────────────────────────
@@ -55,21 +68,37 @@ if(NOT MSVC)
     endif()
 endif()
 
-# ── 3. GNU 扩展拦截 ─────────────────────────────────────────────────────────
+# ── 3. 编译器版本检查（**不用 try_compile**）──────────────────────────────
 # 核心代码必须可移植到 MSVC。若有人用了 `__attribute__` / `__int128` /
 # `typeof` 而没走适配层，Linux CI 会绿、Windows CI 才炸——把检查提前。
-if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    check_cxx_source_compiles("
-        #if defined(__GNUC__) && !defined(__clang__)
-        #  if __GNUC__ < 12
-        #    error GCC>=12 required
-        #  endif
-        #endif
-        int main() { return 0; }
-    " XN_COMPILER_OK)
-    if(NOT XN_COMPILER_OK)
-        message(FATAL_ERROR "XN 要求 GCC >= 12 或 Clang >= 15（依赖 C++20 完整特性）")
-    endif()
+#
+# ⚠️ **rev2（2026-10-13，负责人修正）——改用 `CMAKE_CXX_COMPILER_VERSION`**。
+# 原实现用 `check_cxx_source_compiles` 编一段带 `#error` 的程序，**看似更严谨**
+# （它测的是"编译器真的拒绝老版本"），实则有两个致命问题：
+#
+#   ① **结果被 CMake 缓存**：`check_cxx_source_compiles` 的结论写进
+#      `CMakeCache.txt`，**一旦失败就永久毒化该构建目录**——之后每次 configure
+#      都直接复用失败结论，**再也不会重跑检查**，用户只能手动删缓存。
+#      实测：一次资源争用导致的瞬态 try_compile 失败，把守望进程的构建目录
+#      **永久锁死**。**一道本该保护构建的自检，反而把构建锁死了。**
+#   ② **瞬态失败不可自愈**：try_compile 可能因资源争用/临时 IO 错误而失败，
+#      与编译器能力无关。
+#
+# ⇒ 编译器版本**根本不需要 try_compile**：CMake 已经解析出了版本号，
+#   直接比字符串即可，**零副作用、零缓存、零瞬态失败**。
+#   真要验证"编译器拒绝老特性"，那是**编译器自己的事**——
+#   实际编译第一个 TU 时自然会报出来，比 try_compile 更早、更准。
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set(_xn_min_ver 12)
+    set(_xn_ver_name "GCC")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(_xn_min_ver 15)
+    set(_xn_ver_name "Clang")
+endif()
+if(DEFINED _xn_min_ver AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS _xn_min_ver)
+    message(FATAL_ERROR
+        "XN 要求 ${_xn_ver_name} >= ${_xn_min_ver}（依赖 C++20 完整特性），"
+        "当前为 ${CMAKE_CXX_COMPILER_VERSION}。")
 endif()
 
 # ── 4. 消毒器可用性如实报告 ────────────────────────────────────────────────
