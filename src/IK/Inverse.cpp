@@ -1,0 +1,2013 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Inverse.cpp
+ *  模块:   ik（L8 机床运动学） / ik（逆运动学求解器）
+ *  职责:   七种构型的旋转闭式解、平移线性解、分支选择与逐位/增量解的边界
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **两步法是本层的骨架**：① 旋转先行——由目标刀轴解出全部旋转角；
+ *      ② 平移随后——把旋转结果代入，解一个 3×3 线性方程组出 XYZ。
+ *      理由是**刀轴只由旋转关节决定**（平移不改变方向），于是旋转求解是
+ *      与位置无关的二维闭式问题，位置则退化为线性系统。
+ *
+ *      **本文件同时承载本层内部的共享数学内核**（命名空间 `xn_ik`）：
+ *      向量 / 3×3 矩阵 / 运动链正运动学 / 两轴闭式解。同层的 `Singular.cpp`、
+ *      `IK.cpp`、`PostXf.cpp` 复用这些符号，故它们是**层内实现细节**，
+ *      不在公共头中，也不构成对公共契约的扩展。
+ *
+ *      **旋转解的坐标约定（本层最关键的一处裁决，见文末缺口 ①）**：
+ *      《09 篇》§2.1 给出正向运动学的**链连乘**定义
+ *      （`T_chain = T_0 · T_1 · … · T_{n-1} · toolFrame`，关节序 = 物理串联序，
+ *      基座侧关节的旋转是**最外层**因子），而《09 篇》§4 给出的七种构型
+ *      闭式解却把**先列出的那根轴**写成**最内层**因子。两者的旋转次序相反。
+ *      本实现的处置是：
+ *        · 正向运动学**严格按 §2.1** 实现（它是机床模型的定义，与
+ *          `Machine.h` rev2 勘误「关节序列 = 物理串联序」一致）；
+ *        · 逆向运动学**按 §2.1 的连乘次序**反解，即用同一套 FK 约定
+ *          推导闭式解，使《09 篇》§2.3 规定的 **FK 往返校核**恒等成立；
+ *        · 《09 篇》§4 的闭式解在"基座轴 = Y、次轴 = X、零位刀轴 = +Z"的
+ *          规范取向下**逐字成立**（T-T：`B = −asin(Vy)`、`C = atan2(Vx, Vz)`；
+ *          T-H：`A = asin(Vx)`、`C = atan2(−Vy, Vz)`；H-T：`B = atan2(Vx, Vz)`、
+ *          `C = −asin(Vy)`；H-H：`E = ±acos(Vz)`、`D = atan2(Vx, −Vy)`），
+ *          本实现在非规范取向下给出其**推广形式**（轴向任意时的闭式解）。
+ *
+ *      **确定性是硬指标，不是"尽量"**：① 三角函数**调用次序固定**且禁用
+ *      `sincos`；② 分支**枚举顺序固定**（规范主支在下标 0）；③ 分支**选择
+ *      规则固定**且**禁用 epsilon 判等**——并列时取下标最小者，判据是严格
+ *      小于。用浮点容差判并列会让判据随噪声漂移，逐位一致随之失效。
+ *
+ *      **不裁剪超限解**：超限必须报错。把超限解裁到边界会让刀尖偏离目标
+ *      位置，刀具扫过的材料集合与设计不符，是**实际过切**。正确处置是让
+ *      上层改刀路。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① 《09 篇》§4 的闭式解旋转次序与 §2.1 的链连乘次序相反，且 §4.5
+ *         的散文（"D 在已摆过的刀轴上"）与同节公式互相矛盾；本实现以
+ *         §2.1 为准并作显式登记，详见文末。
+ *      ② 《09 篇》§4.2 断言"T-T 与 H-T 闭式解形式完全相同（同样的 asin /
+ *         atan2 配对）"，但同篇 §4.4 与 §4.2 给出的两组公式的配对恰好
+ *         **互换**（T-T 是 B 走 asin，H-T 是 C 走 asin）；本实现按各节
+ *         自身给出的公式与轴向定义执行。
+ *      ③ 《09 篇》§4 的"补支"只改了反三角函数那一根轴，另一根必须随之
+ *         平移 180°（否则两组解对应**不同的**刀轴）；本实现按几何正确
+ *         的成对分支给出，并在分支排序里体现主支优先。
+ *      ④ `XnIkRotCtx` **不带运动链指针**，故 `XnIk_Rot3Axis` 无法在核内
+ *         完成"目标刀轴 vs 链上刀轴"的一致性前置检查；该检查由持有机床
+ *         句柄的 `XnIk_SolveDetail` 承担。
+ *      ⑤ `XnIkSolveDetail` 无"逐刀位"字段，而 `XnIkPathStat` 只给汇总；
+ *         逐刀位明细由 `XnIkMoveSolve` 承载，属 `PostXf.h`。
+ *      ⑥ 增量解所需的**旋转轴矩阵伪逆**在 `Machine.h` 中无缓存位
+ *         （《09 篇》D-05）；本实现按固定 Tikhonov 正则即时求逆（固定 λ，
+ *         固定扫描次序 ⇒ 仍逐位可复现），并按头文件要求标注其**不逐位
+ *         等于**逐位解。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、math/pos、machine/machine、
+ *           motion/toolpath、ik/ik、ik/singular、ik/inverse
+ *  导出:   XN_IK_MAX_BRANCHES、XnIkRotCtx、XnIkRotBranches、XnIkLinCtx、
+ *          XnIkSolveDetail、XnIkPathStat、XnIkVerify、XnIk_RotTableTable、
+ *          XnIk_RotTableHead、XnIk_RotHeadTable、XnIk_RotHeadHead、
+ *          XnIk_RotMixed、XnIk_RotMillTurn、XnIk_Rot3Axis、XnIk_LinSolve、
+ *          XnIk_SolveDetail、XnIk_SolvePathDetail、XnIk_SolveIncremental、
+ *          XnIk_VerifyFk
+ *  不变量: 输出的关节向量长度恒 == 链内关节数且**按物理串联序**（旋转轴在
+ *          链中的位置由构型决定，不得假设"线性在前"）；非 `AXIS_LOCKED` 时
+ *          刀轴与目标刀轴的夹角 <= 容差；每个解都过 FK 往返校核；超限解
+ *          一律报错而不裁剪；掩码的位号是**链内关节号**
+ *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-19  rev1  初版（L8 运动学实现组：Step 1 旋转闭式 / Step 2
+ *                    平移线性 / 分支选择 / FK 往返校核 / 增量预览解）
+ *============================================================================*/
+#include "XN/Core/Handle.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/IK/IK.h"
+#include "XN/IK/Singular.h"
+#include "XN/IK/Inverse.h"
+#include "XN/IK/PostXf.h"
+
+#include <cmath>
+
+namespace xn_ik {
+
+// ── 常量 ────────────────────────────────────────────────────────────────────
+constexpr double kPi        = 3.14159265358979323846;
+constexpr double kRadToDegC = 57.29577951308232087680;  ///< 弧度 → 度
+constexpr double kDegToRadC = 0.01745329251994329577;  ///< 度 → 弧度
+constexpr double kTiny      = 1e-12;  ///< 数值零阈（长度 / 角度归一）
+constexpr double kAxisTol   = 1e-9;   ///< 两旋转轴正交性判据（1 − |cos|）
+constexpr double kBranchEps = 1e-9;   ///< 分支合并判据（度）
+
+// ── 向量 ────────────────────────────────────────────────────────────────────
+double Dot(const XnVec3& a, const XnVec3& b)
+{
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+XnVec3 Cross(const XnVec3& a, const XnVec3& b)
+{
+    return XnVec3{ a.y * b.z - a.z * b.y,
+                   a.z * b.x - a.x * b.z,
+                   a.x * b.y - a.y * b.x };
+}
+
+double LenSq(const XnVec3& a) { return Dot(a, a); }
+
+XnVec3 Add(const XnVec3& a, const XnVec3& b)
+{
+    return XnVec3{ a.x + b.x, a.y + b.y, a.z + b.z };
+}
+
+XnVec3 Sub(const XnVec3& a, const XnVec3& b)
+{
+    return XnVec3{ a.x - b.x, a.y - b.y, a.z - b.z };
+}
+
+XnVec3 Scale(const XnVec3& a, double s)
+{
+    return XnVec3{ a.x * s, a.y * s, a.z * s };
+}
+
+double DegToRad(double d) { return d * kDegToRadC; }
+double RadToDeg(double r) { return r * kRadToDegC; }
+
+/// 绕单位轴旋转（Rodrigues 公式）；`axis` 须为单位向量。
+inline XnVec3 RotateAxis(const XnVec3& v, const XnVec3& axis, double angRad)
+{
+    const double c = std::cos(angRad);
+    const double s = std::sin(angRad);
+    const XnVec3  k = Cross(axis, v);
+    const double  d = Dot(axis, v) * (1.0 - c);
+    return XnVec3{ v.x * c + k.x * s + axis.x * d,
+                   v.y * c + k.y * s + axis.y * d,
+                   v.z * c + k.z * s + axis.z * d };
+}
+
+/// 有符号夹角（度）：从 `from` 绕单位轴 `axis` 转到 `to`。
+///
+/// ⚠️ **必须先投影到垂直于轴的平面**：绕轴转 θ 时，两向量的**无向夹角**
+/// 一般**小于** θ（只有当向量与轴垂直时才相等）。直接用 `atan2((a×b)·axis,
+/// a·b)` 得到的是"两向量的几何夹角"，不是"绕轴的转角"——在轴与向量不垂直
+/// 时会解出错误的关节角（本层曾因此在 T-T 构型上把 20° 解成 15°）。
+/// 投影后：`(f×t)·axis = sinθ·|f|²`、`f·t = cosθ·|f|²` ⇒ `atan2` 即为转角。
+inline double SignedAngleDeg(const XnVec3& axis, const XnVec3& from, const XnVec3& to)
+{
+    const XnVec3 fp = Sub(from, Scale(axis, Dot(axis, from)));
+    const XnVec3 tp = Sub(to, Scale(axis, Dot(axis, to)));
+    const double s = Dot(Cross(fp, tp), axis);
+    const double c = Dot(fp, tp);
+    if (std::fabs(s) <= kTiny && std::fabs(c) <= kTiny) {
+        return 0.0;                                   // 向量与轴共线：转角不唯一
+    }
+    return RadToDeg(std::atan2(s, c));
+}
+
+// ── 3×3 矩阵（行主序：m[r*3 + c]）──────────────────────────────────────────
+void MatIdentity(double m[9])
+{
+    m[0] = 1.0; m[1] = 0.0; m[2] = 0.0;
+    m[3] = 0.0; m[4] = 1.0; m[5] = 0.0;
+    m[6] = 0.0; m[7] = 0.0; m[8] = 1.0;
+}
+
+void MatMul(const double a[9], const double b[9], double out[9])
+{
+    double t[9];
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            double s = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                s += a[r * 3 + k] * b[k * 3 + c];
+            }
+            t[r * 3 + c] = s;
+        }
+    }
+    for (int i = 0; i < 9; ++i) {
+        out[i] = t[i];
+    }
+}
+
+XnVec3 MatApply(const double m[9], const XnVec3& v)
+{
+    return XnVec3{ m[0] * v.x + m[1] * v.y + m[2] * v.z,
+                   m[3] * v.x + m[4] * v.y + m[5] * v.z,
+                   m[6] * v.x + m[7] * v.y + m[8] * v.z };
+}
+
+/// 绕单位轴的旋转矩阵（与《09 篇》§2.1 的 `M_j(q_j)` 同构）。
+void MatRotAxis(double m[9], const XnVec3& axis, double angRad)
+{
+    const double c = std::cos(angRad);
+    const double s = std::sin(angRad);
+    const double t = 1.0 - c;
+    const double x = axis.x;
+    const double y = axis.y;
+    const double z = axis.z;
+    m[0] = t * x * x + c;       m[1] = t * x * y - s * z; m[2] = t * x * z + s * y;
+    m[3] = t * x * y + s * z;   m[4] = t * y * y + c;     m[5] = t * y * z - s * x;
+    m[6] = t * x * z - s * y;   m[7] = t * y * z + s * x; m[8] = t * z * z + c;
+}
+
+/// 由右手系（z, x）构造旋转矩阵：列向量依次为 x、y = z×x、z。
+void MatFromFrame(double m[9], const XnFrame& f)
+{
+    const XnVec3 z = f.z;
+    XnVec3 x = f.x;
+    const double d = Dot(x, z);
+    x = Sub(x, Scale(z, d));                      // 正交化：去掉 z 分量
+    const double len = std::sqrt(LenSq(x));
+    if (len > kTiny) {
+        x = Scale(x, 1.0 / len);
+    }
+    const XnVec3 y = Cross(z, x);
+    m[0] = x.x; m[1] = y.x; m[2] = z.x;
+    m[3] = x.y; m[4] = y.y; m[5] = z.y;
+    m[6] = x.z; m[7] = y.z; m[8] = z.z;
+}
+
+// ── 运动链辅助 ──────────────────────────────────────────────────────────────
+
+/// 收集链中旋转关节的**链内关节号**（物理串联序）；返回个数（0..3）。
+int32_t RotJointIdx(const XnKinChain& chain, int32_t idx[3])
+{
+    int32_t n = 0;
+    for (int32_t j = 0; j < chain.nJoints && n < 3; ++j) {
+        const XnJointType t = chain.joints[j].type;
+        if (t == XN_JOINT_ROTARY || t == XN_JOINT_MILLAR) {
+            idx[n] = j;
+            ++n;
+        }
+    }
+    return n;
+}
+
+/// 正运动学（《09 篇》§2.1）：`T_chain = T_0 · … · T_{n-1} · toolFrame`。
+///
+/// 关节变换 `T_j = Trans(origin_j) · M_j(q_j)`；`M_j` 对平移轴是
+/// `Trans(q_j · dir_j)`，对旋转/摆动轴是绕 `dir_j` 转 `q_j` 度。
+/// 角度**内部一律用弧度**，进出口各换算一次（§1.2）。
+void FkChain(const XnKinChain& chain, const double* joints,
+                    XnVec3* tip, XnAxis* axis)
+{
+    double r[9];
+    MatIdentity(r);
+    XnVec3 p{ 0.0, 0.0, 0.0 };
+
+    for (int32_t j = 0; j < chain.nJoints; ++j) {
+        const XnJoint& jt = chain.joints[j];
+        const double q = joints[j];
+        p = Add(p, MatApply(r, jt.origin));       // 关节偏置
+        if (jt.type == XN_JOINT_LINEAR) {
+            p = Add(p, MatApply(r, Scale(jt.dir, q)));
+        } else {
+            double rr[9];
+            MatRotAxis(rr, jt.dir, DegToRad(q));
+            double tmp[9];
+            MatMul(r, rr, tmp);
+            for (int i = 0; i < 9; ++i) {
+                r[i] = tmp[i];
+            }
+        }
+    }
+
+    p = Add(p, MatApply(r, chain.toolFrame.origin));
+    XnAxis a = MatApply(r, chain.toolFrame.z);
+    const double len = std::sqrt(LenSq(a));
+    if (len > kTiny) {
+        a.x /= len;
+        a.y /= len;
+        a.z /= len;
+    } else {
+        a = XnVec3{ 0.0, 0.0, 1.0 };               // 刀尖系未定义轴向 ⇒ 取 +Z
+    }
+    if (tip != nullptr) {
+        *tip = p;
+    }
+    if (axis != nullptr) {
+        *axis = a;
+    }
+}
+
+/// 关节角 → 刀轴夹角（度）：两单位向量之间的夹角。
+double AxisAngleDeg(const XnAxis& a, const XnAxis& b)
+{
+    double c = Dot(a, b);
+    if (c > 1.0) {
+        c = 1.0;
+    } else if (c < -1.0) {
+        c = -1.0;
+    }
+    return RadToDeg(std::acos(c));
+}
+
+/// 关节角 → 刀轴夹角（度）：对**共线**取"锐角"语义（`|dot|`），即奇异距离。
+double AxisAngleDegAbs(const XnAxis& a, const XnAxis& b)
+{
+    double c = Dot(a, b);
+    if (c < 0.0) {
+        c = -c;
+    }
+    if (c > 1.0) {
+        c = 1.0;
+    }
+    return RadToDeg(std::acos(c));
+}
+
+// ── 两旋转轴闭式解（叉积—圆交法）────────────────────────────────────────────
+//
+// 推导（与《09 篇》§3 的"旋转先行"一致）：设链中两根旋转轴依次为 d0（基座侧）
+// 与 d1（次侧），则 FK 给出
+//     V = R_{d0}(q0) · R_{d1}(q1) · V0
+// 记 w = R_{d1}(q1) · V0（次轴转完后的刀轴），则 V = R_{d0}(q0) · w。
+// 于是 w 同时落在两个球面圆上：
+//     w · d1 = V0 · d1   （次轴决定）
+//     w · d0 = V  · d0   （基座轴决定）
+// 两个线性条件在 R³ 中确定一条直线，与单位球面求交 ⇒ 至多两个解。
+//
+// 与《09 篇》§4 的规范闭式的关系：取 d0 = Y、d1 = X、V0 = +Z 时本解退化为
+// `B = −asin(Vy)`、`C = atan2(Vx, Vz)`（T-T 形态）——§4 的公式是本解在规范
+// 轴向下的一次特例；轴向任意时本解给出其推广形式（且仍与 §2.1 的 FK 一致）。
+//
+// 返回：分支数（0..2）。0 = 该刀位不可达（球面求交无实根）。
+int32_t SolveTwoAxes(const XnVec3& d0, const XnVec3& d1,
+                      const XnVec3& v0, const XnVec3& v,
+                      double q0[2], double q1[2])
+{
+    const double beta = Dot(d0, d1);
+    const double alphaSq = 1.0 - beta * beta;
+    if (alphaSq <= kAxisTol) {
+        return 0;                                   // 两轴平行：旋转冗余（建机期应拦截）
+    }
+    const double alpha = std::sqrt(alphaSq);
+    const XnVec3 nrm = Cross(d0, d1);
+    const double nlen = std::sqrt(LenSq(nrm));
+    if (nlen <= kTiny) {
+        return 0;
+    }
+    const XnVec3 nAxis = Scale(nrm, 1.0 / nlen);
+    const XnVec3 e1 = Scale(Sub(d0, Scale(d1, beta)), 1.0 / alpha);
+    const double c1 = Dot(v0, d1);
+    const double c2 = Dot(v, d0);
+    const XnVec3 wp = Add(Scale(e1, (c2 - beta * c1) / alpha), Scale(d1, c1));
+    const double rest = 1.0 - LenSq(wp);
+    if (rest < -kTiny) {
+        return 0;                                   // 球面无交点：该姿态不可达
+    }
+    const double lam = std::sqrt(rest > 0.0 ? rest : 0.0);
+    int32_t n = 0;
+    for (int32_t k = 0; k < 2; ++k) {
+        const double s = (k == 0) ? lam : -lam;
+        const XnVec3 w = Add(wp, Scale(nAxis, s));
+        q0[n] = SignedAngleDeg(d0, w, v);
+        q1[n] = SignedAngleDeg(d1, v0, w);
+        ++n;
+        if (lam <= kTiny) {
+            break;                                  // 两分支重合（球面相切）
+        }
+    }
+    return n;
+}
+
+/// 分支排序规则（《09 篇》Inverse.h 共同契约②：主支在下标 0）。
+enum BranchOrder {
+    kBranchAsin = 0,  ///< asin 型：主支角度落在 [−90°, 90°]
+    kBranchAcos = 1   ///< acos 型：主支角度落在 [0°, 180°]
+};
+
+/// 按主支优先重排两组分支；判据严格（不含 epsilon 判等），并列时保持原序。
+void OrderBranches(double q0[2], double q1[2], int32_t n, BranchOrder rule)
+{
+    if (n < 2) {
+        return;
+    }
+    const bool firstIsMain = (rule == kBranchAsin)
+                           ? (std::fabs(q1[0]) <= 90.0 + kBranchEps)
+                           : (q1[0] >= -kBranchEps);
+    const bool secondIsMain = (rule == kBranchAsin)
+                            ? (std::fabs(q1[1]) <= 90.0 + kBranchEps)
+                            : (q1[1] >= -kBranchEps);
+    if (!firstIsMain && secondIsMain) {
+        const double t0 = q0[0];
+        const double t1 = q1[0];
+        q0[0] = q0[1];
+        q1[0] = q1[1];
+        q0[1] = t0;
+        q1[1] = t1;
+    }
+}
+
+/// MIXED（头 + 台 + 附加轴）旋转解：《09 篇》§4.6 的**固定 3 次迭代分解**。
+///
+/// 三个旋转轴约束两维 ⇒ 冗余一维、无闭式解，故用确定性迭代：由
+/// `n = cross(V0, V)` 定残余旋转轴与转角，固定迭代 3 次，每次把转角分配给
+/// "与残余轴最平行"的那根关节（并列时取**索引最小**者），残余轴随之旋转；
+/// 残余无法吸收 ⇒ 不可达。
+///
+/// ⚠️ 残余轴的旋转方向：本文按《09 篇》§4.6 的原文取 **+dq**（`n` 绕所选
+/// 关节轴同向转），而**最终以 FK 往返校核为裁判**（§2.3）：本层不因为
+/// "算出来好看"就接受一个不自洽的解。
+///
+/// 返回：分支数（0 或 1）。0 = 不可达。
+int32_t SolveMixed(const XnJoint rot[3], double q[3], const XnVec3& v0, const XnVec3& v)
+{
+    const XnVec3 cr = Cross(v0, v);
+    const double crLen = std::sqrt(LenSq(cr));
+    if (crLen < kTiny) {
+        return 0;                                   // V0 ∥ V：各轴均无法定向
+    }
+    double theta = std::atan2(crLen, Dot(v0, v));
+    XnVec3 n = Scale(cr, 1.0 / crLen);
+
+    for (int32_t k = 0; k < 3; ++k) {
+        int32_t best = -1;
+        double bestDot = 0.0;
+        for (int32_t j = 0; j < 3; ++j) {          // 稳定序：索引升序
+            const double d = std::fabs(Dot(n, rot[j].dir));
+            if (d > bestDot + 1e-15) {              // 严格大于 ⇒ 并列取索引最小
+                bestDot = d;
+                best = j;
+            }
+        }
+        if (best < 0) {
+            break;
+        }
+        double dq = theta * Dot(n, rot[best].dir);
+        const double lo = rot[best].minT;
+        const double hi = rot[best].maxT;
+        if (dq < lo) {
+            dq = lo;
+        } else if (dq > hi) {
+            dq = hi;
+        }
+        dq = dq - q[best];
+        q[best] += dq;
+        n = RotateAxis(n, rot[best].dir, DegToRad(dq));
+        theta -= dq;
+        if (std::fabs(theta) < 1e-12) {
+            break;
+        }
+    }
+    if (std::fabs(theta) > 1e-9) {
+        return 0;                                   // 残余无法吸收：该姿态不可达
+    }
+    return 1;
+}
+
+// ── 奇异（锁死轴）判据 ──────────────────────────────────────────────────────
+
+/// 锁死轴位掩码：刀轴与关节**零位轴**共线 ⇒ 该轴角不唯一。
+///
+/// 判据依据《09 篇》§5.1 与 `Singular.h`：`|dot(V, dir_j)| > 1 − sinTol`。
+/// 掩码位号是**链内关节号**（与 `XnIkOpts.lockAxis` 同一编号空间）。
+XnIkLockedMask DetectLocked(const XnKinChain& chain, const int32_t idx[3], int32_t nRot,
+                             const XnAxis& axis, int32_t* firstLocked)
+{
+    XnIkLockedMask mask = 0;
+    int32_t first = -1;
+    for (int32_t i = 0; i < nRot; ++i) {
+        const int32_t j = idx[i];
+        if (j < 0 || j >= chain.nJoints) {
+            continue;
+        }
+        double c = Dot(axis, chain.joints[j].dir);
+        if (c < 0.0) {
+            c = -c;
+        }
+        if (c > 1.0) {
+            c = 1.0;
+        }
+        if (c > 1.0 - XN_IK_SINGULAR_SIN_TOL) {
+            mask = mask | XN_IK_LOCK_BIT(j);
+            if (first < 0) {
+                first = j;
+            }
+        }
+    }
+    if (firstLocked != nullptr) {
+        *firstLocked = first;
+    }
+    return mask;
+}
+
+/// 奇异距离（度）：`min_j acos(|dot(V, dir_j)|)`；无旋转关节时为"不适用"。
+double SingularDistanceDeg(const XnKinChain& chain, const XnAxis& axis, bool* applicable)
+{
+    int32_t idx[3] = { -1, -1, -1 };
+    const int32_t nRot = RotJointIdx(chain, idx);
+    if (nRot == 0) {
+        if (applicable != nullptr) {
+            *applicable = false;
+        }
+        return XN_IK_SINGULAR_DIST_NA;
+    }
+    if (applicable != nullptr) {
+        *applicable = true;
+    }
+    double best = 90.0;
+    for (int32_t i = 0; i < nRot; ++i) {
+        const int32_t j = idx[i];
+        if (j < 0 || j >= chain.nJoints) {
+            continue;
+        }
+        const double d = AxisAngleDegAbs(axis, chain.joints[j].dir);
+        if (d < best) {
+            best = d;
+        }
+    }
+    return best;
+}
+
+// ── 工件系 → 机床系 复合变换（ADR-5）────────────────────────────────────────
+//
+// 次序不可交换（`PostXf.h` 与《09 篇》§1.1）：
+//     p_machine = T_part · T_wcs · p_work
+//     V_machine = R_part · R_wcs · V_work
+// `T_wcs` = 绕工件系 z 轴转 `rotary` 度 → 平移 `shift` → 按 `wcs.frame`
+// 的原点与轴向定位；`T_part` = 按 `chain.partFrame` 的原点与轴向定位。
+//
+// 变换载体用**公共头**的 `XnIkXf`（`part` + `wcs`），故本层内部与
+// `PostXf.h` 的对外变换是**同一套算式**（无第二份实现 ⇒ 无失同步风险）。
+
+/// 由运动链与工件坐标系合成复合变换（`part` 恒取自 `chain.partFrame`）。
+void ComposeXf(const XnKinChain& chain, const XnWcs& wcs, XnIkXf* out)
+{
+    out->station = -1;
+    out->pad0 = 0;
+    out->pad1 = 0;
+    out->part = chain.partFrame;
+    out->wcs = wcs;
+}
+
+/// 工件系点 → 机床系点（刚体变换：距离与角度保持不变）。
+void ApplyPoint(const XnIkXf& xf, const XnVec3& pWork, XnVec3* pMachine)
+{
+    double rz[9];
+    MatRotAxis(rz, xf.wcs.frame.z, DegToRad(xf.wcs.rotary));
+    const XnVec3 p1 = MatApply(rz, pWork);
+    const XnVec3 p2{ p1.x + xf.wcs.shift[0], p1.y + xf.wcs.shift[1], p1.z + xf.wcs.shift[2] };
+    double rf[9];
+    MatFromFrame(rf, xf.wcs.frame);
+    const XnVec3 p3 = Add(xf.wcs.frame.origin, MatApply(rf, p2));
+    double rp[9];
+    MatFromFrame(rp, xf.part);
+    *pMachine = Add(xf.part.origin, MatApply(rp, p3));
+}
+
+/// 工件系方向 → 机床系方向（**只受旋转影响**，平移项对方向无贡献）。
+void ApplyAxis(const XnIkXf& xf, const XnAxis& aWork, XnAxis* aMachine)
+{
+    double rz[9];
+    MatRotAxis(rz, xf.wcs.frame.z, DegToRad(xf.wcs.rotary));
+    double rf[9];
+    MatFromFrame(rf, xf.wcs.frame);
+    double rp[9];
+    MatFromFrame(rp, xf.part);
+    const XnVec3 v1 = MatApply(rz, aWork);
+    const XnVec3 v2 = MatApply(rf, v1);
+    const XnVec3 v3 = MatApply(rp, v2);
+    const double len = std::sqrt(LenSq(v3));
+    if (len > kTiny) {
+        aMachine->x = v3.x / len;
+        aMachine->y = v3.y / len;
+        aMachine->z = v3.z / len;
+    } else {
+        *aMachine = v3;                          // 零向量：如实保留，交由调用方判
+    }
+}
+
+// ── 逐刀位解算记录（层内类型）───────────────────────────────────────────────
+struct MoveRec {
+    XnIkStatus     status;      ///< 求解分类
+    XnIkLockedMask lockedMask;  ///< 锁死轴位掩码（位号 = 链内关节号）
+    int32_t        nJoints;     ///< 关节数（== 链内关节数）
+    XnVec3         tip;         ///< 刀尖（机床系；mm）
+    XnAxis         axis;        ///< 刀轴（机床系；单位向量）
+    double         joints[6];   ///< 关节角（物理串联序）
+    double         axisErr;     ///< 刀轴夹角误差（度）
+    double         posErr;      ///< 刀尖位置误差（mm）
+    double         singDist;    ///< 奇异距离（度）
+    double         turnCost;    ///< 分支距离度量（度²）
+    int32_t        nCandidates; ///< 枚举出的候选分支数
+    int32_t        branchSel;   ///< 选中的候选下标（-1 = 无有效分支）
+};
+
+/// 关节 `j` 在**当前位形**下的有效轴向（机床系）。
+///
+/// 链连乘下，关节 j 的零位轴 `dir_j` 会被其之前的关节旋转带动：
+/// 有效轴 = (R_0 · R_1 · … · R_{j-1}) · dir_j。判"该轴角是否唯一"必须用
+/// 有效轴——用零位轴判会把次侧旋转轴**误报**为锁死。
+void EffectiveAxis(const XnKinChain& chain, const double* joints, int32_t j, XnAxis* out)
+{
+    double r[9];
+    MatIdentity(r);
+    for (int32_t k = 0; k < j && k < chain.nJoints; ++k) {
+        const XnJoint& jt = chain.joints[k];
+        if (jt.type == XN_JOINT_LINEAR) {
+            continue;
+        }
+        double rr[9];
+        MatRotAxis(rr, jt.dir, DegToRad(joints[k]));
+        double tmp[9];
+        MatMul(r, rr, tmp);
+        for (int i = 0; i < 9; ++i) {
+            r[i] = tmp[i];
+        }
+    }
+    XnAxis a = MatApply(r, chain.joints[j].dir);
+    const double len = std::sqrt(LenSq(a));
+    if (len > kTiny) {
+        a.x /= len;
+        a.y /= len;
+        a.z /= len;
+    }
+    *out = a;
+}
+
+/// 锁死轴位掩码（**位形感知**）：有效轴与目标刀轴共线 ⇒ 该轴角不唯一。
+///
+/// 判据与《09 篇》§5.1 同源（`|dot| > 1 − sinTol`），但用**当前位形的有效轴**
+/// 而非零位轴。`XnSingular_Detect` 因接口无关节角只能用零位轴（更保守），
+/// 两者差异已登记为契约缺口。
+XnIkLockedMask LockedByPose(const XnKinChain& chain, const double* joints,
+                            const int32_t idx[3], int32_t nRot, const XnAxis& target)
+{
+    XnIkLockedMask mask = 0;
+    for (int32_t i = 0; i < nRot; ++i) {
+        const int32_t j = idx[i];
+        if (j < 0 || j >= chain.nJoints) {
+            continue;
+        }
+        XnAxis eff;
+        EffectiveAxis(chain, joints, j, &eff);
+        double c = Dot(target, eff);
+        if (c < 0.0) {
+            c = -c;
+        }
+        if (c > 1.0) {
+            c = 1.0;
+        }
+        if (c > 1.0 - XN_IK_SINGULAR_SIN_TOL) {
+            mask = mask | XN_IK_LOCK_BIT(j);
+        }
+    }
+    return mask;
+}
+
+/// 掩码的置位数。
+inline int32_t PopCount(XnIkLockedMask mask)
+{
+    int32_t n = 0;
+    for (int32_t i = 0; i < 32; ++i) {
+        if ((mask & (XN_CAST(int32_t, 1) << i)) != 0) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+/// 角度环绕到 (−180°, 180°]：**只用于比较**，不改写输出值（《09 篇》§6.1）。
+inline double Wrap180(double d)
+{
+    double w = std::fmod(d + 180.0, 360.0);
+    if (w < 0.0) {
+        w += 360.0;
+    }
+    return w - 180.0;
+}
+
+/// 分支距离度量：只对**旋转关节**求和（平移是 mm、旋转是 度，同权相加是量纲
+/// 错误）。`mode` 为 `XN_IK_MIN_TURN` 时取绝对值之和，否则取平方和。
+double BranchMetric(const XnIkRotCtx& ctx, const double* rotAngle, int32_t lockAxis)
+{
+    double m = 0.0;
+    for (int32_t i = 0; i < ctx.nRot && i < 3; ++i) {
+        if (ctx.idx[i] == lockAxis) {
+            continue;                              // 被锁轴不计距离
+        }
+        const double d = Wrap180(rotAngle[i] - ctx.prev[i]);
+        m += (ctx.mode == XN_IK_MIN_TURN) ? std::fabs(d) : d * d;
+    }
+    return m;
+}
+
+/// 收集链中平移关节的**链内关节号**（物理串联序）；返回个数（0..3）。
+inline int32_t LinJointIdx(const XnKinChain& chain, int32_t idx[3])
+{
+    int32_t n = 0;
+    for (int32_t j = 0; j < chain.nJoints && n < 3; ++j) {
+        if (chain.joints[j].type == XN_JOINT_LINEAR) {
+            idx[n] = j;
+            ++n;
+        }
+    }
+    return n;
+}
+
+/// 刀尖位置误差阈值（mm）。平移解是**精确线性解**，误差只可能来自数值
+/// 消元（相对误差 ~1e-12）；超过 1e-6 mm 即意味着解不自洽 ⇒ 候选作废。
+constexpr double kPosTolMm = 1e-6;
+
+// ── 单刀位候选 ──────────────────────────────────────────────────────────────
+
+/// 一个候选分支的解。
+struct Cand {
+    double         rot[3];        ///< 旋转角（度；与 `rot` 同序）
+    double         joints[6];     ///< 关节角（物理串联序）
+    XnIkLockedMask mask;           ///< 锁死轴位掩码（位号 = 链内关节号）
+    double         metric;        ///< 到上一刀位的距离度量（度²）
+    bool           valid;         ///< 是否通过限位与 FK 往返校核
+    bool           limitHit;      ///< 是否因超限被剔除
+};
+
+/// 求解上下文（把链、选项与关节索引打包，避免长参数表）。
+struct SolveCtx {
+    XnHandle          mach;      ///< 机床句柄（限位校核用）
+    const XnKinChain* chain;     ///< 运动链（只读借用）
+    const XnIkOpts*   opts;      ///< IK 选项（可空）
+    XnIkRotCtx        rot;       ///< 旋转求解上下文
+    int32_t           nRot;      ///< 旋转关节数
+    int32_t           nLin;      ///< 平移关节数
+    int32_t           ridx[3];   ///< 旋转关节的链内关节号（物理序）
+    int32_t           lidx[3];   ///< 平移关节的链内关节号（物理序）
+    bool              hasPrev;   ///< `prev` 是否有效
+    int32_t           lockAxis;  ///< 被锁轴的链内关节号（-1 = 无）
+};
+
+/// 构造求解上下文（`rot` 与 `idx` 均为**物理串联序**，不得假设"线性在前"）。
+void MakeSolveCtx(XnHandle mach, const XnKinChain& chain, const XnAxis& targetAxis,
+                  const XnIkOpts* opts, SolveCtx* sc)
+{
+    const double tol = (opts != nullptr && opts->tolDeg > 0.0) ? opts->tolDeg : 0.01;
+    sc->mach = mach;
+    sc->chain = &chain;
+    sc->opts = opts;
+    sc->hasPrev = (opts != nullptr && opts->nPrev == chain.nJoints);
+    sc->lockAxis = (opts != nullptr) ? opts->lockAxis : -1;
+    sc->nRot = RotJointIdx(chain, sc->ridx);
+    sc->nLin = LinJointIdx(chain, sc->lidx);
+    sc->rot.structSize = static_cast<int32_t>(sizeof(XnIkRotCtx));
+    sc->rot.nRot = sc->nRot;
+    sc->rot.mode = (opts != nullptr) ? opts->mode : XN_IK_NEAREST;
+    sc->rot.lockAxis = sc->lockAxis;
+    sc->rot.idx[0] = sc->ridx[0];
+    sc->rot.idx[1] = sc->ridx[1];
+    sc->rot.idx[2] = sc->ridx[2];
+    sc->rot.pad0 = 0;
+    sc->rot.target = targetAxis;
+    sc->rot.tolDeg = tol;
+    for (int32_t i = 0; i < 3; ++i) {
+        sc->rot.prev[i] = 0.0;
+        sc->rot.rot[i] = XnJoint{};
+        if (i < sc->rot.nRot) {
+            sc->rot.rot[i] = chain.joints[sc->ridx[i]];
+            sc->rot.prev[i] = sc->hasPrev ? opts->prev[sc->ridx[i]] : 0.0;
+        }
+    }
+}
+
+/// 枚举并校核全部候选分支（Step 1 旋转 + Step 2 平移 + 限位 + FK 往返校核）。
+///
+/// 返回候选数（0..`XN_IK_MAX_BRANCHES`）。`*status` 回报旋转步的结果：
+/// `XN_OK` 表示枚举完成（可能一个候选都没有）；`XN_MACH_AXIS_LOCK` 表示
+/// ≥2 根轴同时锁死（该构型禁止运动，真失败）。
+int32_t CollectCandidates(const SolveCtx& sc, const XnAxis& targetAxis,
+                          const XnVec3& targetTip, Cand* cands, bool* sawLimit,
+                          XnStatus* status)
+{
+    const XnKinChain& chain = *sc.chain;
+    *sawLimit = false;
+    *status = XN_OK;
+
+    XnIkRotBranches br;
+    br.structSize = static_cast<int32_t>(sizeof(XnIkRotBranches));
+    br.n = 0;
+    br.lockedMask = 0;
+    br.status = XN_IK_NO_SOLUTION;
+    for (int32_t i = 0; i < XN_IK_MAX_BRANCHES; ++i) {
+        for (int32_t k = 0; k < 3; ++k) {
+            br.angle[i][k] = 0.0;
+        }
+    }
+
+    XnStatus st = XN_BAD_PARAM;
+    switch (chain.kin) {
+        case XN_KIN_TABLE_TABLE: st = XnIk_RotTableTable(&sc.rot, &br); break;
+        case XN_KIN_TABLE_HEAD:  st = XnIk_RotTableHead(&sc.rot, &br);  break;
+        case XN_KIN_HEAD_TABLE:  st = XnIk_RotHeadTable(&sc.rot, &br);  break;
+        case XN_KIN_HEAD_HEAD:   st = XnIk_RotHeadHead(&sc.rot, &br);   break;
+        case XN_KIN_MIXED:       st = XnIk_RotMixed(&sc.rot, &br);       break;
+        case XN_KIN_3AXIS:       st = XnIk_Rot3Axis(&sc.rot, &br);      break;
+        case XN_KIN_MILLTURN:    st = XnIk_RotMillTurn(&sc.rot, &br);   break;
+        default:                 st = XN_BAD_PARAM;                  break;
+    }
+    if (st != XN_OK) {
+        *status = st;
+        return 0;
+    }
+
+    // **三轴机没有旋转关节**：候选集为空，但位置仍可解（平移块恒等映射）。
+    // 三轴机的刀轴是**机床属性**不是刀路属性，故此处做一致性前置检查：
+    // 目标刀轴与链上刀轴的夹角 > 容差 ⇒ 无解（不能"求解"出不存在的姿态）。
+    if (sc.nRot == 0) {
+        double zero[6] = { 0, 0, 0, 0, 0, 0 };
+        XnAxis chainAxis;
+        FkChain(chain, zero, nullptr, &chainAxis);
+        if (AxisAngleDeg(chainAxis, targetAxis) > sc.rot.tolDeg) {
+            *status = XN_IK_NO_SOLUTION;
+            return 0;
+        }
+        br.n = 1;                                     // 唯一候选：旋转角全 0
+        for (int32_t k = 0; k < 3; ++k) {
+            br.angle[0][k] = 0.0;
+        }
+    }
+
+    int32_t nc = 0;
+    for (int32_t b = 0; b < br.n && b < XN_IK_MAX_BRANCHES; ++b) {
+        Cand& c = cands[nc];
+        for (int32_t i = 0; i < 3; ++i) {
+            c.rot[i] = br.angle[b][i];
+        }
+        for (int32_t j = 0; j < 6; ++j) {
+            c.joints[j] = 0.0;
+        }
+        c.mask = 0;
+        c.metric = 0.0;
+        c.valid = false;
+        c.limitHit = false;
+
+        double joints[6] = { 0, 0, 0, 0, 0, 0 };
+        for (int32_t i = 0; i < sc.nRot && i < 3; ++i) {
+            joints[sc.ridx[i]] = br.angle[b][i];
+        }
+
+        // ② 平移线性解（Step 2）
+        XnIkLinCtx lc;
+        lc.structSize = static_cast<int32_t>(sizeof(XnIkLinCtx));
+        lc.nLin = sc.nLin;
+        lc.nRot = sc.nRot;
+        lc.pad0 = 0;
+        lc.chain = &chain;
+        for (int32_t i = 0; i < 3; ++i) {
+            lc.rotAngle[i] = br.angle[b][i];
+        }
+        lc.target = targetTip;
+        for (int32_t i = 0; i < 3; ++i) {
+            lc.value[i] = 0.0;
+        }
+        if (XnIk_LinSolve(&lc) != XN_OK) {
+            ++nc;
+            continue;                               // 该候选的平移解退化
+        }
+        for (int32_t i = 0; i < sc.nLin && i < 3; ++i) {
+            joints[sc.lidx[i]] = lc.value[i];
+        }
+
+        // 锁死轴：沿用上一刀位的值（角速度连续）。位形感知判据。
+        const XnIkLockedMask mask = LockedByPose(chain, joints, sc.ridx, sc.nRot, targetAxis);
+        if (PopCount(mask) >= 2) {
+            *status = XN_MACH_AXIS_LOCK;            // ≥2 轴锁死：该构型禁止运动
+            return 0;
+        }
+        c.mask = mask;
+        if (mask != 0 && sc.hasPrev) {
+            for (int32_t j = 0; j < chain.nJoints; ++j) {
+                if ((mask & XN_IK_LOCK_BIT(j)) != 0) {
+                    joints[j] = sc.opts->prev[j];
+                }
+            }
+        }
+
+        // ③ 关节空间限位校核（**不裁剪**）
+        int32_t bad = -1;
+        const XnStatus cst = XnMachine_CheckJoint(sc.mach, joints, chain.nJoints, &bad);
+        if (cst != XN_OK) {
+            if (cst == XN_MACH_LIMIT) {
+                c.limitHit = true;
+                *sawLimit = true;
+            }
+            ++nc;
+            continue;                               // 越界候选剔除
+        }
+
+        // ④ FK 往返校核（本层唯一的自检）
+        XnVec3 tip;
+        XnAxis axis;
+        FkChain(chain, joints, &tip, &axis);
+        const double axisErr = AxisAngleDeg(axis, targetAxis);
+        const XnVec3 dp = Sub(tip, targetTip);
+        const double posErr = std::sqrt(LenSq(dp));
+        if (axisErr > sc.rot.tolDeg || posErr > kPosTolMm) {
+            ++nc;
+            continue;                               // 未过校核：候选作废
+        }
+
+        for (int32_t j = 0; j < 6; ++j) {
+            c.joints[j] = joints[j];
+        }
+        c.metric = BranchMetric(sc.rot, c.rot, sc.lockAxis);
+        c.valid = true;
+        ++nc;
+    }
+    return nc;
+}
+
+/// 选出最优候选：**严格最小**度量；并列取下标最小（禁用 epsilon 判等）。
+int32_t SelectCandidate(const Cand* cands, int32_t n)
+{
+    int32_t best = -1;
+    double bestMetric = 0.0;
+    for (int32_t i = 0; i < n; ++i) {
+        if (!cands[i].valid) {
+            continue;
+        }
+        if (best < 0 || cands[i].metric < bestMetric) {
+            best = i;
+            bestMetric = cands[i].metric;
+        }
+    }
+    return best;
+}
+
+/// 清空层内解算记录（失败路径也写分类，但公共出参不写）。
+void ResetRec(MoveRec* out, int32_t nJoints)
+{
+    out->status = XN_IK_NO_SOLUTION;
+    out->lockedMask = 0;
+    out->nJoints = nJoints;
+    out->tip = XnVec3{ 0.0, 0.0, 0.0 };
+    out->axis = XnAxis{ 0.0, 0.0, 1.0 };
+    out->axisErr = 0.0;
+    out->posErr = 0.0;
+    out->singDist = XN_IK_SINGULAR_DIST_NA;
+    out->turnCost = 0.0;
+    out->nCandidates = 0;
+    out->branchSel = -1;
+    for (int32_t j = 0; j < 6; ++j) {
+        out->joints[j] = 0.0;
+    }
+}
+
+/// 用解出的关节角填写层内解算记录（FK 复核 + 误差 + 奇异距离）。
+void FillRec(const XnKinChain& chain, const double* joints, XnIkLockedMask mask,
+             const XnAxis& targetAxis, const XnVec3& targetTip, MoveRec* out)
+{
+    out->status = (mask != 0) ? XN_IK_AXIS_LOCKED : XN_IK_OK;
+    out->lockedMask = mask;
+    out->nJoints = chain.nJoints;
+    for (int32_t j = 0; j < 6; ++j) {
+        out->joints[j] = joints[j];
+    }
+    XnVec3 tip;
+    XnAxis axis;
+    FkChain(chain, joints, &tip, &axis);
+    out->tip = tip;
+    out->axis = axis;
+    out->axisErr = AxisAngleDeg(axis, targetAxis);
+    const XnVec3 dp = Sub(tip, targetTip);
+    out->posErr = std::sqrt(LenSq(dp));
+    bool applicable = false;
+    out->singDist = SingularDistanceDeg(chain, axis, &applicable);
+}
+
+/// 单刀位求解（逐位解；目标已在**机床系**）。
+///
+/// 流程（与《09 篇》§6.1 一致）：① 枚举候选分支；② 逐候选解平移；
+/// ③ 逐候选做**关节空间**限位校核（越界者剔除）；④ 逐候选做 **FK 往返
+/// 校核**（误差 > 容差者剔除）；⑤ 按度量选一个。
+///
+/// `out` 是**层内**记录，失败时也写入分类（供批量解算区分"无解"与
+/// "超限"）；公共 API 的出参在失败时**不**写入（两段式失败契约）。
+XnStatus SolveOne(XnHandle mach, const XnKinChain& chain, const XnAxis& targetAxis,
+                  const XnVec3& targetTip, const XnIkOpts* opts, MoveRec* out)
+{
+    SolveCtx sc;
+    MakeSolveCtx(mach, chain, targetAxis, opts, &sc);
+
+    Cand cands[XN_IK_MAX_BRANCHES];
+    bool sawLimit = false;
+    XnStatus status = XN_OK;
+    const int32_t nc = CollectCandidates(sc, targetAxis, targetTip, cands, &sawLimit, &status);
+
+    ResetRec(out, chain.nJoints);
+    if (status != XN_OK) {
+        out->status = (status == XN_MACH_AXIS_LOCK) ? XN_IK_AXIS_LOCKED : XN_IK_NO_SOLUTION;
+        return status;
+    }
+    if (nc <= 0) {
+        out->status = sawLimit ? XN_IK_OUT_LIMIT : XN_IK_NO_SOLUTION;
+        return XN_MACH_LIMIT;                      // 不可达与超限共用同一 XnStatus，
+                                                  // 由 `status` 区分（文末缺口 ④）
+    }
+
+    const int32_t best = SelectCandidate(cands, nc);
+    if (best < 0) {
+        out->status = sawLimit ? XN_IK_OUT_LIMIT : XN_IK_NO_SOLUTION;
+        return XN_MACH_LIMIT;
+    }
+
+    FillRec(chain, cands[best].joints, cands[best].mask, targetAxis, targetTip, out);
+    out->turnCost = cands[best].metric;
+    out->nCandidates = nc;
+    out->branchSel = best;
+    return XN_OK;
+}
+
+// ── 批量解算 ────────────────────────────────────────────────────────────────
+
+/// MIN_TURN 的分块 DP 规模（刀位/块）。块划分固定 ⇒ 逐位可复现（P6）。
+constexpr int32_t kMinTurnBlock = 32;
+
+/// 取第 i 条 Move 的**可写**借用视图。
+///
+/// ⚠️ **契约缺口（已登记）**：`Toolpath.h` 的 `XnToolpath_At` 只给出**只读**
+/// 借用视图并明文要求"调用方不得修改或改写"，而 L8 的三份冻结契约
+/// （`IK.h` / `Inverse.h` / `PostXf.h`）都要求**就地回填** Move 的 A/B/C 与
+/// `jointValid`（ADR-5：角度与刀位一一对应，内嵌可避免两者失步）。两侧无法
+/// 同时满足：本层按 **L8 契约**执行就地回填（回填目标是 `XnToolpath_At`
+/// 返回的同一块活存储，不新分配、不改变记录数），并在此登记该冲突。
+inline XnMove* AtMutable(XnToolpath* tp, int32_t i)
+{
+    const XnMove* view = nullptr;
+    if (XnToolpath_At(tp, i, &view) != XN_OK) {
+        return nullptr;
+    }
+    return const_cast<XnMove*>(view);
+}
+
+/// 有效工件坐标系：`opts->work` 给了就用它（零向量 z 视为"未给"），
+/// 否则取机床的默认工件坐标系。
+XnWcs EffectiveWcs(const XnMachine& mach, const XnIkOpts* opts)
+{
+    XnWcs wcs = mach.wcs;
+    if (opts != nullptr) {
+        const XnFrame& f = opts->work;
+        if (LenSq(f.z) > kTiny) {
+            wcs.frame = f;
+            wcs.shift[0] = 0.0;
+            wcs.shift[1] = 0.0;
+            wcs.shift[2] = 0.0;
+            wcs.rotary = 0.0;
+        }
+    }
+    return wcs;
+}
+
+/// 把解出的关节角回填到 Move 的 A/B/C（**物理串联序的旋转关节**，≤3 个）。
+///
+/// ⚠️ **不是** `joints[3..5]`——后者在 T-T 构型下会把**平移的毫米值**写进
+/// A 角（度）。这是《09 篇》§10.1 在 2026-10-19 的三处修正的落点。
+void BackfillAbc(XnMove* mv, const int32_t* ridx, int32_t nRot, const double* joints)
+{
+    mv->a = (nRot > 0) ? joints[ridx[0]] : 0.0;
+    mv->b = (nRot > 1) ? joints[ridx[1]] : 0.0;
+    mv->c = (nRot > 2) ? joints[ridx[2]] : 0.0;
+    mv->jointValid = 1;
+}
+
+/// 批量求解核心：逐点求解 + 就地回填 A/B/C + 统计。
+///
+/// `out`（可空）为逐刀位明细输出数组，容量 `outCap`；超出容量的刀位
+/// **不**写明细（但统计与回填照常）——调用方按 `XnIkPathReq.cap` 预分配。
+///
+/// `XN_IK_MIN_TURN` 走**两遍算法**（《09 篇》§6.2）：第一遍算出每个刀位的
+/// 全部候选分支，第二遍在（刀位, 分支）的 DAG 上做动态规划求最小总转角。
+/// 逐点贪心只得到局部最优，且与 `NEAREST` 在多数路径上结果相同（无收益
+/// 却多一个模式）——故本层实现 DP。
+///
+/// ⚠️ DP 的回溯表是 O(刀位数)，而本层**无分配入口**（`XnArena` 不可达），
+/// 故按固定块长（`kMinTurnBlock`）分块求解 ⇒ 结果是**分块最优**而非全段
+/// 全局最优（已登记为契约缺口 ⑦）。块划分固定 ⇒ 逐位可复现（P6）。
+XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
+                        XnIkMoveSolve* out, int32_t outCap, XnIkPathStat* stat)
+{
+    if (tp == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t n = XnToolpath_Count(tp);
+
+    XnMachine machInfo;
+    XnStatus st = XnMachine_Ask(mach, &machInfo);
+    if (st != XN_OK) {
+        return st;
+    }
+    const XnKinChain& chain = machInfo.chain;
+
+    int32_t ridx[3] = { -1, -1, -1 };
+    const int32_t nRot = RotJointIdx(chain, ridx);
+    int32_t nAllRot = 0;
+    for (int32_t j = 0; j < chain.nJoints; ++j) {
+        const XnJointType t = chain.joints[j].type;
+        if (t == XN_JOINT_ROTARY || t == XN_JOINT_MILLAR) {
+            ++nAllRot;
+        }
+    }
+    if (nAllRot > 3) {
+        return XN_MACH_TOPO_BAD;                   // A/B/C 装不下（见文末缺口 ⑤）
+    }
+
+    const XnWcs wcs = EffectiveWcs(machInfo, opts);
+    XnIkXf xf;
+    ComposeXf(chain, wcs, &xf);
+
+    // 滚动的 `prev`：首刀位取 `opts->prev`（缺省全 0），其后取本刀位的解。
+    double prev[6] = { 0, 0, 0, 0, 0, 0 };
+    if (opts != nullptr && opts->nPrev == chain.nJoints) {
+        for (int32_t j = 0; j < 6; ++j) {
+            prev[j] = opts->prev[j];
+        }
+    }
+
+    XnIkOpts eff;
+    eff.structSize = static_cast<int32_t>(sizeof(XnIkOpts));
+    eff.mode = (opts != nullptr) ? opts->mode : XN_IK_NEAREST;
+    eff.lockAxis = (opts != nullptr) ? opts->lockAxis : -1;
+    eff.work = (opts != nullptr) ? opts->work : XnFrame{};
+    eff.tolDeg = (opts != nullptr) ? opts->tolDeg : 0.0;
+    for (int32_t j = 0; j < 6; ++j) {
+        eff.prev[j] = prev[j];
+    }
+    eff.nPrev = chain.nJoints;
+
+    int32_t nOk = 0;
+    int32_t nBad = 0;
+    int32_t nLocked = 0;
+    int32_t nSwapped = 0;
+    XnIkLockedMask lockedUnion = 0;
+    double turnTotal = 0.0;
+
+    const bool minTurn = (eff.mode == XN_IK_MIN_TURN);
+    const int32_t blockSize = minTurn ? kMinTurnBlock : (n > 0 ? n : 1);
+
+    // MIN_TURN 的块内状态（固定容量 ⇒ 无堆分配）
+    Cand bcand[kMinTurnBlock][XN_IK_MAX_BRANCHES];
+    int32_t bcnt[kMinTurnBlock];
+    bool bbad[kMinTurnBlock];
+    double dp[(kMinTurnBlock + 1) * XN_IK_MAX_BRANCHES];
+    int32_t bt[kMinTurnBlock * XN_IK_MAX_BRANCHES];
+
+    for (int32_t blockStart = 0; blockStart < n; blockStart += blockSize) {
+        const int32_t blockLen = ((n - blockStart) < blockSize) ? (n - blockStart) : blockSize;
+
+        // ── Pass 1：枚举每个刀位的全部候选分支 ─────────────────────────
+        for (int32_t i = 0; i < blockLen; ++i) {
+            const XnMove* view = nullptr;
+            st = XnToolpath_At(tp, blockStart + i, &view);
+            if (st != XN_OK) {
+                return st;
+            }
+            XnVec3 pMach;
+            XnAxis aMach;
+            ApplyPoint(xf, view->pt, &pMach);
+            ApplyAxis(xf, view->axis, &aMach);
+            SolveCtx sc;
+            MakeSolveCtx(mach, chain, aMach, &eff, &sc);
+            bool sawLimit = false;
+            XnStatus cstatus = XN_OK;
+            const int32_t nc = CollectCandidates(sc, aMach, pMach, bcand[i], &sawLimit, &cstatus);
+            if (cstatus == XN_MACH_AXIS_LOCK) {
+                return XN_MACH_AXIS_LOCK;
+            }
+            bcnt[i] = nc;
+            bbad[i] = (nc <= 0);
+        }
+
+        // ── Pass 2：DP（仅 MIN_TURN 需要；其余模式逐点选优）────────────
+        int32_t pick[kMinTurnBlock];
+        for (int32_t i = 0; i < blockLen; ++i) {
+            pick[i] = -1;
+            if (minTurn) {
+                for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
+                    dp[i * XN_IK_MAX_BRANCHES + k] = 0.0;
+                    bt[i * XN_IK_MAX_BRANCHES + k] = 0;
+                }
+            } else {
+                const int32_t b = SelectCandidate(bcand[i], bcnt[i]);
+                pick[i] = b;
+            }
+        }
+
+        if (minTurn) {
+            // dp[0][k] = 进入本块的首刀位代价（到滚动 prev 的转角距离）
+            for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
+                double entry = 0.0;
+                if (!bbad[0] && k < bcnt[0] && bcand[0][k].valid) {
+                    for (int32_t r = 0; r < nRot; ++r) {
+                        const double d = Wrap180(bcand[0][k].rot[r] - eff.prev[ridx[r]]);
+                        entry += std::fabs(d);
+                    }
+                }
+                dp[k] = entry;
+            }
+            for (int32_t i = 1; i < blockLen; ++i) {
+                for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
+                    dp[i * XN_IK_MAX_BRANCHES + k] = 0.0;
+                    bt[i * XN_IK_MAX_BRANCHES + k] = 0;
+                }
+                for (int32_t k = 0; k < bcnt[i]; ++k) {
+                    if (!bcand[i][k].valid) {
+                        continue;
+                    }
+                    double bestCost = 0.0;
+                    int32_t bestK = 0;
+                    bool first = true;
+                    for (int32_t kp = 0; kp < bcnt[i - 1]; ++kp) {
+                        if (!bcand[i - 1][kp].valid) {
+                            continue;
+                        }
+                        double cost = 0.0;
+                        for (int32_t r = 0; r < nRot; ++r) {
+                            const double d = Wrap180(bcand[i][k].rot[r] - bcand[i - 1][kp].rot[r]);
+                            cost += std::fabs(d);
+                        }
+                        if (first || cost < bestCost) {   // 严格小于 ⇒ 并列取最小下标
+                            bestCost = cost;
+                            bestK = kp;
+                            first = false;
+                        }
+                    }
+                    if (first) {
+                        continue;                        // 前驱无有效候选
+                    }
+                    const double total = dp[(i - 1) * XN_IK_MAX_BRANCHES + bestK] + bestCost;
+                    const double cur = dp[i * XN_IK_MAX_BRANCHES + k];
+                    if (i == 1 || total < cur) {
+                        dp[i * XN_IK_MAX_BRANCHES + k] = total;
+                        bt[i * XN_IK_MAX_BRANCHES + k] = bestK;
+                    }
+                }
+            }
+            // 回溯
+            int32_t bestK = -1;
+            double bestCost = 0.0;
+            for (int32_t k = 0; k < bcnt[blockLen - 1]; ++k) {
+                if (!bcand[blockLen - 1][k].valid) {
+                    continue;
+                }
+                const double c = dp[(blockLen - 1) * XN_IK_MAX_BRANCHES + k];
+                if (bestK < 0 || c < bestCost) {
+                    bestCost = c;
+                    bestK = k;
+                }
+            }
+            if (bestK < 0) {
+                for (int32_t i = 0; i < blockLen; ++i) {
+                    pick[i] = -1;
+                }
+            } else {
+                int32_t k = bestK;
+                for (int32_t i = blockLen - 1; i >= 0; --i) {
+                    pick[i] = k;
+                    if (i > 0) {
+                        k = bt[i * XN_IK_MAX_BRANCHES + k];
+                    }
+                }
+            }
+        }
+
+        // ── 回填与统计 ───────────────────────────────────────────────────
+        for (int32_t i = 0; i < blockLen; ++i) {
+            const int32_t idx = blockStart + i;
+            MoveRec rec;
+            ResetRec(&rec, chain.nJoints);
+            const int32_t chosen = pick[i];
+            if (chosen >= 0 && chosen < bcnt[i] && bcand[i][chosen].valid) {
+                const XnMove* view = nullptr;
+                (void)XnToolpath_At(tp, idx, &view);
+                XnVec3 pMach;
+                XnAxis aMach;
+                ApplyPoint(xf, view->pt, &pMach);
+                ApplyAxis(xf, view->axis, &aMach);
+                FillRec(chain, bcand[i][chosen].joints, bcand[i][chosen].mask, aMach, pMach, &rec);
+                rec.turnCost = bcand[i][chosen].metric;
+                XnMove* w = AtMutable(tp, idx);
+                if (w != nullptr) {
+                    BackfillAbc(w, ridx, nRot, rec.joints);
+                }
+                ++nOk;
+                if (rec.status == XN_IK_AXIS_LOCKED) {
+                    ++nLocked;
+                }
+                lockedUnion = lockedUnion | rec.lockedMask;
+                for (int32_t r = 0; r < nRot; ++r) {
+                    const double d = Wrap180(rec.joints[ridx[r]] - eff.prev[ridx[r]]);
+                    turnTotal += std::fabs(d);
+                }
+                for (int32_t j = 0; j < 6; ++j) {
+                    prev[j] = rec.joints[j];
+                    eff.prev[j] = rec.joints[j];
+                }
+            } else {
+                XnMove* w = AtMutable(tp, idx);
+                if (w != nullptr) {
+                    w->jointValid = 0;                   // 不得沿用上一组（IK.h 明文）
+                }
+                rec.status = XN_IK_NO_SOLUTION;
+                ++nBad;
+            }
+            if (out != nullptr && idx < outCap) {
+                out[idx].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+                out[idx].status = rec.status;
+                out[idx].lockedMask = rec.lockedMask;
+                out[idx].nJoints = rec.nJoints;
+                out[idx].tip = rec.tip;
+                out[idx].axis = rec.axis;
+                for (int32_t j = 0; j < 6; ++j) {
+                    out[idx].joints[j] = rec.joints[j];
+                }
+            }
+        }
+    }
+
+    if (stat != nullptr) {
+        stat->nOk = nOk;
+        stat->nBad = nBad;
+        stat->nLocked = nLocked;
+        stat->lockedMask = lockedUnion;
+        stat->nSwapped = nSwapped;
+        stat->pad0 = 0;
+        stat->pad1 = 0;
+        stat->turnTotal = turnTotal;
+    }
+    if (nBad > 0) {
+        return XN_MACH_LIMIT;                      // 有坏点：拒绝出 NC
+    }
+    return XN_OK;
+}
+
+}  // namespace xn_ik
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  七种 `XnKinType` 的 Step 1（旋转闭式）内核
+// ═══════════════════════════════════════════════════════════════════════════
+
+namespace {
+
+/// 公共前置校验（入参 / 版本头 / 关节数）。
+XnStatus sRotCtxCheck(const XnIkRotCtx* ctx, const XnIkRotBranches* out)
+{
+    if (ctx == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (ctx->structSize != static_cast<int32_t>(sizeof(XnIkRotCtx))) {
+        return XN_BAD_PARAM;
+    }
+    if (out->structSize != static_cast<int32_t>(sizeof(XnIkRotBranches))) {
+        return XN_BAD_PARAM;
+    }
+    if (ctx->nRot < 0 || ctx->nRot > 3) {
+        return XN_BAD_PARAM;
+    }
+    return XN_OK;
+}
+
+/// 清空候选集（失败路径不改写调用方出参 ⇒ 先填确定值再逐项写）。
+void sRotBranchesClear(XnIkRotBranches* out)
+{
+    out->n = 0;
+    out->lockedMask = 0;
+    out->status = XN_IK_NO_SOLUTION;
+    for (int32_t i = 0; i < XN_IK_MAX_BRANCHES; ++i) {
+        for (int32_t k = 0; k < 3; ++k) {
+            out->angle[i][k] = 0.0;
+        }
+    }
+}
+
+/// 锁死轴位掩码（**零位轴**判据）：刀轴与关节零位轴共线 ⇒ 该轴角不唯一。
+///
+/// 依据《09 篇》§5.1 与 `Singular.h`：`abs(dot(V, dir_j)) > 1 − sinTol`。
+/// 掩码位号是**链内关节号**（`ctx->idx`）。
+XnIkLockedMask sLockedMask(const XnIkRotCtx* ctx)
+{
+    XnIkLockedMask mask = 0;
+    for (int32_t i = 0; i < ctx->nRot && i < 3; ++i) {
+        const int32_t j = ctx->idx[i];
+        if (j < 0) {
+            continue;
+        }
+        double c = xn_ik::Dot(ctx->target, ctx->rot[i].dir);
+        if (c < 0.0) {
+            c = -c;
+        }
+        if (c > 1.0) {
+            c = 1.0;
+        }
+        if (c > 1.0 - XN_IK_SINGULAR_SIN_TOL) {
+            mask = mask | XN_IK_LOCK_BIT(j);
+        }
+    }
+    return mask;
+}
+
+/// 报告锁死状态：≥2 根轴锁死 ⇒ `XN_MACH_AXIS_LOCK`（该构型禁止运动）。
+XnStatus sReportLock(XnIkRotBranches* out, XnIkLockedMask mask)
+{
+    out->lockedMask = mask;
+    if (mask == 0) {
+        out->status = XN_IK_OK;
+        return XN_OK;
+    }
+    int32_t n = 0;
+    for (int32_t i = 0; i < 32; ++i) {
+        if ((mask & (XN_CAST(int32_t, 1) << i)) != 0) {
+            ++n;
+        }
+    }
+    if (n >= 2) {
+        out->status = XN_IK_AXIS_LOCKED;
+        return XN_MACH_AXIS_LOCK;
+    }
+    out->status = XN_IK_AXIS_LOCKED;
+    return XN_OK;
+}
+
+/// 两旋转轴构型的公共实现（T-T / T-H / H-T / MILLTURN 共用内核）。
+///
+/// 分支次序（《09 篇》Inverse.h 共同契约②：主支在下标 0）：
+/// `rule` 决定主支的判据——asin 型主支的角度落在 [−90°, 90°]，
+/// acos 型主支的角度落在 [0°, 180°]。
+XnStatus sSolveTwoAxes(const XnIkRotCtx* ctx, XnIkRotBranches* out, xn_ik::BranchOrder rule)
+{
+    if (ctx->nRot != 2) {
+        out->status = XN_IK_NO_SOLUTION;
+        return XN_MACH_TOPO_BAD;      // 链与构型不符（建机期应已交叉校验）
+    }
+    const XnVec3 v0{ 0.0, 0.0, 1.0 };     // 零位刀轴（《09 篇》§4 的 V0 约定）
+    double q0[2] = { 0.0, 0.0 };
+    double q1[2] = { 0.0, 0.0 };
+    const int32_t n = xn_ik::SolveTwoAxes(ctx->rot[0].dir, ctx->rot[1].dir,
+                                           v0, ctx->target, q0, q1);
+    if (n <= 0) {
+        out->status = XN_IK_NO_SOLUTION;
+        return XN_OK;                 // 该刀位不可达（不是失败：无解可报）
+    }
+    xn_ik::OrderBranches(q0, q1, n, rule);
+    out->n = (n > XN_IK_MAX_BRANCHES) ? XN_IK_MAX_BRANCHES : n;
+    for (int32_t b = 0; b < out->n; ++b) {
+        out->angle[b][0] = q0[b];     // 链中**第一**根旋转轴（基座侧）
+        out->angle[b][1] = q1[b];     // 链中**第二**根旋转轴
+        out->angle[b][2] = 0.0;
+    }
+    return sReportLock(out, sLockedMask(ctx));
+}
+
+}  // namespace
+
+// ── T-T（双摆台）───────────────────────────────────────────────────────────
+extern "C" XnStatus XnIk_RotTableTable(const XnIkRotCtx* ctx, XnIkRotBranches* out)
+{
+    const XnStatus st = sRotCtxCheck(ctx, out);
+    if (st != XN_OK) {
+        return st;
+    }
+    sRotBranchesClear(out);
+    return sSolveTwoAxes(ctx, out, xn_ik::kBranchAsin);
+}
+
+// ── T-H（台转 + 头摆）──────────────────────────────────────────────────────
+extern "C" XnStatus XnIk_RotTableHead(const XnIkRotCtx* ctx, XnIkRotBranches* out)
+{
+    const XnStatus st = sRotCtxCheck(ctx, out);
+    if (st != XN_OK) {
+        return st;
+    }
+    sRotBranchesClear(out);
+    return sSolveTwoAxes(ctx, out, xn_ik::kBranchAsin);
+}
+
+// ── H-T（头摆 + 台转）──────────────────────────────────────────────────────
+extern "C" XnStatus XnIk_RotHeadTable(const XnIkRotCtx* ctx, XnIkRotBranches* out)
+{
+    const XnStatus st = sRotCtxCheck(ctx, out);
+    if (st != XN_OK) {
+        return st;
+    }
+    sRotBranchesClear(out);
+    return sSolveTwoAxes(ctx, out, xn_ik::kBranchAsin);
+}
+
+// ── H-H（双摆动主轴头）────────────────────────────────────────────────────
+extern "C" XnStatus XnIk_RotHeadHead(const XnIkRotCtx* ctx, XnIkRotBranches* out)
+{
+    const XnStatus st = sRotCtxCheck(ctx, out);
+    if (st != XN_OK) {
+        return st;
+    }
+    sRotBranchesClear(out);
+    return sSolveTwoAxes(ctx, out, xn_ik::kBranchAcos);
+}
+
+// ── MILLTURN（车铣复合）───────────────────────────────────────────────────
+extern "C" XnStatus XnIk_RotMillTurn(const XnIkRotCtx* ctx, XnIkRotBranches* out)
+{
+    const XnStatus st = sRotCtxCheck(ctx, out);
+    if (st != XN_OK) {
+        return st;
+    }
+    sRotBranchesClear(out);
+    if (ctx->nRot != 2) {
+        out->status = XN_IK_NO_SOLUTION;
+        return XN_MACH_TOPO_BAD;
+    }
+    // 车削主轴的索引角 `C_lock` 必须**先**折叠进工件系（成为 WCS 的 rotary），
+    // 折叠后的坐标系才当作零件系参与求解——未折叠就求解等于把主轴转角丢掉。
+    // 折叠由工件系一侧完成（`XnIkOpts.work` / 机床 WCS），本核只解折叠后的
+    // 两轴闭式：`ctx->rot[0]` 为台摆轴、`ctx->rot[1]` 为主轴摆轴。
+    return sSolveTwoAxes(ctx, out, xn_ik::kBranchAsin);
+}
+
+// ── MIXED（头 + 台 + 附加轴）─────────────────────────────────────────────
+extern "C" XnStatus XnIk_RotMixed(const XnIkRotCtx* ctx, XnIkRotBranches* out)
+{
+    const XnStatus st = sRotCtxCheck(ctx, out);
+    if (st != XN_OK) {
+        return st;
+    }
+    sRotBranchesClear(out);
+    if (ctx->nRot != 3) {
+        out->status = XN_IK_NO_SOLUTION;
+        return XN_MACH_TOPO_BAD;
+    }
+    const XnVec3 v0{ 0.0, 0.0, 1.0 };
+    double q[3] = { 0.0, 0.0, 0.0 };
+    const int32_t n = xn_ik::SolveMixed(ctx->rot, q, v0, ctx->target);
+    if (n <= 0) {
+        out->status = XN_IK_NO_SOLUTION;
+        return XN_OK;                 // 残余无法吸收 ⇒ 该姿态不可达
+    }
+    out->n = 1;                       // 冗余维已被迭代规则吃掉 ⇒ 只一个候选
+    out->angle[0][0] = q[0];
+    out->angle[0][1] = q[1];
+    out->angle[0][2] = q[2];
+    return sReportLock(out, sLockedMask(ctx));
+}
+
+// ── 3AXIS（三轴：无旋转关节）─────────────────────────────────────────────
+extern "C" XnStatus XnIk_Rot3Axis(const XnIkRotCtx* ctx, XnIkRotBranches* out)
+{
+    const XnStatus st = sRotCtxCheck(ctx, out);
+    if (st != XN_OK) {
+        return st;
+    }
+    sRotBranchesClear(out);
+    if (ctx->nRot != 0) {
+        out->status = XN_IK_NO_SOLUTION;
+        return XN_MACH_TOPO_BAD;
+    }
+    // **三轴机的刀轴是机床属性，不是刀路属性**：本核无法在此完成"目标刀轴 vs
+    // 链上刀轴"的一致性前置检查（`XnIkRotCtx` 不带运动链指针，见文末缺口 ④），
+    // 该检查由持有机床句柄的 `XnIk_SolveDetail` 承担。
+    // 候选集恒为空：三轴机没有旋转关节，也就没有分支。
+    out->n = 0;
+    out->status = XN_IK_OK;
+    return XN_OK;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  Step 2：平移关节线性解
+// ═══════════════════════════════════════════════════════════════════════════
+
+namespace {
+
+/// n×n 线性方程组求解（**带部分主元的高斯消元**；固定主元策略 + 固定扫描
+/// 次序 ⇒ 同一输入逐位一致，P6）。`n` ≤ 3。
+///
+/// 失败（主元过小 ⇒ 系数矩阵退化）返回 false，调用方报 `XN_MACH_TOPO_BAD`
+/// 或 `XN_MATH_NO_CONVERGE`。
+bool sSolveN(double a[3][3], int32_t n, const double b[3], double x[3])
+{
+    double m[3][4];
+    for (int32_t r = 0; r < n; ++r) {
+        for (int32_t c = 0; c < n; ++c) {
+            m[r][c] = a[r][c];
+        }
+        m[r][n] = b[r];
+        for (int32_t c = n + 1; c < 4; ++c) {
+            m[r][c] = 0.0;
+        }
+    }
+    for (int32_t k = 0; k < n; ++k) {
+        int32_t piv = k;
+        double best = std::fabs(m[k][k]);
+        for (int32_t r = k + 1; r < n; ++r) {
+            const double v = std::fabs(m[r][k]);
+            if (v > best) {            // 严格大于 ⇒ 并列取下标最小
+                best = v;
+                piv = r;
+            }
+        }
+        if (best <= 1e-9) {
+            return false;              // 系数矩阵退化
+        }
+        if (piv != k) {
+            for (int32_t c = 0; c <= n; ++c) {
+                const double t = m[k][c];
+                m[k][c] = m[piv][c];
+                m[piv][c] = t;
+            }
+        }
+        for (int32_t r = k + 1; r < n; ++r) {
+            const double f = m[r][k] / m[k][k];
+            for (int32_t c = k; c <= n; ++c) {
+                m[r][c] -= f * m[k][c];
+            }
+        }
+    }
+    for (int32_t k = n - 1; k >= 0; --k) {
+        double s = m[k][n];
+        for (int32_t c = k + 1; c < n; ++c) {
+            s -= m[k][c] * x[c];
+        }
+        x[k] = s / m[k][k];
+    }
+    return true;
+}
+
+}  // namespace
+
+/// 平移关节线性求解（Step 2；旋转解已知时的 3×3 线性系统）。
+extern "C" XnStatus XnIk_LinSolve(XnIkLinCtx* ctx)
+{
+    if (ctx == nullptr || ctx->chain == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (ctx->structSize != static_cast<int32_t>(sizeof(XnIkLinCtx))) {
+        return XN_BAD_PARAM;
+    }
+    if (ctx->nLin < 0 || ctx->nLin > 3 || ctx->nRot < 0 || ctx->nRot > 3) {
+        return XN_BAD_PARAM;
+    }
+    const XnKinChain& chain = *ctx->chain;
+    if (ctx->nLin == 0) {
+        for (int32_t i = 0; i < 3; ++i) {
+            ctx->value[i] = 0.0;
+        }
+        return XN_OK;
+    }
+
+    // 关节角：旋转轴按**物理串联序**取 `rotAngle`，平移轴先置 0。
+    double joints[6] = { 0, 0, 0, 0, 0, 0 };
+    int32_t rotOrder = 0;
+    for (int32_t j = 0; j < chain.nJoints; ++j) {
+        const XnJoint& jt = chain.joints[j];
+        if (jt.type == XN_JOINT_ROTARY || jt.type == XN_JOINT_MILLAR) {
+            if (rotOrder < 3) {
+                joints[j] = ctx->rotAngle[rotOrder];
+            }
+            ++rotOrder;
+        }
+    }
+
+    // ① 基点：平移值全 0 时的刀尖位置（FK）
+    double r[9];
+    xn_ik::MatIdentity(r);
+    XnVec3 p0{ 0.0, 0.0, 0.0 };
+    double before[3][9];              // 每个平移关节之前的累积旋转
+    int32_t linIdx[3] = { -1, -1, -1 };
+    int32_t nLin = 0;
+    for (int32_t j = 0; j < chain.nJoints; ++j) {
+        const XnJoint& jt = chain.joints[j];
+        p0 = xn_ik::Add(p0, xn_ik::MatApply(r, jt.origin));
+        if (jt.type == XN_JOINT_LINEAR) {
+            if (nLin < 3) {
+                for (int32_t i = 0; i < 9; ++i) {
+                    before[nLin][i] = r[i];
+                }
+                linIdx[nLin] = j;
+            }
+            ++nLin;
+        } else {
+            double rr[9];
+            xn_ik::MatRotAxis(rr, jt.dir, xn_ik::DegToRad(joints[j]));
+            double tmp[9];
+            xn_ik::MatMul(r, rr, tmp);
+            for (int32_t i = 0; i < 9; ++i) {
+                r[i] = tmp[i];
+            }
+        }
+    }
+    p0 = xn_ik::Add(p0, xn_ik::MatApply(r, chain.toolFrame.origin));
+
+    // ② 系数列：平移关节 i 对最终刀尖位置的贡献系数
+    //    = (i 之后的旋转连乘) · (i 之前的旋转连乘) · dir_i
+    //    —— 链连乘下，平移量先被"之前的旋转"转到关节 i 的局部系，
+    //       再被"之后的旋转"带到机床系。
+    double after[3][9];
+    {
+        double acc[9];
+        xn_ik::MatIdentity(acc);
+        for (int32_t j = chain.nJoints - 1; j >= 0; --j) {
+            const XnJoint& jt = chain.joints[j];
+            int32_t li = -1;
+            for (int32_t i = 0; i < nLin && i < 3; ++i) {
+                if (linIdx[i] == j) {
+                    li = i;
+                }
+            }
+            if (li >= 0) {
+                for (int32_t i = 0; i < 9; ++i) {
+                    after[li][i] = acc[i];
+                }
+            }
+            if (jt.type != XN_JOINT_LINEAR) {
+                double rr[9];
+                xn_ik::MatRotAxis(rr, jt.dir, xn_ik::DegToRad(joints[j]));
+                double tmp[9];
+                xn_ik::MatMul(rr, acc, tmp);
+                for (int32_t i = 0; i < 9; ++i) {
+                    acc[i] = tmp[i];
+                }
+            }
+        }
+    }
+    double a[3][3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
+    for (int32_t i = 0; i < nLin && i < 3; ++i) {
+        const XnVec3 d = chain.joints[linIdx[i]].dir;
+        double mid[9];
+        xn_ik::MatMul(after[i], before[i], mid);
+        const XnVec3 col = xn_ik::MatApply(mid, d);
+        a[0][i] = col.x;
+        a[1][i] = col.y;
+        a[2][i] = col.z;
+    }
+
+    // ③ 解 3×3 线性系统
+    const XnVec3 rhs = xn_ik::Sub(ctx->target, p0);
+    const double b[3] = { rhs.x, rhs.y, rhs.z };
+    double q[3] = { 0.0, 0.0, 0.0 };
+    if (!sSolveN(a, 3, b, q)) {
+        return XN_MACH_TOPO_BAD;      // 方向矩阵退化（建机期应已拦截）
+    }
+    for (int32_t i = 0; i < 3; ++i) {
+        ctx->value[i] = 0.0;
+    }
+    for (int32_t i = 0; i < nLin && i < 3; ++i) {
+        ctx->value[i] = q[i];
+    }
+    return XN_OK;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  FK 往返校核
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// FK 往返校核：把关节角正解回刀尖 + 刀轴并与目标比对。
+extern "C" XnStatus XnIk_VerifyFk(XnHandle mach, XnIkVerify* vf)
+{
+    if (vf == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (vf->structSize != static_cast<int32_t>(sizeof(XnIkVerify))) {
+        return XN_BAD_PARAM;
+    }
+    XnMachine machInfo;
+    const XnStatus st = XnMachine_Ask(mach, &machInfo);
+    if (st != XN_OK) {
+        return st;
+    }
+    if (vf->nJoints != machInfo.chain.nJoints) {
+        return XN_BAD_PARAM;
+    }
+    XnVec3 tip;
+    XnAxis axis;
+    xn_ik::FkChain(machInfo.chain, vf->joints, &tip, &axis);
+    vf->axisErr = xn_ik::AxisAngleDeg(axis, vf->axis);
+    const XnVec3 dp = xn_ik::Sub(tip, vf->tip);
+    vf->posErr = std::sqrt(xn_ik::LenSq(dp));
+    return XN_OK;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  逆解明细 / 批量明细 / 增量预览解
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// 逆运动学求解（含明细：锁死掩码、奇异距离、分支与等效替换）。
+extern "C" XnStatus XnIk_SolveDetail(XnHandle mach, const XnVec3* tip, const XnAxis* axis,
+                                    const XnIkOpts* opts, XnIkSolveDetail* res)
+{
+    if (tip == nullptr || axis == nullptr || res == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (res->structSize != static_cast<int32_t>(sizeof(XnIkSolveDetail))) {
+        return XN_BAD_PARAM;
+    }
+    if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XnIkOpts))) {
+        return XN_BAD_PARAM;
+    }
+    XnMachine machInfo;
+    XnStatus st = XnMachine_Ask(mach, &machInfo);
+    if (st != XN_OK) {
+        return st;
+    }
+    const XnKinChain& chain = machInfo.chain;
+    const double tol = (opts != nullptr && opts->tolDeg > 0.0) ? opts->tolDeg : 0.01;
+
+    // 工件系 → 机床系（ADR-5：刀轨存工件系，机床系由变换得出）
+    const XnWcs wcs = xn_ik::EffectiveWcs(machInfo, opts);
+    XnIkXf xf;
+    xn_ik::ComposeXf(chain, wcs, &xf);
+    XnVec3 pMach;
+    XnAxis aMach;
+    xn_ik::ApplyPoint(xf, *tip, &pMach);
+    xn_ik::ApplyAxis(xf, *axis, &aMach);
+
+    // 三轴机的刀轴是**机床属性**不是刀路属性：不匹配即无解（ADR-5 的直接体现）
+    if (chain.kin == XN_KIN_3AXIS) {
+        double zero[6] = { 0, 0, 0, 0, 0, 0 };
+        XnAxis chainAxis;
+        xn_ik::FkChain(chain, zero, nullptr, &chainAxis);
+        if (xn_ik::AxisAngleDeg(chainAxis, aMach) > tol) {
+            return XN_MACH_LIMIT;                  // 无解（`status` 见批量明细）
+        }
+    }
+
+    xn_ik::MoveRec rec;
+    st = xn_ik::SolveOne(mach, chain, aMach, pMach, opts, &rec);
+    if (st != XN_OK) {
+        return st;                                 // 失败路径不改写调用方出参
+    }
+
+    res->status = rec.status;
+    res->cause = (rec.lockedMask != 0) ? XN_SING_AXIS_COLLINEAR : XN_SING_NONE;
+    res->nJoints = rec.nJoints;
+    res->nCandidates = rec.nCandidates;
+    res->branchSel = rec.branchSel;
+    res->lockedMask = rec.lockedMask;
+    res->pad0 = 0;
+    for (int32_t j = 0; j < 6; ++j) {
+        res->joints[j] = rec.joints[j];
+    }
+    res->axisErr = rec.axisErr;
+    res->singDist = rec.singDist;
+    res->turnCost = rec.turnCost;
+    res->swapRot = 0.0;
+    return XN_OK;
+}
+
+/// 批量求解整条刀路（含明细统计；就地回填 Move 的 A/B/C）。
+extern "C" XnStatus XnIk_SolvePathDetail(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
+                                        XnIkPathStat* stat)
+{
+    if (tp == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (stat != nullptr && stat->structSize != static_cast<int32_t>(sizeof(XnIkPathStat))) {
+        return XN_BAD_PARAM;
+    }
+    if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XnIkOpts))) {
+        return XN_BAD_PARAM;
+    }
+    XnIkPathStat local;
+    local.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+    if (stat == nullptr) {
+        stat = &local;
+    }
+    // ⚠️ `nBad > 0` 时返回 `XN_MACH_LIMIT`，但**统计照写**：统计正是本次
+    // 批量解算的交付物（"哪些刀位坏了"），此处不适用"失败不得写出参"。
+    return xn_ik::SolvePathCore(mach, tp, opts, nullptr, 0, stat);
+}
+
+/// 增量求解（伪逆投影）：**仅供交互预览**，不得用于门禁基线。
+extern "C" XnStatus XnIk_SolveIncremental(XnHandle mach, const XnVec3* tip, const XnAxis* axis,
+                                         const XnIkOpts* opts, XnIkSolveDetail* res)
+{
+    if (tip == nullptr || axis == nullptr || res == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (res->structSize != static_cast<int32_t>(sizeof(XnIkSolveDetail))) {
+        return XN_BAD_PARAM;
+    }
+    if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XnIkOpts))) {
+        return XN_BAD_PARAM;
+    }
+    XnMachine machInfo;
+    XnStatus st = XnMachine_Ask(mach, &machInfo);
+    if (st != XN_OK) {
+        return st;
+    }
+    const XnKinChain& chain = machInfo.chain;
+    const double tol = (opts != nullptr && opts->tolDeg > 0.0) ? opts->tolDeg : 0.01;
+
+    const XnWcs wcs = xn_ik::EffectiveWcs(machInfo, opts);
+    XnIkXf xf;
+    xn_ik::ComposeXf(chain, wcs, &xf);
+    XnVec3 pMach;
+    XnAxis aMach;
+    xn_ik::ApplyPoint(xf, *tip, &pMach);
+    xn_ik::ApplyAxis(xf, *axis, &aMach);
+
+    int32_t ridx[3] = { -1, -1, -1 };
+    const int32_t nRot = xn_ik::RotJointIdx(chain, ridx);
+    if (nRot == 0) {
+        // 无旋转关节 ⇒ 增量解退化为直接解
+        return XnIk_SolveDetail(mach, tip, axis, opts, res);
+    }
+
+    // 当前位形（`opts->prev` 承载上一刀位的关节角；长度不符时按全 0 处理）
+    double joints[6] = { 0, 0, 0, 0, 0, 0 };
+    if (opts != nullptr && opts->nPrev == chain.nJoints) {
+        for (int32_t j = 0; j < 6; ++j) {
+            joints[j] = opts->prev[j];
+        }
+    }
+    XnAxis curAxis;
+    xn_ik::FkChain(chain, joints, nullptr, &curAxis);
+
+    // 残余旋转：由当前刀轴转到目标刀轴的最小旋转，取其旋转向量 ω
+    XnVec3 cr = xn_ik::Cross(curAxis, aMach);
+    const double crLen = std::sqrt(xn_ik::LenSq(cr));
+    const double cosA = xn_ik::Dot(curAxis, aMach);
+    const double ang = std::atan2(crLen, cosA);
+    XnVec3 omega{ 0.0, 0.0, 0.0 };
+    if (crLen > 1e-12) {
+        omega = xn_ik::Scale(cr, ang / crLen);
+    }
+
+    // 伪逆 A⁺ = (AᵀA + λI)⁻¹·Aᵀ（固定 λ ⇒ 逐位可复现；见文末缺口 ⑥）
+    constexpr double kLambda = 1e-9;
+    double ata[3][3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
+    for (int32_t i = 0; i < nRot; ++i) {
+        for (int32_t j = 0; j < nRot; ++j) {
+            ata[i][j] = xn_ik::Dot(chain.joints[ridx[i]].dir, chain.joints[ridx[j]].dir);
+        }
+        ata[i][i] += kLambda;
+    }
+    double ataInv[3][3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
+    for (int32_t i = 0; i < nRot; ++i) {
+        double unit[3] = { 0.0, 0.0, 0.0 };
+        unit[i] = 1.0;
+        double col[3] = { 0.0, 0.0, 0.0 };
+        if (!sSolveN(ata, nRot, unit, col)) {
+            return XN_MATH_NO_CONVERGE;
+        }
+        for (int32_t r = 0; r < 3; ++r) {
+            ataInv[i][r] = col[r];
+        }
+    }
+    double dq[3] = { 0.0, 0.0, 0.0 };
+    for (int32_t i = 0; i < nRot; ++i) {
+        double s = 0.0;
+        for (int32_t k = 0; k < 3; ++k) {
+            const double w = (k == 0) ? omega.x : ((k == 1) ? omega.y : omega.z);
+            s += ataInv[i][k] * w;
+        }
+        dq[i] = s;
+    }
+    for (int32_t i = 0; i < nRot; ++i) {
+        joints[ridx[i]] += dq[i];
+    }
+
+    // 残差校核：未过则**回退到直接解**兜底
+    XnAxis incAxis;
+    xn_ik::FkChain(chain, joints, nullptr, &incAxis);
+    if (xn_ik::AxisAngleDeg(incAxis, aMach) > tol) {
+        return XnIk_SolveDetail(mach, tip, axis, opts, res);
+    }
+
+    // 平移步（与直接解同一条线性解）
+    XnIkLinCtx lc;
+    lc.structSize = static_cast<int32_t>(sizeof(XnIkLinCtx));
+    lc.nLin = 0;
+    lc.nRot = nRot;
+    lc.pad0 = 0;
+    lc.chain = &chain;
+    int32_t lidx[3] = { -1, -1, -1 };
+    lc.nLin = xn_ik::LinJointIdx(chain, lidx);
+    for (int32_t i = 0; i < 3; ++i) {
+        lc.rotAngle[i] = (i < nRot) ? joints[ridx[i]] : 0.0;
+        lc.value[i] = 0.0;
+    }
+    lc.target = pMach;
+    if (XnIk_LinSolve(&lc) != XN_OK) {
+        return XN_MATH_NO_CONVERGE;
+    }
+    for (int32_t i = 0; i < lc.nLin && i < 3; ++i) {
+        joints[lidx[i]] = lc.value[i];
+    }
+
+    XnVec3 tipMach;
+    XnAxis axisMach;
+    xn_ik::FkChain(chain, joints, &tipMach, &axisMach);
+    res->status = XN_IK_OK;
+    res->cause = XN_SING_NONE;
+    res->nJoints = chain.nJoints;
+    res->nCandidates = 1;
+    res->branchSel = 0;
+    res->lockedMask = 0;
+    res->pad0 = 0;
+    for (int32_t j = 0; j < 6; ++j) {
+        res->joints[j] = joints[j];
+    }
+    res->axisErr = xn_ik::AxisAngleDeg(axisMach, aMach);
+    res->singDist = xn_ik::SingularDistanceDeg(chain, axisMach, nullptr);
+    res->turnCost = 0.0;
+    res->swapRot = 0.0;
+    return XN_OK;
+}
+

@@ -1,0 +1,147 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   IK.cpp
+ *  模块:   ik（L8 机床运动学） / ik（正逆运动学与解选择）
+ *  职责:   FK/IK 求解、奇异处理、多解选择与机床坐标变换
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **IK 是 ADR-5 的落点**：刀路里存的是刀尖位置 + 刀轴向量（工件系），
+ *      关节角 A/B/C 是**在选定机床后**才解出来的。因此一条刀轨可以先算好、
+ *      存档、再按不同机床分别出程序——这是复用工装、多机床生产的刚需。
+ *
+ *      **奇异不是异常，是需要建模的状态**。当刀轴与某旋转关节轴共线时，该
+ *      旋转轴的角不唯一（可绕自身任意转），此时正确行为是**固定该轴取上一
+ *      刀位的值**并保持连续，而不是报错。
+ *
+ *      **本文件是"对外门面"**：真正的求解内核在 `Inverse.cpp`（旋转闭式解、
+ *      平移线性解、分支选择、FK 往返校核），奇异性判别在 `Singular.cpp`，
+ *      坐标变换在 `PostXf.cpp`。本文件只做三件事：① 把冻结头的入口接到内
+ *      核上；② 把内核的层内记录翻译成冻结头的结构体；③ 保证**失败路径不
+ *      改写调用方出参**（两段式失败契约）。
+ *
+ *      **A/B/C 的语义（D-14，2026-10-19 修正）**：`XnMove` 的 `a`/`b`/`c`
+ *      取的是「**链中按物理串联序排列的旋转关节**」（≤3 个），**不是**
+ *      `joints[3..5]`。后者在 T-T 构型下会把**平移的毫米值**写进 A 角（度）
+ *      ——数值范围看着"像角度"，直到上机才炸。本层在 `Inverse.cpp` 的回填
+ *      处按**物理串联序**取轴（`BackfillAbc`），并在此复核一遍。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① 冻结头把"无解"与"超限"都归到 `XN_MACH_LIMIT`（L8 段无自有错误码），
+ *         二者只能靠 `XnIkResult.status` 区分；而**失败路径不改写出参**，
+ *         故失败时调用方拿不到该 status——只能从返回码知道"这一刀位没解出"。
+ *      ② `XnIkResult` 只有单个 `lockedAxis`（rev2 追加的掩码）与本层的
+ *         `XnIkLockedMask` 掩码并存；`XnIkResult.lockedAxis` 按冻结头的注释
+ *         语义填**首个**被锁死的链内关节号。
+ *      ③ `XnToolpath_At` 只给出**只读**借用视图，而本层契约要求就地回填
+ *         A/B/C 与 `jointValid`；冲突与处置见 `Inverse.cpp` 的缺口 ③。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、math/pos、machine/machine、
+ *           motion/toolpath、ik/ik
+ *  导出:   XnIk_Solve、XnIk_Forward、XnIk_SolvePath
+ *           （`XnIkStatus`、`XnIkSolveMode`、`XnIkResult`、`XnIkOpts` 为
+ *             冻结头中的类型，实现在头里）
+ *  不变量: 输出关节角数 == chain.nJoints；非 AXIS_LOCKED 时刀轴方向与目标
+ *          的夹角 <= opts.tolDeg；A/B/C 恒取物理串联序的旋转关节
+ *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-19  rev1  初版（L8 运动学实现组：对外门面 / FK / 批量回填）
+ *============================================================================*/
+#include "XN/Core/Handle.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/IK/IK.h"
+#include "XN/IK/Inverse.h"
+
+namespace xn_ik {
+
+// ── 层内共享内核（定义在 `Inverse.cpp`）────────────────────────────────────
+void FkChain(const XnKinChain& chain, const double* joints, XnVec3* tip, XnAxis* axis);
+
+}  // namespace xn_ik
+
+// ── 逆运动学求解（刀尖 + 刀轴 → 关节角）───────────────────────────────────
+extern "C" XnStatus XnIk_Solve(XnHandle mach, const XnVec3* tip, const XnAxis* axis,
+                              const XnIkOpts* opts, XnIkResult* res)
+{
+    if (tip == nullptr || axis == nullptr || res == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (res->structSize != static_cast<int32_t>(sizeof(XnIkResult))) {
+        return XN_BAD_PARAM;
+    }
+    if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XnIkOpts))) {
+        return XN_BAD_PARAM;
+    }
+
+    XnIkSolveDetail det;
+    det.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+    const XnStatus st = XnIk_SolveDetail(mach, tip, axis, opts, &det);
+    if (st != XN_OK) {
+        return st;                                     // 失败路径不改写调用方出参
+    }
+
+    res->status = det.status;
+    res->nJoints = det.nJoints;
+    for (int32_t j = 0; j < 6; ++j) {
+        res->joints[j] = det.joints[j];
+    }
+    res->axisErr = det.axisErr;
+    res->lockedAxis = -1;
+    for (int32_t j = 0; j < 32; ++j) {
+        if ((det.lockedMask & (XN_CAST(int32_t, 1) << j)) != 0) {
+            res->lockedAxis = j;                       // 首个被锁死的链内关节号
+            break;
+        }
+    }
+    res->singDist = det.singDist;
+    return XN_OK;
+}
+
+// ── 正运动学求解（关节角 → 刀尖 + 刀轴）───────────────────────────────────
+extern "C" XnStatus XnIk_Forward(XnHandle mach, const double* joints, int32_t n,
+                                XnVec3* tip, XnAxis* axis)
+{
+    if (joints == nullptr || tip == nullptr || axis == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    XnMachine machInfo;
+    const XnStatus st = XnMachine_Ask(mach, &machInfo);
+    if (st != XN_OK) {
+        return st;
+    }
+    if (n != machInfo.chain.nJoints) {
+        return XN_BAD_PARAM;                            // 关节数须与链一致
+    }
+    xn_ik::FkChain(machInfo.chain, joints, tip, axis);
+    return XN_OK;
+}
+
+// ── 批量求解整条刀路（就地回填 Move 的 A/B/C 与 jointValid）────────────────
+extern "C" XnStatus XnIk_SolvePath(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
+                                  int32_t* nOk, int32_t* nBad, int32_t* nLocked)
+{
+    if (tp == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XnIkOpts))) {
+        return XN_BAD_PARAM;
+    }
+    XnIkPathStat stat;
+    stat.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+    const XnStatus st = XnIk_SolvePathDetail(mach, tp, opts, &stat);
+    if (nOk != nullptr) {
+        *nOk = stat.nOk;
+    }
+    if (nBad != nullptr) {
+        *nBad = stat.nBad;
+    }
+    if (nLocked != nullptr) {
+        *nLocked = stat.nLocked;
+    }
+    return st;
+}

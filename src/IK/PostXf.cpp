@@ -1,0 +1,226 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   PostXf.cpp
+ *  模块:   ik（L8 机床运动学） / ik（机床坐标变换与后处理映射）
+ *  职责:   工件系到机床系的复合变换、换面/换装夹的工位变换、IK 解到 NC 的映射
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **刀轨存工件系，机床系由变换得出**（ADR-5）。换机床时只换 `partFrame`
+ *      与运动链，刀轨本身不动——这是"一条刀轨多机复用"的技术前提。因此本层
+ *      的职责不是"再算一遍坐标"，而是把**已解出的刀轨**与**选定的机床**之间
+ *      的那层变换显式化：谁在哪个坐标系里、换面后往哪转、NC 该写什么。
+ *
+ *      **复合变换的次序不可交换**：`p_machine = T_part · T_wcs · p_work`。
+ *      先 `T_wcs`（工件系内部：绕 z 转 `rotary`、平移 `shift`、按 `frame`
+ *      定位），再 `T_part`（工件安装到机床）。次序写反会得到"位置对、方向
+ *      错"或反之的结果——这类错误在五轴上表现为刀轴始终差一个固定角。
+ *
+ *      **换面/换装夹是多工位问题，不是多坐标系问题**：换面后**刀轨不变**，
+ *      变的是"这个刀轨相对哪个工位"。故本层用工位（`XnIkStation`）承载
+ *      每次装夹的工件系，换面即换工位。**换面处工件系的重定向在刀路 IR
+ *      里不可见**——现有链接标记无法表达"此处工件系变了"，仿真与后处理会
+ *      把坐标跳变当成连续运动，上机表现是工件突然转到另一个方位。
+ *
+ *      **变换算式只有一份**：`Inverse.cpp` 的层内内核 `ComposeXf` /
+ *      `ApplyPoint` / `ApplyAxis` 作用在**公共头**的 `XnIkXf` 上，本文件
+ *      的对外入口只是它们的薄封装——避免"两份变换各写一遍、迟早分叉"。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① `XnIkXf_Compose` 的头注释写"wcs 可空 ⇒ 取 `chain.wcs`"，但冻结的
+ *         `XnKinChain` **没有 `wcs` 成员**（WCS 挂在 `XnMachine` 上）⇒ 空
+ *         `wcs` 无源可取，本实现按 `XN_BAD_PARAM` 报出并登记。
+ *      ② **等效替换（swapped）未实现**：`XN_IK_SWAPPED` 与
+ *         `XnIkSolveDetail.swapRot` 因此恒未使用。《09 篇》§8.1 的三条判据
+ *         里第 ③ 条（结构不干涉）须 L9 的碰撞检查确认，而 L8 没有该入口；
+ *         《09 篇》§11.1 又把 swapped 降格为"同构构型之间的真实等效变换"。
+ *         ⇒ 本层**不产出**无法背书的 SWAPPED 解（宁可少一条解，不产出
+ *         坐标系跳变对调用方不可见的解）。`XnIkXf_SwappedWcs` 仍完整实现
+ *         （它是"把已知的预旋转落到 WCS 上"的纯函数），供上游在拿到 L9
+ *         结论后使用。
+ *      ③ 逐刀位明细数组的长度**恒等于 Move 数**（含未解出的点），故调用方
+ *         必须按 Move 数预分配；容量不足时本层返回 `XN_OVERFLOW` 并**写出
+ *         需求数**（两段式失败契约）。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、math/pos、machine/machine、
+ *           motion/toolpath、ik/ik、ik/inverse
+ *  导出:   XnIkXf_Compose、XnIkXf_ApplyPoint、XnIkXf_ApplyAxis、
+ *          XnIkXf_SwappedWcs、XnIkXf_SelectStation、XnIkXf_SolveMove、
+ *          XnIkXf_SolvePath
+ *           （`XnIkXf`、`XnIkStation`、`XnIkMoveSolve`、`XnIkPathReq` 为
+ *             冻结头中的类型，实现在头里）
+ *  不变量: 变换恒为**刚体变换**（旋转保长度、平移不改变方向）；`XnIkXf`
+ *          的 `part` 恒取自 `chain.partFrame`；`XnIkMoveSolve.joints` 恒按
+ *          物理串联序、长度 == 链内关节数；`XnIkMoveSolve.tip`/`axis` 恒在
+ *          **机床系**
+ *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-19  rev1  初版（L8 运动学实现组：坐标变换 / 工位 / 批量映射）
+ *============================================================================*/
+#include "XN/Core/Handle.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
+#include "XN/IK/IK.h"
+#include "XN/IK/Inverse.h"
+#include "XN/IK/PostXf.h"
+
+namespace xn_ik {
+
+// ── 层内共享内核（定义在 `Inverse.cpp`）────────────────────────────────────
+void ComposeXf(const XnKinChain& chain, const XnWcs& wcs, XnIkXf* out);  ///< 合成变换
+void ApplyPoint(const XnIkXf& xf, const XnVec3& pWork, XnVec3* pMachine);  ///< 点变换
+void ApplyAxis(const XnIkXf& xf, const XnAxis& aWork, XnAxis* aMachine);   ///< 方向变换
+void FkChain(const XnKinChain& chain, const double* joints, XnVec3* tip, XnAxis* axis);
+XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
+                        XnIkMoveSolve* out, int32_t outCap, XnIkPathStat* stat);
+
+}  // namespace xn_ik
+
+// ── 合成"工件系 → 机床系"的复合变换 ────────────────────────────────────────
+extern "C" XnStatus XnIkXf_Compose(const XnKinChain* chain, const XnWcs* wcs, XnIkXf* out)
+{
+    if (chain == nullptr || wcs == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;                            // 见文件头缺口 ①
+    }
+    if (out->structSize != static_cast<int32_t>(sizeof(XnIkXf))) {
+        return XN_BAD_PARAM;
+    }
+    xn_ik::ComposeXf(*chain, *wcs, out);
+    return XN_OK;
+}
+
+// ── 把工件系的点变换到机床系 ────────────────────────────────────────────────
+extern "C" XnStatus XnIkXf_ApplyPoint(const XnIkXf* xf, const XnVec3* pWork,
+                                      XnVec3* pMachine)
+{
+    if (xf == nullptr || pWork == nullptr || pMachine == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    xn_ik::ApplyPoint(*xf, *pWork, pMachine);
+    return XN_OK;
+}
+
+// ── 把工件系的方向（刀轴）变换到机床系 ──────────────────────────────────────
+extern "C" XnStatus XnIkXf_ApplyAxis(const XnIkXf* xf, const XnAxis* aWork, XnAxis* aMachine)
+{
+    if (xf == nullptr || aWork == nullptr || aMachine == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    xn_ik::ApplyAxis(*xf, *aWork, aMachine);
+    return XN_OK;
+}
+
+// ── 把等效替换（swapped）的预旋转角落到工件坐标系上 ────────────────────────
+extern "C" XnStatus XnIkXf_SwappedWcs(const XnWcs* base, double rotaryDeg,
+                                     const XnVec3* shift, XnWcs* out)
+{
+    if (base == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    // ⚠️ 冻结头写"`out->structSize` 必须为 `sizeof(XnWcs)`"，但 `XnWcs`
+    // **没有 `structSize` 字段**（它不是版本化结构体）⇒ 无版本头可校核，
+    // 本实现直接写入（已登记为契约缺口 ④）。
+    *out = *base;                                      // 位置不变：安装原点不动
+    out->rotary = base->rotary + rotaryDeg;            // 方向随预旋转转
+    if (shift != nullptr) {
+        out->shift[0] = base->shift[0] + shift->x;
+        out->shift[1] = base->shift[1] + shift->y;
+        out->shift[2] = base->shift[2] + shift->z;
+    }
+    return XN_OK;
+}
+
+// ── 按序号取加工工位（换面 / 换装夹）───────────────────────────────────────
+extern "C" XnStatus XnIkXf_SelectStation(const XnIkStation* list, int32_t n, int32_t seq,
+                                        const XnIkStation** out)
+{
+    if (list == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (seq < 0 || seq >= n) {
+        return XN_BAD_PARAM;                            // 序号越界
+    }
+    *out = &list[seq];                                 // 借用视图（生命周期随 list）
+    return XN_OK;
+}
+
+// ── 求解单个刀位并给出机床系结果 ────────────────────────────────────────────
+extern "C" XnStatus XnIkXf_SolveMove(XnHandle mach, const XnMove* mv, const XnIkOpts* opts,
+                                    XnIkMoveSolve* out)
+{
+    if (mv == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (out->structSize != static_cast<int32_t>(sizeof(XnIkMoveSolve))) {
+        return XN_BAD_PARAM;
+    }
+    if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XnIkOpts))) {
+        return XN_BAD_PARAM;
+    }
+    XnMachine machInfo;
+    const XnStatus st = XnMachine_Ask(mach, &machInfo);
+    if (st != XN_OK) {
+        return st;
+    }
+
+    XnIkSolveDetail det;
+    det.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+    const XnStatus sst = XnIk_SolveDetail(mach, &mv->pt, &mv->axis, opts, &det);
+    if (sst != XN_OK) {
+        return sst;                                    // 失败路径不改写调用方出参
+    }
+
+    // 机床系刀尖与刀轴：由解出的关节角正解得到（含全部变换，无二义）
+    XnVec3 tip;
+    XnAxis axis;
+    xn_ik::FkChain(machInfo.chain, det.joints, &tip, &axis);
+
+    out->status = det.status;
+    out->lockedMask = det.lockedMask;
+    out->nJoints = det.nJoints;
+    out->tip = tip;
+    out->axis = axis;
+    for (int32_t j = 0; j < 6; ++j) {
+        out->joints[j] = det.joints[j];
+    }
+    return XN_OK;
+}
+
+// ── 批量求解整条刀路：就地回填 A/B/C，并可选输出逐刀位明细 ─────────────────
+extern "C" XnStatus XnIkXf_SolvePath(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
+                                     XnIkPathReq* req)
+{
+    if (tp == nullptr || req == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (req->structSize != static_cast<int32_t>(sizeof(XnIkPathReq))) {
+        return XN_BAD_PARAM;
+    }
+    if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XnIkOpts))) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t nMoves = XnToolpath_Count(tp);
+    if (req->out != nullptr && req->cap < nMoves) {
+        req->nOut = nMoves;                             // 两段式失败契约：写出需求数
+        return XN_OVERFLOW;
+    }
+
+    XnIkPathStat local;
+    local.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+    XnIkPathStat* stat = (req->stat != nullptr) ? req->stat : &local;
+    if (req->stat != nullptr && stat->structSize != static_cast<int32_t>(sizeof(XnIkPathStat))) {
+        return XN_BAD_PARAM;
+    }
+
+    const XnStatus st = xn_ik::SolvePathCore(mach, tp, opts, req->out, req->cap, stat);
+    if (req->out != nullptr) {
+        req->nOut = (req->cap < nMoves) ? req->cap : nMoves;
+    } else {
+        req->nOut = 0;                                 // 只要统计，不取逐点明细
+    }
+    return st;
+}

@@ -1,0 +1,202 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Singular.cpp
+ *  模块:   ik（L8 机床运动学） / ik（奇异性检测与处置）
+ *  职责:   奇异成因判别、锁死轴位掩码、奇异距离度量与退化处置
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **奇异是"解不唯一"而不是"解不存在"**。当刀轴与某旋转关节轴共线时，
+ *      该关节绕自身转不改变任何几何量，其角不唯一——正确行为是**固定该轴、
+ *      沿用上一刀位的值**并保持连续，而不是报错。
+ *
+ *      **为什么本层不能自己给锁死轴挑一个值**：若本层取一个"看起来合理"的
+ *      角度（如 0），该值与控制器实际保持的值必然不同，于是该轴角速度出现
+ *      **瞬时跳变**；而这个跳变在 NC 程序里**看不见**（NC 只写角度、不写
+ *      角速度），只会在机床上表现为莫名的抖动甚至撞刀。故本层的义务止于
+ *      **报告"哪根轴该保持"**，具体数值由上游沿用上一刀位给出——
+ *      `XnSingular_Resolve` 是这条链上唯一的"回填"落点。
+ *
+ *      **奇异距离是一等实数输出，不是"是否奇异"的布尔量**：它度量"当前刀轴
+ *      距最近奇异位形还有多远"（以刀轴转角的度数计）：值越大越安全。避奇
+ *      只能告诉你"此处危险"，离奇（主动把刀路推离奇异面）要告诉你"往哪边
+ *      走更安全"——后者才可能进刀路优化器。
+ *
+ *      **判据分两层，本文件实现的是可判定的第一层**：
+ *        ① **几何平行性**（刀轴与关节**零位轴**共线）：`|dot(V, dir_j)| >
+ *           1 − sinTol`。这是本文件实现的判据（`XnSingular_Detect`）。
+ *        ② **位形感知的有效轴**（关节在**当前位形**下的实际轴向与刀轴共线）：
+ *           求解器（`Inverse.cpp`）用这一层判"该轴角是否真的不唯一"，因为
+ *           链连乘下**次侧旋转轴**的零位轴会被基座轴的旋转带动——用零位轴
+ *           判会把次侧轴**误报**为锁死。两者差异已登记为契约缺口 ⑧。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① `XnSingular_Detect` 的入参只有"机床句柄 + 刀轴"，**没有关节角**，
+ *         故只能用**零位轴**判共线：这是接口所限，不是判据偷懒（更精确的
+ *         位形感知判据由求解器内部使用）。
+ *      ② 冻结头未给 L8 段（`XN_SEG_IK`）定义任何错误码，故本层只能借用既有
+ *         段码：`XN_MACH_AXIS_LOCK`（≥2 轴锁死）、`XN_BAD_PARAM`（入参非法）。
+ *         段码缺失已登记（见 `Status.h` 的段码表）。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status、core/handle、math/pos、machine/machine、ik/ik、
+ *           ik/singular
+ *  导出:   XnSingular_Detect、XnSingular_Distance、XnSingular_Resolve
+ *           （`XnIkLockedMask`、`XN_IK_LOCK_BIT`、`XN_IK_SINGULAR_SIN_TOL`、
+ *             `XN_IK_SINGULAR_DIST_NA`、`XnSingularCause`、`XnSingularReport`
+ *             为冻结头中的类型与宏，实现在头里）
+ *  不变量: 掩码的每一位对应一个**链内关节号**（与 `XnIkOpts.lockAxis` 同一
+ *          编号空间）；单轴锁死不改变 `XnStatus`；≥2 轴锁死返回
+ *          `XN_MACH_AXIS_LOCK`；奇异距离恒非负（不适用时取
+ *          `XN_IK_SINGULAR_DIST_NA`）
+ *  线程:   ctx-confined（只读机床句柄时可 thread-safe；`XnSingular_Distance`
+ *          是纯函数，可用于离奇优化的内层循环）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-19  rev1  初版（L8 运动学实现组：奇异判别 / 奇异距离 / 锁轴回填）
+ *============================================================================*/
+#include "XN/Core/Handle.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
+#include "XN/IK/IK.h"
+#include "XN/IK/Singular.h"
+
+#include <cmath>
+
+namespace xn_ik {
+
+// ── 层内共享内核（定义在 `Inverse.cpp`；本 TU 只声明，不重复实现）──────────
+//
+// **只有一份实现**是这里的要点：奇异距离与锁死判据若在两个 TU 各写一遍，
+// 两份公式迟早分叉，而分叉的后果是"求解器说没锁、诊断说锁了"——最难查
+// 的一类不一致。
+double Dot(const XnVec3& a, const XnVec3& b);          ///< 向量点积
+double AxisAngleDegAbs(const XnAxis& a, const XnAxis& b);///< 共线取锐角语义
+int32_t RotJointIdx(const XnKinChain& chain, int32_t idx[3]);///< 旋转关节链内号
+
+}  // namespace xn_ik
+
+// ── 判别奇异位形并给出锁死轴位掩码 ────────────────────────────────────────
+extern "C" XnStatus XnSingular_Detect(XnHandle mach, const XnAxis* axis,
+                                       XnSingularReport* rep)
+{
+    if (axis == nullptr || rep == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (rep->structSize != static_cast<int32_t>(sizeof(XnSingularReport))) {
+        return XN_BAD_PARAM;
+    }
+    XnMachine machInfo;
+    const XnStatus st = XnMachine_Ask(mach, &machInfo);
+    if (st != XN_OK) {
+        return st;                                     // 句柄悬空 ⇒ XN_STALE_HANDLE
+    }
+    const XnKinChain& chain = machInfo.chain;
+
+    int32_t idx[3] = { -1, -1, -1 };
+    const int32_t nRot = xn_ik::RotJointIdx(chain, idx);
+
+    XnIkLockedMask mask = 0;
+    int32_t first = -1;
+    int32_t nLocked = 0;
+    for (int32_t i = 0; i < nRot; ++i) {
+        const int32_t j = idx[i];
+        if (j < 0 || j >= chain.nJoints) {
+            continue;
+        }
+        double c = xn_ik::Dot(*axis, chain.joints[j].dir);
+        if (c < 0.0) {
+            c = -c;
+        }
+        if (c > 1.0) {
+            c = 1.0;
+        }
+        if (c > 1.0 - XN_IK_SINGULAR_SIN_TOL) {
+            mask = mask | XN_IK_LOCK_BIT(j);
+            ++nLocked;
+            if (first < 0) {
+                first = j;
+            }
+        }
+    }
+    if (nLocked >= 2) {
+        return XN_MACH_AXIS_LOCK;                      // ≥2 根轴同时锁死：真失败
+    }
+
+    // 奇异距离（度）：`min_j acos(|dot(V, dir_j)|)`；无旋转关节则"不适用"
+    double singDist = XN_IK_SINGULAR_DIST_NA;
+    if (nRot > 0) {
+        singDist = 90.0;
+        for (int32_t i = 0; i < nRot; ++i) {
+            const int32_t j = idx[i];
+            if (j < 0 || j >= chain.nJoints) {
+                continue;
+            }
+            const double d = xn_ik::AxisAngleDegAbs(*axis, chain.joints[j].dir);
+            if (d < singDist) {
+                singDist = d;
+            }
+        }
+    }
+
+    rep->cause = (mask != 0) ? XN_SING_AXIS_COLLINEAR : XN_SING_NONE;
+    rep->lockedMask = mask;
+    rep->lockedAxis = first;
+    rep->singDist = singDist;
+    return XN_OK;
+}
+
+// ── 计算奇异距离 ────────────────────────────────────────────────────────────
+extern "C" XnStatus XnSingular_Distance(const XnKinChain* chain, const XnAxis* axis,
+                                        double* outDeg)
+{
+    if (chain == nullptr || axis == nullptr || outDeg == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    int32_t idx[3] = { -1, -1, -1 };
+    const int32_t nRot = xn_ik::RotJointIdx(*chain, idx);
+    if (nRot == 0) {
+        *outDeg = XN_IK_SINGULAR_DIST_NA;              // "不适用"，不是"距离为零"
+        return XN_OK;
+    }
+    double best = 90.0;
+    for (int32_t i = 0; i < nRot; ++i) {
+        const int32_t j = idx[i];
+        if (j < 0 || j >= chain->nJoints) {
+            continue;
+        }
+        const double d = xn_ik::AxisAngleDegAbs(*axis, chain->joints[j].dir);
+        if (d < best) {
+            best = d;
+        }
+    }
+    *outDeg = best;
+    return XN_OK;
+}
+
+// ── 按奇异报告把被锁轴回填为上一刀位的值 ──────────────────────────────────
+extern "C" XnStatus XnSingular_Resolve(const XnSingularReport* rep, const double* prevJoints,
+                                      int32_t nPrev, double* joints, int32_t nJoints)
+{
+    if (rep == nullptr || prevJoints == nullptr || joints == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (rep->structSize != static_cast<int32_t>(sizeof(XnSingularReport))) {
+        return XN_BAD_PARAM;
+    }
+    if (nPrev < 0 || nJoints < 0) {
+        return XN_BAD_PARAM;
+    }
+    const XnIkLockedMask mask = rep->lockedMask;
+    for (int32_t j = 0; j < 32; ++j) {
+        if ((mask & (XN_CAST(int32_t, 1) << j)) == 0) {
+            continue;
+        }
+        if (j >= nPrev || j >= nJoints) {
+            continue;                                  // 长度不足：不越界回填
+        }
+        joints[j] = prevJoints[j];                     // 沿用上一刀位的值
+    }
+    return XN_OK;
+}
