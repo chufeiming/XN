@@ -93,28 +93,28 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev9  W61：并入 `XN_CORNER_ROUND` 的**几何回归断言**（度→弧度因子修好
+ *                     前该模式产不出任何圆弧 ⇒ 几何从未被端到端验证过）：圆弧半径 / 切点 /
+ *                     圆心 / 张角 / Move 链 / 写端 D-56 逐条；另加 `feedMinRatio = 0` 语义
+ *      2026-10-20  rev8  W62：并入 D-94 第三类浮点入参的**刀具侧**矩阵
+ *                     （`XnTool`：半径域三字段 + 斜坡域 `maxFz`；按各入口
+ *                     实际读取的字段判 ⇒ `DeriveDepth` 不拒 `maxFz`）
  *      2026-10-20  rev7  W59：并入 D-94 第三类浮点入参的**角点族**矩阵
  *                     （`XnCornerOpts` 按圆角域/限速域分开判、`XnTool` 按是否读判）
  *      2026-10-20  rev6  W56：并入第三类浮点入参（D-94）的非有限值矩阵
  *                     （`XnEntryOpts` / `XnSmoothOpts` 逐字段 + 标量 `depth`）
- *      2026-10-20  rev5  **D-92 缺口⑥**：`XnEntry_DeriveDepth` 断言并入已登记用例
- *                     （新用例须登记 `tests/Framework/TestMain.cpp`，该文件不在本组
- *                     路权 ⇒ 按纪律并入）：`Unit.MotionEntryLeadLength` 断言**合法值**
- *                     与**失败不改写调用方出参**（0x5A5A5A5A 哨兵）；`Unit.
- *                     MotionEntryBuildDeterminism` 断言**核心判据**：同一组 opts/tool 下
- *                     `DeriveDepth` 的返回值 == `Build` **实际产出**的进刀段深度
+ *      2026-10-20  rev5  **D-92 缺口⑥**：`XnEntry_DeriveDepth` 断言并入已登记用例：
+ *                     `Unit.MotionEntryLeadLength` 断言**合法值**与**失败不改写调用方
+ *                     出参**（0x5A5A5A5A 哨兵）；`Unit.MotionEntryBuildDeterminism` 断言
+ *                     **核心判据**：`DeriveDepth` 的返回值 == `Build` **实际产出**的深度
  *      2026-10-20  rev4  **D-79** 长度口径回归断言并入 `Unit.MotionEntryBuildDeterminism`：
  *                     断言 `XN_ENTRY_ARC` 的预估 == 实际产出两段的长度之和（**逐位**
  *                     相同，容差 0）、旧斜边式口径**偏小**（差值 > 0）、错向检查
- *                     （预估 ≤ 实际路径总长）、插入/斜坡/螺旋三种的 `LeadLength`
- *                     **逐位不变**
- *      2026-10-20  rev3  圆弧进刀**两段式**回归用例并入 `Unit.MotionEntryBuildDeterminism`
- *                     （新用例须登记 `TestMain.cpp`，该文件不在本组路权 ⇒ 并入已登记
- *                     用例）：断言弧段起点/终点**同在圆上**（D-56）、终点 = 主体首点、
- *                     切向 = 主体行进方向、扫角 = ψ（弧长 = ρ·ψ）
- *      2026-10-20  rev2  弧长用例改造（D-55）：以"同一对端点、只换旋向"的 90°/270°
- *                     对照组替代原"现行小角差口径"的固化断言；畸形弧（起点落在圆心）
- *                     的降级路径单列一条显式断言
+ *                     （预估 ≤ 实际路径总长）、插入/斜坡/螺旋的 `LeadLength` **逐位不变**
+ *      2026-10-20  rev3  圆弧进刀**两段式**回归用例并入 `Unit.MotionEntryBuildDeterminism`：
+ *                     断言弧段起点/终点**同在圆上**（D-56）、终点 = 主体首点、切向 = 主体行进方向
+ *      2026-10-20  rev2  弧长用例改造（D-55）：以"同一对端点、只换旋向"的 90°/270° 对照
+ *                     组替代原"现行小角差口径"的固化断言；畸形弧的降级路径单列一条断言
  *      2026-10-20  rev1  初版（W31 测试组：L7 运动合成与刀路 IR 覆盖）
  *============================================================================*/
 #include "XN/Core/Mem.h"
@@ -300,6 +300,22 @@ double VecDist(const XnVec3& a, const XnVec3& b)
 double VecLen(const XnVec3& v)
 {
     return sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+}
+
+/// 叉积（判定两向量**平行**：叉积为零向量）。
+XnVec3 VecCross(const XnVec3& a, const XnVec3& b)
+{
+    return XnVec3{a.y * b.z - a.z * b.y,
+                  a.z * b.x - a.x * b.z,
+                  a.x * b.y - a.y * b.x};
+}
+
+/// 点 `pt` 到**过 `q`、方向 `u`（须为单位向量）**的直线的垂距。
+double VecLineDist(const XnVec3& pt, const XnVec3& q, const XnVec3& u)
+{
+    const XnVec3 r = {pt.x - q.x, pt.y - q.y, pt.z - q.z};
+    const XnVec3 cr = VecCross(r, u);
+    return sqrt(cr.x * cr.x + cr.y * cr.y + cr.z * cr.z);
 }
 
 /// **实测**产出流中进刀段的轴向深度（mm）。
@@ -1013,6 +1029,60 @@ XN_TEST(Unit, MotionEntryLeadLength)
         }
     }
 
+    /* ── D-94 第三类浮点入参 · 刀具侧（`XnTool`）——**按入口实际读取的字段**判 ──
+     * **现象**——`XnEntryOpts` 判完了，**刀具侧**同样没判：修复前实测
+     * `LeadLength` / `DeriveDepth` / `Build` 对**非有限刀具字段**一律返回
+     * **成功码 `XN_OK`**，且坏值**带进产出**（`dia` = NaN ⇒ 刀具有效半径 = NaN
+     * ⇒ `arcR < radius` 恒 false ⇒ **圆弧进刀的弧半径约束被静默架空**（弧半径
+     * 可以小于刀具半径而不报 `FAULT_RADIUS` ⇒ 外圈先切硬料）；`radius > 0.0`
+     * 恒 false ⇒ **斜坡角上限判据被静默跳过**（犁削崩刀的拦截消失））。
+     * **依据**——《23 篇》D-94（结构体承载的浮点同样要判）、D-88。
+     * **处置**——逐字段 `isfinite` 守卫，置于**任何落笔之前**（失败时出参逐字节
+     * 未改写）；**不自动修正**：不夹值、不换缺省、不静默忽略。
+     * **守卫范围按各入口实际读取的字段划分**（⇒ 不误拒）：
+     *   · `sToolRadius` 读 `dia` / `cornerR` / `wearR` ⇒ **三个入口都读**；
+     *   · `maxFz`（斜坡角上限判据）**只有 `LeadLength` / `Build` 读**
+     *     ⇒ `DeriveDepth` **不读** ⇒ 不拒（下面**显式断言**这一点）。
+     * **期望码取自实测**（探针逐条跑），不是读码推断。 */
+    {
+        double XnTool::* kToolFields[] = {
+            &XnTool::dia, &XnTool::cornerR, &XnTool::wearR,        // 半径域 ⇒ 三个入口都拒
+            &XnTool::maxFz,                                          // 斜坡域 ⇒ 仅 LeadLength/Build 拒
+            &XnTool::fluteLen, &XnTool::fluteZ, &XnTool::shankDia,
+            &XnTool::fluteToHolder, &XnTool::fluteRake, &XnTool::fluteHelix,
+            &XnTool::maxVc, &XnTool::maxAe, &XnTool::maxAp,
+            &XnTool::balance,                                         // 本层不读 ⇒ 不拒
+        };
+        const int kToolCount = static_cast<int>(sizeof(kToolFields) / sizeof(kToolFields[0]));
+        for (int f = 0; f < kToolCount; ++f) {
+            const bool radiusDomain = (f < 3);   // 半径域（三个入口都读）
+            const bool rampDomain = (f == 3);    // 斜坡域（`DeriveDepth` 不读）
+            for (int b = 0; b < 3; ++b) {
+                XnTool badTool = tool;
+                badTool.*(kToolFields[f]) = kBadFloats[b].value;
+                /* `LeadLength`：读半径域 + 斜坡域 ⇒ 一律拒 */
+                length = -1.0;
+                if (radiusDomain || rampDomain) {
+                    XN_CHECK_STATUS_EQ(XnEntry_LeadLength(&plunge, &badTool, 2.5,
+                                                          &length, nullptr), XN_BAD_PARAM);
+                    XN_CHECK_NEAR(length, -1.0, 0.0, "刀具侧：失败不改写调用方出参");
+                } else {
+                    XN_CHECK_STATUS(XnEntry_LeadLength(&plunge, &badTool, 2.5,
+                                                       &length, nullptr));
+                }
+                /* `DeriveDepth`：**只**读半径域 ⇒ 斜坡域与不读域都**不拒** */
+                double depth = -1.0;
+                if (radiusDomain) {
+                    XN_CHECK_STATUS_EQ(XnEntry_DeriveDepth(&plunge, &badTool, &depth),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_NEAR(depth, -1.0, 0.0, "刀具侧：失败不改写调用方出参");
+                } else {
+                    XN_CHECK_STATUS(XnEntry_DeriveDepth(&plunge, &badTool, &depth));
+                }
+            }
+        }
+    }
+
     /* ── D-94 第三类浮点入参 · 光顺族（位置域 / 刀轴域**分开**）─────────────
      * 两套参数契约明写"**互不引用**"⇒ 校验**按入口实际读取的子集**做（跨域
      * 校验就是**过度校验**）：位置入口只校验 `pos` 域 + 膨胀预算；刀轴入口只
@@ -1506,6 +1576,45 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
         }
     }
 
+    /* ── D-94 第三类浮点入参 · 刀具侧（`XnTool`）——`Build` ──────────────────
+     * 修复前实测：`tool` 的**被读取**的浮点字段非有限 ⇒ `Build` 返回**成功码
+     * `XN_OK`** 且产出流**被写入**（坏半径进 IR：圆弧进刀的弧半径约束被静默
+     * 架空 / 斜坡角上限判据被静默跳过）⇒ 成功码 + 坏刀路。
+     * 修复后：一律 `XN_BAD_PARAM`，且输出流**仍为空流**（任何落笔之前拒绝）、
+     * 输入流未被改写。守卫范围按**本入口实际读取的字段**划分（`maxFz` 属斜坡
+     * 域 ⇒ 读；其余 10 个 `double` 本层不读 ⇒ 不拒 ⇒ 显式断言"不误拒"）。 */
+    {
+        double XnTool::* kToolFields[] = {
+            &XnTool::dia, &XnTool::cornerR, &XnTool::wearR,        // 半径域 ⇒ 拒
+            &XnTool::maxFz,                                          // 斜坡域 ⇒ 拒
+            &XnTool::fluteLen, &XnTool::fluteZ, &XnTool::shankDia,
+            &XnTool::fluteToHolder, &XnTool::fluteRake, &XnTool::fluteHelix,
+            &XnTool::maxVc, &XnTool::maxAe, &XnTool::maxAp,
+            &XnTool::balance,                                         // 本层不读 ⇒ 不拒
+        };
+        const int kToolCount = static_cast<int>(sizeof(kToolFields) / sizeof(kToolFields[0]));
+        for (int f = 0; f < kToolCount; ++f) {
+            const bool toolReads = (f < 4);   // dia / cornerR / wearR / maxFz
+            for (int b = 0; b < 3; ++b) {
+                XnTool badTool = tool;
+                badTool.*(kToolFields[f]) = kBadFloats[b].value;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &out));
+                XN_REQUIRE_TRUE(out != nullptr);
+                fault = XN_ENTRY_FAULT_BUDGET;
+                if (toolReads) {
+                    XN_CHECK_STATUS_EQ(XnEntry_Build(&ramp, &badTool, in, out, &fault),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_EQ(XnToolpath_Count(out), 0);   // 任何落笔之前拒绝
+                } else {
+                    XN_CHECK_STATUS(XnEntry_Build(&ramp, &badTool, in, out, &fault));
+                    XN_CHECK_TRUE(XnToolpath_Count(out) > 0);  // 不误拒：照常产出
+                }
+                XN_CHECK_EQ(XnToolpath_Count(in), 3);       // 输入流未被改写
+            }
+        }
+    }
+
     /* ── D-94 第三类浮点入参 · 角点族（圆角域 / 限速域**分开**）─────────────
      * `XnCornerOpts` 的 8 个 double 分属**两个域**：`XnCorner_Apply` 只读**圆角域**
      * （`radius` / `radiusFactor` / `maxTurnDeg` / `minSegRatio` /
@@ -1684,6 +1793,182 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
             }
         }
         XnArena_Destroy(carena);
+    }
+
+    /* ── W61 几何回归：`XN_CORNER_ROUND` 的圆弧几何（**首次端到端验证**）──────
+     * 修 `Corner.cpp` 的度→弧度因子之前，本模式**产不出任何圆弧**（写入端
+     * D-56 以 `XN_MATH_DEGENERATE` 拒）⇒ 其几何**从未被端到端验证过**（这正是
+     * 它能一直坏着没人发现的原因）。本段把《08 篇》§4.1 的圆角几何逐条钉住
+     * （90° 拐角、ρ = 3 mm、R = 3 mm 平底刀）：
+     *   ① 圆弧半径 == `radius`；
+     *   ② 两端点是两条边的**切点**（落在边所在直线上，且半径向量 ⊥ 边方向）；
+     *   ③ 圆心 == 两条边**偏移线**的交点（到两边的垂距均 == ρ，且落在角平分
+     *      方向上 ⇒ 是"转向那一侧"的偏移线交点）；
+     *   ④ 圆弧**张角** == 拐角转角（90°）；
+     *   ⑤ Move 链 == **LINE → ARC → LINE**（ARC 的 `arcSense` / `arcPlane` /
+     *      `radius` 正确）；
+     *   ⑥ 写端 **D-56** 校验（起/终点到圆心距离 == 半径）通过。
+     * 几何自洽判据的容差取 **1e-9**（远严于写端 D-56 的 1e-4 相对容差）。 */
+    {
+        XnCornerOpts ro;
+        memset(&ro, 0, sizeof(ro));
+        XN_CHECK_STATUS(XnCorner_Default(&ro));
+        ro.mode = XN_CORNER_ROUND;                   // 显式开启圆角过渡
+        ro.radius = 3.0;                             // ρ = 3 mm
+        ro.maxTurnDeg = 30.0;                        // 90° > 30° ⇒ 判为拐角
+        ro.minSegRatio = 0.5;                        // 切距 3 ≤ 10·0.5 ⇒ 装得下
+        ro.maxGrowFactor = 1.5;                      // 3 条输入 ⇒ 上限 4.5 条产出
+        ro.allowFallback = 0;                        // 退化即失败（不降级）
+
+        XnArena* rarena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&rarena, nullptr));
+        XN_REQUIRE_TRUE(rarena != nullptr);
+        XnToolpath* rin = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(rarena, &rin));
+        XN_REQUIRE_TRUE(rin != nullptr);
+        XnMove r0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0);
+        XnMove r1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 100.0);
+        XnMove r2 = MakeMove(XN_MOVE_FEED, 10.0, 10.0, 0.0, 100.0);
+        XN_CHECK_STATUS(XnToolpath_Push(rin, &r0));
+        XN_CHECK_STATUS(XnToolpath_Push(rin, &r1));
+        XN_CHECK_STATUS(XnToolpath_Push(rin, &r2));
+
+        const XnTool rtool = MakeFlatTool(6.0);      // R = 3 mm
+        XnToolpath* rout = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(rarena, &rout));
+        XN_REQUIRE_TRUE(rout != nullptr);
+        XnCornerFault rfault = XN_CORNER_FAULT_BUDGET;
+        /* 修前此处返回 `XN_MATH_DEGENERATE`（65540）且产出流只到第 2 条 */
+        XN_CHECK_STATUS_EQ(XnCorner_Apply(&ro, &rtool, rin, rout, &rfault), XN_OK);
+        XN_CHECK_EQ(rfault, XN_CORNER_FAULT_NONE);
+
+        /* ⑤ Move 链 == LINE → ARC → LINE（前置的 RAPID 仍在） */
+        XN_CHECK_EQ(XnToolpath_Count(rout), 4);
+        XN_CHECK_EQ(MoveAt(rout, 0).kind, XN_MOVE_RAPID);
+        XN_CHECK_EQ(MoveAt(rout, 1).kind, XN_MOVE_FEED);   // LINE：到切点 T1
+        XN_CHECK_EQ(MoveAt(rout, 2).kind, XN_MOVE_ARC);    // ARC：T1 → T2
+        XN_CHECK_EQ(MoveAt(rout, 3).kind, XN_MOVE_FEED);   // LINE：到原路径下一终点
+
+        const XnMove mLine1 = MoveAt(rout, 1);
+        const XnMove mArc = MoveAt(rout, 2);
+        const XnMove mLine2 = MoveAt(rout, 3);
+        const XnVec3 t1 = mLine1.pt;                  // 切点 T1
+        const XnVec3 t2 = mArc.pt;                   // 切点 T2
+        const XnVec3 c = mArc.center;                // 圆心 O
+        const XnVec3 p = XnVec3{10.0, 0.0, 0.0};     // 拐角 P
+        const XnVec3 dIn = XnVec3{1.0, 0.0, 0.0};    // 入段方向
+        const XnVec3 dOut = XnVec3{0.0, 1.0, 0.0};   // 出段方向
+
+        /* ① 圆弧半径 == ρ（IR 字段） */
+        XN_CHECK_NEAR(mArc.radius, 3.0, 1e-9, "① 圆弧半径 = ρ");
+
+        /* ⑤ ARC 的旋向 / 平面：d_in(+X) → d_out(+Y) = 逆时针（G03）；XY 面 */
+        XN_CHECK_EQ(mArc.arcPlane, XN_ARC_XY);
+        XN_CHECK_EQ(mArc.arcSense, XN_ARC_CCW);
+        XN_CHECK_EQ(mArc.arcFull, 0);
+
+        /* ⑥ 写端 D-56：起 / 终点到圆心的距离 == 半径（能被 Push 接受即已过） */
+        XN_CHECK_NEAR(VecDist(t1, c), mArc.radius, 1e-9, "⑥ D-56：|T1 − O| = ρ");
+        XN_CHECK_NEAR(VecDist(t2, c), mArc.radius, 1e-9, "⑥ D-56：|T2 − O| = ρ");
+
+        /* ② 切点：端点在两条边所在直线上，且半径向量 ⊥ 边方向（⇒ 相切） */
+        XN_CHECK_NEAR(VecLen(VecCross(XnVec3{t1.x - p.x, t1.y - p.y, t1.z - p.z}, dIn)),
+                      0.0, 1e-9, "② T1 落在入边所在直线上");
+        XN_CHECK_NEAR(VecLen(VecCross(XnVec3{t2.x - p.x, t2.y - p.y, t2.z - p.z}, dOut)),
+                      0.0, 1e-9, "② T2 落在出边所在直线上");
+        XN_CHECK_NEAR(fabs((t1.x - c.x) * dIn.x + (t1.y - c.y) * dIn.y +
+                           (t1.z - c.z) * dIn.z),
+                      0.0, 1e-9, "② T1 处半径向量 ⊥ 入边方向（相切）");
+        XN_CHECK_NEAR(fabs((t2.x - c.x) * dOut.x + (t2.y - c.y) * dOut.y +
+                           (t2.z - c.z) * dOut.z),
+                      0.0, 1e-9, "② T2 处半径向量 ⊥ 出边方向（相切）");
+
+        /* ③ 圆心 == 两条边偏移线的交点：到两边的垂距均 == ρ，且在角平分方向上 */
+        XN_CHECK_NEAR(VecLineDist(c, p, dIn), mArc.radius, 1e-9,
+                      "③ 圆心到入边的垂距 = ρ（落在入边偏移线上）");
+        XN_CHECK_NEAR(VecLineDist(c, p, dOut), mArc.radius, 1e-9,
+                      "③ 圆心到出边的垂距 = ρ（落在出边偏移线上）");
+        XN_CHECK_NEAR(VecLen(VecCross(XnVec3{c.x - p.x, c.y - p.y, c.z - p.z},
+                                      XnVec3{dOut.x - dIn.x, dOut.y - dIn.y,
+                                             dOut.z - dIn.z})),
+                      0.0, 1e-9, "③ 圆心落在转角角平分方向上（偏移线的正确一侧）");
+
+        /* ④ 圆弧张角 == 拐角转角（90°） */
+        const XnVec3 u1 = {t1.x - c.x, t1.y - c.y, t1.z - c.z};
+        const XnVec3 u2 = {t2.x - c.x, t2.y - c.y, t2.z - c.z};
+        const XnVec3 cr = VecCross(u1, u2);
+        const double sweepDeg = atan2(VecLen(cr),
+                                      u1.x * u2.x + u1.y * u2.y + u1.z * u2.z) * kDegPerRad;
+        XN_CHECK_NEAR(sweepDeg, 90.0, 1e-9, "④ 圆弧张角 = 拐角转角");
+
+        /* 90° 拐角的解析值：T1 = P − ρ·tan45°·dIn、T2 = P + ρ·tan45°·dOut、
+           O = P + (ρ/cos45°)·normalize(dOut − dIn) */
+        XN_CHECK_NEAR(t1.x, 7.0, 1e-9, "T1.x = P.x − ρ");
+        XN_CHECK_NEAR(t1.y, 0.0, 1e-9, "T1.y = P.y");
+        XN_CHECK_NEAR(t1.z, 0.0, 1e-9, "T1.z = P.z");
+        XN_CHECK_NEAR(t2.x, 10.0, 1e-9, "T2.x = P.x");
+        XN_CHECK_NEAR(t2.y, 3.0, 1e-9, "T2.y = P.y + ρ");
+        XN_CHECK_NEAR(t2.z, 0.0, 1e-9, "T2.z = P.z");
+        XN_CHECK_NEAR(c.x, 7.0, 1e-9, "O.x = P.x − ρ");
+        XN_CHECK_NEAR(c.y, 3.0, 1e-9, "O.y = P.y + ρ");
+        XN_CHECK_NEAR(c.z, 0.0, 1e-9, "O.z = P.z");
+
+        /* 第三段仍是原路径的下一段（终点 = P_{i+1}），不新增零长 Move */
+        XN_CHECK_NEAR(mLine2.pt.x, 10.0, 1e-12, "第三段终点 = P_{i+1}.x");
+        XN_CHECK_NEAR(mLine2.pt.y, 10.0, 1e-12, "第三段终点 = P_{i+1}.y");
+        XN_CHECK_EQ(XnToolpath_Count(rin), 3);        // 输入流未被改写
+        XnArena_Destroy(rarena);
+    }
+
+    /* ── W61 语义回归：`feedMinRatio = 0` ⇒ **不设该上限**（不再塌到 IR 下限）──
+     * 修前：上限取 `min(a, 0·feed)` = 0 ⇒ 进给被兜成 IR 下限 `kFeedFloor` =
+     * 1e-6（实测 9.9999999999999995e-07 mm/min，塌 7.746e7 倍）；修后：`0`
+     * 表示"不设该上限"⇒ 尖角进给取**向心加速度**限值 sqrt(accelMax·ρ_c)。
+     * `feedMinRatio = 0.2` 的行为**不变**（上限 = 0.2·名义进给 = 20）。 */
+    {
+        XnCornerOpts fo;
+        memset(&fo, 0, sizeof(fo));
+        XN_CHECK_STATUS(XnCorner_Default(&fo));
+        fo.accelMax = 2000.0;                         // sqrt(2000·3) = 77.4596669…
+        fo.feedMinRatio = 0.0;                        // "不设该上限"
+
+        XnArena* farena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&farena, nullptr));
+        XN_REQUIRE_TRUE(farena != nullptr);
+        XnToolpath* fin = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(farena, &fin));
+        XN_REQUIRE_TRUE(fin != nullptr);
+        XnMove f0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0);
+        XnMove f1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 100.0);
+        XnMove f2 = MakeMove(XN_MOVE_FEED, 10.0, 10.0, 0.0, 100.0);
+        XN_CHECK_STATUS(XnToolpath_Push(fin, &f0));
+        XN_CHECK_STATUS(XnToolpath_Push(fin, &f1));
+        XN_CHECK_STATUS(XnToolpath_Push(fin, &f2));
+
+        const XnTool ftool = MakeFlatTool(6.0);       // R = 3 mm
+        XnToolpath* fout = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(farena, &fout));
+        XN_REQUIRE_TRUE(fout != nullptr);
+        XnCornerFault ffault = XN_CORNER_FAULT_BUDGET;
+        XN_CHECK_STATUS_EQ(XnCorner_LimitSpeed(&fo, &ftool, fin, fout, &ffault), XN_OK);
+        XN_CHECK_EQ(ffault, XN_CORNER_FAULT_NONE);
+        /* 修前为 9.9999999999999995e-07（IR 下限 kFeedFloor = 1e-6） */
+        XN_CHECK_NEAR(MoveAt(fout, 1).feed, 77.459666924148337, 1e-9,
+                      "feedMinRatio = 0 ⇒ 尖角进给取向心限值（不塌到 IR 下限）");
+        XN_CHECK_NEAR(MoveAt(fout, 2).feed, 77.459666924148337, 1e-9,
+                      "feedMinRatio = 0 ⇒ 尖角进给取向心限值（不塌到 IR 下限）");
+
+        /* `feedMinRatio = 0.2` 的行为不变（上限 = 0.2·名义进给 = 20） */
+        XnCornerOpts fo2 = fo;
+        fo2.feedMinRatio = 0.2;
+        XnToolpath* fout2 = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(farena, &fout2));
+        XN_REQUIRE_TRUE(fout2 != nullptr);
+        ffault = XN_CORNER_FAULT_BUDGET;
+        XN_CHECK_STATUS_EQ(XnCorner_LimitSpeed(&fo2, &ftool, fin, fout2, &ffault), XN_OK);
+        XN_CHECK_NEAR(MoveAt(fout2, 1).feed, 20.0, 1e-12, "feedMinRatio = 0.2 行为不变");
+        XN_CHECK_NEAR(MoveAt(fout2, 2).feed, 20.0, 1e-12, "feedMinRatio = 0.2 行为不变");
+        XnArena_Destroy(farena);
     }
 
     XnArena_Destroy(arena);

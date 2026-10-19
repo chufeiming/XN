@@ -130,7 +130,7 @@ typedef struct XnCornerOpts {
     double       maxGrowFactor; ///< 产出膨胀预算（× 输入 Move 数；<= 0 表示不限）
     double       accelMax;      ///< 主导轴最大加速度（mm/min²；供限速用；<= 0 表示不约束）
     double       jerkMax;       ///< 加加速度上限（mm/min³；0 表示不约束）
-    double       feedMinRatio;  ///< 无圆角处的最小进给占比（× 名义进给；默认 0.2）
+    double       feedMinRatio;  ///< 无圆角处的进给上限占比（× 名义进给；默认 0.2；<= 0 表示不设该上限）
 } XnCornerOpts;
 
 /**
@@ -167,6 +167,10 @@ XnStatus XnCorner_Default(XnCornerOpts* opts);
  *       `T1→T2`、`T2→P_{i+1}` 的直线。圆弧 Move 的 `kind` 为 `XN_MOVE_ARC`，
  *       `arcSense` 由 `d_in→d_out` 的转向决定（对应 G02/G03），`arcPlane` 为
  *       该圆弧所在平面对应的机床基准面，`center` 为圆心 O，`radius` 为 ρ。
+ * @note **相切条件**（圆弧几何的自洽判据）：圆弧在 `T1` / `T2` 处分别与前 /
+ *       后段直线**相切**（半径向量 ⊥ 段方向）；圆心到两段所在直线的**垂距**
+ *       均等于 `radius`（⇒ 圆心 = 两条边的**偏移线**交点）；圆弧的**张角**
+ *       等于拐角的转角。
  * @note **只处理折线角点**：相邻段为圆弧类 Move（`kind` 落在 `XN_MOVE_ARC` 到
  *       `XN_MOVE_TROCHOID` 之间）时，其切向取该段**在角点处**的切向（直线段取
  *       段方向；圆弧段取圆心指向端点的半径方向之垂线），但该段本身不参与
@@ -207,8 +211,10 @@ XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
  * @retval XN_MOTION_CORNER_DEGENERATE 限速求解退化（原因见 `fault`）。
  * @retval XN_OOM 输出流的 Arena 配额不足。
  * @note **限速口径**：有圆弧处取该圆弧半径为等效曲率半径，无圆角处取刀具
- *       半径；允许进给 v ≤ sqrt(`opts->accelMax` · ρ_c)。无圆角处另设下限
- *       v ≤ `opts->feedMinRatio` · 名义进给。
+ *       半径；允许进给 v ≤ sqrt(`opts->accelMax` · ρ_c)。无圆角处另设**上限**
+ *       v ≤ `opts->feedMinRatio` · 名义进给——**仅 `feedMinRatio > 0` 时生效**；
+ *       `<= 0` 表示"不设该上限"（与 `opts->accelMax` / `opts->jerkMax` 的
+ *       "不约束"哨兵口径一致）。该式是**上界**（尖角须降速），不是下界。
  * @note **加加速度约束**：`opts->jerkMax` > 0 时，相邻 Move 的进给差满足
  *       |Δv| / Δs ≤ `jerkMax`（Δs 为两 Move 间的路径长）。
  * @note **只降不升**：进给的重写是一次**前向传播**，只做下降不做回升——上升

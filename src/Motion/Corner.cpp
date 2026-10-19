@@ -73,35 +73,32 @@
  *         互不引用 ⇒ 跨域校验即过度校验）；`XnTool` 的其余 11 个 `double` 本层
  *         **不读** ⇒ 台账记 `NA`；刀具实体侧（`src/Tool/Tool.cpp`）属 Tool 层，
  *         **不在本批**。
- *      ⑨ **度→弧度的换算因子写错 ⇒ 圆角过渡（`XN_CORNER_ROUND`）整体失效**：
+ *      ⑨ **度→弧度的换算因子写错 ⇒ 圆角过渡（`XN_CORNER_ROUND`）整体失效**（已修，W61）：
  *         **现象**——`half = alphaDeg * 0.5 * (kPi / kDegPerRad)`，而 `kDegPerRad`
- *         是**弧度转度**（57.2958 = 180/π）⇒ `kPi / kDegPerRad` = 0.05483，比正确
- *         的 π/180 = 0.017453 **大了整整 π 倍** ⇒ 90° 拐角的半角算成
- *         `half = 2.4674`（应为 0.7854）⇒ `tanT = ρ·tan(half)` **为负**（-2.397）
- *         ⇒ 切点 T1/T2 落在拐角的**错误一侧**、圆心 `k = ρ/cos(half)` 取到
- *         **负值** ⇒ 所得圆弧**不在以 `center` 为心、`radius` 为 ρ 的圆上**
- *         ⇒ 写入端（D-56）以 `XN_MATH_DEGENERATE` 拒绝 ⇒ **`XN_CORNER_ROUND`
- *         模式下任何真实拐角都无法产出圆弧**（实测：Apply 返回 65540 =
- *         `XN_MATH_DEGENERATE`，产出流只到第 2 条）。
- *         **依据**——**全树唯一**：其余 9 处同类换算（`Entry.cpp:452/453/825`、
+ *         是**弧度转度**（180/π）⇒ 因子比正确的 π/180 **大了整整 π 倍** ⇒ 90° 拐角
+ *         半角算成 2.4674（应 0.7854）⇒ `tanT` **为负** ⇒ 切点落在拐角的**错误一侧**
+ *         ⇒ 圆弧**不在圆上** ⇒ 写入端（D-56）以 `XN_MATH_DEGENERATE` 拒 ⇒
+ *         **任何真实拐角都产不出圆弧**（实测 Apply 返回 65540，产出流只到第 2 条）。
+ *         **依据**——**全树孤例**：其余 9 处同类换算（`Entry.cpp:452/453/825`、
  *         `Post.cpp:176`、`MultiAxis.cpp:126`、`HSM.cpp:135`、`Parallel.cpp:174`、
  *         `GeomSet.cpp:576`、`Math/Entry.cpp:144`）一律用 `deg / kDegPerRad` 或
- *         `deg * (π/180)` ⇒ 本处是**孤例笔误**，不是口径分歧。
- *         **处置**——**本批不修**：修它会改变**合法入参**的产出（pristine 返回
- *         `XN_MATH_DEGENERATE`、修后返回带圆弧的 `XN_OK`）⇒ 与本批"合法入参逐位
- *         不变"的验收口径**直接冲突**（那是本批的判据，不是本缺陷的判据）⇒ 本批
- *         只**如实登记**，修缺陷另开一批（连带要补 `XN_CORNER_ROUND` 的几何回归
- *         断言：切点落在圆上、圆弧与两段直线相切、`arcPlane` 与刀轴自洽）。
- *         **待裁**——① 因子改为 `kPi / 180.0`（或 `alphaDeg / kDegPerRad`）；
- *         ② 修后 `XN_CORNER_ROUND` 才第一次真正可用 ⇒ 其几何口径（切距、圆心、
- *         预算）从未被端到端验证过 ⇒ 建议随修复一并做《08 篇》§4.1 的几何回归；
- *         ③ 本批的浮点守卫**不受**该缺陷影响（守卫在模式分支之前 ⇒ 两种模式
- *         一致生效）。
- *      ⑩ **`feedMinRatio = 0` ⇒ 尖角进给塌到 IR 下限**（实测 9.9999999999999995e-07
- *         mm/min，而向心限值 77.459666924148337 ⇒ 塌 7.746e7 倍 ⇒ 工时/报价爆炸）：
- *         下限取 `min(a, feedMinRatio·feed)`，而 `0` 是**合法取值**（"不设下限"）。
- *         **处置**——本批**不修**（修它会改合法入参的产出 ⇒ 撞"逐位不变"判据）；
- *         **待裁**——下限判据改为"`feedMinRatio > 0` 才生效"，并写清其合法域。
+ *         `deg * (π/180)` ⇒ 是**笔误**，不是口径分歧。
+ *         **处置（W61）**——因子改为 `alphaDeg * 0.5 / kDegPerRad`（与 `Entry.cpp` 同口径），
+ *         并删除随之失效的 `kPi`（**零 ABI**）。⚠️ **本批判据与前几批相反**：修它**就是**要
+ *         改合法入参的产出 ⇒ 判据改为「**产出几何正确**」⇒ 补 `XN_CORNER_ROUND` 的**几何
+ *         回归断言**（半径/切点/圆心/张角/Move 链/D-56）。**全树复核全部使用点 ⇒ 无第二
+ *         处同类错误**；**待裁**——《08 篇》§4.1 圆心式仍写 "n_in = 转向法向"（缺口 ①）。
+ *      ⑩ **`feedMinRatio = 0` ⇒ 尖角进给塌到 IR 下限**（已修，W61；实测
+ *         9.9999999999999995e-07 mm/min，而向心限值 77.459666924148337 ⇒ 塌
+ *         7.746e7 倍 ⇒ 工时/报价爆炸）：
+ *         **判定**——**不是"比例语义搞反了"**：上限取 `min(a, feedMinRatio·feed)`
+ *         与《08 篇》§5.2 原式「无圆角处仍需降速：**v ≤** v_min（默认 0.2·feed）」
+ *         **一致**（该式是**上界**）⇒ 缺陷是「**0 未兜住**」：本结构其余 5 个同类选项
+ *         一律以 `0` / `<= 0` 作"不设 / 不限"的哨兵，且 D-94 守卫**只**拒 NaN/±Inf
+ *         ⇒ `0` 从未被判为非法。
+ *         **处置（W61）**——上限**仅在 `feedMinRatio > 0` 时生效**（`<= 0` = "不设该
+ *         上限"，**零 ABI**：只改公共头注释）；**不自动修正**。**待裁**——《08 篇》§5.2
+ *         的 `v_min` 命名与"v ≤ v_min"的**上界**语义自相矛盾 ⇒ 建议负责人修订措辞。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、tool/tool、motion/toolpath、motion/corner
  *  导出:   XnCorner_Default / _Apply / _LimitSpeed
@@ -111,6 +108,10 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  **修缺口 ⑨ + ⑩（W61 专批）**：① 度→弧度因子改为
+ *                     `alphaDeg * 0.5 / kDegPerRad`（删随之失效的 `kPi`）⇒ 圆角
+ *                     过渡**首次真正可产出**；② `feedMinRatio` 的**上界**仅在 `> 0`
+ *                     时生效（`<= 0` = "不设该上限"）⇒ 修掉进给塌到 IR 下限。
  *      2026-10-20  rev2  **D-94 第三类浮点入参 / D-102 A 批**：补 `XnCornerOpts`
  *                     与 `XnTool` 的**非有限入参**守卫（非有限 ⇒ `XN_BAD_PARAM`，
  *                     失败时输出流逐字节未改写；不自动修正）
@@ -127,8 +128,7 @@
 namespace {
 
 // ── 常量 ──────────────────────────────────────────────────────────────────
-constexpr double kPi        = 3.14159265358979323846;  ///< 圆周率
-constexpr double kDegPerRad = 57.29577951308232087680;  ///< 弧度转度
+constexpr double kDegPerRad = 57.29577951308232087680;  ///< 弧度转度（**度 → 弧度 = deg / kDegPerRad**）
 constexpr double kTinyEps   = 1e-12;  ///< 方向退化判据
 constexpr double kPlaneEps  = 1e-6;   ///< 平面判别（法向与机床轴的平行度）
 constexpr double kFeedFloor = 1e-6;   ///< 切削进给下限（IR 不变量要求 feed > 0）
@@ -533,7 +533,11 @@ extern "C" XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
                                nxt.pt.z - mv.pt.z}, &dOut);
         }
         const double alphaDeg = sAngleDeg(dIn, dOut);
-        const double half = alphaDeg * 0.5 * (kPi / kDegPerRad);
+        /* **度 → 弧度**：`kDegPerRad` 是**弧度转度**（180/π）⇒ 除以它才是弧度
+           （= deg·π/180）。此前此处误写成 `alphaDeg * 0.5 * (kPi / kDegPerRad)`
+           ⇒ 因子大了整整 π 倍 ⇒ `tanT` 为负 ⇒ 圆弧不在圆上 ⇒ 被写端 D-56 拒
+           （见文件头缺口 ⑨）。 */
+        const double half = alphaDeg * 0.5 / kDegPerRad;
         const double lenIn = sDist(cur, mv.pt);
         const double lenOut = sDist(mv.pt, nxt.pt);
         const double tanT = rho * tan(half);
@@ -634,7 +638,7 @@ extern "C" XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
 /// @return true = 该顶点是拐角（转角超阈）且已给出上限
 ///
 /// @note 拐角的"等效曲率半径"：相邻有圆角（圆弧类 Move）时取该圆弧半径，
-///       否则取刀具半径（无圆角处另设 `feedMinRatio` 的下限）。
+///       否则取刀具半径（无圆角处另设 `feedMinRatio` 的**上限**，> 0 时才生效）。
 bool sCornerAllow(const XnToolpath* in, int32_t v, const XnCornerOpts* o,
                   double toolR, double* allow)
 {
@@ -682,11 +686,15 @@ bool sCornerAllow(const XnToolpath* in, int32_t v, const XnCornerOpts* o,
             a = lim;
         }
     }
-    if (!(filletR > 0.0)) {
-        // 无圆角处另设下限：v ≤ feedMinRatio · 名义进给
-        const double lo = o->feedMinRatio * mid.feed;
-        if (lo < a) {
-            a = lo;
+    if (!(filletR > 0.0) && o->feedMinRatio > 0.0) {
+        /* 无圆角处另设**上限**：v ≤ feedMinRatio · 名义进给（《08 篇》§5.2：
+           "无圆角处仍需降速：v ≤ v_min（默认 0.2·feed）"——该式是**上界**，不是下界）。
+           `feedMinRatio <= 0` = **不设该上限**（与 `accelMax` / `jerkMax` /
+           `maxGrowFactor` 的哨兵口径一致）⇒ 此前 0 会把上限压成 0 ⇒ 进给被兜到
+           IR 下限 `kFeedFloor` = 1e-6（见文件头缺口 ⑩）。 */
+        const double hi = o->feedMinRatio * mid.feed;
+        if (hi < a) {
+            a = hi;
         }
     }
     *allow = a;
