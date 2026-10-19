@@ -24,6 +24,11 @@
  *      **"无残料"是正常结果而非失败**：残料查询的"此处没有余料"必须返回
  *      `XN_OK` + `hasResidual == 0`，与"查询失败"（错误码）**可区分**——
  *      把两者混同会让清根策略把"查不到"当成"没残料"（假绿）。
+ *
+ *      **NaN/Inf 轴（D-88）**：浮点入参的**非有限值**（`NaN` / `±Inf`）必须被
+ *      入口**显式拒绝**（`XN_BAD_PARAM`）且**不改写调用方出参**——`NaN` 与任何
+ *      值的比较**恒为 false** ⇒ 它能穿过一切 `> tol` 判据 ⇒「**判据静默失效**」
+ *      （不是"值不准"）。本文件用**哨兵 + `memcmp` 逐字节**证明"失败不改写"。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Handle.h、
  *           XN/Core/Mem.h、XN/Core/Status.h、XN/Core/Store.h、
@@ -39,6 +44,10 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W49：新增 ⑧「非有限浮点入参（NaN/±Inf）一律被拒」
+ *                    段：7 处入口的 `XN_BAD_PARAM` + 出参哨兵逐字节未改写 +
+ *                    `TrimColumn` 的 **P0 专项**（NaN 不污染残料模型、随后
+ *                    合法推进仍得基线值）+ 坏值调用前后合法结果逐位相同。
  *      2026-10-20  rev2  W39：① 残料"还有没有料"的期望按**列顶相对毛坯底面**
  *                    更新（推进后的列 `hasResidual == 1`）并补**逐列判定与
  *                    体量账一致**的核对；② 跨区策略引用改期望 `XN_WRONG_PARTITION`
@@ -73,6 +82,20 @@ constexpr XnHandle kHandleSentinel = static_cast<XnHandle>(-1);
 
 /// 哨兵计数：用于证明失败路径**不改写**调用方出参（计数类出参）。
 constexpr int32_t kCountSentinel = -12345;
+
+/// 哨兵浮点值（`0x5A5A5A5A5A5A5A5A` 的位型）：用于证明失败路径**不改写**
+/// 调用方出参（浮点类出参）。
+///
+/// @note 用**位型**而非十进制常量 ⇒ 断言可写成 `memcmp` 逐字节比较（浮点相等
+///       判据在 `NaN` 上恒假，用 `==` 验不出"出参被写成 NaN"）；该位型是
+///       **有限**值（非 `NaN`、非 `±Inf`）⇒ 不会与"非有限入参"的症状混淆。
+double SentinelDouble()
+{
+    const unsigned long long bits = 0x5A5A5A5A5A5A5A5Aull;
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(d));
+    return d;
+}
 
 /// 测试夹具：上下文 + 分区（分区即锁域，实体创建要求调用线程已绑定分区）。
 ///
@@ -891,6 +914,164 @@ XN_TEST(Unit, ProcessStockModelRuntime)
     XN_CHECK_EQ(static_cast<long long>(stMeas), static_cast<long long>(XN_MACHINED_YES));
     XN_CHECK_STATUS(XnStockQuery_Machined(modelMeas, 0.25, 0.0, &stMeas));
     XN_CHECK_EQ(static_cast<long long>(stMeas), static_cast<long long>(XN_MACHINED_NO));
+
+    /* ── ⑧ D-88：非有限浮点入参（NaN/±Inf）一律被拒，且**不污染残料模型** ───
+     *
+     * 背景（`23 篇` D-88 / D-64）：`NaN` 与任何值的比较**恒为 false** ⇒ `NaN`
+     * 穿得过一切 `> tol` 判据 ⇒「**判据静默失效**」（不是"值不准"）。本组 7 处
+     * 入口此前**不校验**浮点入参 ⇒ 最严重的一处是 `TrimColumn`：喂 `NaN` 返回
+     * `XN_OK` 并把 `residualVol` / `removedVol` 写成 `nan` ⇒ **残料模型被永久
+     * 污染** ⇒ 下游残料查询静默失真 ⇒ **漏料 ⇒ 过切**。
+     *
+     * 判据（**加强不是放松**）：① 非有限 ⇒ `XN_BAD_PARAM`（不夹 0、不换缺省）；
+     * ② **失败路径不改写调用方出参**（哨兵 + `memcmp` 逐字节未变）；③ 合法值
+     * 仍通过，且坏值调用**前后**的合法结果**逐位相同**。 */
+    const double nanVal = NAN;
+    const double pInfVal = INFINITY;
+    const double nInfVal = -INFINITY;
+    const double volSentinel = SentinelDouble();
+
+    /* ⑧-1 **哨兵模型**：两个体量字段写成哨兵 ⇒ 喂非有限 `zFloor` 必须
+     * **一个字节都不改**（这就是"残料模型被污染"的直接反证）。 */
+    XnStockModel* modelSentinel = nullptr;
+    XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &modelSentinel));
+    XN_REQUIRE_TRUE(modelSentinel != nullptr);
+    modelSentinel->residualVol = volSentinel;
+    modelSentinel->removedVol = volSentinel;
+    XN_CHECK_STATUS_EQ(XnStockModel_TrimColumn(modelSentinel, 0.0, 0.0, nanVal),
+                        XN_BAD_PARAM);
+    XN_CHECK_EQ(memcmp(&modelSentinel->residualVol, &volSentinel, sizeof(volSentinel)), 0);
+    XN_CHECK_EQ(memcmp(&modelSentinel->removedVol, &volSentinel, sizeof(volSentinel)), 0);
+    XN_CHECK_STATUS_EQ(XnStockModel_TrimColumn(modelSentinel, 0.0, 0.0, pInfVal),
+                        XN_BAD_PARAM);
+    XN_CHECK_EQ(memcmp(&modelSentinel->residualVol, &volSentinel, sizeof(volSentinel)), 0);
+    XN_CHECK_EQ(memcmp(&modelSentinel->removedVol, &volSentinel, sizeof(volSentinel)), 0);
+    XN_CHECK_STATUS_EQ(XnStockModel_TrimColumn(modelSentinel, 0.0, 0.0, nInfVal),
+                        XN_BAD_PARAM);
+    XN_CHECK_EQ(memcmp(&modelSentinel->residualVol, &volSentinel, sizeof(volSentinel)), 0);
+    XN_CHECK_EQ(memcmp(&modelSentinel->removedVol, &volSentinel, sizeof(volSentinel)), 0);
+
+    /* ⑧-2 **P0 专项**：真实模型上喂 `NaN` ⇒ 报参数非法且**体量账逐字节未变**；
+     * 随后一次**合法**推进必须仍得正确值 ⇒ 证明模型**没被前一次调用污染**
+     * （此前该列被写成 `NaN`/`Inf` ⇒ 一切合法推进恒被拒 ⇒ 残料不再更新）。 */
+    XnStockModel* modelNan = nullptr;
+    XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &modelNan));
+    XN_REQUIRE_TRUE(modelNan != nullptr);
+    const double volBefore = modelNan->residualVol;
+    const double remBefore = modelNan->removedVol;
+    XN_CHECK_STATUS_EQ(XnStockModel_TrimColumn(modelNan, 0.0, 0.0, nanVal), XN_BAD_PARAM);
+    XN_CHECK_EQ(memcmp(&modelNan->residualVol, &volBefore, sizeof(volBefore)), 0);
+    XN_CHECK_EQ(memcmp(&modelNan->removedVol, &remBefore, sizeof(remBefore)), 0);
+    XN_CHECK_STATUS(XnStockModel_TrimColumn(modelNan, 0.0, 0.0, 20.0));
+    XN_CHECK_NEAR(modelNan->residualVol, 5999.375, 1e-9,
+                  "NaN 推进被拒后，合法推进的残料体积仍 = 干净模型基线");
+    XN_CHECK_NEAR(modelNan->removedVol, 0.625, 1e-9,
+                  "NaN 推进被拒后，合法推进的已去除体积仍 = 干净模型基线");
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(modelNan, 0.0, 0.0, &probe));
+    XN_CHECK_NEAR(probe.topZ, 20.0, 1e-12, "该列柱顶没被写成 NaN（推进到 20mm）");
+    XN_CHECK_NEAR(probe.floorZ, 20.0, 1e-12, "该列已加工基准面没被写成 NaN");
+
+    /* ⑧-3 **合法值快照**：坏值调用**前后**必须**逐位相同**（下游未被带偏）。 */
+    XnStockModel* modelLegal = nullptr;
+    XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &modelLegal));
+    XN_REQUIRE_TRUE(modelLegal != nullptr);
+    XnStockProbe legBefore;
+    memset(&legBefore, 0, sizeof(legBefore));
+    legBefore.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(modelLegal, 0.25, 0.25, &legBefore));
+    double thkBefore = 0.0;
+    XN_CHECK_STATUS(XnStockQuery_Thickness(modelLegal, 0.25, 0.25, 25.0, &thkBefore));
+    double topZBefore = 0.0;
+    XN_CHECK_STATUS(XnStockQuery_TopZ(modelLegal, 0.25, 0.25, &topZBefore));
+
+    /* ⑧-4 五个查询入口：非有限 ⇒ `XN_BAD_PARAM` 且**出参逐字节未改写**。 */
+    {
+        XnStockProbe p;
+        memset(&p, 0x5A, sizeof(p));
+        p.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+        const XnStockProbe snap = p;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Probe(modelLegal, nanVal, 0.0, &p), XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&p, &snap, sizeof(p)), 0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Probe(modelLegal, 0.0, pInfVal, &p), XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&p, &snap, sizeof(p)), 0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Probe(modelLegal, 0.0, nInfVal, &p), XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&p, &snap, sizeof(p)), 0);
+    }
+    {
+        XnMachinedState st0 = static_cast<XnMachinedState>(77);
+        const XnMachinedState snap = st0;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Machined(modelLegal, nanVal, 0.0, &st0),
+                            XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&st0, &snap, sizeof(st0)), 0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Machined(modelLegal, 0.0, pInfVal, &st0),
+                            XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&st0, &snap, sizeof(st0)), 0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Machined(modelLegal, 0.0, nInfVal, &st0),
+                            XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&st0, &snap, sizeof(st0)), 0);
+    }
+    {
+        double out = volSentinel;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Thickness(modelLegal, nanVal, 0.0, 0.0, &out),
+                            XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&out, &volSentinel, sizeof(out)), 0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Thickness(modelLegal, 0.0, 0.0, nInfVal, &out),
+                            XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&out, &volSentinel, sizeof(out)), 0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Thickness(modelLegal, 0.0, pInfVal, 0.0, &out),
+                            XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&out, &volSentinel, sizeof(out)), 0);
+    }
+    {
+        double out = volSentinel;
+        XN_CHECK_STATUS_EQ(XnStockQuery_TopZ(modelLegal, nanVal, 0.0, &out), XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&out, &volSentinel, sizeof(out)), 0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_TopZ(modelLegal, 0.0, pInfVal, &out), XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&out, &volSentinel, sizeof(out)), 0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_TopZ(modelLegal, 0.0, nInfVal, &out), XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&out, &volSentinel, sizeof(out)), 0);
+    }
+    {
+        const XnVec3 pt = { 0.0, 0.0, 0.0 };
+        const XnVec3 dirNan = { nanVal, 0.0, 0.0 };
+        const XnVec3 dirPInf = { 0.0, 0.0, pInfVal };
+        const XnVec3 ptNan = { 0.0, nanVal, 0.0 };
+        double out = volSentinel;
+        XN_CHECK_STATUS_EQ(XnStockQuery_WallDist(modelLegal, &pt, &dirNan, &out),
+                            XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&out, &volSentinel, sizeof(out)), 0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_WallDist(modelLegal, &pt, &dirPInf, &out),
+                            XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&out, &volSentinel, sizeof(out)), 0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_WallDist(modelLegal, &ptNan, &dirNan, &out),
+                            XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&out, &volSentinel, sizeof(out)), 0);
+    }
+    /* ⑧-5 `locateColumn` 的 **UB 依赖消除**：列级写入口走同一条下标换算路径，
+     * 非有限坐标必须**显式**被拒（此前靠 `static_cast<int32_t>(NaN)` 的未定义
+     * 行为**偶然**兜住）。 */
+    XN_CHECK_STATUS_EQ(XnStockModel_MarkMachinedColumn(modelLegal, nanVal, 0.0),
+                        XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnStockModel_MarkMachinedColumn(modelLegal, 0.0, nInfVal),
+                        XN_BAD_PARAM);
+
+    /* ⑧-6 坏值调用**之后**，合法查询的结果与**之前逐位相同**。 */
+    XnStockProbe legAfter;
+    memset(&legAfter, 0, sizeof(legAfter));
+    legAfter.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(modelLegal, 0.25, 0.25, &legAfter));
+    double thkAfter = 0.0;
+    XN_CHECK_STATUS(XnStockQuery_Thickness(modelLegal, 0.25, 0.25, 25.0, &thkAfter));
+    double topZAfter = 0.0;
+    XN_CHECK_STATUS(XnStockQuery_TopZ(modelLegal, 0.25, 0.25, &topZAfter));
+    XN_CHECK_EQ(memcmp(&legAfter, &legBefore, sizeof(legAfter)), 0);
+    XN_CHECK_EQ(memcmp(&thkAfter, &thkBefore, sizeof(thkAfter)), 0);
+    XN_CHECK_EQ(memcmp(&topZAfter, &topZBefore, sizeof(topZAfter)), 0);
+    /* 逐位不变 ≠ 恒为 0：合法值本身仍是对的。 */
+    XN_CHECK_NEAR(legAfter.topZ, 30.0, 1e-12, "未加工列的柱顶仍 = 毛坯顶面");
+    XN_CHECK_NEAR(thkAfter, 5.0, 1e-12, "自 z=25 向上量测仍 = 5mm");
+    XN_CHECK_NEAR(topZAfter, 30.0, 1e-12, "柱顶高度仍 = 毛坯顶面");
 
     XnArena_Destroy(arena);
     TeardownPartition(&fx);

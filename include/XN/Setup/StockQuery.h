@@ -277,7 +277,10 @@ XnStatus XnStockQuery_Info(const XnStockModel* model, XnStockModelInfo* out);
  * @param[in]  y     查询点 Y（工件系，mm）。
  * @param[out] out   接收探针结果（`out->structSize` 必须为 `sizeof(XnStockProbe)`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 参数非法、`structSize` 不符，或 `x`/`y` **非有限**（NaN/±Inf）。
+ * @note **rev4 订正（D-93 附）**：非有限入参**一律报错**，不夹值、不换缺省、不静默答
+ *       "此处无残料"（NaN 与任何值的比较恒为 false ⇒ 落在比较式判据里会让 NaN **穿过**
+ *       判据 ⇒ "静默答错"比"报错"危险得多）。**失败时 `*out` 不被改写。**
  * @note **"此处无残料"是正常结果**：返回 `XN_OK` 且 `out->hasResidual == 0`、
  *       `out->capThk == 0`；它与"查询失败"（返回错误码）是两回事。
  * @note 本入口是清根的核心判据入口：**余料高度**（`out->topZ` 相对**毛坯底面**）
@@ -299,7 +302,9 @@ XnStatus XnStockQuery_Probe(const XnStockModel* model, double x, double y,
  * @param[in]  y     查询点 Y（工件系，mm）。
  * @param[out] out   接收柱顶高度（工件系 Z，mm）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_BAD_PARAM 空指针，或 `x`/`y` **非有限**（NaN/±Inf）。
+ * @note **rev4 订正（D-93 附）**：非有限入参**一律报错**（不夹值、不换缺省、不静默答
+ *       基准面高度）；**失败时 `*out` 不被改写。**
  * @note **无残料不是失败**：该列无余料时返回 `XN_OK`，`out` 为该列的基准面
  *       高度（即残料帽厚度为 0）。与"查询失败"必须可区分。
  * @see XnStockQuery_Probe
@@ -315,7 +320,9 @@ XnStatus XnStockQuery_TopZ(const XnStockModel* model, double x, double y,
  * @param[in]  z     厚度量测的起点高度（工件系 Z，mm）。
  * @param[out] out   接收材料厚度（mm；该点处无材料时为 0）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_BAD_PARAM 空指针，或 `x`/`y`/`z` **非有限**（NaN/±Inf）。
+ * @note **rev4 订正（D-93 附）**：非有限入参**一律报错**（不夹值、不换缺省、不静默答
+ *       厚度 0——"静默答 0"会被下游读成"此处没有材料"⇒ 漏料 ⇒ 过切）；**失败时 `*out` 不被改写。**
  * @note 量测方向恒为 **+Z（向上）**：自 `z` 起材料连续存在的那一段高度。
  *       调用方若要量测"型腔底面以下的残留"，应把 `z` 取在残留下界。
  * @note 本入口的量测基准是**调用方给的 `z`**，与 `XnStockProbe.capThk`
@@ -333,7 +340,9 @@ XnStatus XnStockQuery_Thickness(const XnStockModel* model, double x, double y,
  * @param[in]  y     查询点 Y（工件系，mm）。
  * @param[out] out   接收已加工标记（`XN_MACHINED_NA` = 不可得）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_BAD_PARAM 空指针，或 `x`/`y` **非有限**（NaN/±Inf）。
+ * @note **rev4 订正（D-93 附）**：非有限入参**一律报错**（不静默答"未加工"——
+ *       "静默答未加工"会让清根把**已加工区**当成待清区）；**失败时 `*out` 不被改写。**
  * @note **列级标记是面级标记的聚合**：一列只要被切过即置位；面级标记更严，
  *       它要求"该面被切过"，供清根按面判定资格（见面级入口）。
  * @see XnStockQuery_FaceMachined
@@ -440,7 +449,9 @@ XnStatus XnStockQuery_Reach(const XnStockModel* model,
  * @param[in]  dir   查询方向（工件系；**单位向量**，长度非 1 即非法）。
  * @param[out] out   接收距离（mm；方向上无壁面时为 0）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针或 `dir` 长度非 1。
+ * @retval XN_BAD_PARAM 空指针、`dir` 长度非 1，或 `p`/`dir` 任一分量 **非有限**（NaN/±Inf）。
+ * @note **rev4 订正（D-93 附）**：非有限入参**一律报错**（NaN 会让 `fabs(len-1)>tol`
+ *       判据恒为 false ⇒ 判据被架空 ⇒ 桩入口的"不可表达"会被误读成"合法输入"）。
  * @note 本入口服务于**侧铣余量与靠壁安全边距**的核算（06 篇 §4.5 的第六项），
  *       走的是边界曲线那半边表示，不是高度场。
  * @see XnStockQuery_Boundary
@@ -520,8 +531,10 @@ XnStatus XnStockModel_MarkMachinedFace(XnStockModel* model, XnHandle geomSet,
  * @param[in]     x     列坐标 X（工件系，mm）。
  * @param[in]     y     列坐标 Y（工件系，mm）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针，或模型为预测来源。
+ * @retval XN_BAD_PARAM 空指针，或模型为预测来源，或 `x`/`y` **非有限**（NaN/±Inf）。
  * @note 与面级标记同纪律：**预测来源的模型不得写已加工标记**。
+ * @note **rev4 订正（D-93 附）**：非有限入参**一律报错**；列定位判据改为**显式**
+ *       有限性检查（不再依赖 `static_cast<int32_t>(NaN)` 的未定义行为偶然兜住）。
  * @note 列级标记是面级标记的聚合来源：面级标记为真时，其覆盖的列亦置位。
  * @see XnStockModel_MarkMachinedFace
  */
@@ -535,7 +548,14 @@ XnStatus XnStockModel_MarkMachinedColumn(XnStockModel* model, double x, double y
  * @param[in]     zFloor 该列被切到的最低高度（工件系 Z，mm）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 空指针，`zFloor` 低于该列底面，或**高于该列已推进到
- *         的高度**（后者会把此前移除的材料放回去，实现须拒绝该方向的调用）。
+ *         的高度**（后者会把此前移除的材料放回去，实现须拒绝该方向的调用），
+ *         或 `x`/`y`/`zFloor` 任一 **非有限**（NaN/±Inf）。
+ * @note **rev4 订正（D-93 附）——P0 级**：非有限 `zFloor` 曾返回 `XN_OK` 并把
+ *       `residualVol`/`removedVol` 写成 NaN ⇒ **残料模型被永久污染**；更严重的是
+ *       污染后该列的**一切合法推进恒被拒**（`floorZ` 变成非有限后，
+ *       `zFloor < floorZ` 恒真 ⇒ 列被**永久楔死**，残料再也不更新）⇒ 漏料 ⇒ 过切。
+ *       现非有限入参**一律 `XN_BAD_PARAM`**，**失败时 `*residualVol`/`*removedVol`
+ *       不被改写**。**失败路径不改写调用方出参**是本仓铁律。
  * @note **本入口是"高度场推进"这一个动作**：把该列 `zFloor` 以上的材料移除，
  *       并把该列的已加工基准面抬到 `zFloor`。刀具扫掠体的**分类**（切到哪些
  *       列、切到多深）由 L9 残料更新路径判定，本入口只执行已判定的结果。

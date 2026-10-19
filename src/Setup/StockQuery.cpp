@@ -92,6 +92,7 @@
  *         面标记是本头最要紧的一条"。处置——只有**权威来源**读出 `YES`/`NO`，
  *         预测与未指定一律 `NA`（**收紧**，不产生过切风险）；写面仍宽松（声明
  *         来源后可读）。**待裁**——写读宽严不对称是否收紧写面（不收紧）。
+ *      ⑧ **非有限浮点入参**（NaN/±Inf）：一律 `XN_BAD_PARAM`——登记见 `TrimColumn`
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、math/pos、geomprep/stock
  *          （毛坯自洽性校验）、setup/setup（`XnStockModel` 摘要类型）、
@@ -108,6 +109,7 @@
  *  线程:   partition-confined（残料模型是 Arena 借用视图，随调用方 Arena 存活）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W49：非有限浮点入参一律 `XN_BAD_PARAM`；`locateColumn` 消除 UB
  *      2026-10-20  rev2  W39：① 残料"还有没有料"改按**列顶相对毛坯底面**判
  *                    （与体量账同口径 ⇒ 堵死漏料/过切）；② "已加工面标记"在
  *                    **来源未指定**时读出 `XN_MACHINED_NA`；③ 区域 `residualVol`
@@ -125,7 +127,7 @@
 #include "XN/Setup/Setup.h"
 #include "XN/Setup/StockQuery.h"
 
-#include <math.h>
+#include <cmath>
 
 namespace {
 
@@ -143,6 +145,23 @@ constexpr int32_t kMaxRaySteps = 64;
 
 /// 坐标系单位性与正交性的判定容差（无量纲）
 constexpr double kFrameTol = 1.0e-3;
+
+/// 判定二维坐标是否有限（两分量都非 `NaN`、非 `±Inf`）
+///
+/// @note **D-88 的判据**：`NaN` 与任何值的比较**恒为 false** ⇒ `NaN` 能**穿过**
+///       一切 `> tol` 判据 ⇒「**判据静默失效**」（不是"值不准"）。故**非有限
+///       入参一律 `XN_BAD_PARAM`**——不夹 0、不换缺省、不静默忽略
+///       （AGENTS.md §3.3「不自动修正」）。
+bool pointFinite(double x, double y)
+{
+    return std::isfinite(x) && std::isfinite(y);
+}
+
+/// 判定三维向量是否有限（三分量都非 `NaN`、非 `±Inf`）
+bool vec3Finite(const XnVec3* v)
+{
+    return std::isfinite(v->x) && std::isfinite(v->y) && std::isfinite(v->z);
+}
 
 /// 残料列（逐列高度场的最小单元）
 struct XnStockColumn {
@@ -341,18 +360,29 @@ double freeRadiusLowerBound(const XnStockModelInternal* m, int32_t i, int32_t j)
 }
 
 /// 全局点 → 列下标；点在模型外时返回 0
+///
+/// @note **非有限坐标判为"不可定位"**（返回 false）——**不靠
+///       `static_cast<int32_t>(NaN)` 的未定义行为兜底**（D-88 缺陷 ⑥：那是
+///       **偶然对**，换编译器/优化级别就可能不兜）。**公共入口已先行校验**，
+///       本判据只是纵深防御（不单独构成"报告"）。
+/// @note **边界判定在 double 空间完成** ⇒ 下标转 `int32_t` 时值必落在
+///       `[0, nx)` / `[0, ny)` 内 ⇒ **不越界转换**（原先的 `static_cast<int32_t>`
+///       对 `NaN` / `±Inf` / 超大有限值都是未定义行为）。
 bool locateColumn(const XnStockModelInternal* m, double x, double y,
                   int32_t* outI, int32_t* outJ)
 {
-    const int32_t i = static_cast<int32_t>(std::floor((x - m->head.bbMin.x) /
-                                                       m->cellXY));
-    const int32_t j = static_cast<int32_t>(std::floor((y - m->head.bbMin.y) /
-                                                       m->cellXY));
-    if (i < 0 || j < 0 || i >= m->nx || j >= m->ny) {
-        return false;
+    if (!pointFinite(x, y)) {
+        return false;                              // 非有限坐标：不可定位
     }
-    *outI = i;
-    *outJ = j;
+    const double fi = std::floor((x - m->head.bbMin.x) / m->cellXY);
+    const double fj = std::floor((y - m->head.bbMin.y) / m->cellXY);
+    const double nx = static_cast<double>(m->nx);
+    const double ny = static_cast<double>(m->ny);
+    if (!(fi >= 0.0 && fi < nx) || !(fj >= 0.0 && fj < ny)) {
+        return false;                              // 模型之外
+    }
+    *outI = static_cast<int32_t>(fi);
+    *outJ = static_cast<int32_t>(fj);
     return true;
 }
 
@@ -598,11 +628,30 @@ XnStatus XnStockQuery_Info(const XnStockModel* model, XnStockModelInfo* out)
 // **`machined` 的三态**：只有**权威来源**（仿真权威 / 实测）携带该信息；预测
 // 来源与**来源未指定**（`XN_STOCKSRC_NONE`）都不携带 ⇒ `XN_MACHINED_NA`，
 // 调用方不得据此推断"已加工"或"未加工"（文件头说明 ⑦）。
+//
+// **【D-88 登记】非有限浮点入参（现象 → 依据 → 处置 → 待裁）**：
+//   现象——`x`/`y` 为 `NaN` 时，`locateColumn` 的下标换算给出的是**未定义
+//         行为**的结果（`static_cast<int32_t>(NaN)`），x86 实测落在
+//         `INT32_MIN`、被随后的 `i < 0` **偶然**兜住 ⇒ 换编译器/优化级别
+//         就可能不兜；而 `±Inf` 更穿得过 `!(x > 0.0)` 一类判据 ⇒ 入口**静默
+//         答"模型之外"**（`hasResidual == 0` / 厚度 0 / 柱顶 = 毛坯底面）
+//         ⇒ 下游把"查不到"当成"没残料" ⇒ **漏料 ⇒ 过切**。
+//   依据——`23 篇` D-88（NaN/Inf 入参审计）与 D-64（NaN 使判据静默失效）；
+//         AGENTS.md §3.3「不自动修正」「失败路径不改写调用方出参」。
+//   处置——**所有带浮点入参的入口**在**任何落笔之前**校验入参有限 ⇒ 非有限
+//         ⇒ `XN_BAD_PARAM`，**出参一律不动**（不夹 0、不换缺省、不静默忽略）。
+//         `locateColumn` 内另设显式有限性判据 ⇒ **不再依赖 UB 的偶然结果**。
+//   待裁——公共头 `XN/Setup/StockQuery.h` 的 `@retval` 只列"空指针"，未列
+//         非有限入参 ⇒ 公共头已冻结，**本组不改公共头**，由负责人裁决是否
+//         追加说明（**不自行解冻**）。
 XnStatus XnStockQuery_Probe(const XnStockModel* model, double x, double y,
                              XnStockProbe* out)
 {
     if (model == nullptr || out == nullptr) {
         return XN_BAD_PARAM;
+    }
+    if (!pointFinite(x, y)) {
+        return XN_BAD_PARAM;                      // 非有限坐标：判据会静默失效
     }
     if (out->structSize != static_cast<int32_t>(sizeof(XnStockProbe))) {
         return XN_BAD_PARAM;
@@ -652,6 +701,9 @@ XnStatus XnStockQuery_TopZ(const XnStockModel* model, double x, double y,
     if (model == nullptr || out == nullptr) {
         return XN_BAD_PARAM;
     }
+    if (!pointFinite(x, y)) {
+        return XN_BAD_PARAM;                      // 非有限坐标：判据会静默失效
+    }
     const XnStockModelInternal* internal = nullptr;
     const XnStatus stModel = checkModel(model, &internal);
     if (stModel != XN_OK) {
@@ -675,6 +727,9 @@ XnStatus XnStockQuery_Thickness(const XnStockModel* model, double x, double y,
 {
     if (model == nullptr || out == nullptr) {
         return XN_BAD_PARAM;
+    }
+    if (!pointFinite(x, y) || !std::isfinite(z)) {
+        return XN_BAD_PARAM;                      // 非有限坐标/基准面
     }
     const XnStockModelInternal* internal = nullptr;
     const XnStatus stModel = checkModel(model, &internal);
@@ -707,6 +762,9 @@ XnStatus XnStockQuery_Machined(const XnStockModel* model, double x, double y,
 {
     if (model == nullptr || out == nullptr) {
         return XN_BAD_PARAM;
+    }
+    if (!pointFinite(x, y)) {
+        return XN_BAD_PARAM;                      // 非有限坐标：判据会静默失效
     }
     const XnStockModelInternal* internal = nullptr;
     const XnStatus stModel = checkModel(model, &internal);
@@ -931,6 +989,9 @@ XnStatus XnStockQuery_WallDist(const XnStockModel* model, const XnVec3* p,
     if (model == nullptr || p == nullptr || dir == nullptr || out == nullptr) {
         return XN_BAD_PARAM;
     }
+    if (!vec3Finite(p) || !vec3Finite(dir)) {
+        return XN_BAD_PARAM;                      // 非有限分量：单位性判据会静默失效
+    }
     const double len = dir->x * dir->x + dir->y * dir->y + dir->z * dir->z;
     if (std::fabs(len - 1.0) > kFrameTol) {
         return XN_BAD_PARAM;                      // 方向必须为单位向量
@@ -1051,6 +1112,9 @@ XnStatus XnStockModel_MarkMachinedColumn(XnStockModel* model, double x, double y
     if (model == nullptr) {
         return XN_BAD_PARAM;
     }
+    if (!pointFinite(x, y)) {
+        return XN_BAD_PARAM;                      // 非有限坐标：判据会静默失效
+    }
     XnStockModelInternal* internal = internalOf(model);
     if (internal->magic != kModelMagic) {
         return XN_BAD_PARAM;
@@ -1081,11 +1145,32 @@ XnStatus XnStockModel_MarkMachinedColumn(XnStockModel* model, double x, double y
 // （按列序累加，保证同一状态同一结果）。⇒ 体量账的口径恒为
 // "**各列材料高度**（列顶 − 毛坯底面）× 单元面积"之和，且
 // `residualVol + removedVol` 恒等于初始材料体积（守恒）。
+//
+// **【D-88 · P0 登记】非有限 `zFloor`（现象 → 依据 → 处置 → 待裁）**：
+//   现象——`zFloor` 为 `NaN` 时，`zFloor < col->floorZ` 与 `zFloor > col->topZ`
+//         两个判据**恒为 false**（`NaN` 与任何值比较都是 false）⇒ 推进**穿过**
+//         了全部校验 ⇒ `col->topZ` / `col->floorZ` 被写成 `NaN`、
+//         `residualVol` / `removedVol` 被写成 `NaN` ⇒ **残料模型被永久污染**。
+//         污染的**下游后果**（实测）：该列的 `floorZ` 成了 `NaN`，随后任何
+//         合法推进的判据仍恒为 false ⇒ 推进"成功"却把列写成 `+Inf` ⇒ 再
+//         之后**一切合法推进都被拒**（`zFloor < col->floorZ` 对 `Inf` 恒真）
+//         ⇒ **残料不再更新 ⇒ 漏料 ⇒ 过切**。
+//   依据——`23 篇` D-88（非有限入参审计）、D-64（NaN 使判据静默失效）；
+//         AGENTS.md §3.3「不自动修正」「失败路径不改写调用方出参」。
+//   处置——本入口在**任何落笔之前**校验 `x` / `y` / `zFloor` 有限 ⇒ 非有限
+//         ⇒ `XN_BAD_PARAM`，**模型与出参一律不动**（不夹 0、不换缺省、
+//         不静默忽略）；合法入参的返回值与出参**逐位不变**。
+//   待裁——公共头 `XN/Setup/StockQuery.h:546` 的 `@retval` 只列"空指针"，
+//         未列非有限入参 ⇒ 公共头已冻结，**本组不改公共头**，由负责人裁决
+//         是否追加说明（**不自行解冻**）。
 XnStatus XnStockModel_TrimColumn(XnStockModel* model, double x, double y,
                                   double zFloor)
 {
     if (model == nullptr) {
         return XN_BAD_PARAM;
+    }
+    if (!pointFinite(x, y) || !std::isfinite(zFloor)) {
+        return XN_BAD_PARAM;                      // 非有限入参：模型一律不动
     }
     XnStockModelInternal* internal = internalOf(model);
     if (internal->magic != kModelMagic) {
