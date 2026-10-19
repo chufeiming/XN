@@ -1,0 +1,350 @@
+/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   Toolpath.cpp
+ *  模块:   motion（L7 运动合成） / toolpath（刀路中间表示 IR）
+ *  职责:   刀路 IR 容器的实现：Move 流的写入契约、只读视图与统计汇总
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      **本文件是 IR 的落地处**：引擎的三段式（ADR-2）中，L7 之后的一切都只认
+ *      `XnMove` 数组——L8 解姿态、L9 扣材料、L10 发 NC，全部以本容器为唯一输入。
+ *      因此本文件的第一职责是**守住 IR 的不变量**，而不是"提供一个好用的数组"。
+ *
+ *      **写入端只校验、不修正**（`Toolpath.h` 的 @note）：不替调用方归一化
+ *      `axis`、不替它补圆心、不替它夹紧进给。静默修正会把策略层的 bug 藏到
+ *      五轴阶段才以"角度突变"的形式暴露，那时的定位成本远高于此刻的显式失败。
+ *      ⇒ 本文件对"不合契约的入参"一律**显式失败**，绝不代为整理。
+ *
+ *      **存储纪律**：容器本体与 Move 数组都在宿主的 Arena 里（`Mem.h` 的"只有
+ *      整体释放"纪律）。扩容采用**几何增长**：新块在同 Arena 内分配、旧块不
+ *      回收（Arena 无单块释放入口），故 Arena 的峰值占用约为有效数据的 2 倍。
+ *      调用方应先 `XnToolpath_Reserve` 预留容量以避免扩容浪费。
+ *
+ *      **统计口径**（《08 篇》§8）：弧长用"起止点对圆心的方位角差"求得
+ *      （带符号的小角差，**不用 acos**——后者在接近 0 时数值病态）；刀轴转角
+ *      用 `atan2(|a×b|, a·b)`（同上）；`maxAxisTurn` 单趟扫描、取 max，无顺序
+ *      依赖 ⇒ 可并行且逐位一致（P6）。
+ *
+ *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
+ *      ① **圆弧字段的适用范围**：`Toolpath.h` 的不变式写作「`kind >= XN_MOVE_ARC`
+ *         时 center/radius/arcPlane/arcSense 均有效」，而 `XN_MOVE_LEAD_IN`(5) 至
+ *         `XN_MOVE_ARC_MORPH`(9) 的**数值**均 ≥ `XN_MOVE_ARC`(2)，该数值比较把
+ *         它们一并纳入——但它们语义上无圆弧（`Entry.h` 已把同一冲突登记在案）。
+ *         本实现按**kind 集合**（`XN_MOVE_ARC` / `XN_MOVE_HELIX` /
+ *         `XN_MOVE_TROCHOID`）执行半径校验，其余 kind 不要求半径；
+ *         `XN_MOVE_LEAD_IN` 等无圆弧的 kind 产出时一律写**零值**圆弧字段
+ *         （不代填无意义的占位半径——填占位值会让后处理拿到"看似有效的圆"）。
+ *      ② **`rapidTime` 不可计算**：《08 篇》§8 规定 `rapidTime` 按机床 `rapidMax`
+ *         的三轴合成速度（`1/t = Σ (|di|/vi)²` 的倒数）估算，但
+ *         `XnToolpath_Stats` **没有机床参数**，本层也不得依赖 L3。故本实现把
+ *         `rapidTime` 置 0（**不**用任何假定的快移速度糊一个数出来——那会把
+ *         工时估算的误差伪装成数据）。待裁：`XnToolpathStats` 末尾追加机床
+ *         引用，或另开带机床参数的统计入口。
+ *      ③ **`TROCHOID` 的摆线弧长不可表达**：《08 篇》§8 要求摆线段按"摆线弧长"
+ *         计入 `cutLength`，但 `XnMove` 没有摆线幅度与周期的字段（该信息在
+ *         策略层已丢失）。本实现对摆线段按**弦长**计入并在文件头登记；待裁：
+ *         IR 追加摆线幅度/周期字段，或在 §8 的表中改口径。
+ *      ④ **`HELIX` 的螺距分量未计入弧长**：《08 篇》§8 的表写「ARC/HELIX 用弧长
+ *         `radius·Δθ`」，而同文 §3.1 与 `Entry.h` 的长度口径用
+ *         `N·sqrt((2πρ)² + p²)`（含螺距）。本实现按 §8 的**统计表**口径执行
+ *         （螺旋段的真实路径长被低估）；待裁：§8 表与 §3.1 统一。
+ *      ⑤ **`feed` 不变量未在写入端强制**：`Toolpath.h` 的不变量写「feed > 0 当且
+ *         仅当该 Move 参与切削」，而 `XnToolpath_Push` 的 @retval 只列了
+ *         `structSize` / `axis` 长度 / 半径三项校验。本实现按 @retval 枚举执行
+ *         （不额外拒绝 `feed` 违规的入参，避免误伤策略层的既有写法），把该
+ *         不变量作为**产出侧**义务承担——L7 各算法产出时恒满足之。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/mem、core/status、math/pos、motion/toolpath
+ *  导出:   XnToolpath_Create / _Reserve / _Push / _Count / _At / _Stats
+ *  不变量: 成功路径下出参被完整写入；失败路径不改写调用方出参；
+ *          Move 的 `structSize` 恒为 `sizeof(XnMove)`；
+ *          容器归属其创建时的 Arena（扩容亦在该 Arena 内）
+ *  线程:   ctx-confined（刀路归属创建它的 Arena 与 Context）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      2026-10-19  rev1  初版（L7 运动合成实现组：IR 容器、写入契约与统计）
+ *============================================================================*/
+#include "XN/Core/Mem.h"
+#include "XN/Core/Status.h"
+#include "XN/Math/Pos.h"
+#include "XN/Motion/Toolpath.h"
+
+#include <math.h>
+#include <string.h>
+
+// ── 容器私有布局（公共头只暴露不透明句柄；此处是布局的唯一真值源）────────
+struct XnToolpath {
+    XnArena* arena;    ///< 所属 Arena（借用；扩容在同一 Arena 内进行）
+    XnMove*  moves;    ///< Move 数组（Arena 内分配；扩容时旧块不回收）
+    int32_t  count;    ///< 已写入的 Move 条数
+    int32_t  capacity; ///< 数组容量（恒 >= count）
+};
+
+namespace {
+
+// ── 常量 ──────────────────────────────────────────────────────────────────
+constexpr double kAxisLenTol = 1e-9;  ///< 单位向量长度判等的容差
+constexpr double kPi         = 3.14159265358979323846;   ///< 圆周率
+constexpr double kTwoPi      = 6.28318530717958647692;   ///< 2π
+constexpr int32_t kMinCap     = 16;      ///< 首次分配的最小容量（Move 条）
+
+// ── 圆弧字段只在"圆弧类 kind"上有效（见文件头缺口 ①）────────────────────
+bool sHasArcFields(XnMoveKind kind)
+{
+    return kind == XN_MOVE_ARC || kind == XN_MOVE_HELIX || kind == XN_MOVE_TROCHOID;
+}
+
+// ── 该 Move 是否参与切削（`nCut` 口径：排除 RAPID 与 DWELL）─────────────
+bool sIsCutting(XnMoveKind kind)
+{
+    return kind != XN_MOVE_RAPID && kind != XN_MOVE_DWELL;
+}
+
+// ── 两点距离 ──────────────────────────────────────────────────────────────
+double sDist(const XnVec3& a, const XnVec3& b)
+{
+    const double dx = a.x - b.x;
+    const double dy = a.y - b.y;
+    const double dz = a.z - b.z;
+    return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// ── 扩容：几何增长；新块在同 Arena 内分配，旧块不回收（Arena 无单块释放）──
+XnStatus sGrow(XnToolpath* tp, int32_t need)
+{
+    if (tp->capacity >= need) {
+        return XN_OK;
+    }
+    int64_t cap = (tp->capacity > 0) ? static_cast<int64_t>(tp->capacity) * 2
+                                     : static_cast<int64_t>(kMinCap);
+    while (cap < static_cast<int64_t>(need)) {
+        cap *= 2;
+    }
+    // ⚠️ **不用 `XN_ARENA_NEW` 宏**：该宏（`Mem.h`）内部用 C 风格强转，在
+    // `-Wold-style-cast -Werror` 下只要被展开就编译失败。直接调用类型化分配
+    // 入口，绕开宏的强转（公共头冻结，不得修改）。
+    void* raw = nullptr;
+    const XnStatus st = XnArena_AllocArray(tp->arena, cap,
+                                            static_cast<int64_t>(sizeof(XnMove)), &raw);
+    if (st != XN_OK) {
+        return st;                                   // 配额不足 ⇒ XN_OOM
+    }
+    XnMove* buf = static_cast<XnMove*>(raw);
+    if (tp->count > 0 && tp->moves != nullptr) {
+        memcpy(buf, tp->moves, static_cast<size_t>(tp->count) * sizeof(XnMove));
+    }
+    tp->moves    = buf;
+    tp->capacity = static_cast<int32_t>(cap);
+    return XN_OK;
+}
+
+// ── 圆弧的有符号 Δθ（起止点对圆心的方位角差；带符号的小角差，不用 acos）──
+double sSignedArcTheta(const XnVec3& start, const XnVec3& end, const XnVec3& center,
+                       XnArcPlane plane, bool full)
+{
+    if (full) {
+        return kTwoPi;                              // 整圆
+    }
+    double a0 = 0.0;
+    double a1 = 0.0;
+    switch (plane) {
+    case XN_ARC_XZ:
+        a0 = atan2(start.z - center.z, start.x - center.x);
+        a1 = atan2(end.z - center.z, end.x - center.x);
+        break;
+    case XN_ARC_YZ:
+        a0 = atan2(start.z - center.z, start.y - center.y);
+        a1 = atan2(end.z - center.z, end.y - center.y);
+        break;
+    case XN_ARC_XY:
+    default:
+        a0 = atan2(start.y - center.y, start.x - center.x);
+        a1 = atan2(end.y - center.y, end.x - center.x);
+        break;
+    }
+    double d = a1 - a0;
+    while (d <= -kPi) {                             // 归一到 (-π, π]
+        d += kTwoPi;
+    }
+    while (d > kPi) {
+        d -= kTwoPi;
+    }
+    return d;
+}
+
+// ── 单条 Move 的路径长（弧长按 §8 口径；其余按弦长）──────────────────────
+double sMoveLength(const XnMove& mv, const XnVec3& prev, bool hasPrev)
+{
+    if (!hasPrev) {
+        return 0.0;                                // 首条无前点，长度不计
+    }
+    if (sHasArcFields(mv.kind)) {
+        const double theta = sSignedArcTheta(prev, mv.pt, mv.center, mv.arcPlane,
+                                              mv.arcFull != 0);
+        return mv.radius * fabs(theta);
+    }
+    return sDist(prev, mv.pt);
+}
+
+// ── 相邻两刀轴的夹角（度）：atan2(|a×b|, a·b)，不用 acos ────────────────
+double sAxisTurnDeg(const XnVec3& a, const XnVec3& b)
+{
+    const double cx = a.y * b.z - a.z * b.y;
+    const double cy = a.z * b.x - a.x * b.z;
+    const double cz = a.x * b.y - a.y * b.x;
+    const double crossLen = sqrt(cx * cx + cy * cy + cz * cz);
+    const double dot = a.x * b.x + a.y * b.y + a.z * b.z;
+    return atan2(crossLen, dot) * (180.0 / kPi);
+}
+
+}  // namespace
+
+// ── 创建空的刀路流 ────────────────────────────────────────────────────────
+extern "C" XnStatus XnToolpath_Create(XnArena* arena, XnToolpath** out)
+{
+    if (arena == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    void* raw = nullptr;
+    const XnStatus st = XnArena_Alloc(arena, static_cast<int64_t>(sizeof(XnToolpath)),
+                                      16, &raw);
+    if (st != XN_OK) {
+        return st;                                  // 配额不足 ⇒ XN_OOM
+    }
+    XnToolpath* tp = static_cast<XnToolpath*>(raw);
+    tp->arena    = arena;
+    tp->moves    = nullptr;
+    tp->count    = 0;
+    tp->capacity = 0;
+    *out = tp;
+    return XN_OK;
+}
+
+// ── 预留容量（只增不减；超出预留量时 Push 自动扩容）──────────────────────
+extern "C" XnStatus XnToolpath_Reserve(XnToolpath* tp, int32_t nMoves)
+{
+    if (tp == nullptr || nMoves <= 0) {
+        return XN_BAD_PARAM;
+    }
+    return sGrow(tp, nMoves);
+}
+
+// ── 追加一条 Move（校验而不修正）────────────────────────────────────────
+extern "C" XnStatus XnToolpath_Push(XnToolpath* tp, const XnMove* mv)
+{
+    if (tp == nullptr || mv == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (mv->structSize != static_cast<int32_t>(sizeof(XnMove))) {
+        return XN_BAD_PARAM;                        // 绝不静默按旧布局解释
+    }
+    // axis 必须是单位向量：长度非 1 即拒绝（不替调用方归一化）
+    const double ax = mv->axis.x;
+    const double ay = mv->axis.y;
+    const double az = mv->axis.z;
+    const double lenSq = ax * ax + ay * ay + az * az;
+    if (!isfinite(lenSq)) {
+        return XN_BAD_PARAM;
+    }
+    if (fabs(sqrt(lenSq) - 1.0) > kAxisLenTol) {
+        return XN_BAD_PARAM;
+    }
+    // 圆弧类 kind 才要求有效半径（kind 集合口径，见文件头缺口 ①）
+    if (sHasArcFields(mv->kind) && !(mv->radius > 0.0)) {
+        return XN_MATH_DEGENERATE;
+    }
+    const XnStatus st = sGrow(tp, tp->count + 1);
+    if (st != XN_OK) {
+        return st;
+    }
+    tp->moves[tp->count] = *mv;
+    tp->count += 1;
+    return XN_OK;
+}
+
+// ── 取第 i 条 Move 的只读视图（借用；生命周期随刀路）────────────────────
+extern "C" XnStatus XnToolpath_At(const XnToolpath* tp, int32_t i, const XnMove** mv)
+{
+    if (tp == nullptr || mv == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (i < 0 || i >= tp->count) {
+        return XN_BAD_PARAM;
+    }
+    *mv = &tp->moves[i];
+    return XN_OK;
+}
+
+// ── 查 Move 总数 ─────────────────────────────────────────────────────────
+extern "C" int32_t XnToolpath_Count(const XnToolpath* tp)
+{
+    return (tp == nullptr) ? 0 : tp->count;
+}
+
+// ── 汇总刀路统计（单趟扫描；弧长与刀轴转角的算法见《08 篇》§8）──────────
+extern "C" XnStatus XnToolpath_Stats(const XnToolpath* tp, XnToolpathStats* stats)
+{
+    if (tp == nullptr || stats == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (stats->structSize != static_cast<int32_t>(sizeof(XnToolpathStats))) {
+        return XN_BAD_PARAM;
+    }
+
+    XnToolpathStats s = {};
+    s.structSize = static_cast<int32_t>(sizeof(XnToolpathStats));
+    s.nMoves     = tp->count;
+
+    XnVec3 prev = {0.0, 0.0, 0.0};
+    bool hasPrev = false;
+    for (int32_t i = 0; i < tp->count; ++i) {
+        const XnMove& mv = tp->moves[i];
+
+        // 包围盒：全部刀尖点（不含刀柄/刀尖偏置）
+        if (!hasPrev) {
+            s.bbMin = mv.pt;
+            s.bbMax = mv.pt;
+            hasPrev = true;
+        } else {
+            if (mv.pt.x < s.bbMin.x) { s.bbMin.x = mv.pt.x; }
+            if (mv.pt.y < s.bbMin.y) { s.bbMin.y = mv.pt.y; }
+            if (mv.pt.z < s.bbMin.z) { s.bbMin.z = mv.pt.z; }
+            if (mv.pt.x > s.bbMax.x) { s.bbMax.x = mv.pt.x; }
+            if (mv.pt.y > s.bbMax.y) { s.bbMax.y = mv.pt.y; }
+            if (mv.pt.z > s.bbMax.z) { s.bbMax.z = mv.pt.z; }
+        }
+
+        const double len = sMoveLength(mv, prev, i > 0);
+        if (sIsCutting(mv.kind)) {
+            s.nCut += 1;
+            s.cutLength += len;
+            if (mv.feed > 0.0) {
+                s.cutTime += len / mv.feed;
+            }
+            if (s.nCut == 1) {
+                s.minFeed = mv.feed;
+                s.maxFeed = mv.feed;
+            } else {
+                if (mv.feed < s.minFeed) { s.minFeed = mv.feed; }
+                if (mv.feed > s.maxFeed) { s.maxFeed = mv.feed; }
+            }
+        } else {
+            s.rapidLength += len;
+        }
+
+        if (i > 0) {
+            const double turn = sAxisTurnDeg(tp->moves[i - 1].axis, mv.axis);
+            if (turn > s.maxAxisTurn) {
+                s.maxAxisTurn = turn;
+            }
+        }
+        prev = mv.pt;
+    }
+
+    // `rapidTime` 需机床 `rapidMax`，而本入口无机床参数 ⇒ 置 0（见文件头缺口 ②）
+    s.rapidTime = 0.0;
+
+    *stats = s;
+    return XN_OK;
+}
