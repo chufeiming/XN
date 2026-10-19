@@ -58,16 +58,24 @@
  *         末字节即被 `XN_IO_CRC` 拦下）。故"CL 文件单独落盘"时**没有自校验**，
  *         需要自校验的宿主应把 CL 段放进 `XNFormat` 容器。待裁：是否为二进制
  *         形态补记录级 CRC（属格式变更 ⇒ 须升次版本）。
- *      ⑤ **`XnClOpts` 的"引擎默认"限额从未兑现**（rev3 登记，**待裁**）：冻结头
- *         明写 `maxMoves` "`<= 0 = 引擎默认 1e8`"、`maxBytes` "`<= 0 = 引擎默认
- *         1 GiB`"，而本实现**从不归一化**这两个字段——`maxMoves` 在全部 5 处
- *         比较中都是**原值直比**；`maxBytes` 只有**文本导出**路径经 `TextInit`
+ *      ⑤ **`XnClOpts` 的"引擎默认"限额已兑现**（rev3 登记缺口；rev4 **已修复**）：
+ *         冻结头明写 `maxMoves` "`<= 0 = 引擎默认 1e8`"、`maxBytes` "`<= 0 = 引擎默认
+ *         1 GiB`"，而 rev3 的实现**从不归一化**这两个字段——`maxMoves` 在全部 **6**
+ *         处比较中都是**原值直比**；`maxBytes` 只有**文本导出**路径经 `TextInit`
  *         归一（`<= 0` ⇒ `kDefaultMaxBytes`），**二进制导出 / 二进制导入**两处
  *         仍是原值直比。后果：宿主按冻结头传 `maxMoves <= 0`（意即"用引擎默认"）
- *         时，任何非空刀路都会**立刻**拿到 `XN_IO_LIMIT`。**本轮不自行补**（补它
- *         会改行为）⇒ 已报负责人裁决。rev3 只删了那个**从未被引用**的同名常量
- *         （`kDefaultMaxMoves = 100000000`，即冻结头承诺的 1e8；clang
- *         `-Wunused-const-variable` 判红，gcc 默认不报）——常量删除**零行为变更**。
+ *         时，任何非空刀路都会**立刻**拿到 `XN_IO_LIMIT`。**rev4 已按冻结头兑现**：
+ *         新增内部 `ResolveOpts()`，在三个公共入口（`XnCl_Export` / `XnCl_Import` /
+ *         `XnCl_Equivalent`）**各归一化一次**并把**局部副本**传下去——**不改写调用方
+ *         的 `XnClOpts`**（入参不可就地改写），此后 **9 处**比较点
+ *         （`maxMoves` **6** 处 + `maxBytes` **3** 处）全部用归一化后的值。
+ *         宿主传 **> 0** 的值时**原样保留** ⇒ 合法路径行为与改前**逐位一致**。
+ *         本层**不做**"不可放宽到超过引擎默认"的夹取——`CL.h` 只承诺"`<= 0` = 默认"；
+ *         夹取契约（`XNFormat.h:183`）只属于 `XnFormatLimits`，由 `XNFormat.cpp` 的
+ *         `ResolveLimits()` 兑现。**残留待裁**：**文本导入**不施加 `maxBytes` 上限
+ *         （`ImportText` 全程未读该字段；`CL.h:177` 却写"导出结果 / **输入数据**"）
+ *         ——补它会给"原本合法的路径"新增失败分支，违反"合法路径行为逐位不变"，故
+ *         **不擅自改**，登记待裁。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、motion/toolpath、io/xnformat
  *  导出:   XnCl_Export、XnCl_Import、XnCl_Equivalent、XnCl_FieldText
@@ -77,6 +85,16 @@
  *  线程:   ctx-confined（写入器与导入结果均驻留调用方提供的 Arena）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  **兑现** `XnClOpts` 的"引擎默认"限额契约（文件头 ⑤ 由
+ *                    "待裁"改为"已修复"）：新增内部 `ResolveOpts()`（返回**局部副本**，
+ *                    绝不改写调用方的 `XnClOpts`），在 `XnCl_Export` / `XnCl_Import` /
+ *                    `XnCl_Equivalent` 三个公共入口**各归一化一次**——`maxBytes <= 0`
+ *                    ⇒ 1 GiB（1073741824 字节，二进制 GiB）、`maxMoves <= 0` ⇒ 1e8
+ *                    （100000000 条），随后 **9 处**比较点（`maxMoves` **6** 处 +
+ *                    `maxBytes` **3** 处）全部用归一化后的值。宿主传
+ *                    **> 0** 的值**原样保留** ⇒ 合法路径行为与 rev3 **逐位一致**；
+ *                    传 **<= 0** 时由"立刻 `XN_IO_LIMIT`"改为"走引擎默认路径"。
+ *                    另补文件头缺口 ⑤ 的**残留待裁**（文本导入未施加 `maxBytes`）。
  *      2026-10-20  rev3  删死常量 `kDefaultMaxMoves`（1e8）——它承载的是冻结头
  *                    承诺的"引擎默认 Move 条数上限"，而实现**从不归一化**
  *                    `opts->maxMoves` ⇒ 该默认**从未兑现**（功能缺口，已登记
@@ -107,7 +125,8 @@ constexpr int32_t kClMinor = 0;          ///< CL 格式次版本（仅追加 ⇒
 constexpr int32_t kClBinaryHeader = 16;  ///< 二进制形态头字节数
 constexpr int32_t kClRecordBytes = 168;  ///< 二进制形态单记录字节数
 constexpr uint32_t kClMagic = 0x4C434E58u;  ///< 魔数：字节 'X','N','C','L'
-constexpr int64_t kDefaultMaxBytes = 1073741824LL;  ///< 默认字节上限 1 GiB
+constexpr int64_t kDefaultMaxBytes = 1073741824LL;  ///< 默认字节上限 1 GiB（二进制）
+constexpr int32_t kDefaultMaxMoves = 100000000;      ///< 默认 Move 条数上限 1e8
 constexpr int32_t kTextInitCapacity = 4096;          ///< 文本缓冲初始容量
 constexpr int32_t kNumBufBytes = 64;                 ///< 数值格式化缓冲字节数
 constexpr int32_t kTokenBufBytes = 64;               ///< 解析记号缓冲字节数
@@ -116,6 +135,38 @@ constexpr double kAxisLenTol = 1e-9;                 ///< 单位向量长度判�
 /// 圆弧类 kind 集合（与 IR 实现一致，见文件头缺口 ①）。
 bool HasArcFields(XnMoveKind kind) {
     return kind == XN_MOVE_ARC || kind == XN_MOVE_HELIX || kind == XN_MOVE_TROCHOID;
+}
+
+/// 归一化 `XnClOpts`（**返回局部副本**；绝不改写调用方的结构体）。
+///
+/// @param in 宿主给定的选项（可空 ⇒ 返回全默认）。
+/// @return 归一化后的选项副本。
+///
+/// @note 冻结头 `CL.h:177-178` 承诺 `maxBytes <= 0` ⇒ 引擎默认 1 GiB、
+///       `maxMoves <= 0` ⇒ 引擎默认 1e8——**实现必须兑现**（`AGENTS.md §1` 规则 2：
+///       资料与实现冲突时先按资料写）。归一化**只在公共入口做一次**，此后所有
+///       比较点都用归一化后的值。
+/// @note 宿主传 **> 0** 的值时**原样保留**——合法路径行为与归一化前**逐位一致**。
+///       本层**不**做"不可放宽到超过引擎默认"的夹取：`CL.h` 只承诺"`<= 0` = 默认"，
+///       夹取会改变宿主显式传大值时的行为（`XNFormat.h:183` 的夹取契约只属于
+///       `XnFormatLimits`，那里由 `ResolveLimits` 兑现）。
+XnClOpts ResolveOpts(const XnClOpts* in) {
+    XnClOpts out;
+    memset(&out, 0, sizeof(out));
+    if (in == nullptr) {
+        out.structSize = static_cast<int32_t>(sizeof(XnClOpts));
+        out.maxBytes = kDefaultMaxBytes;
+        out.maxMoves = kDefaultMaxMoves;
+        return out;
+    }
+    out = *in;
+    if (out.maxBytes <= 0) {
+        out.maxBytes = kDefaultMaxBytes;
+    }
+    if (out.maxMoves <= 0) {
+        out.maxMoves = kDefaultMaxMoves;
+    }
+    return out;
 }
 
 // ── 位级工具（实数有限性判据不用数学库：按 IEEE-754 指数位判，别处不依赖）──
@@ -968,6 +1019,7 @@ XnStatus XnCl_Export(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena,
     if (opts->form != XN_CL_FORM_TEXT && opts->form != XN_CL_FORM_BINARY) {
         return XN_BAD_PARAM;   // 形态须明确给出，不由内容猜测
     }
+    const XnClOpts o = ResolveOpts(opts);   // 归一化一次（局部副本；不改写调用方）
     out->fault = XN_IOFAULT_OK;
     out->nMoves = 0;
     out->nLines = 0;
@@ -978,10 +1030,10 @@ XnStatus XnCl_Export(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena,
     out->line = 0;
     out->moveIndex = -1;
     out->offset = -1;
-    if (opts->form == XN_CL_FORM_TEXT) {
-        return ExportText(tp, opts, arena, out);
+    if (o.form == XN_CL_FORM_TEXT) {
+        return ExportText(tp, &o, arena, out);
     }
-    return ExportBinary(tp, opts, arena, out);
+    return ExportBinary(tp, &o, arena, out);
 }
 
 // ── 导入 ──────────────────────────────────────────────────────────────────
@@ -1352,6 +1404,7 @@ XnStatus XnCl_Import(const uint8_t* data, int64_t len, const XnClOpts* opts,
     if (opts->form != XN_CL_FORM_TEXT && opts->form != XN_CL_FORM_BINARY) {
         return XN_BAD_PARAM;   // 形态须明确给出，不由内容猜测
     }
+    const XnClOpts o = ResolveOpts(opts);   // 归一化一次（局部副本；不改写调用方）
     out->fault = XN_IOFAULT_OK;
     out->nMoves = 0;
     out->nLines = 0;
@@ -1362,10 +1415,10 @@ XnStatus XnCl_Import(const uint8_t* data, int64_t len, const XnClOpts* opts,
     out->line = 0;
     out->moveIndex = -1;
     out->offset = -1;
-    if (opts->form == XN_CL_FORM_TEXT) {
-        return ImportText(data, len, opts, arena, out);
+    if (o.form == XN_CL_FORM_TEXT) {
+        return ImportText(data, len, &o, arena, out);
     }
-    return ImportBinary(data, len, opts, arena, out);
+    return ImportBinary(data, len, &o, arena, out);
 }
 
 // ── 逐位等价性 ────────────────────────────────────────────────────────────
@@ -1510,15 +1563,16 @@ XnStatus XnCl_Equivalent(const XnClBlob* a, const XnClBlob* b, const XnClOpts* o
     if (opts->form != XN_CL_FORM_TEXT && opts->form != XN_CL_FORM_BINARY) {
         return XN_BAD_PARAM;
     }
+    const XnClOpts o = ResolveOpts(opts);   // 归一化一次（局部副本；不改写调用方）
     out->equal = 0;
     out->moveIndex = -1;
     out->field = XN_CLFIELD_NONE;
     memset(&out->left, 0, sizeof(out->left));
     memset(&out->right, 0, sizeof(out->right));
-    if (opts->form == XN_CL_FORM_TEXT) {
-        return EquivalentText(a, b, opts, out);
+    if (o.form == XN_CL_FORM_TEXT) {
+        return EquivalentText(a, b, &o, out);
     }
-    return EquivalentBinary(a, b, opts, out);
+    return EquivalentBinary(a, b, &o, out);
 }
 
 const char* XnCl_FieldText(XnClField field) {

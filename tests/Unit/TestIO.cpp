@@ -39,9 +39,18 @@
  *         处置——**遵契约**：本用例对"头部损坏"只断言错误码，对"段损坏"才断言
  *         段级定位。
  *         待裁——是否需要为头部损坏提供更细的定位（如"魔数错 / 版本错"分列）。
+ *      ⑥ **"`<= 0` = 引擎默认"这条限额契约必须可观察**（rev2 补）：冻结头
+ *         `CL.h:177-178` 与 `XNFormat.h:183-191` 明写"`<= 0` = 引擎默认"，
+ *         `XNFormat.h:183` 另有"宿主可收紧、**不可放宽到超过引擎默认**"的夹取
+ *         条款。契约若只存在于注释里，宿主按文档传 0 就会**立刻拿到限额错误**
+ *         而不是走默认路径。故本用例把这两条**钉成可观察的行为**：
+ *         ① 传 0 ⇒ **走默认路径**（1 段容器建得出来、CL 导出/导入成功）；
+ *         ② 传 0 ≠ "上限为 0"（否则 1 段容器会被拒）；
+ *         ③ 夹取可观察（宿主要 5000 段 > 引擎默认 4096 ⇒ 4097 段仍被拒）；
+ *         ④ 归一化**不得就地改写调用方的 `XnClOpts`**（入参不可改写）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
- *           XN/IO/{Archive,XNFormat}.h
+ *           XN/IO/{Archive,CL,XNFormat}.h、XN/Motion/Toolpath.h
  *  导出:   用例 Unit.IoFormatContainer、Unit.IoFormatScalars、
  *          Unit.IoFormatFailurePaths、Unit.IoArchiveMarks
  *  不变量: 小端 + 8 字节对齐 + 三级 CRC；损坏分级精确；失败不改写出参；
@@ -49,12 +58,20 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  补"`<= 0` = 引擎默认"限额契约的回归覆盖（说明段 ⑥）：
+ *                    在既有用例 `Unit.IoFormatFailurePaths` 内新增 ⑨（CL 侧：文本/
+ *                    二进制的导出、导入、等价性比对）与 ⑩（XNFormat 侧：默认值与
+ *                    夹取）两节——**未新增用例名**（用例声明清单在
+ *                    `tests/Framework/TestMain.cpp`，不在本组独占范围；且"限额契约
+ *                    兑现"属失败契约，与本用例同名同题）。
  *      2026-10-20  rev1  初版（W31 测试组：L12 数据交换覆盖）
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
 #include "XN/IO/Archive.h"
+#include "XN/IO/CL.h"
 #include "XN/IO/XNFormat.h"
+#include "XN/Motion/Toolpath.h"
 
 #include <string.h>
 
@@ -511,6 +528,207 @@ XN_TEST(Unit, IoFormatFailurePaths)
         out.structSize = static_cast<int32_t>(sizeof(XnBytes));
         XN_CHECK_STATUS_EQ(XnFormat_Build(nullptr, 2, nullptr, arena, &out), XN_BAD_PARAM);
         XN_CHECK_STATUS_EQ(XnFormat_Build(segs, 0, nullptr, arena, &out), XN_BAD_PARAM);
+    }
+
+    /* ── ⑨ CL 侧"引擎默认"限额契约（`CL.h:177-178`）──────────────────────
+     *   契约：`maxBytes <= 0` ⇒ 引擎默认 1 GiB；`maxMoves <= 0` ⇒ 引擎默认 1e8。
+     *   归一化只在公共入口做一次，且**不得就地改写调用方的 `XnClOpts`**。
+     *   本节把契约钉成**可观察**的行为：传 0 走默认路径（成功），传 0 与传
+     *   "引擎默认的显式数值"产出的字节**逐字节相同**，而宿主显式给的**正数**
+     *   上限照旧生效（不被放宽）。 */
+    {
+        /* ⑨-a 造一条 2 条 Move 的合法刀路（FEED 类；无圆弧字段）。 */
+        XnToolpath* clTp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &clTp));
+        XN_REQUIRE_TRUE(clTp != nullptr);
+        for (int32_t i = 0; i < 2; ++i) {
+            XnMove mv;
+            memset(&mv, 0, sizeof(mv));
+            mv.structSize = static_cast<int32_t>(sizeof(XnMove));
+            mv.kind = XN_MOVE_FEED;
+            mv.tool = 1;
+            mv.pt = XnVec3{1.0 * static_cast<double>(i), 2.0, 3.0};
+            mv.axis = XnAxis{0.0, 0.0, 1.0};
+            mv.feed = 100.0;
+            mv.speedMode = XN_SPEED_RPM;
+            mv.rpm = 3000.0;
+            mv.comp = XN_COMP_OFF;
+            mv.link = XN_LINK_NONE;
+            XN_CHECK_STATUS(XnToolpath_Push(clTp, &mv));
+        }
+        XN_CHECK_EQ(XnToolpath_Count(clTp), 2);
+
+        XnClOpts clOpts;
+        memset(&clOpts, 0, sizeof(clOpts));
+        clOpts.structSize = static_cast<int32_t>(sizeof(XnClOpts));
+        clOpts.form = XN_CL_FORM_TEXT;
+        clOpts.crlf = 0;
+        clOpts.maxBytes = 0;   // "<= 0" = 引擎默认 1 GiB
+        clOpts.maxMoves = 0;   // "<= 0" = 引擎默认 1e8
+
+        /* ⑨-b 文本导出：传 0 ⇒ 走默认路径（**不再立刻** XN_IO_LIMIT）。 */
+        XnClResult clRes;
+        memset(&clRes, 0, sizeof(clRes));
+        clRes.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(clTp, &clOpts, arena, &clRes));
+        XN_CHECK_EQ(clRes.nMoves, 2);
+        XN_REQUIRE_TRUE(clRes.text != nullptr);
+        XN_REQUIRE_TRUE(clRes.bytes > 0);
+
+        /* ⑨-c 归一化**不得**就地改写调用方的 `XnClOpts`（入参不可改写）。 */
+        XN_CHECK_EQ(clOpts.maxBytes, 0);
+        XN_CHECK_EQ(clOpts.maxMoves, 0);
+
+        /* ⑨-d 文本导入：同样传 0 ⇒ 走默认路径。 */
+        XnClResult clImp;
+        memset(&clImp, 0, sizeof(clImp));
+        clImp.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Import(reinterpret_cast<const uint8_t*>(clRes.text), clRes.bytes,
+                                     &clOpts, arena, &clImp));
+        XN_CHECK_EQ(clImp.nMoves, 2);
+        XN_REQUIRE_TRUE(clImp.toolpath != nullptr);
+        XN_CHECK_EQ(XnToolpath_Count(clImp.toolpath), 2);
+
+        /* ⑨-e 二进制形态：导出/导入同样走默认路径。 */
+        XnClOpts binOpts = clOpts;
+        binOpts.form = XN_CL_FORM_BINARY;
+        XnClResult binRes;
+        memset(&binRes, 0, sizeof(binRes));
+        binRes.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(clTp, &binOpts, arena, &binRes));
+        XN_CHECK_EQ(binRes.nMoves, 2);
+        XN_REQUIRE_TRUE(binRes.data != nullptr);
+        XnClResult binImp;
+        memset(&binImp, 0, sizeof(binImp));
+        binImp.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Import(binRes.data, binRes.bytes, &binOpts, arena, &binImp));
+        XN_CHECK_EQ(binImp.nMoves, 2);
+
+        /* ⑨-f 负数同样是"用引擎默认"（契约写的是 `<= 0`，不是 `== 0`）。 */
+        XnClOpts negOpts = clOpts;
+        negOpts.maxBytes = -1;
+        negOpts.maxMoves = -7;
+        XnClResult negRes;
+        memset(&negRes, 0, sizeof(negRes));
+        negRes.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(clTp, &negOpts, arena, &negRes));
+        XN_CHECK_EQ(negRes.nMoves, 2);
+        XN_CHECK_EQ(negOpts.maxBytes, -1);
+        XN_CHECK_EQ(negOpts.maxMoves, -7);
+
+        /* ⑨-g 传"引擎默认的**显式数值**"⇒ 与传 0 的产出**逐字节相同**
+         *   （默认路径与显式默认等价 ⇒ 归一化没有偷偷换掉别的语义）。 */
+        XnClOpts defOpts = clOpts;
+        defOpts.maxBytes = 1073741824LL;   // 1 GiB（二进制 GiB = 1024^3）
+        defOpts.maxMoves = 100000000;      // 1e8
+        XnClResult defRes;
+        memset(&defRes, 0, sizeof(defRes));
+        defRes.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(clTp, &defOpts, arena, &defRes));
+        XN_CHECK_EQ(defRes.bytes, clRes.bytes);
+        XN_REQUIRE_TRUE(defRes.text != nullptr);
+        XN_CHECK_TRUE(memcmp(defRes.text, clRes.text, static_cast<size_t>(clRes.bytes)) == 0);
+
+        /* ⑨-h 宿主显式给的**正数**上限照旧生效（不被放宽到引擎默认）。 */
+        XnClOpts tightMoves = clOpts;
+        tightMoves.maxMoves = 1;   // 刀路有 2 条 ⇒ 超限
+        XnClResult tightMovesRes;
+        memset(&tightMovesRes, 0, sizeof(tightMovesRes));
+        tightMovesRes.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS_EQ(XnCl_Export(clTp, &tightMoves, arena, &tightMovesRes), XN_IO_LIMIT);
+
+        XnClOpts tightBytes = clOpts;
+        tightBytes.maxBytes = 1;   // 文本远大于 1 字节 ⇒ 超限
+        XnClResult tightBytesRes;
+        memset(&tightBytesRes, 0, sizeof(tightBytesRes));
+        tightBytesRes.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS_EQ(XnCl_Export(clTp, &tightBytes, arena, &tightBytesRes), XN_IO_LIMIT);
+
+        XnClOpts tightBin = binOpts;
+        tightBin.maxMoves = 1;
+        XnClResult tightBinRes;
+        memset(&tightBinRes, 0, sizeof(tightBinRes));
+        tightBinRes.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS_EQ(XnCl_Export(clTp, &tightBin, arena, &tightBinRes), XN_IO_LIMIT);
+
+        /* ⑨-i 等价性比对同样走默认路径（传 0 不再立刻 XN_IO_LIMIT）。 */
+        XnClBlob blobA;
+        memset(&blobA, 0, sizeof(blobA));
+        blobA.structSize = static_cast<int32_t>(sizeof(XnClBlob));
+        blobA.data = reinterpret_cast<const uint8_t*>(clRes.text);
+        blobA.bytes = clRes.bytes;
+        XnClBlob blobB = blobA;
+        XnClDiff clDiff;
+        memset(&clDiff, 0, sizeof(clDiff));
+        clDiff.structSize = static_cast<int32_t>(sizeof(XnClDiff));
+        XN_CHECK_STATUS(XnCl_Equivalent(&blobA, &blobB, &clOpts, &clDiff));
+        XN_CHECK_EQ(clDiff.equal, 1);
+
+        XnClBlob binBlobA;
+        memset(&binBlobA, 0, sizeof(binBlobA));
+        binBlobA.structSize = static_cast<int32_t>(sizeof(XnClBlob));
+        binBlobA.data = binRes.data;
+        binBlobA.bytes = binRes.bytes;
+        XnClBlob binBlobB = binBlobA;
+        XnClDiff binDiff;
+        memset(&binDiff, 0, sizeof(binDiff));
+        binDiff.structSize = static_cast<int32_t>(sizeof(XnClDiff));
+        XN_CHECK_STATUS(XnCl_Equivalent(&binBlobA, &binBlobB, &binOpts, &binDiff));
+        XN_CHECK_EQ(binDiff.equal, 1);
+    }
+
+    /* ── ⑩ XNFormat 侧"引擎默认"与"夹取"契约（`XNFormat.h:183-191`）────────
+     *   ① `<= 0` = 引擎默认：传 0 **不是**"上限为 0"，而是"用引擎默认"
+     *      ⇒ 1 段容器在 `maxSections = 0` 下**必须建得出来**。
+     *   ② 默认值本身：4097 段在 `maxSections = 0` 下**必须被拒**
+     *      ⇒ 有效上限恰为 4096（既非 0，也非"无限"）。
+     *   ③ 夹取："宿主可收紧，**不可放宽到超过引擎默认**" ⇒ 宿主要 5000 段
+     *      （> 引擎默认 4096）时，4097 段**仍被拒**（不夹取就会被放行）。 */
+    {
+        /* ⑩-a 1 段 + `maxSections = 0` / `maxBytes = 0` ⇒ 走引擎默认。 */
+        XnFormatSegment one[1];
+        memset(one, 0, sizeof(one));
+        one[0].structSize = static_cast<int32_t>(sizeof(XnFormatSegment));
+        one[0].tag = kTagPayload;
+        one[0].data = pay;
+        one[0].bytes = 24;
+        XnFormatLimits defLim;
+        memset(&defLim, 0, sizeof(defLim));
+        defLim.structSize = static_cast<int32_t>(sizeof(XnFormatLimits));
+        defLim.maxSections = 0;   // "<= 0" = 引擎默认 4096
+        defLim.maxBytes = 0;      // "<= 0" = 引擎默认 2 GiB
+        XnBytes defOut;
+        memset(&defOut, 0, sizeof(defOut));
+        defOut.structSize = static_cast<int32_t>(sizeof(XnBytes));
+        XN_CHECK_STATUS(XnFormat_Build(one, 1, &defLim, arena, &defOut));
+        XN_CHECK_TRUE(defOut.bytes > 0);
+    }
+    {
+        /* ⑩-b 4097 段：超引擎默认 4096 ⇒ 必被拒（默认路径与夹取路径各验一次）。 */
+        static XnFormatSegment many[4097];
+        static uint8_t oneByte[1];
+        oneByte[0] = 0x5Au;
+        for (int32_t i = 0; i < 4097; ++i) {
+            memset(&many[i], 0, sizeof(many[i]));
+            many[i].structSize = static_cast<int32_t>(sizeof(XnFormatSegment));
+            many[i].tag = 0x1000u + static_cast<uint32_t>(i);
+            many[i].data = oneByte;
+            many[i].bytes = 1;
+        }
+        XnFormatLimits lim;
+        memset(&lim, 0, sizeof(lim));
+        lim.structSize = static_cast<int32_t>(sizeof(XnFormatLimits));
+        lim.maxSections = 0;   // "<= 0" = 引擎默认 4096 ⇒ 4097 超限
+        XnBytes out;
+        memset(&out, 0, sizeof(out));
+        out.structSize = static_cast<int32_t>(sizeof(XnBytes));
+        XN_CHECK_STATUS_EQ(XnFormat_Build(many, 4097, &lim, arena, &out), XN_IO_LIMIT);
+
+        /* 夹取：宿主要 5000 段（> 引擎默认 4096）⇒ 仍按 4096 判 ⇒ 同样被拒。 */
+        lim.maxSections = 5000;
+        memset(&out, 0, sizeof(out));
+        out.structSize = static_cast<int32_t>(sizeof(XnBytes));
+        XN_CHECK_STATUS_EQ(XnFormat_Build(many, 4097, &lim, arena, &out), XN_IO_LIMIT);
     }
 
     XnArena_Destroy(arena);
