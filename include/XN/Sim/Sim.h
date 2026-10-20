@@ -57,6 +57,18 @@
  *  线程:   ctx-confined；内部可并行只读阶段（结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev9  **D-185 ①：补 `XnSimReport` 的「两个生产者 + 读 0 ≠ 没有」
+ *                    注记**（**纯注记、零布局变化、零 ABI 破坏**）：本结构体有**两个**
+ *                    写入来源——① 门面 `XnSim_Run`（`src/Sim/Sim.cpp`）**只**写
+ *                    `fault` / `nHits` / `nGouge` / `maxGouge` / `cutTimeSec` /
+ *                    `totalTimeSec` / `nSpeedCapped` / `nSkipped` / `coverage` ⇒
+ *                    **`removedVol` / `stockLeft` / `toolLifePct` / `nAirMoves` /
+ *                    `airTimeSec` / `nClash` 恒为 0**；② 投影 `XnSimReport_ToFacade`
+ *                    （`src/Sim/Report.cpp`）**会填**这 6 个字段（对应段未提供时仍
+ *                    投影 0）。⇒ **公共头此前未写明这一点** ⇒ 宿主读门面报告时会把
+ *                    「**碰撞没判过**」「**材料没核算**」误读成「检查过且干净」
+ *                    ⇒ 现在逐字段标注 + 结构体 @note 写明。**结构体 / 枚举 / 函数
+ *                    签名一个未改**。
  *      2026-10-21  rev8  **W139 查实 / D-174 裁定：补“切片式分段”的工时口径注记**
  *                    （**纯注记、零布局变化、零 ABI 破坏**）：① `XnSim_Run` 与
  *                    `XnSim_RunStations` 披露“工时 / 材料**仍按整条刀路算一次**”
@@ -172,19 +184,37 @@ typedef struct XnSimHit {
     double      depth;   ///< 过切深度（mm；对 HOLDER/HEAD 表示侵入量）
 } XnSimHit;
 
-/// 仿真报告 [STABLE]
+/** 仿真报告 [STABLE]
+ *
+ * @note **本结构体有两个生产者，字段填充口径不同**（D-185 ①）：① **门面
+ *       `XnSim_Run`**（`src/Sim/Sim.cpp`）：`sInitReport` 清零后**只**写
+ *       `fault` / `nHits` / `nGouge` / `maxGouge` / `cutTimeSec` / `totalTimeSec` /
+ *       `nSpeedCapped` / `nSkipped` / `coverage` ⇒ ⇒ **`removedVol` / `stockLeft` /
+ *       `toolLifePct` / `nAirMoves` / `airTimeSec` / `nClash` 这 **6 个字段**在该路径下
+ *       **恒为 0**；② **投影 `XnSimReport_ToFacade`**（`src/Sim/Report.cpp`）：从
+ *       `XnSimReportDetail` 投影 ⇒ **会填**这 6 个字段，但**对应段未提供时仍投影 0**
+ *       （detail 的 `material` / `time` / `clash` 段 `structSize == 0` ⇒ 投影 0 且
+ *       **不读**那些字段）。
+ * @note ⚠️ **读 0 ≠ "没有"**（D-185 ①）：门面路径下 `nClash == 0` 的含义是
+ *       「**碰撞检查根本没做**」（该路径只判过切；碰撞的覆盖位**不置位** ⇒ 符合
+ *       D-18「覆盖位被置位 ⟺ 该检查确实执行过」），**不是**「检查过且没碰撞」；
+ *       `removedVol == 0` 的含义是「**材料核算没做**」，**不是**「没切掉料」。
+ *       ⇒ 宿主**必须**把 `coverage` 与 `nSkipped` 一起读，**不得**单独把这 6 个
+ *       字段的 0 当作结论。
+ */
 typedef struct XnSimReport {
     int32_t   structSize; ///< 必须为 `sizeof(XnSimReport)`
     XnSimFault fault;     ///< 执行失败分类
     int32_t   nHits;      ///< 命中总数
     int32_t   nGouge;     ///< 过切命中数（刃口 + 刃侧）
-    int32_t   nClash;     ///< 碰撞命中数（刀柄 + 主轴头）
+    int32_t   nClash;     ///< 碰撞命中数（刀柄 + 主轴头）｜**门面路径恒为 0 = 没判过**
+                          ///< （见结构体 @note）
     double    maxGouge;   ///< 最大过切深度（mm）
     double    cutTimeSec; ///< 切削工时（s）
     double    totalTimeSec;///< 含快移的总工时（s）
-    double    removedVol; ///< 去除材料体积（mm³）
-    double    stockLeft;  ///< 剩余材料体积（mm³）
-    double    toolLifePct;///< 刀具寿命消耗估计（0..1；> 1 表示过载）
+    double    removedVol; ///< 去除材料体积（mm³）｜**门面路径恒为 0 = 没核算**（见结构体 @note）
+    double    stockLeft;  ///< 剩余材料体积（mm³）｜**门面路径恒为 0 = 没核算**（见结构体 @note）
+    double    toolLifePct;///< 刀具寿命消耗估计（0..1；> 1 表示过载）｜**门面路径恒为 0 = 没核算**
     /* ── rev2 追加（2026-10-13，负责人裁定 D-18）────────────────────────────
      * **覆盖披露必须上到门面**，不能只藏在 `XnSimReportDetail` 里。
      * 理由：门面是上层最常用的读取口；若披露只在深层结构里，上层用门面
@@ -200,8 +230,8 @@ typedef struct XnSimReport {
                           ///< 都判过才置位；否则该位保持 0（"没判全"，绝不读成"已检且干净"）**
     int32_t   nSkipped;   ///< 因能力缺失而**未执行**的检查项数（>0 ⇒ 报告不完整）
                           ///< **跨多工位而只提供一份毛坯包络/一把刀时，本项 +1（能力缺失：缺每工位的包络与刃径）；归因不可得（无法指出是哪个工位）**
-    int32_t   nAirMoves;  ///< 空切 Move 数（空切不浪费材料但浪费工时）
-    double    airTimeSec; ///< 空切工时（s；已从 totalTimeSec 中区分）
+    int32_t   nAirMoves;  ///< 空切 Move 数（空切不浪费材料但浪费工时）｜**门面路径恒为 0 = 没统计**
+    double    airTimeSec; ///< 空切工时（s；已从 totalTimeSec 中区分）｜**门面路径恒为 0 = 没统计**
     int32_t   nSpeedCapped;///< 因主轴转速封顶导致进给被下调的 Move 数
 } XnSimReport;
 
