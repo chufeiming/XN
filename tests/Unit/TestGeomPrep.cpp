@@ -1638,6 +1638,11 @@ XN_TEST(Unit, GeomPrepFailureContract)
             XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);
         }
+        /* **几何路径是否真的执行**（D-144）：XK=OFF ⇒ 几何入口诚实降级
+         * （`XN_NOT_IMPLEMENTED`）⇒ 判据侧**不可达**；XK=ON ⇒ 几何路径**真的执行**
+         * ⇒ 判据侧**可达**。⇒ 下面的披露文字按**实际状态**给，不写死构型。 */
+        bool geoPathLive = false;
+
         /* ── ⑪ **反向判据**：有限但越界**不拒**（`<= 0` = 取默认是合法语义）──
          *     判别口径：与"全合法基线"**行为逐位相同**（同一状态码、句柄同样
          *     未被改写）⇒ 证明本批**只判非有限**、没有越权加值域判据
@@ -1649,6 +1654,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
             XnDefeatOpts legal = MakeDefeatOpts();
             XnHandle outLegal = handleSentinel;
             const XnStatus stLegal = XnDefeat_Analyze(fx.id, body, &legal, &outLegal);
+            geoPathLive = (stLegal != XN_NOT_IMPLEMENTED);
 
             XnDefeatOpts edge = MakeDefeatOpts();
             edge.minFeatRadius = -1.0;                  // <= 0 ⇒ 取 toolREff
@@ -1659,10 +1665,32 @@ XN_TEST(Unit, GeomPrepFailureContract)
 
             XN_CHECK_TRUE(stEdge == stLegal);           // 合法语义 ⇒ 行为与基线逐位相同
             XN_CHECK_TRUE(outEdge == outLegal);         // 句柄出参同样未被改写
-            XN_CHECK_TRUE(stEdge != XN_BAD_PARAM);      // **不得**越权拒合法值
+            /* **"不得越权拒合法值"必须写成构型无关的形式**（D-144）：本用例的
+             * `body` 是**裸实体**（非 XK 体）⇒ ① XK=OFF 构型下几何入口**诚实降级**
+             * ⇒ 基线返回 `XN_NOT_IMPLEMENTED`；② XK=ON 构型下几何路径**真的执行**
+             * ⇒ 裸实体**解不回 XK 体** ⇒ 基线返回 `XN_BAD_PARAM`（**几何/句柄责任**，
+             * 与参数无关）。⇒ "边值调用 ≠ XN_BAD_PARAM"这条**绝对断言在 XK=ON
+             * 构型下不成立**（它把"几何原因被拒"误判成"参数越权被拒"）。
+             * ⇒ 正确判据：**只有当基线本身不是被参数拒绝时**，边值调用才不得是
+             * `XN_BAD_PARAM`（否则参数守卫就真的越权拒了合法值）⇒ **构型无关**，
+             * 且**判别力不变**（若参数守卫回归为越权拒 ⇒ 基线 OK 而边值 BAD_PARAM
+             * ⇒ 本断言立刻转红）。 */
+            XN_CHECK_TRUE(stEdge != XN_BAD_PARAM || stLegal == XN_BAD_PARAM);
         }
-        XN_NOTE("几何侧守卫（`rec->size` / `tolEff` ⇒ XN_PREP_FAULT）在本构型"
-                "**不可达**（几何入口诚实降级为 XN_NOT_IMPLEMENTED）⇒ 未验证。");
+        /* **披露也要按实际构型说话**（D-144）：几何侧守卫（`rec->size` / `tolEff`
+         * ⇒ XN_PREP_FAULT）**只在几何路径真的执行时才可达**——XK=OFF 构型下几何
+         * 入口**诚实降级**（`XN_NOT_IMPLEMENTED`）⇒ **未验证**；XK=ON 构型下几何
+         * 路径**真的执行** ⇒ 该守卫**在位且可达**（但本用例的 `body` 是裸实体 ⇒
+         * 解不回 XK 体 ⇒ 判据侧未被真正触发 ⇒ 仍标注"未触发"）。⇒ 说明文字按
+         * **实际状态**给，不写死某个构型的结论。 */
+        if (!geoPathLive) {
+            XN_NOTE("几何侧守卫（`rec->size` / `tolEff` ⇒ XN_PREP_FAULT）在本构型"
+                    "**不可达**（几何入口诚实降级为 XN_NOT_IMPLEMENTED）⇒ 未验证。");
+        } else {
+            XN_NOTE("几何侧守卫（`rec->size` / `tolEff` ⇒ XN_PREP_FAULT）在本构型"
+                    "**可达**（几何路径真的执行）；但本用例的 `body` 是裸实体 ⇒ 解不回"
+                    " XK 体 ⇒ 判据侧**未被触发** ⇒ 该守卫的触发路径仍**未验证**。");
+        }
     }
 
     TeardownPartition(&fx);
