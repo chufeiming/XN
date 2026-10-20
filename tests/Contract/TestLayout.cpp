@@ -52,6 +52,10 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W111 / D-149（0.2.0 清单第 8 项后半）：`XnIkMoveSolve`
+ *                    **末尾追加** `station`（逐刀位工位号；偏移 112、sizeof
+ *                    112→120、对齐仍 8）⇒ 布局锚点同步（新增 `station` @112
+ *                    的偏移断言）。**只追加** ⇒ 既有字段偏移**一个未动**。
  *      2026-10-20  rev3  W64：纳入 `XN/Math/Entry.h`（此前**未包含**）⇒
  *                    新增 `XnEntryTrochoidOpts`（L1 摆线/HSM 选项，改名前为
  *                    `XnTrochoidOpts`）与 `XnHelixOpts` 两个布局快照。
@@ -1741,7 +1745,7 @@ XN_TEST(Layout, Ik)
     XN_CHECK_ALIGN(XnIkLinCtx, 8);
 
     /* XnIkMoveSolve（IK/PostXf.h） */
-    XN_CHECK_SIZE(XnIkMoveSolve, 112);
+    XN_CHECK_SIZE(XnIkMoveSolve, 120);
     XN_CHECK_OFFSET(XnIkMoveSolve, structSize, 0);
     XN_CHECK_OFFSET(XnIkMoveSolve, status, 4);
     XN_CHECK_OFFSET(XnIkMoveSolve, lockedMask, 8);
@@ -1749,6 +1753,7 @@ XN_TEST(Layout, Ik)
     XN_CHECK_OFFSET(XnIkMoveSolve, tip, 16);
     XN_CHECK_OFFSET(XnIkMoveSolve, axis, 40);
     XN_CHECK_OFFSET(XnIkMoveSolve, joints, 64);
+    XN_CHECK_OFFSET(XnIkMoveSolve, station, 112);
     XN_CHECK_ALIGN(XnIkMoveSolve, 8);
 
     /* XnIkOpts（IK/IK.h） */

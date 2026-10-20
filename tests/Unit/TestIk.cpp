@@ -129,6 +129,18 @@
  *                    ② 其余 10 键（关节角 `a`/`b`/`c`、`center` 三分量、`feed`、
  *                    `rpm`、`rpmMax`、`radius`）**零读点** ⇒ **NA**：非有限**不拒**
  *                    （**反向判据**：仍 `XN_OK` 且出参与合法基线**逐字节相同**）。
+ *      2026-10-20  rev7  W111 / D-149（0.2.0 清单第 8 项后半）：**逐刀位工位号**
+ *                    `XnIkMoveSolve.station` 的断言——**并入既有用例**
+ *                    （`Unit.IkFailureContract` 的断言体 `RunNonFiniteInputRejected`
+ *                    的第 ⑲ 段），**未新增用例名**、**未新建测试文件**：
+ *                    ① 批量解算按 `XN_LINK_STATION` 标记回填工位号——**0 个标记**
+ *                    全 -1、**1 个标记** {-1,-1,0,0,0,0}、**2 个标记**
+ *                    {-1,0,0,0,1,1}（**标记本身属新工位**；标记**之前**为 -1）；
+ *                    ② **单点入口** `XnIkXf_SolveMove` 恒 -1（**无刀路上下文**
+ *                    ⇒ 不适用；自带标记的 Move 也**不**据其自增）；
+ *                    ③ **重解幂等**（同一刀路解两次 ⇒ 序列**逐位相同**）；
+ *                    ④ **加字段不改变既有数值**（带标记与不带标记的**同一条**刀路
+ *                    解出的 `tip`/`axis`/`joints`/状态/统计**逐位相同**）。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -2320,6 +2332,155 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
         }
     }
 
+    // ═══ ⑲ W111 / D-149（0.2.0 清单第 8 项后半）：逐刀位工位号 `station` ═══
+    //
+    // **本段钉住"逐刀位工位归属"**（D-149：`XnIkMoveSolve` **末尾追加** `station`，
+    // 偏移 112、尺寸 120、对齐仍 8）。**语义**（`XnIkXf_SolvePath` 批量解算）：
+    // 按 IR 的 `XN_LINK_STATION` 标记、**按索引升序**遍历 ⇒ **标记本身属于新
+    // 工位**（先递增再取用）⇒ 标记**之前**的刀位为 **-1**（"无工位信息"，
+    // **不是 0**）、**标记及其后**为该工位号（0 起）。
+    //
+    // **本段钉住六件事**：
+    // ① **0 个标记** ⇒ 全部 -1；
+    // ② **1 个标记** ⇒ 序列**精确等于** {-1,-1,0,0,0,0}；
+    // ③ **2 个标记** ⇒ 序列**精确等于** {-1,0,0,0,1,1}；
+    // ④ **单点入口** `XnIkXf_SolveMove` ⇒ 恒 -1（**无刀路上下文** ⇒ 不适用；
+    //    即使该 Move **自带** `XN_LINK_STATION` 标记也**不**据其自增）；
+    // ⑤ **重解幂等**：同一刀路解两次 ⇒ `station` 序列**逐位相同**（P6）；
+    // ⑥ **既有解算结果逐位不变**：加 `station` 字段**不得**改变 `tip`/`axis`/
+    //    `joints`/状态/统计 ⇒ 三种布局的刀位（`pt`/`axis`）**完全相同**、唯一
+    //    变量是 `link` ⇒ 带标记与不带标记解出的数值必须**逐位相同**。
+    {
+        XnArena* arena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+
+        const int32_t kN = 6;                                  // 三种布局**同一**刀位数
+        // 标记下标（-1 = 该处无标记）：{0 个标记} / {1 个标记} / {2 个标记}。
+        const int32_t kMark[3][2] = {
+            { -1, -1 },
+            {  2, -1 },
+            {  1,  4 }
+        };
+        // 逐刀位工位号的**精确**期望序列（0 起 = 第 1 个标记所开启的工位）。
+        const int32_t kExpect[3][6] = {
+            { -1, -1, -1, -1, -1, -1 },
+            { -1, -1,  0,  0,  0,  0 },
+            { -1,  0,  0,  0,  1,  1 }
+        };
+
+        XnIkMoveSolve base[6];                                 // ⑲⑥ 的对照基线（无标记）
+        XnIkPathStat baseStat;
+        memset(base, 0, sizeof(base));
+        memset(&baseStat, 0, sizeof(baseStat));
+        baseStat.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+        const XnIkOpts opts = BaseIkOpts();
+
+        for (int32_t c = 0; c < 3; ++c) {
+            /* 造刀路：刀位由 FK 反推 ⇒ **可达**（非手工编造坐标）；三种布局的
+             * `pt`/`axis` **完全相同** ⇒ 唯一变量是 `link`。 */
+            XnToolpath* tp = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+            XN_REQUIRE_TRUE(tp != nullptr);
+            for (int32_t i = 0; i < kN; ++i) {
+                XnVec3 tip;
+                XnAxis axis;
+                MakeReachablePose(mach, i, &tip, &axis);
+                XnMove mv = MakeFeedMove(tip, axis);
+                if (i == kMark[c][0] || i == kMark[c][1]) {
+                    mv.link = XN_LINK_STATION;                 // 换面/换装夹的**段级**标记
+                }
+                XN_CHECK_STATUS(XnToolpath_Push(tp, &mv));
+            }
+            XN_CHECK_EQ(XnToolpath_Count(tp), kN);
+
+            XnIkMoveSolve det[6];
+            memset(det, 0, sizeof(det));
+            for (int32_t i = 0; i < kN; ++i) {
+                det[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+            }
+            XnIkPathStat stat;
+            memset(&stat, 0, sizeof(stat));
+            stat.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+            XnIkPathReq req;
+            memset(&req, 0, sizeof(req));
+            req.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+            req.cap = kN;
+            req.out = det;
+            req.stat = &stat;
+
+            XN_CHECK_STATUS(XnIkXf_SolvePath(mach, tp, &opts, &req));
+            XN_CHECK_EQ(req.nOut, kN);
+            XN_CHECK_EQ(stat.nBad, 0);
+            XN_CHECK_EQ(stat.nOk, kN);
+
+            /* ⑲①–③ 逐刀位工位号序列**精确等于**预期（0 / 1 / 2 个标记 + 无标记）。 */
+            for (int32_t i = 0; i < kN; ++i) {
+                XN_CHECK_EQ(det[i].station, kExpect[c][i]);
+            }
+
+            /* ⑲⑤ **重解幂等**：同一刀路再解一次 ⇒ `station` 序列**逐位相同**
+             * （P6 确定性：同一刀路两次解算的工位序列必须一致）。 */
+            XnIkMoveSolve det2[6];
+            memset(det2, 0, sizeof(det2));
+            for (int32_t i = 0; i < kN; ++i) {
+                det2[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+            }
+            XnIkPathStat stat2;
+            memset(&stat2, 0, sizeof(stat2));
+            stat2.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+            XnIkPathReq req2;
+            memset(&req2, 0, sizeof(req2));
+            req2.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+            req2.cap = kN;
+            req2.out = det2;
+            req2.stat = &stat2;
+            XN_CHECK_STATUS(XnIkXf_SolvePath(mach, tp, &opts, &req2));
+            for (int32_t i = 0; i < kN; ++i) {
+                XN_CHECK_EQ(det2[i].station, det[i].station);
+            }
+
+            /* ⑲⑥ 加 `station` 字段**不得**改变既有数值：`tip`/`axis`/`joints`/
+             * 状态/统计与**无标记**基线**逐位相同**（`link` 不参与运动学）。 */
+            if (c == 0) {
+                memcpy(base, det, sizeof(base));
+                memcpy(&baseStat, &stat, sizeof(stat));
+            } else {
+                for (int32_t i = 0; i < kN; ++i) {
+                    XN_CHECK_TRUE(memcmp(&base[i].tip, &det[i].tip, sizeof(det[i].tip)) == 0);
+                    XN_CHECK_TRUE(memcmp(&base[i].axis, &det[i].axis, sizeof(det[i].axis)) == 0);
+                    XN_CHECK_TRUE(memcmp(base[i].joints, det[i].joints,
+                                         sizeof(det[i].joints)) == 0);
+                    XN_CHECK_EQ(base[i].status, det[i].status);
+                    XN_CHECK_EQ(base[i].lockedMask, det[i].lockedMask);
+                    XN_CHECK_EQ(base[i].nJoints, det[i].nJoints);
+                }
+                XN_CHECK_TRUE(memcmp(&baseStat, &stat, sizeof(stat)) == 0);
+            }
+        }
+
+        /* ⑲④ 单点入口 `XnIkXf_SolveMove` ⇒ 恒 -1（**无刀路上下文** ⇒ 不适用）。
+         *   第二段：Move **自带** `XN_LINK_STATION` 标记 ⇒ **仍**为 -1
+         *   （本入口**不读** `link` ⇒ 不得据其自增）。 */
+        {
+            const XnMove mv = MakeFeedMove(XnVec3{ 10.0, 20.0, 30.0 }, XnVec3{ 0.0, 0.0, 1.0 });
+            XnIkMoveSolve ms;
+            memset(&ms, 0, sizeof(ms));
+            ms.structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+            XN_CHECK_STATUS(XnIkXf_SolveMove(mach, &mv, &opts, &ms));
+            XN_CHECK_EQ(ms.station, -1);
+
+            XnMove mvSt = mv;
+            mvSt.link = XN_LINK_STATION;
+            XnIkMoveSolve msSt;
+            memset(&msSt, 0, sizeof(msSt));
+            msSt.structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+            XN_CHECK_STATUS(XnIkXf_SolveMove(mach, &mvSt, &opts, &msSt));
+            XN_CHECK_EQ(msSt.station, -1);
+        }
+
+        XnArena_Destroy(arena);
+    }
+
     /* 覆盖矩阵如实披露（非有限样例 = %s / %s / %s；11 入口 × 各浮点槽位）。 */
     XN_NOTE("D-88/D-94 非有限入参矩阵：%s / %s / %s", bad[0].name, bad[1].name, bad[2].name);
     XN_NOTE("W81 P0：刀尖/刀轴三分量守卫（XnSingular_Detect / XnIk_Solve / "
@@ -2338,6 +2499,9 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
             "list[seq].structSize（只校被访问的那一个）——版本头不符 ⇒ XN_BAD_PARAM "
             "+ *out 逐字节未改写；合法路径仍回传同一借用视图；未被访问的元素版本头 "
             "不符 ⇒ 不拒");
+    XN_NOTE("W111 / D-149（0.2.0 清单第 8 项后半）：逐刀位工位号 XnIkMoveSolve.station "
+            "——批量解算按 XN_LINK_STATION 标记回填（标记本身属新工位；标记之前为 -1；"
+            "无标记全为 -1）；单点入口恒 -1；重解幂等；加字段不改变既有数值");
 }
 
 }  // namespace

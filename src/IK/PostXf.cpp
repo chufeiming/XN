@@ -111,10 +111,17 @@
  *          的 `part` 取自 `chain.partFrame`（`Compose`）**或** `station.part`
  *          （`ComposeStation`，**站位优先**）；`XnIkMoveSolve.joints` 恒按
  *          物理串联序、长度 == 链内关节数；`XnIkMoveSolve.tip`/`axis` 恒在
- *          **机床系**
+ *          **机床系**；`XnIkMoveSolve.station` 恒为**逐刀位**工位号
+ *          （`SolvePath` 批量回填；`SolveMove` 单点恒 -1）
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev9  W111 / D-149（0.2.0 清单第 8 项后半）：`XnIkXf_SolveMove`
+ *                    **回填** `out->station = -1`——本入口**无刀路上下文**（只见
+ *                    单个刀位）⇒ 工位归属**不适用**；**逐刀位**工位号由**批量**
+ *                    入口 `XnIkXf_SolvePath` 按 `XN_LINK_STATION` 标记回填
+ *                    （`src/IK/Inverse.cpp` 的 `SolvePathCore`）。**既有字段与
+ *                    既有行为逐位不变**（仅新增一个出参字段的写值）。
  *      2026-10-20  rev8  W104（0.2.0 清单第 6 项 · **IK 侧**，负责人裁决）：
  *                    `XnIkXf_SelectStation` **新增**校核 `list[seq].structSize`
  *                    （**只校被访问的那一个**）⇒ 不符 ⇒ `XN_BAD_PARAM`
@@ -479,6 +486,10 @@ extern "C" XnStatus XnIkXf_SolveMove(XnHandle mach, const XnMove* mv, const XnIk
     for (int32_t j = 0; j < 6; ++j) {
         out->joints[j] = det.joints[j];
     }
+    /* **逐刀位工位号**（D-149 / W111）：本入口**无刀路上下文**（只见单个刀位，
+       不知其前是否已有 `XN_LINK_STATION` 标记）⇒ 工位归属**不适用** ⇒ 恒 -1。
+       逐刀位的工位号由**批量**入口 `XnIkXf_SolvePath` 回填（`SolvePathCore`）。 */
+    out->station = -1;
     return XN_OK;
 }
 

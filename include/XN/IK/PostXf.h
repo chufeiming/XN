@@ -27,8 +27,10 @@
  *      **D-135**：站位的浮点承载此前**全树无消费点**（`SelectStation` 只回传
  *      借用视图）⇒ 换面换装夹的**安装位姿不可表达**。⇒ 新增
  *      `XnIkXf_ComposeStation`（**追加式**，零破坏）把站位自带的 `wcs`/`part`
- *      落进复合变换 ⇒ **"换面即换工位"可执行**；**逐刀位**的工位归属与
- *      **IR 换面标记**仍属 0.2.0（`XnIkMoveSolve` 增字段 + IR 头变更）。
+ *      落进复合变换 ⇒ **"换面即换工位"可执行**；**逐刀位**的工位归属
+ *      （`XnIkMoveSolve.station`）与 **IR 换面标记**（`XN_LINK_STATION`）已
+ *      于 0.2.0 第 8 项**接通**（W111 / D-149）；**仿真侧按工位分段**仍属
+ *      0.2.0 待做清单（另一波）。
  *
  *      **后处理要的不是角度而是"这段运动是什么"**：`XnMove` 的 A/B/C 与
  *      `jointValid` 是 L8 就地回填给 L10 的（ADR-5：角度与刀位一一对应，
@@ -59,10 +61,25 @@
  *          的 `part` 取自 `chain.partFrame`（`Compose`）**或** `station.part`
  *          （`ComposeStation`，**站位优先**）；`XnIkMoveSolve.joints` 恒按
  *          物理串联序、长度 == 链内关节数；`XnIkMoveSolve.tip`/`axis` 恒在
- *          **机床系**
+ *          **机床系**；`XnIkMoveSolve.station` 恒为**逐刀位**工位号
+ *          （批量解算：标记**之前**为 -1、**标记本身及其后**为该工位号、
+ *          **无标记**全为 -1；单点入口恒 -1）
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  **注释订正**（零 ABI、零行为变化）：`station` 字段的尾随
+ *                    注释原写"0 起 = 第 1 个 `XN_LINK_STATION` 标记**之前**"——
+ *                    **字面读作"工位 0 = 标记之前"**，与实现语义（**标记之前 = -1**，
+ *                    标记**本身**属新工位）**相抵**。⇒ 改为"0 起 = 第 1 个
+ *                    `XN_LINK_STATION` 标记**所开启**的工位；该标记**之前**的刀位
+ *                    为 -1"。**类型、位置、偏移、语义一个未改**（W111 交付时按
+ *                    负责人逐字指定照抄并**如实报出**该歧义 ⇒ 订正在此）。
+ *      2026-10-20  rev5  W111 / D-149（0.2.0 清单第 8 项后半）：`XnIkMoveSolve`
+ *                    **末尾追加** `station`（逐刀位工位号；偏移 112、尺寸
+ *                    112→120、对齐仍 8）——**只追加**，既有字段与顺序**一个
+ *                    未动** ⇒ 对既有调用方零破坏。批量解算 `XnIkXf_SolvePath`
+ *                    按 `XN_LINK_STATION` 标记逐刀位回填；单点入口
+ *                    `XnIkXf_SolveMove` **无刀路上下文** ⇒ 恒 -1。
  *      2026-10-20  rev4  **行为变更**（0.2.0 清单第 6 项，IK 侧）：`XnIkXf_SelectStation`
  *                    **新增**校核 `list[seq].structSize` ⇒ 与同族 `Compose`/`SolveMove`/`SolvePath`
  *                    口径统一（此前**只校 `Compose` 等、不校本入口**）。**零布局变化**。
@@ -122,6 +139,9 @@ typedef struct XnIkMoveSolve {
     XnVec3         tip;         ///< 刀尖位置（机床系；mm）
     XnAxis         axis;        ///< 刀轴（机床系；单位向量）
     double         joints[6];   ///< 关节角（平移 mm、旋转 度；物理串联序）
+    int32_t        station;     ///< 所属工位号（0 起 = 第 1 个 `XN_LINK_STATION` 标记
+                                ///<   所**开启**的工位；该标记**之前**的刀位为 -1；
+                                ///<   -1 = 无工位标记 / 单点入口不适用）
 } XnIkMoveSolve;
 
 /// 批量解算请求（版本化；承载明细数组与统计出参）[INTERNAL]
@@ -177,9 +197,14 @@ XnStatus XnIkXf_Compose(const XnKinChain* chain, const XnWcs* wcs, XnIkXf* out);
  *       `st->wcs`（`frame` 十二 + `shift[3]` + `rotary`）出现 `NaN` 或 `±Inf`
  *       ⇒ `XN_BAD_PARAM`，且**失败路径不改写 `out`**（逐字节未改写）。**只报错、
  *       绝不修正**（不夹 0、不换缺省）；校验置于**任何落笔之前**。
- * @warning **工位号只到本层为止**：`out->station` 填的是工位序号，但**逐刀位**
- *       的工位归属（`XnIkMoveSolve`）与**刀路 IR 里的换面标记**（09 篇 D-02）
- *       **尚未接通** ⇒ 仿真与后处理仍不能按工位分段（属 0.2.0 待做清单）。
+ * @warning **工位号只到本层为止**：`out->station` 填的是工位序号；**逐刀位**
+ *       的工位归属（`XnIkMoveSolve.station`）与**刀路 IR 里的换面标记**
+ *       （`XN_LINK_STATION`，D-149）**已接通**（W111 / 0.2.0 第 8 项）——
+ *       批量解算逐刀位回填工位号（**标记之前**的刀位为 -1，**标记本身
+ *       及其后**为该工位号；**整条刀路无标记**则全为 -1）。
+ *       **仍未接通**：**仿真侧按工位分段**（每工位一份残料模型）与**后处理
+ *       侧按工位切换 G54 族坐标系**（09 篇 D-02）**不在本波** ⇒ 属 0.2.0
+ *       待做清单的**另一波**。
  * @see XnIkXf_Compose
  * @see XnIkXf_SelectStation
  */
@@ -273,6 +298,8 @@ XnStatus XnIkXf_SelectStation(const XnIkStation* list, int32_t n, int32_t seq,
  *       复合变换，是后处理写 G54 / 写 IJK 的直接依据。
  * @note `out->status` 为 `XN_IK_SWAPPED` 时，调用方**必须**用
  *       `XnIkXf_SwappedWcs` 把预旋转落到工件系上，否则 G54 轴向会写错。
+ * @note `out->station` 恒为 **-1**：本入口**无刀路上下文**（只见单个刀位，
+ *       不知其前是否已有 `XN_LINK_STATION` 标记）⇒ 工位归属**不适用**。
  * @note **非有限浮点入参一律拒**（D-94）：`opts` 的 `tolDeg` 与 `work` 帧的
  *       **十二个**分量、`prev[]` 的**被读槽位**、`mv->pt` 与 `mv->axis` 的
  *       三分量出现 NaN 或 ±Inf ⇒ `XN_BAD_PARAM`，且**失败路径不改写 `out`**。
@@ -297,6 +324,10 @@ XnStatus XnIkXf_SolveMove(XnHandle mach, const XnMove* mv, const XnIkOpts* opts,
  * @note 逐点明细数组的**长度等于刀路 Move 数**（不是只含解出的点），
  *       使调用方可以用下标直接对应；未解出的点其 `status` 为
  *       `XN_IK_NO_SOLUTION` 或 `XN_IK_OUT_LIMIT`。
+ * @note `out[i].station` 是**逐刀位工位号**（D-149）：按 IR 头
+ *       `XN_LINK_STATION` 标记**按索引升序**遍历（P6）——**标记之前**的
+ *       刀位为 -1，**标记本身及其后**（直到下一个标记）属于该工位号
+ *       （0 起）；**整条刀路无标记** ⇒ 全部 -1（"无工位信息"，**不是 0**）。
  * @note **非有限浮点入参一律拒**（D-94）：`opts` 的 `tolDeg` 与 `work` 帧的
  *       **十二个**分量、`prev[]` 的**被读槽位**出现 NaN 或 ±Inf ⇒
  *       `XN_BAD_PARAM`；校验在**就地回填之前** ⇒ 失败时**刀路不被回填**

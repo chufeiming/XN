@@ -149,6 +149,14 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev8  W111 / D-149（0.2.0 清单第 8 项后半）：`SolvePathCore`
+ *                    **逐刀位回填** `XnIkMoveSolve.station`（**逐刀位工位号**）——
+ *                    按 IR 的 `XN_LINK_STATION` 标记、**按索引升序**遍历（P6）：
+ *                    **标记本身属于新工位** ⇒ **先递增再取用**（标记**之前**的
+ *                    刀位为 -1、**标记及其后**为该工位号，0 起）；**整条刀路
+ *                    无标记** ⇒ 全部 -1。计数器**跨块延续**（函数作用域局部量）
+ *                    ⇒ 与"整条刀路一次性计数"等价。**既有解算结果与统计逐位
+ *                    不变**（仅新增一个出参字段的写值）。
  *      2026-10-20  rev7  W89（D-98 / D-102 ① / D-94）：两处"直调路径"补**非有限
  *                    浮点入参**守卫——① 七个 `XnIk_Rot*` 旋转核（共用前置
  *                    `sRotCtxCheck` **一处**覆盖七核：`ctx->target` 三分量 +
@@ -1374,6 +1382,12 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
     double dp[(kMinTurnBlock + 1) * XN_IK_MAX_BRANCHES];
     int32_t bt[kMinTurnBlock * XN_IK_MAX_BRANCHES];
 
+    /* **逐刀位工位号**（D-149 / W111，0.2.0 清单第 8 项后半）——
+       初值 -1 = "**尚无工位标记**" ⇒ **第一个 `XN_LINK_STATION` 标记之前**的
+       刀位恒为 -1（"无工位信息"，**不是 0**）。计数器跨块延续（函数作用域
+       局部量）⇒ 与"整条刀路一次性计数"等价。 */
+    int32_t station = -1;
+
     for (int32_t blockStart = 0; blockStart < n; blockStart += blockSize) {
         const int32_t blockLen = ((n - blockStart) < blockSize) ? (n - blockStart) : blockSize;
 
@@ -1496,12 +1510,20 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
         // ── 回填与统计 ───────────────────────────────────────────────────
         for (int32_t i = 0; i < blockLen; ++i) {
             const int32_t idx = blockStart + i;
+            /* **逐刀位工位号**（D-149 / W111）：**标记本身属于新工位** ⇒
+               **先递增再取用** ⇒ 标记**之前**的刀位为 -1、**标记及其后**
+               （直到下一个标记）属于该工位号（0 起）。按**索引升序**遍历
+               （P6）⇒ 同一刀路两次解算的 `station` 序列**逐位相同**。
+               枚举**按位取值**（不读枚举值，D-109 ③）。 */
+            const XnMove* view = nullptr;
+            (void)XnToolpath_At(tp, idx, &view);
+            if (view != nullptr && sEnumRaw(view->link) == XN_LINK_STATION) {
+                ++station;
+            }
             MoveRec rec;
             ResetRec(&rec, chain.nJoints);
             const int32_t chosen = pick[i];
             if (chosen >= 0 && chosen < bcnt[i] && bcand[i][chosen].valid) {
-                const XnMove* view = nullptr;
-                (void)XnToolpath_At(tp, idx, &view);
                 XnVec3 pMach;
                 XnAxis aMach;
                 ApplyPoint(xf, view->pt, &pMach);
@@ -1543,6 +1565,7 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
                 for (int32_t j = 0; j < 6; ++j) {
                     out[idx].joints[j] = rec.joints[j];
                 }
+                out[idx].station = station;        // 逐刀位工位号（D-149）
             }
         }
     }
