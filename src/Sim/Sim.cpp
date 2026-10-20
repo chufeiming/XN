@@ -210,6 +210,16 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev11 **W146：工位划分判据提到层内内部头**（**行为零变化**）——
+ *                      ① 工位标记的判据（"哪条 Move 带 `XN_LINK_STATION`"）、工位
+ *                      总数规则（`max(标记数, 1)`）与归属规则（"标记之前归第 0
+ *                      工位"）抽到**层内内部头** `src/Sim/StationIndex.h` ⇒ 本文件
+ *                      与工时侧 `src/Sim/Time.cpp`（新增 `XnSimTime_ComputeStations`）
+ *                      **共用同一份实现** ⇒ 工位划分**不可能**分叉（抄两份必然分叉，
+ *                      分叉后"门面的工位"与"工时的工位"不是同一个工位）。
+ *                      ② 本文件原**唯一**读 `link` 枚举的助手 `sEnumRaw` 随之
+ *                      **移除**（实现搬到内部头）⇒ **判据与错误码一字未动**；
+ *                      ③ **零行为变化**：既有断言全绿。
  *      2026-10-21  rev10 **W134 / D-167：族内口径订正（两处行为变更）**——本波把
  *                      `XnSim_RunStations` 与**同族**入口（`XnSim_Run` /
  *                      `XnSim_CheckGougeEx` / `XnSim_CheckGougeStations`）的**两处口径
@@ -345,6 +355,14 @@
 #include "XN/Sim/Clash.h"
 #include "XN/Sim/Remove.h"
 
+/* **层内内部头**（工位划分的**唯一**判据实现；**非公共头** ⇒ 不进 ABI 面）：
+   用**尖括号**是因为 `src/` 已在各层目标的私有 include 路径上（`CMakeLists.txt`
+   的 `target_include_directories(... PRIVATE .../src)`）⇒ 路径与 CWD 无关；
+   尖括号写法**不进入** `tools/lint.py` 的 L001 引号 include 扫描（该规则只管
+   **公共头路径前缀**白名单）⇒ 公共头的引用路径**一个未改**。
+   ⇒ 本文件与 `src/Sim/Time.cpp` 的工位划分**共用同一份判据**（W146）。 */
+#include <Sim/StationIndex.h>
+
 #include <cmath>
 #include <math.h>
 #include <string.h>
@@ -358,14 +376,11 @@ namespace {
 // 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
 // 调用点触发 lvalue-to-rvalue 转换（与 `src/Motion/Toolpath.cpp`、
 // `src/Post/Post.cpp` 的同款纪律）。
-template <typename E>
-int32_t sEnumRaw(const E& e)
-{
-    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
-    int32_t raw = 0;
-    memcpy(&raw, &e, sizeof(raw));
-    return raw;
-}
+//
+// ⚠️ **W146：本实现已搬到层内内部头** `src/Sim/StationIndex.h`
+// （`xn_sim_station::EnumRaw`）⇒ 本文件与工时侧 `src/Sim/Time.cpp` 的
+// **工位标记判据共用同一份实现**（本文件原先只有这一处读 `link` 枚举 ⇒
+// 判据**不可能**分叉）。此处**不再**保留副本。
 
 // ── 常量 ────────────────────────────────────────────────────────────────────
 constexpr double kPi = 3.14159265358979323846;       ///< 圆周率
@@ -951,7 +966,7 @@ XnStatus sRunGougeStock(const XnToolpath* tp, const XnVec3& bbMin, const XnVec3&
            枚举、宿主**可以**构造越界值 ⇒ 直读枚举值**一读即 UB** ⇒ 按整数值判
            （与 `src/Post/Post.cpp` 的同款读法）。计数**按索引升序**遍历 ⇒ 与遍历
            顺序无关（P6 确定性）。*/
-        if (sEnumRaw(mv->link) == XN_LINK_STATION) {
+        if (xn_sim_station::IsStationMark(mv)) {
             ++nStation;
         }
         if (sIsGougeJudged(mv->kind) && !sVec3Finite(mv->pt)) {
@@ -1056,7 +1071,7 @@ XnStatus sCountStations(const XnToolpath* tp, int32_t* nMark)
            枚举、宿主**可以**构造越界值 ⇒ 直读枚举值**一读即 UB** ⇒ 按整数值判
            （与 `src/Post/Post.cpp` 的同款读法）。计数**按索引升序**遍历 ⇒ 与遍历
            顺序无关（P6 确定性）。*/
-        if (sEnumRaw(mv->link) == XN_LINK_STATION) {
+        if (xn_sim_station::IsStationMark(mv)) {
             ++count;
         }
         if (sIsGougeJudged(mv->kind) && !sVec3Finite(mv->pt)) {
@@ -1181,10 +1196,10 @@ XnStatus sJudgeStations(const XnToolpath* tp, XnGougeStationCtx* ctx, int32_t nS
         if (XnToolpath_At(tp, i, &mv) != XN_OK || mv == nullptr) {
             continue;   // 预检已证可取 ⇒ **不可达**；此处不返回错误（避免半写）
         }
-        if (sEnumRaw(mv->link) == XN_LINK_STATION) {
+        if (xn_sim_station::IsStationMark(mv)) {
             ++cur;      // 标记**开启**下一个工位（0 起；标记**本身**属该工位）
         }
-        const int32_t owner = (cur < 0) ? 0 : cur;   // 标记之前的那段归第 0 工位
+        const int32_t owner = xn_sim_station::OwnerOf(cur);   // 标记之前的那段归第 0 工位
         if (owner >= nStations) {
             continue;   // 无此工位（刀路无标记 ⇒ 无工位可判）
         }
@@ -1661,7 +1676,7 @@ XnStatus XnSim_RunStations(XnSimStationsReq* req)
     if (st != XN_OK) {
         return st;   // 刀路取不到 / 切削类 Move 的刀尖坐标非有限（如实上报）
     }
-    const int32_t nStationTotal = (nMark > 0) ? nMark : 1;
+    const int32_t nStationTotal = xn_sim_station::StationTotal(nMark);
     if (req->nStations != nStationTotal) {
         // 工位数与刀路里的工位标记数不符 ⇒ **不裁剪、不投影、不静默忽略**：
         // 若"少给"则有工位段**无人判**而覆盖位仍可能置位 ⇒ 谎报"已检且干净"

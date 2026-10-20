@@ -127,10 +127,32 @@
  *         该段工时未知 ⇒ 传播 NaN**，**不得**夹 0（`len/inf = 0` 即"静默低估"，
  *         正是 D-89 ③ 要消灭的那个错数）。总工时因此为 NaN ⇒ **这份工时不可
  *         用于报价**——这是**修正**（显式失真）而不是回归。
+ *      ⑨ **逐工位入口的 `@retval` 未列句柄类错误**（W146 登记的契约缺口）——
+ *         **已由负责人关闭（D-178 之后的 rev8，2026-10-21）**：
+ *         现象——`XnSimTime_ComputeStations` 的公共头 `@retval` 只列了
+ *         `XN_OVERFLOW` 与 `XN_BAD_PARAM`，但本实现**与 `XnSimTime_Compute`
+ *         同款**传播 `XN_WRONG_PARTITION`（句柄属别的分区）与 `XN_STALE_HANDLE`
+ *         （句柄悬空）。依据——公共头 `include/XN/Sim/Time.h` 的新入口
+ *         `@retval` 段（**负责人逐字指定，措辞不许自改**）+ `XnSimTime_Compute`
+ *         的既有 `@retval` 口径。处置——**本波按资料写**（实现与整条入口**同款**，
+ *         公共头的 `@retval` 一字未改）；**负责人随后在公共头 rev8 补齐了这两条
+ *         `@retval`（新入口与既有入口同款）** ⇒ 缺口关闭。⚠️ **这是负责人派工单里
+ *         的规格遗漏**（逐字指定的 `@retval` 只列了两条）⇒ 已登记在 23 篇 D-180。
+ *      ⑩ **“只取工位数”模式不读机床 / 刀具**（W146 的**刻意**取舍）——
+ *         **负责人已裁定：维持**（D-180）：
+ *         现象——`buf == NULL` 时本入口只做**数工位**这一遍（`XN_OK` + `*n`
+ *         = 工位数），**不**读 `opts->mach` / `opts->tool` ⇒ 该模式**不产生**
+ *         句柄类错误（`XN_WRONG_PARTITION` / `XN_STALE_HANDLE`）。依据——同
+ *         `XnSimReport_Serialize` 的“长度查询”口径（`buf == NULL` ⇒ 只给长度）。
+ *         处置——**刻意且维持**：工位数只依赖刀路（与句柄无关）⇒ 容量查询**不该**被
+ *         句柄问题挡住 ⇒ **两模式失败口径不同**这件事已写进**公共头注记**（调用方
+ *         可见）⇒ 缺口转为「已裁定的刻意差异」。待裁——若将来要求“两种模式失败口径
+ *         完全一致”，则“只取工位数”也须先做句柄校验（本实现会因此多报错）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/diag、math/pos、tool/tool、
  *           machine/machine、motion/toolpath、sim/sim、sim/time
- *  导出:   XnSimTime_EffectiveFeed、XnSimTime_EffectiveFeedEx、XnSimTime_Compute
+ *  导出:   XnSimTime_EffectiveFeed、XnSimTime_EffectiveFeedEx、XnSimTime_Compute、
+ *           XnSimTime_ComputeStations
  *  不变量: `totalTimeSec` == 切削（含空切）+ 换刀 + 定向 + 快移 + 定位稳定；
  *          `materialCutTimeSec` + `airCutTimeSec` == `cutTimeSec`；
  *          切削与空切的 Move 数之和 == 参与判读的 Move 数；
@@ -140,6 +162,24 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev7  **W146 / D-174 裁①：追加逐工位工时入口**
+ *                     `XnSimTime_ComputeStations`（**只追加**、零 ABI 破坏）：形态是
+ *                     **引擎侧单遍累加 + 按工位归属** ⇒ **一次遍历整条刀路**，把每条
+ *                     Move 的段工时记到它**所属的工位**上 ⇒ **不丢任何段**（宿主侧
+ *                     切片会丢掉被切那条段首条 Move 的**整条**工时，D-174 实测）。
+ *                     为此把 `Compute` 的**归一**（`sPrepareTime`）、**主循环**
+ *                     （`sAccumulateTime`）与**后处理**（`sDeriveTotals`）提成**内部
+ *                     函数**，**整条**与**逐工位**两个入口**共用同一套算法** ⇒ 两模式
+ *                     **同一段 Move 的工时贡献逐位相等**（硬要求，不是"两套近似"）。
+ *                     **整条模式的产出逐位不变**：与 **git HEAD 的 pristine 实现**
+ *                     做 **A/B 逐位对照**（同一输入两条实现各算一次 ⇒ 整份
+ *                     `XnSimTimeBreakdown` **memcmp 逐字节比较**，6 个场景全一致；
+ *                     证据见 `build/wave/w146_ab_compare.cpp`）⇒ 该对照**真的抓到
+ *                     了一处重构缺陷**（`avgActualFeed` 漏了 `feedSampleUnknown
+ *                     ⇒ NaN` 的覆盖 ⇒ 非有限进给时它给出 0.0 = "平均进给是 0"）
+ *                     ⇒ **已修**并补了回归断言。
+ *                     工位划分判据与门面 `src/Sim/Sim.cpp` **共用同一份实现**
+ *                     （层内内部头 `src/Sim/StationIndex.h`）⇒ 两侧**不可能**分叉。
  *      2026-10-20  rev6  **清掉「读枚举判越界」UB**（W73 待裁① 的上游侧）：本文件
  *                     读 `XnMove` 的枚举字段（`kind` / `speedMode`）一律改**按位
  *                     取值**（`sEnumRaw`）+ **按整数值**判；按值枚举形参
@@ -175,6 +215,7 @@
  *============================================================================*/
 #include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
+#include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
 #include "XN/Tool/Tool.h"
@@ -183,7 +224,15 @@
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Time.h"
 
+/* **层内内部头**（工位划分的**唯一**判据实现；**非公共头** ⇒ 不进 ABI 面）：
+   用**尖括号**是因为 `src/` 已在各层目标的私有 include 路径上（`CMakeLists.txt`
+   的 `target_include_directories(... PRIVATE .../src)`）⇒ 路径与 CWD 无关；
+   尖括号写法**不进入** `tools/lint.py` 的 L001 引号 include 扫描（该规则只管
+   **公共头路径前缀**白名单）⇒ 公共头的引用路径**一个未改**。 */
+#include <Sim/StationIndex.h>
+
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <math.h>
 #include <string.h>
@@ -506,6 +555,505 @@ double sEffectiveFeedGuarded(const XnMove* mv, const XnTool* tool, const XnSpind
     return sEffectiveFeed(mv, tool, spindle, feedOverride, capped);
 }
 
+// ── 工时归一后的上下文（**整条**与**逐工位**两种模式共用 ⇒ 零口径分叉）────
+//
+// **一份归一、两种归集**是本波的核心纪律：两种模式的工时**逐段同源**
+// （硬要求：**同一段 Move 的工时贡献必须逐位相等**，不是"两套近似"）。
+//
+// ⚠️ 机床 / 刀具**按值**存放（不是指针）：归一函数返回后调用方的栈帧就没了
+// ⇒ 存指针会留下**悬垂指针**（`XnMachine_Ask` / `XnTool_Ask` 的载荷必须活到
+// 核算结束）。
+struct XnTimeCtx {
+    XnSimTimeOpts o;       ///< 归一后的选项（可空 ⇒ 缺省）
+    XnMachine    mach;     ///< 机床载荷（`hasMach` 为 0 时内容无意义）
+    XnTool       tool;     ///< 刀具载荷（`hasTool` 为 0 时内容无意义）
+    bool   hasMach;        ///< 非 0 = `mach` 有效
+    bool   hasTool;        ///< 非 0 = `tool` 有效
+    double feedOverride;   ///< 归一后的进给倍率（有限性判据在归一**之后**）
+    double rapidRate;      ///< 归一后的快移速率（mm/min；已乘快移倍率）
+    double settleSec;      ///< 定位稳定时间（s；取自机床 `settleTimeMs`）
+    bool   feedUnknown;    ///< 进给倍率非有限 ⇒ 切削工时未知（NaN）
+    bool   rapidUnknown;   ///< 快移倍率 / 速率非有限 ⇒ 快移工时未知（NaN）
+    bool   toolChgUnknown; ///< 换刀时间非有限 ⇒ 换刀工时未知（NaN）
+    bool   orientUnknown;  ///< 定向时间非有限 ⇒ 定向工时未知（NaN）
+    bool   orientable;     ///< 机床可定向（定向次数 = 换刀次数）
+};
+
+// ── 工时累加器（**整条**与**逐工位**共用同一份 ⇒ 零口径分叉）─────────────
+//
+// 字段与 `XnSimTimeBreakdown` 的同名项**一一对应**（整条模式下它就是那份
+// 分解的内部形态）⇒ 两种模式的**算术表达式逐字相同**。
+struct XnTimeAccum {
+    int32_t nMoves;             ///< 归属本累加器的 Move 数
+    int32_t nCutMoves;          ///< 参与切削的 Move 数
+    int32_t nRapidMoves;        ///< 快移 Move 数
+    int32_t nDrillMoves;        ///< 钻孔 Move 数
+    int32_t nToolChanges;       ///< 换刀次数
+    int32_t nSettleEvents;      ///< 定位稳定事件数
+    int32_t nAirCutMoves;       ///< 空切 Move 数
+    int32_t nSpeedCapped;       ///< 因恒线速封顶而降速的 Move 数
+    double  cutLength;          ///< 切削长度（mm）
+    double  rapidLength;        ///< 快移长度（mm）
+    double  cutTimeSec;         ///< 切削工时（s）
+    double  airCutTimeSec;      ///< 空切工时（s）
+    double  materialCutTimeSec; ///< 切削到料的工时（s）
+    double  rapidTimeSec;       ///< 快移工时（s）
+    double  minActualFeed;      ///< 最小实际进给（mm/min）
+    bool    hasFeedSample;      ///< 是否采到过有效进给样本
+    bool    feedSampleUnknown;  ///< 出现过非有限有效进给 ⇒ 进给统计量未知
+    double  feedWeighted;       ///< Σ(长度 × 实际进给)
+    double  feedLength;         ///< Σ(长度)
+};
+
+// ── 由累加器导出的各段工时（**整条**与**逐工位**同款公式）────────────────
+struct XnTimeTotals {
+    double cutTimeSec;         ///< 切削工时（s）
+    double airCutTimeSec;      ///< 空切工时（s）
+    double materialCutTimeSec; ///< 切削到料的工时（s）
+    double rapidTimeSec;       ///< 快移工时（s）
+    double toolChangeTimeSec;  ///< 换刀工时（s）
+    double orientTimeSec;      ///< 定向工时（s）
+    double settleTimeSec;      ///< 定位稳定工时（s）
+    double totalTimeSec;       ///< 总工时（s）
+    double minActualFeed;      ///< 最小实际进给（mm/min）
+    double avgActualFeed;      ///< 平均实际进给（mm/min；按长度加权）
+};
+
+// ── 发一条"全局浮点入参非有限"的诊断（**每次调用一条**）──────────────────
+//
+// 倍率 / 速率 / 换刀时间 / 定向时间是**全局入参** ⇒ 逐 Move 发会把诊断环形
+// 缓冲（`XN_DIAG_MAX_RECORDS`）冲掉 ⇒ 真正的告警被挤掉（W70 的口径）。
+// **入口名由调用方给出** ⇒ 同一份判据在**整条**与**逐工位**两个入口各报自己
+// 的名字（调用方能一眼看出是哪条路径算出来的）。
+//
+// @param fnName 入口名（如 `XnSimTime_Compute`）
+// @param tail   消息正文（**不含**入口名与冒号）
+void sDiagNonFinite(const char* fnName, const char* tail)
+{
+    char msg[1024];
+    const int n = snprintf(msg, sizeof(msg), "%s: %s", fnName, tail);
+    if (n < 0 || static_cast<int64_t>(n) >= static_cast<int64_t>(sizeof(msg))) {
+        return;   // 装不下 ⇒ **不发**（半截消息比没有消息更坏）
+    }
+    XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM, msg);
+}
+
+// ── 选项归一 + 实体读取 + 有限性判据（**整条**与**逐工位**共用）───────────
+//
+// **一份归一、两种归集** ⇒ 两种模式的工时**逐段同源**（硬要求）。
+//
+// @param part    分区号（用于校验 `opts` 内句柄的分区归属）
+// @param opts    选项（可空 = 全部默认）
+// @param fnName  诊断消息里的入口名
+// @param ctx     接收归一后的上下文
+// @return `XN_OK`；`structSize` 不符 ⇒ `XN_BAD_PARAM`；句柄跨区 ⇒
+//         `XN_WRONG_PARTITION`；句柄悬空 ⇒ 如实上报
+XnStatus sPrepareTime(int32_t part, const XnSimTimeOpts* opts, const char* fnName,
+                       XnTimeCtx* ctx)
+{
+    if (ctx == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    // ── 选项归一（可空 = 全部默认）─────────────────────────────────────────
+    XnSimTimeOpts o = {};
+    if (opts != nullptr) {
+        if (opts->structSize != static_cast<int32_t>(sizeof(XnSimTimeOpts))) {
+            return XN_BAD_PARAM;
+        }
+        o = *opts;
+    } else {
+        o.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
+        o.settleOnRapid = 1;        // 默认：快移后计一次定位稳定
+        o.settleOnLead = 1;         // 默认：进退刀后计一次定位稳定
+        o.settleOnToolChange = 0;   // 默认：换刀后不计
+        o.countDrillAsCut = 1;      // 默认：钻孔段计入切削时间
+        o.pad0 = 0;
+        o.toolChangeSec = 0.0;
+        o.orientSec = 0.0;
+        o.rapidRateMmPerMin = 0.0;
+        o.feedOverride = 0.0;
+        o.rapidOverride = 0.0;
+        o.mach = XN_HANDLE_NULL;
+        o.tool = XN_HANDLE_NULL;
+        o.airCut = nullptr;
+        o.airCutCtx = nullptr;
+    }
+    if (o.mach != XN_HANDLE_NULL && XN_HANDLE_PARTITION(o.mach) != part) {
+        return XN_WRONG_PARTITION;
+    }
+    if (o.tool != XN_HANDLE_NULL && XN_HANDLE_PARTITION(o.tool) != part) {
+        return XN_WRONG_PARTITION;
+    }
+
+    // ── 实体读取（机床 / 刀具）：句柄悬空如实上报 ─────────────────────────
+    ctx->o = o;
+    ctx->hasMach = false;
+    ctx->hasTool = false;
+    const XnMachine* machPtr = nullptr;
+    if (o.mach != XN_HANDLE_NULL) {
+        const XnStatus st = XnMachine_Ask(o.mach, &ctx->mach);
+        if (st != XN_OK) {
+            return st;
+        }
+        ctx->hasMach = true;
+        machPtr = &ctx->mach;
+    }
+    const XnTool* toolPtr = nullptr;
+    if (o.tool != XN_HANDLE_NULL) {
+        const XnStatus st = XnTool_Ask(o.tool, &ctx->tool);
+        if (st != XN_OK) {
+            return st;
+        }
+        ctx->hasTool = true;
+        toolPtr = &ctx->tool;
+    }
+
+    // ── 倍率与速率归一（口径歧义见本文件头缺口 ②）─────────────────────────
+    double feedOverride = o.feedOverride;
+    if (feedOverride <= 0.0 && machPtr != nullptr && machPtr->feedOverride > 0.0) {
+        feedOverride = machPtr->feedOverride;
+    }
+    if (feedOverride <= 0.0) {
+        feedOverride = 1.0;
+    }
+    // ── 倍率有限性判据（D-89 ③）：非有限 ⇒ 切削工时**未知** ⇒ 显式传播 NaN ──
+    //
+    // 判据放在**归一之后**：归一会采纳机床的 `feedOverride`（缺口 ②），那也是
+    // 一个倍率 ⇒ 同样要判。只发**一条**诊断：倍率是**全局**入参，逐 Move 发
+    // 会把诊断环形缓冲（`XN_DIAG_MAX_RECORDS`）冲掉，真正的告警反被挤掉。
+    const bool feedUnknown = !std::isfinite(feedOverride);
+    if (feedUnknown) {
+        sDiagNonFinite(fnName, "feedOverride 非有限（NaN/±Inf）⇒ 切削段"
+                               "工时未知（总工时显式失真为 NaN，不可用于报价）");
+    }
+    double rapidOverride = o.rapidOverride;
+    if (rapidOverride <= 0.0 && machPtr != nullptr && machPtr->rapidOverride > 0.0) {
+        rapidOverride = machPtr->rapidOverride;
+    }
+    if (rapidOverride <= 0.0) {
+        rapidOverride = 1.0;
+    }
+    double rapidRate = o.rapidRateMmPerMin;
+    if (rapidRate <= 0.0) {
+        rapidRate = sRapidRate(machPtr);
+    }
+    /* ── **W70：其余三项全局浮点入参的有限性判据**（口径与上面同源）─────────
+       判据放在**归一之后**：归一会采纳机床的 `rapidOverride` 与
+       `limit.rapidMax`（那些也是倍率 / 速率）⇒ 同样要判。逐项**各发一条
+       诊断**：倍率 / 速率是**全局**入参，逐 Move 发会把诊断环形缓冲
+       （`XN_DIAG_MAX_RECORDS`）冲掉，真正的告警反被挤掉。
+         · `rapidOverride` 非有限 ⇒ 快移倍率未知 ⇒ **快移工时未知** ⇒ 显式
+           NaN（`+Inf` 时 `len/inf = 0` ⇒ **快移工时被静默算成 0**；`NaN` 时
+           `rapidRate > kTimeEps` 恒假 ⇒ 整段快移工时**静默漏算**）；
+         · `rapidRateMmPerMin` 非有限 ⇒ 快移速率未知 ⇒ 同上；
+         · `toolChangeSec` / `orientSec` 非有限 ⇒ 换刀 / 定向工时未知 ⇒ 显式
+           NaN（`+Inf` 时该段工时为 `+Inf` ⇒ **总工时为无穷大**；`NaN` 时该段
+           被 IEEE 运算**静默染成** NaN ⇒ 调用方**分辨不出是哪一项坏了**）。
+       ⚠️ **不夹 0、不夹 1.0**（D-89 ③ 已明文否决）：`0` 是"静默低估"，
+          `1.0` 是"掩盖问题"。本入口**不因非有限而报错**（报错会把仍可算的段
+          一并丢掉）⇒ 以 NaN 传播 + 一条诊断报告。 */
+    const bool rapidOverrideUnknown = !std::isfinite(rapidOverride);
+    if (rapidOverrideUnknown) {
+        sDiagNonFinite(fnName, "rapidOverride 非有限（NaN/±Inf）⇒ 快移"
+                               "倍率未知（快移工时显式失真为 NaN，总工时不可用于报价）");
+    }
+    const bool rapidRateUnknown = !std::isfinite(rapidRate);
+    if (rapidRateUnknown) {
+        sDiagNonFinite(fnName, "rapidRateMmPerMin 非有限（NaN/±Inf）⇒ "
+                               "快移速率未知（快移工时显式失真为 NaN，总工时不可用于报价）");
+    }
+    const bool toolChgUnknown = !std::isfinite(o.toolChangeSec);
+    if (toolChgUnknown) {
+        sDiagNonFinite(fnName, "toolChangeSec 非有限（NaN/±Inf）⇒ 换刀"
+                               "工时未知（总工时显式失真为 NaN，不可用于报价）");
+    }
+    const bool orientUnknown = !std::isfinite(o.orientSec);
+    if (orientUnknown) {
+        sDiagNonFinite(fnName, "orientSec 非有限（NaN/±Inf）⇒ 定向"
+                               "工时未知（总工时显式失真为 NaN，不可用于报价）");
+    }
+    /* ── **刀具侧**非有限判据：诊断**在调用级发一条**（W74 裁决 ③）────────────
+       `tool` 是**每次调用一个**的入参（`opts->tool` 句柄 ⇒ `XnTool_Ask` 取一次），
+       **不是逐 Move 的** ⇒ 诊断**每次调用一条**，**不是逐 Move 一条**。
+       理由：一条刀路上百万条 Move ⇒ 逐 Move 发会把诊断环形缓冲
+       （`XN_DIAG_MAX_RECORDS`）**冲掉** ⇒ 真正的告警被挤掉 ⇒ **诊断通道整体
+       失效**（比多发几条诊断坏得多）。口径与 W70 对全局入参定的「**全局入参
+       ⇒ 一条诊断**」**一致**（倍率 / 速率 / 时间是全局入参，刀具也是）。
+       ⚠️ **判据与错误码一字不动**（D-102 ①）：非有限 ⇒ **同一后果**（逐 Move 的
+       实际进给仍为 NaN ⇒ 该段工时仍显式失真为 NaN）；改的只是**诊断的发出
+       频率**。本层只读 `tool->dia`（`XnTool` 的其余 13 个 `double` 本层
+       **不读** ⇒ 不拒，不误拒）。 */
+    if (toolPtr != nullptr && !std::isfinite(toolPtr->dia)) {
+        sDiagNonFinite(fnName, "tool->dia 非有限（NaN/±Inf）⇒ 恒线速封顶"
+                               "判据失效（工时显式失真为 NaN，总工时不可用于报价）；"
+                               "**每次调用一条**诊断（刀具侧是每次调用一个的入参）");
+    }
+    const bool rapidUnknown = rapidOverrideUnknown || rapidRateUnknown;
+    if (rapidRate > 0.0) {
+        rapidRate *= rapidOverride;
+    }
+    double settleSec = 0.0;
+    if (machPtr != nullptr && machPtr->settleTimeMs > 0) {
+        settleSec = static_cast<double>(machPtr->settleTimeMs) / 1000.0;
+    }
+
+    ctx->feedOverride = feedOverride;
+    ctx->rapidRate = rapidRate;
+    ctx->settleSec = settleSec;
+    ctx->feedUnknown = feedUnknown;
+    ctx->rapidUnknown = rapidUnknown;
+    ctx->toolChgUnknown = toolChgUnknown;
+    ctx->orientUnknown = orientUnknown;
+    ctx->orientable = (machPtr != nullptr) && (machPtr->spindle.orientable != 0);
+    return XN_OK;
+}
+
+// ── 逐 Move 推进（**一次遍历整条刀路**；遍历按序号升序 ⇒ 与并行度无关，P6）──
+//
+// **两种归集模式共用这一段代码**（硬要求：**同一段 Move 的工时贡献逐位相等**
+// ——不是"两套近似"）：
+//   · `perStation == false` ⇒ 全部记进 `accs[0]`（**整条**口径）；
+//   · `perStation == true`  ⇒ 按**工位归属**记进 `accs[owner]`（**逐工位**口径）。
+//
+// **工位归属**：`XN_LINK_STATION` 标记**按索引升序**出现 ⇒ 第 j 个标记**开启**
+// 第 j 个工位（0 起）⇒ **标记本身属该工位**；**第一个标记之前**的那段刀位归
+// **第 0 工位**（与门面 `XnSim_RunStations` **同一份判据**：
+// `src/Sim/StationIndex.h` ⇒ 两处**不可能**分叉）。
+//
+// @param tp         刀路（只读）
+// @param ctx        归一后的上下文
+// @param accs       累加器数组
+// @param nAccs      累加器个数（整条 = 1；逐工位 = 工位数）
+// @param perStation 非 0 = 逐工位归集
+// @param topAir     最严重空切的定位记录（**可空** = 不记；仅整条模式用）
+// @param nTopAir    记录条数（就地回填；`topAir` 非空时**必须**非空）
+// @return `XN_OK`；Move 取不到 ⇒ 如实上报；工位归属越界 ⇒ `XN_BAD_PARAM`
+//         （**不可达**：工位数 = max(标记数, 1) ⇒ owner <= 标记数 − 1 < 工位数）
+XnStatus sAccumulateTime(const XnToolpath* tp, const XnTimeCtx& ctx,
+                         XnTimeAccum* accs, int32_t nAccs, bool perStation,
+                         XnSimTimeIssue* topAir, int32_t* nTopAir)
+{
+    if (tp == nullptr || accs == nullptr || nAccs <= 0) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t nMoves = XnToolpath_Count(tp);
+    const XnMachine* machPtr = ctx.hasMach ? &ctx.mach : nullptr;
+    const XnTool* toolPtr = ctx.hasTool ? &ctx.tool : nullptr;
+    const XnSpindle* spindlePtr = (machPtr != nullptr) ? &machPtr->spindle : nullptr;
+    const XnMove* prev = nullptr;
+    int32_t prevTool = 0;
+    int32_t cur = -1;   // 当前工位号（−1 = 还在第一个标记之前）
+
+    for (int32_t i = 0; i < nMoves; ++i) {
+        const XnMove* mv = nullptr;
+        const XnStatus stMv = XnToolpath_At(tp, i, &mv);
+        if (stMv != XN_OK || mv == nullptr) {
+            return (stMv != XN_OK) ? stMv : XN_BAD_PARAM;
+        }
+        const double len = sSegmentLength(prev, mv);
+        const bool drill = (sEnumRaw(mv->kind) == XN_MOVE_DRILL);   // **按位取值**
+        const bool cutMove = drill ? (ctx.o.countDrillAsCut != 0) : sIsCutKind(mv->kind);
+
+        // ── 工位归属（**逐工位**模式的归集目标；与门面**同一份判据**）──────
+        if (xn_sim_station::IsStationMark(mv)) {
+            ++cur;      // 标记**开启**下一个工位（0 起；标记**本身**属该工位）
+        }
+        const int32_t owner = xn_sim_station::OwnerOf(cur);
+        if (perStation && owner >= nAccs) {
+            // **不可达**（工位数 = max(标记数, 1) ⇒ owner <= 标记数 − 1 < 工位数）；
+            // 一旦触发说明工位计数与遍历**分叉**了 ⇒ 如实报错（**不静默归工位 0**）。
+            return XN_BAD_PARAM;
+        }
+        XnTimeAccum& a = accs[perStation ? owner : 0];
+        a.nMoves += 1;
+
+        // ── Move 分类计数 ──────────────────────────────────────────────────
+        if (sEnumRaw(mv->kind) == XN_MOVE_RAPID) {   // **按位取值**（不读枚举值）
+            a.nRapidMoves += 1;
+            a.rapidLength += len;
+        } else if (drill) {
+            a.nDrillMoves += 1;
+            if (cutMove) {
+                a.nCutMoves += 1;
+                a.cutLength += len;
+            }
+        } else if (cutMove) {
+            a.nCutMoves += 1;
+            a.cutLength += len;
+        }
+
+        // ── 切削工时（含空切分列）──────────────────────────────────────────
+        if (cutMove) {
+            int32_t capped = 0;
+            // 刀具侧诊断**已在调用级发那一条**（W74 裁决 ③）⇒ 逐 Move 调用
+            // **关闭**刀具侧诊断（`reportToolDia = false`），避免把诊断环形
+            // 缓冲冲掉。**判据与后果一字不动**：非有限刀径仍使本 Move 的实际
+            // 进给为 NaN ⇒ 该段工时仍显式失真。
+            const double feed = ctx.feedUnknown
+                ? sNaN()
+                : sEffectiveFeedGuarded(mv, toolPtr, spindlePtr, ctx.feedOverride, &capped,
+                                        false);
+            if (capped != 0) {
+                a.nSpeedCapped += 1;
+            }
+            if (!std::isfinite(feed)) {
+                // ── 有效进给**非有限** ⇒ 该段工时**未知** ⇒ 显式传播 NaN ─────
+                // 不得夹 0：`len/inf = 0` 正是 D-89 ③ 要消灭的那个错数（工时
+                // 被静默算成 0 ⇒ 进报价与排程 ⇒ 到车间才结算）。也不得夹 1.0
+                // 或换缺省：那会**掩盖**"倍率坏了"这个事实（D-89 ③ 明文否决）。
+                // 段长为 0 的 Move 不贡献工时 ⇒ 不传播（无时间可算）。
+                a.feedSampleUnknown = true;
+                if (len > kLenEps) {
+                    const double segTime = sNaN();
+                    a.cutTimeSec += segTime;
+                    const bool air = (ctx.o.airCut != nullptr) &&
+                                     (ctx.o.airCut(ctx.o.airCutCtx, i) != 0);
+                    if (air) {
+                        a.airCutTimeSec += segTime;
+                        a.nAirCutMoves += 1;
+                    } else {
+                        a.materialCutTimeSec += segTime;
+                    }
+                }
+            } else if (feed > kTimeEps) {
+                if (!a.hasFeedSample || feed < a.minActualFeed) {
+                    a.minActualFeed = feed;
+                }
+                a.hasFeedSample = true;
+                a.feedWeighted += len * feed;
+                a.feedLength += len;
+                if (len > kLenEps) {
+                    const double segTime = len / feed * kMinToSec;  // mm/(mm/min) → s
+                    a.cutTimeSec += segTime;
+                    const bool air = (ctx.o.airCut != nullptr) &&
+                                     (ctx.o.airCut(ctx.o.airCutCtx, i) != 0);
+                    if (air) {
+                        a.airCutTimeSec += segTime;
+                        a.nAirCutMoves += 1;
+                        if (topAir != nullptr) {
+                            XnSimTimeIssue rec = {};
+                            rec.structSize = static_cast<int32_t>(sizeof(XnSimTimeIssue));
+                            rec.seg = XN_TIMESEG_AIRCUT;
+                            rec.moveIndex = i;
+                            rec.pad0 = 0;
+                            rec.pt = mv->pt;
+                            rec.magnitude = len;  // 该段长度（mm）
+                            sInsertTopAir(topAir, nTopAir, rec);
+                        }
+                    } else {
+                        a.materialCutTimeSec += segTime;
+                    }
+                }
+            }
+        } else if (sEnumRaw(mv->kind) == XN_MOVE_RAPID) {   // **按位取值**（不读枚举值）
+            if (len > kLenEps) {
+                if (ctx.rapidUnknown) {
+                    // ── 快移倍率 / 速率**未知** ⇒ 该段快移工时**未知** ⇒ 显式
+                    // NaN（**不得**夹 0：`len/inf = 0` 正是 D-89 ③ 要消灭的
+                    // 那个错数——一个"看起来合理"的 0 会进报价与排程）。
+                    a.rapidTimeSec += sNaN();
+                } else if (ctx.rapidRate > kTimeEps) {
+                    a.rapidTimeSec += len / ctx.rapidRate * kMinToSec;
+                }
+            }
+        }
+
+        // ── 换刀事件（刀号变化即换刀；刀号 0 = 不换刀）────────────────────
+        bool toolChanged = false;
+        if (mv->tool != 0 && mv->tool != prevTool) {
+            a.nToolChanges += 1;
+            toolChanged = true;
+        }
+        if (mv->tool != 0) {
+            prevTool = mv->tool;
+        }
+
+        // ── 定位稳定事件（快移后 / 进退刀后 / 换刀后，各由开关控制）────────
+        if (ctx.o.settleOnRapid != 0 && sEnumRaw(mv->kind) == XN_MOVE_RAPID) {   // **按位取值**
+            a.nSettleEvents += 1;
+        }
+        if (ctx.o.settleOnLead != 0 &&
+            (sEnumRaw(mv->kind) == XN_MOVE_LEAD_IN ||    // **按位取值**（不读枚举值）
+             sEnumRaw(mv->kind) == XN_MOVE_LEAD_OUT)) {
+            a.nSettleEvents += 1;
+        }
+        if (ctx.o.settleOnToolChange != 0 && toolChanged) {
+            a.nSettleEvents += 1;
+        }
+
+        prev = mv;
+    }
+    return XN_OK;
+}
+
+// ── 由累加器导出各段工时（**整条**与**逐工位**同款公式）──────────────────
+//
+// ⚠️ **算术表达式与顺序一字不动**（与本文件原 `XnSimTime_Compute` 的尾部
+// 逐字相同）⇒ 整条模式的结果**逐位不变**（零回归）。
+//
+// @param ctx 归一后的上下文
+// @param a   累加器（整条 = 全刀路；逐工位 = 该工位的那一份）
+// @return 各段工时
+XnTimeTotals sDeriveTotals(const XnTimeCtx& ctx, const XnTimeAccum& a)
+{
+    XnTimeTotals t = {};
+    t.cutTimeSec = a.cutTimeSec;
+    t.airCutTimeSec = a.airCutTimeSec;
+    t.materialCutTimeSec = a.materialCutTimeSec;
+    t.rapidTimeSec = a.rapidTimeSec;
+    // ── 换刀 / 定向 / 定位稳定三段 ────────────────────────────────────────
+    // 非有限的 `toolChangeSec` / `orientSec` ⇒ 该段工时**未知** ⇒ 显式 NaN
+    // （不夹 0、不夹 1.0；理由见上面的判据块）。
+    // ⚠️ 计数为 0 时该段本无贡献，本实现**仍给 NaN** ⇒ 换来一条**可判别的
+    //    不变式**：「**任一**非有限的全局入参 ⇒ 总工时恒为 NaN」⇒ 调用方
+    //    一眼可辨"这份工时不可用"，不必逐项追问是哪一项坏了。
+    t.toolChangeTimeSec = ctx.toolChgUnknown
+        ? sNaN()
+        : ctx.o.toolChangeSec * static_cast<double>(a.nToolChanges);
+    const int32_t nOrientEvents = ctx.orientable ? a.nToolChanges : 0;
+    t.orientTimeSec = ctx.orientUnknown
+        ? sNaN()
+        : ctx.o.orientSec * static_cast<double>(nOrientEvents);
+    t.settleTimeSec = ctx.settleSec * static_cast<double>(a.nSettleEvents);
+    t.totalTimeSec = t.cutTimeSec + t.toolChangeTimeSec + t.orientTimeSec +
+                      t.rapidTimeSec + t.settleTimeSec;
+    /* 进给统计量（`minActualFeed` / `avgActualFeed`）：**出现过非有限有效进给**
+       ⇒ 统计量**未知** ⇒ 显式 NaN（**不**夹 0 / 不夹 1.0）⇒ 与 `cutTimeSec`
+       的 NaN 传播**同款**（一个坏进给 ⇒ 整份进给统计**都不可信**）。 */
+    t.minActualFeed = a.feedSampleUnknown ? sNaN()
+                                          : (a.hasFeedSample ? a.minActualFeed : 0.0);
+    t.avgActualFeed = a.feedSampleUnknown
+        ? sNaN()
+        : ((a.feedLength > kLenEps) ? (a.feedWeighted / a.feedLength) : 0.0);
+    return t;
+}
+
+// ── 数工位标记（**只扫不写**；遍历按序号升序 ⇒ 与遍历顺序无关，P6）────────
+//
+// @param tp    刀路（只读）
+// @param nMark 接收工位标记数（`XN_LINK_STATION` 的出现次数）
+// @return `XN_OK`；Move 取不到 ⇒ 如实上报
+XnStatus sCountStationMarks(const XnToolpath* tp, int32_t* nMark)
+{
+    if (tp == nullptr || nMark == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t n = XnToolpath_Count(tp);
+    int32_t count = 0;   // 标记数（**只读不写**：失败路径不改写调用方出参）
+    for (int32_t i = 0; i < n; ++i) {
+        const XnMove* mv = nullptr;
+        const XnStatus st = XnToolpath_At(tp, i, &mv);
+        if (st != XN_OK || mv == nullptr) {
+            return (st != XN_OK) ? st : XN_BAD_PARAM;
+        }
+        if (xn_sim_station::IsStationMark(mv)) {
+            ++count;
+        }
+    }
+    *nMark = count;
+    return XN_OK;
+}
+
 }  // namespace
 
 /**
@@ -668,354 +1216,183 @@ XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
         return XN_BAD_PARAM;
     }
 
-    // ── 选项归一（可空 = 全部默认）─────────────────────────────────────────
-    XnSimTimeOpts o = {};
-    if (opts != nullptr) {
-        if (opts->structSize != static_cast<int32_t>(sizeof(XnSimTimeOpts))) {
-            return XN_BAD_PARAM;
-        }
-        o = *opts;
-    } else {
-        o.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
-        o.settleOnRapid = 1;        // 默认：快移后计一次定位稳定
-        o.settleOnLead = 1;         // 默认：进退刀后计一次定位稳定
-        o.settleOnToolChange = 0;   // 默认：换刀后不计
-        o.countDrillAsCut = 1;      // 默认：钻孔段计入切削时间
-        o.pad0 = 0;
-        o.toolChangeSec = 0.0;
-        o.orientSec = 0.0;
-        o.rapidRateMmPerMin = 0.0;
-        o.feedOverride = 0.0;
-        o.rapidOverride = 0.0;
-        o.mach = XN_HANDLE_NULL;
-        o.tool = XN_HANDLE_NULL;
-        o.airCut = nullptr;
-        o.airCutCtx = nullptr;
-    }
-    if (o.mach != XN_HANDLE_NULL && XN_HANDLE_PARTITION(o.mach) != part) {
-        return XN_WRONG_PARTITION;
-    }
-    if (o.tool != XN_HANDLE_NULL && XN_HANDLE_PARTITION(o.tool) != part) {
-        return XN_WRONG_PARTITION;
-    }
-
-    // ── 实体读取（机床 / 刀具）：句柄悬空如实上报 ─────────────────────────
-    XnMachine mach = {};
-    const XnMachine* machPtr = nullptr;
-    if (o.mach != XN_HANDLE_NULL) {
-        const XnStatus st = XnMachine_Ask(o.mach, &mach);
-        if (st != XN_OK) {
-            return st;
-        }
-        machPtr = &mach;
-    }
-    XnTool tool = {};
-    const XnTool* toolPtr = nullptr;
-    if (o.tool != XN_HANDLE_NULL) {
-        const XnStatus st = XnTool_Ask(o.tool, &tool);
-        if (st != XN_OK) {
-            return st;
-        }
-        toolPtr = &tool;
-    }
-
-    // ── 倍率与速率归一（口径歧义见本文件头缺口 ②）─────────────────────────
-    double feedOverride = o.feedOverride;
-    if (feedOverride <= 0.0 && machPtr != nullptr && machPtr->feedOverride > 0.0) {
-        feedOverride = machPtr->feedOverride;
-    }
-    if (feedOverride <= 0.0) {
-        feedOverride = 1.0;
-    }
-    // ── 倍率有限性判据（D-89 ③）：非有限 ⇒ 切削工时**未知** ⇒ 显式传播 NaN ──
+    // ── 选项归一 + 实体读取 + 有限性判据（**与逐工位入口共用同一份**）──────
     //
-    // 判据放在**归一之后**：归一会采纳机床的 `feedOverride`（缺口 ②），那也是
-    // 一个倍率 ⇒ 同样要判。只发**一条**诊断：倍率是**全局**入参，逐 Move 发
-    // 会把诊断环形缓冲（`XN_DIAG_MAX_RECORDS`）冲掉，真正的告警反被挤掉。
-    const bool feedUnknown = !std::isfinite(feedOverride);
-    if (feedUnknown) {
-        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
-                      "XnSimTime_Compute: feedOverride 非有限（NaN/±Inf）⇒ 切削段"
-                      "工时未知（总工时显式失真为 NaN，不可用于报价）");
-    }
-    double rapidOverride = o.rapidOverride;
-    if (rapidOverride <= 0.0 && machPtr != nullptr && machPtr->rapidOverride > 0.0) {
-        rapidOverride = machPtr->rapidOverride;
-    }
-    if (rapidOverride <= 0.0) {
-        rapidOverride = 1.0;
-    }
-    double rapidRate = o.rapidRateMmPerMin;
-    if (rapidRate <= 0.0) {
-        rapidRate = sRapidRate(machPtr);
-    }
-    /* ── **W70：其余三项全局浮点入参的有限性判据**（口径与上面同源）─────────
-       判据放在**归一之后**：归一会采纳机床的 `rapidOverride` 与
-       `limit.rapidMax`（那些也是倍率 / 速率）⇒ 同样要判。逐项**各发一条
-       诊断**：倍率 / 速率是**全局**入参，逐 Move 发会把诊断环形缓冲
-       （`XN_DIAG_MAX_RECORDS`）冲掉，真正的告警反被挤掉。
-         · `rapidOverride` 非有限 ⇒ 快移倍率未知 ⇒ **快移工时未知** ⇒ 显式
-           NaN（`+Inf` 时 `len/inf = 0` ⇒ **快移工时被静默算成 0**；`NaN` 时
-           `rapidRate > kTimeEps` 恒假 ⇒ 整段快移工时**静默漏算**）；
-         · `rapidRateMmPerMin` 非有限 ⇒ 快移速率未知 ⇒ 同上；
-         · `toolChangeSec` / `orientSec` 非有限 ⇒ 换刀 / 定向工时未知 ⇒ 显式
-           NaN（`+Inf` 时该段工时为 `+Inf` ⇒ **总工时为无穷大**；`NaN` 时该段
-           被 IEEE 运算**静默染成** NaN ⇒ 调用方**分辨不出是哪一项坏了**）。
-       ⚠️ **不夹 0、不夹 1.0**（D-89 ③ 已明文否决）：`0` 是"静默低估"，
-       `1.0` 是"掩盖问题"。本入口**不因非有限而报错**（报错会把仍可算的段
-       一并丢掉）⇒ 以 NaN 传播 + 一条诊断报告。 */
-    const bool rapidOverrideUnknown = !std::isfinite(rapidOverride);
-    if (rapidOverrideUnknown) {
-        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
-                      "XnSimTime_Compute: rapidOverride 非有限（NaN/±Inf）⇒ 快移"
-                      "倍率未知（快移工时显式失真为 NaN，总工时不可用于报价）");
-    }
-    const bool rapidRateUnknown = !std::isfinite(rapidRate);
-    if (rapidRateUnknown) {
-        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
-                      "XnSimTime_Compute: rapidRateMmPerMin 非有限（NaN/±Inf）⇒ "
-                      "快移速率未知（快移工时显式失真为 NaN，总工时不可用于报价）");
-    }
-    const bool toolChgUnknown = !std::isfinite(o.toolChangeSec);
-    if (toolChgUnknown) {
-        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
-                      "XnSimTime_Compute: toolChangeSec 非有限（NaN/±Inf）⇒ 换刀"
-                      "工时未知（总工时显式失真为 NaN，不可用于报价）");
-    }
-    const bool orientUnknown = !std::isfinite(o.orientSec);
-    if (orientUnknown) {
-        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
-                      "XnSimTime_Compute: orientSec 非有限（NaN/±Inf）⇒ 定向工时"
-                      "未知（总工时显式失真为 NaN，不可用于报价）");
-    }
-    /* ── **刀具侧**非有限判据：诊断**在调用级发一条**（W74 裁决 ③）────────────
-       `tool` 是**每次调用一个**的入参（`opts->tool` 句柄 ⇒ `XnTool_Ask` 取一次），
-       **不是逐 Move 的** ⇒ 诊断**每次调用一条**，**不是逐 Move 一条**。
-       理由：一条刀路上百万条 Move ⇒ 逐 Move 发会把诊断环形缓冲
-       （`XN_DIAG_MAX_RECORDS`）**冲掉** ⇒ 真正的告警被挤掉 ⇒ **诊断通道整体
-       失效**（比多发几条诊断坏得多）。口径与 W70 对全局入参定的「**全局入参
-       ⇒ 一条诊断**」**一致**（倍率 / 速率 / 时间是全局入参，刀具也是）。
-       ⚠️ **判据与错误码一字不动**（D-102 ①）：非有限 ⇒ **同一后果**（逐 Move
-       的实际进给仍为 NaN ⇒ 该段工时仍显式失真为 NaN）；改的只是**诊断的发出
-       频率**。本层只读 `tool->dia`（`XnTool` 的其余 13 个 `double` 本层
-       **不读** ⇒ 不拒，不误拒）。 */
-    if (toolPtr != nullptr && !std::isfinite(toolPtr->dia)) {
-        XnDiag_Record(XN_DIAG_ERROR, XN_BAD_PARAM,
-                      "XnSimTime_Compute: tool->dia 非有限（NaN/±Inf）⇒ 恒线速封顶"
-                      "判据失效（工时显式失真为 NaN，总工时不可用于报价）；"
-                      "**每次调用一条**诊断（刀具侧是每次调用一个的入参）");
-    }
-    const bool rapidUnknown = rapidOverrideUnknown || rapidRateUnknown;
-    if (rapidRate > 0.0) {
-        rapidRate *= rapidOverride;
-    }
-    double settleSec = 0.0;
-    if (machPtr != nullptr && machPtr->settleTimeMs > 0) {
-        settleSec = static_cast<double>(machPtr->settleTimeMs) / 1000.0;
+    // 归一逻辑（选项 / 实体 / 倍率 / 速率 / 诊断）**一字未改**，只是搬进了
+    // 内部函数 `sPrepareTime` ⇒ **整条**与**逐工位**两个入口**共用一份归一**
+    // ⇒ 两者的工时**逐段同源**（硬要求）。
+    XnTimeCtx ctx = {};
+    const XnStatus stPrep = sPrepareTime(part, opts, "XnSimTime_Compute", &ctx);
+    if (stPrep != XN_OK) {
+        return stPrep;   // 失败路径不改写调用方出参
     }
 
-    // ── 逐 Move 推进（遍历按序号升序，结果与并行度无关，见 P6）────────────
-    const int32_t nMoves = XnToolpath_Count(tp);
-    const XnSpindle* spindlePtr = (machPtr != nullptr) ? &machPtr->spindle : nullptr;
-    int32_t nCutMoves = 0;
-    int32_t nRapidMoves = 0;
-    int32_t nDrillMoves = 0;
-    int32_t nToolChanges = 0;
-    int32_t nSettleEvents = 0;
-    int32_t nAirCutMoves = 0;
-    int32_t nSpeedCapped = 0;
-    int32_t nTopAir = 0;
-    double cutLength = 0.0;
-    double rapidLength = 0.0;
-    double cutTimeSec = 0.0;
-    double airCutTimeSec = 0.0;
-    double materialCutTimeSec = 0.0;
-    double rapidTimeSec = 0.0;
-    double minActualFeed = 0.0;
-    bool hasFeedSample = false;
-    bool feedSampleUnknown = false;  // 出现过非有限有效进给 ⇒ 进给统计量未知
-    double feedWeighted = 0.0;  // Σ(长度 × 实际进给)
-    double feedLength = 0.0;    // Σ(长度)
-    const XnMove* prev = nullptr;
-    int32_t prevTool = 0;
+    // ── 逐 Move 推进（**整条**归集：全部记进 `acc[0]`）──────────────────────
+    //
+    // 主循环与后处理**已搬进**内部函数 `sAccumulateTime` / `sDeriveTotals`
+    // ⇒ **整条**与**逐工位**两个入口**共用同一套工时算法**（硬要求：两种模式
+    // **同一段 Move 的工时贡献逐位相等** —— 不是"两套近似"）。
+    XnTimeAccum acc = {};
     XnSimTimeIssue topAir[XN_SIM_TIME_TOP_AIR_MAX] = {};
-
-    for (int32_t i = 0; i < nMoves; ++i) {
-        const XnMove* mv = nullptr;
-        const XnStatus stMv = XnToolpath_At(tp, i, &mv);
-        if (stMv != XN_OK || mv == nullptr) {
-            return (stMv != XN_OK) ? stMv : XN_BAD_PARAM;
-        }
-        const double len = sSegmentLength(prev, mv);
-        const bool drill = (sEnumRaw(mv->kind) == XN_MOVE_DRILL);   // **按位取值**
-        const bool cutMove = drill ? (o.countDrillAsCut != 0) : sIsCutKind(mv->kind);
-
-        // ── Move 分类计数 ──────────────────────────────────────────────────
-        if (sEnumRaw(mv->kind) == XN_MOVE_RAPID) {   // **按位取值**（不读枚举值）
-            nRapidMoves += 1;
-            rapidLength += len;
-        } else if (drill) {
-            nDrillMoves += 1;
-            if (cutMove) {
-                nCutMoves += 1;
-                cutLength += len;
-            }
-        } else if (cutMove) {
-            nCutMoves += 1;
-            cutLength += len;
-        }
-
-        // ── 切削工时（含空切分列）──────────────────────────────────────────
-        if (cutMove) {
-            int32_t capped = 0;
-            // 刀具侧诊断**已在调用级发那一条**（W74 裁决 ③）⇒ 逐 Move 调用
-            // **关闭**刀具侧诊断（`reportToolDia = false`），避免把诊断环形
-            // 缓冲冲掉。**判据与后果一字不动**：非有限刀径仍使本 Move 的实际
-            // 进给为 NaN ⇒ 该段工时仍显式失真。
-            const double feed = feedUnknown
-                ? sNaN()
-                : sEffectiveFeedGuarded(mv, toolPtr, spindlePtr, feedOverride, &capped,
-                                         false);
-            if (capped != 0) {
-                nSpeedCapped += 1;
-            }
-            if (!std::isfinite(feed)) {
-                // ── 有效进给**非有限** ⇒ 该段工时**未知** ⇒ 显式传播 NaN ─────
-                // 不得夹 0：`len/inf = 0` 正是 D-89 ③ 要消灭的那个错数（工时
-                // 被静默算成 0 ⇒ 进报价与排程 ⇒ 到车间才结算）。也不得夹 1.0
-                // 或换缺省：那会**掩盖**"倍率坏了"这个事实（D-89 ③ 明文否决）。
-                // 段长为 0 的 Move 不贡献工时 ⇒ 不传播（无时间可算）。
-                feedSampleUnknown = true;
-                if (len > kLenEps) {
-                    const double segTime = sNaN();
-                    cutTimeSec += segTime;
-                    const bool air = (o.airCut != nullptr) &&
-                                     (o.airCut(o.airCutCtx, i) != 0);
-                    if (air) {
-                        airCutTimeSec += segTime;
-                        nAirCutMoves += 1;
-                    } else {
-                        materialCutTimeSec += segTime;
-                    }
-                }
-            } else if (feed > kTimeEps) {
-                if (!hasFeedSample || feed < minActualFeed) {
-                    minActualFeed = feed;
-                }
-                hasFeedSample = true;
-                feedWeighted += len * feed;
-                feedLength += len;
-                if (len > kLenEps) {
-                    const double segTime = len / feed * kMinToSec;  // mm/(mm/min) → s
-                    cutTimeSec += segTime;
-                    const bool air = (o.airCut != nullptr) &&
-                                     (o.airCut(o.airCutCtx, i) != 0);
-                    if (air) {
-                        airCutTimeSec += segTime;
-                        nAirCutMoves += 1;
-                        XnSimTimeIssue rec = {};
-                        rec.structSize = static_cast<int32_t>(sizeof(XnSimTimeIssue));
-                        rec.seg = XN_TIMESEG_AIRCUT;
-                        rec.moveIndex = i;
-                        rec.pad0 = 0;
-                        rec.pt = mv->pt;
-                        rec.magnitude = len;  // 该段长度（mm）
-                        sInsertTopAir(topAir, &nTopAir, rec);
-                    } else {
-                        materialCutTimeSec += segTime;
-                    }
-                }
-            }
-        } else if (sEnumRaw(mv->kind) == XN_MOVE_RAPID) {   // **按位取值**（不读枚举值）
-            if (len > kLenEps) {
-                if (rapidUnknown) {
-                    // ── 快移倍率 / 速率**未知** ⇒ 该段快移工时**未知** ⇒ 显式
-                    // NaN（**不得**夹 0：`len/inf = 0` 正是 D-89 ③ 要消灭的
-                    // 那个错数——一个"看起来合理"的 0 会进报价与排程）。
-                    rapidTimeSec += sNaN();
-                } else if (rapidRate > kTimeEps) {
-                    rapidTimeSec += len / rapidRate * kMinToSec;
-                }
-            }
-        }
-
-        // ── 换刀事件（刀号变化即换刀；刀号 0 = 不换刀）────────────────────
-        bool toolChanged = false;
-        if (mv->tool != 0 && mv->tool != prevTool) {
-            nToolChanges += 1;
-            toolChanged = true;
-        }
-        if (mv->tool != 0) {
-            prevTool = mv->tool;
-        }
-
-        // ── 定位稳定事件（快移后 / 进退刀后 / 换刀后，各由开关控制）────────
-        if (o.settleOnRapid != 0 && sEnumRaw(mv->kind) == XN_MOVE_RAPID) {   // **按位取值**
-            nSettleEvents += 1;
-        }
-        if (o.settleOnLead != 0 &&
-            (sEnumRaw(mv->kind) == XN_MOVE_LEAD_IN ||    // **按位取值**（不读枚举值）
-             sEnumRaw(mv->kind) == XN_MOVE_LEAD_OUT)) {
-            nSettleEvents += 1;
-        }
-        if (o.settleOnToolChange != 0 && toolChanged) {
-            nSettleEvents += 1;
-        }
-
-        prev = mv;
+    int32_t nTopAir = 0;
+    const XnStatus stAcc = sAccumulateTime(tp, ctx, &acc, 1, false, topAir, &nTopAir);
+    if (stAcc != XN_OK) {
+        return stAcc;   // 失败路径不改写调用方出参
     }
-
-    // ── 换刀 / 定向 / 定位稳定三段 ────────────────────────────────────────
-    // 非有限的 `toolChangeSec` / `orientSec` ⇒ 该段工时**未知** ⇒ 显式 NaN
-    // （不夹 0、不夹 1.0；理由见上面的判据块）。
-    // ⚠️ 计数为 0 时该段本无贡献，本实现**仍给 NaN** ⇒ 换来一条**可判别的
-    //    不变式**：「**任一**非有限的全局入参 ⇒ 总工时恒为 NaN」⇒ 调用方
-    //    一眼可辨"这份工时不可用"，不必逐项追问是哪一项坏了。
-    const double toolChangeTimeSec = toolChgUnknown
-        ? sNaN()
-        : o.toolChangeSec * static_cast<double>(nToolChanges);
-    int32_t nOrientEvents = 0;
-    if (machPtr != nullptr && machPtr->spindle.orientable != 0) {
-        nOrientEvents = nToolChanges;  // 可定向机床：每次换刀都要定向
-    }
-    const double orientTimeSec = orientUnknown
-        ? sNaN()
-        : o.orientSec * static_cast<double>(nOrientEvents);
-    const double settleTimeSec = settleSec * static_cast<double>(nSettleEvents);
-    const double totalTimeSec = cutTimeSec + toolChangeTimeSec + orientTimeSec +
-                                rapidTimeSec + settleTimeSec;
-    const double avgActualFeed = (feedLength > kLenEps) ? (feedWeighted / feedLength) : 0.0;
+    const XnTimeTotals t = sDeriveTotals(ctx, acc);
+    const int32_t nOrientEvents = ctx.orientable ? acc.nToolChanges : 0;
 
     // ── 写回（成功路径一次性写全；失败路径不改写调用方出参）──────────────
     out->fault = XN_SIM_OK;
-    out->nMoves = nMoves;
-    out->nCutMoves = nCutMoves;
-    out->nRapidMoves = nRapidMoves;
-    out->nDrillMoves = nDrillMoves;
-    out->nToolChanges = nToolChanges;
+    out->nMoves = acc.nMoves;
+    out->nCutMoves = acc.nCutMoves;
+    out->nRapidMoves = acc.nRapidMoves;
+    out->nDrillMoves = acc.nDrillMoves;
+    out->nToolChanges = acc.nToolChanges;
     out->nOrientEvents = nOrientEvents;
-    out->nSettleEvents = nSettleEvents;
-    out->nAirCutMoves = nAirCutMoves;
-    out->nSpeedCapped = nSpeedCapped;
+    out->nSettleEvents = acc.nSettleEvents;
+    out->nAirCutMoves = acc.nAirCutMoves;
+    out->nSpeedCapped = acc.nSpeedCapped;
     out->nTopAirCut = nTopAir;
-    out->cutLength = cutLength;
-    out->rapidLength = rapidLength;
-    out->cutTimeSec = cutTimeSec;
-    out->airCutTimeSec = airCutTimeSec;
-    out->materialCutTimeSec = materialCutTimeSec;
-    out->rapidTimeSec = rapidTimeSec;
-    out->toolChangeTimeSec = toolChangeTimeSec;
-    out->orientTimeSec = orientTimeSec;
-    out->settleTimeSec = settleTimeSec;
-    out->totalTimeSec = totalTimeSec;
-    out->minActualFeed = feedSampleUnknown ? sNaN()
-                                            : (hasFeedSample ? minActualFeed : 0.0);
-    out->avgActualFeed = feedSampleUnknown ? sNaN() : avgActualFeed;
+    out->cutLength = acc.cutLength;
+    out->rapidLength = acc.rapidLength;
+    out->cutTimeSec = t.cutTimeSec;
+    out->airCutTimeSec = t.airCutTimeSec;
+    out->materialCutTimeSec = t.materialCutTimeSec;
+    out->rapidTimeSec = t.rapidTimeSec;
+    out->toolChangeTimeSec = t.toolChangeTimeSec;
+    out->orientTimeSec = t.orientTimeSec;
+    out->settleTimeSec = t.settleTimeSec;
+    out->totalTimeSec = t.totalTimeSec;
+    out->minActualFeed = t.minActualFeed;
+    out->avgActualFeed = t.avgActualFeed;
     for (int32_t i = 0; i < nTopAir; ++i) {
         out->topAirCut[i] = topAir[i];
     }
     for (int32_t i = nTopAir; i < XN_SIM_TIME_TOP_AIR_MAX; ++i) {
         out->topAirCut[i] = XnSimTimeIssue();
     }
+    return XN_OK;
+}
+
+/**
+ * @brief 逐工位分解整条刀路的工时（**单遍累加**）。[STABLE]
+ * @param[in]  part 所属分区号。
+ * @param[in]  opts 时间选项（**可空** = 用缺省；口径与 `XnSimTime_Compute` **同款**）。
+ * @param[in]  tp   刀路（只读）。
+ * @param[out] buf  接收逐工位结果（**调用方提供**的缓冲，容量 `cap`）。
+ * @param[in]  cap  `buf` 的容量（元素数；**0** = 只取工位数）。
+ * @param[out] n    接收工位数（成功时为已写入数；溢出时为**需求数**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容**不得依赖**。
+ * @retval XN_BAD_PARAM 参数非法或 `opts->structSize` 不符。
+ * @retval XN_WRONG_PARTITION `opts` 内的机床 / 刀具句柄不属本分区。
+ * @retval XN_STALE_HANDLE `opts` 内的机床 / 刀具句柄悬空。
+ * @note **口径与 `XnSimTime_Compute` 同款**：同一份归一（`sPrepareTime`）、同一
+ *       段长 / 有效进给 / 快移速率 / 定位稳定判据、同一套累加（`sAccumulateTime`）
+ *       与同一套导出公式（`sDeriveTotals`）⇒ **同一段 Move 的工时贡献逐位
+ *       相等**（**不是"两套近似"**）——这是本入口的硬要求。
+ * @note **单遍**：**一次遍历整条刀路**，把每条 Move 的段工时记到它**所属的
+ *       工位**上 ⇒ **不丢任何段**（宿主侧切片会丢掉被切那条段首条 Move 的工时）。
+ * @note **工位划分与门面 `XnSim_RunStations` 逐位一致**：IR 里的
+ *       `XN_LINK_STATION` 标记**按索引升序**出现 ⇒ 第 j 个标记**开启**第 j 个
+ *       工位（0 起）⇒ **n 个标记 = n 个工位**；**第一个标记之前**的那段刀位归
+ *       **第 0 工位**；**零标记 ⇒ 工位数 = 1**（整条刀路归工位 0）。判据与门面
+ *       **共用同一份实现**（`src/Sim/StationIndex.h`）⇒ 两处**不可能**分叉。
+ * @note **"只取工位数"模式**：`buf == NULL` ⇒ 只做**数工位**这一遍，把工位数
+ *       写入 `*n` 并返回 `XN_OK`（**不**读机床 / 刀具 ⇒ 该模式**不产生**句柄
+ *       类错误；同 `XnSimReport_Serialize` 的"长度查询"口径）。
+ * @note **两段式失败契约**：`cap` 不足 ⇒ `XN_OVERFLOW` + `*n` 写**需求数** +
+ *       `buf` **一个字节都不写**（内容**不得依赖**）；其余失败**不写** `*n`
+ *       与 `buf`（写 0 与"没有工位"不可区分）。
+ * @note **各工位之和与整条工时不是逐位相等**：整条是 `((t1+t2)+t3)+…` 的单
+ *       累加器，各工位是**各自**的累加器 ⇒ **求和结合律不同** ⇒ **至多差
+ *       1 ULP 量级** ⇒ 调用方比较**不得**用零容差（用 `1e-12` 之类的绝对容差
+ *       即可）。
+ * @note **本入口只做工时，不做材料**：材料口径**不可按段分解**（"切到料 / 空切"
+ *       判定依赖**跨 Move 的去除历史**，D-174）⇒ 材料必须**整条算一次**。
+ * @note **`buf[i].structSize` 由本入口写入**（调用方**无须预置**；同
+ *       `XnGougeStationResult` 的口径）⇒ 本入口**不**校验它。
+ * @see XnSimTime_Compute
+ * @see XnSim_RunStations
+ */
+XnStatus XnSimTime_ComputeStations(int32_t part, const XnSimTimeOpts* opts,
+                                   const XnToolpath* tp,
+                                   XnSimStationTime* buf, int32_t cap, int32_t* n)
+{
+    if (tp == nullptr || n == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (cap < 0) {
+        return XN_BAD_PARAM;
+    }
+    if (buf == nullptr && cap > 0) {
+        return XN_BAD_PARAM;
+    }
+    if (opts != nullptr && opts->structSize != static_cast<int32_t>(sizeof(XnSimTimeOpts))) {
+        return XN_BAD_PARAM;
+    }
+
+    // ── 阶段 ①：数工位（**只扫不写**）────────────────────────────────────
+    //
+    // 工位数 = max(`XN_LINK_STATION` 标记数, 1)（**零标记 ⇒ 1**：整条刀路归
+    // 工位 0；与门面 `XnSim_RunStations` **同一份判据** ⇒ `src/Sim/StationIndex.h`）。
+    int32_t nMark = 0;
+    const XnStatus stCount = sCountStationMarks(tp, &nMark);
+    if (stCount != XN_OK) {
+        return stCount;   // 失败路径不改写调用方出参（`*n` 一个字节都不动）
+    }
+    const int32_t nStations = xn_sim_station::StationTotal(nMark);
+
+    // ── 阶段 ②：容量检查（**两段式失败契约**）──────────────────────────
+    if (buf == nullptr) {
+        // **只取工位数**（长度查询；同 `XnSimReport_Serialize` 的口径）：只做
+        // 阶段 ① ⇒ 不读机床 / 刀具 ⇒ 该模式**不产生**句柄类错误。
+        *n = nStations;
+        return XN_OK;
+    }
+    if (cap < nStations) {
+        *n = nStations;      // **需求数**（`XN_OVERFLOW` 必须写出需求数）
+        return XN_OVERFLOW;  // `buf` 内容**不得依赖**（本实现**一个字节都不写**）
+    }
+
+    // ── 阶段 ③：工时核算（**一次遍历整条刀路**；逐 Move 记到它所属的工位）──
+    XnTimeCtx ctx = {};
+    const XnStatus stPrep = sPrepareTime(part, opts, "XnSimTime_ComputeStations", &ctx);
+    if (stPrep != XN_OK) {
+        return stPrep;   // 失败路径不改写调用方出参
+    }
+    // 逐工位累加器（**临时 Arena**；分配失败**如实报** `XN_OOM`）
+    XnArena* owned = nullptr;
+    XnStatus st = XnArena_Create(&owned, nullptr);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnTimeAccum* accs = nullptr;
+    st = XN_ARENA_NEW(owned, XnTimeAccum, nStations, &accs);
+    if (st != XN_OK) {
+        XnArena_Destroy(owned);
+        return st;   // `XN_OOM`：如实上报，**不静默降级**
+    }
+    /* 逐工位模式**不记**最严重空切的定位记录（该记录**无逐工位的公共面**）⇒
+       `topAir` 传空 ⇒ **不影响任何工时数字**（记录只是定位信息，不是工时）。 */
+    const XnStatus stAcc = sAccumulateTime(tp, ctx, accs, nStations, true, nullptr, nullptr);
+    if (stAcc != XN_OK) {
+        XnArena_Destroy(owned);
+        return stAcc;   // 失败路径不改写调用方出参
+    }
+
+    // ── 阶段 ④：写回（**成功路径一次性写全**）────────────────────────────
+    for (int32_t k = 0; k < nStations; ++k) {
+        const XnTimeTotals t = sDeriveTotals(ctx, accs[k]);
+        buf[k].structSize = static_cast<int32_t>(sizeof(XnSimStationTime));
+        buf[k].station = k;
+        buf[k].nMoves = accs[k].nMoves;
+        buf[k].nCutMoves = accs[k].nCutMoves;
+        buf[k].cutTimeSec = t.cutTimeSec;
+        buf[k].totalTimeSec = t.totalTimeSec;
+    }
+    *n = nStations;
+    XnArena_Destroy(owned);
     return XN_OK;
 }

@@ -59,10 +59,21 @@
  *      **本文件是"before/after 的判别器"**：新断言在 pristine 树上**必红**
  *      （旧行为给出的是"看起来合理"的错数：0 / inf / 名义进给），在本树上
  *      **必绿**；合法路径的产出**逐位指纹**在两棵树上**逐字节相同**。
+ *
+ *      **W146：逐工位工时分解（`XnSimTime_ComputeStations`）**——形态是**引擎侧
+ *      单遍累加 + 按工位归属**（D-174 裁①）⇒ **一次遍历整条刀路**，把每条 Move
+ *      的段工时记到它**所属的工位**上 ⇒ **不丢任何段**（宿主侧切片会丢掉被切那条
+ *      段首条 Move 的**整条**工时）。本文件钉住六条判据：**不丢段**（Σ 各工位
+ *      vs 整条，**绝对容差 1e-12**——求和结合律不同 ⇒ **不得**用零容差）、
+ *      **同一段工时逐位相等**（工位里只有一条贡献 Move 时可逐位比对）、
+ *      **工位划分与门面 `XnSim_RunStations` 一致**（用本入口算出的工位数去调门面
+ *      ⇒ 被接受；多给 / 少给一个 ⇒ 门面**必须**报 `XN_BAD_PARAM`）、
+ *      **两段式契约**（容量不足 ⇒ `XN_OVERFLOW` + `*n` 写需求数 + `buf` 不可依赖；
+ *      `buf == NULL` ⇒ 只取工位数）、**失败路径不改写出参**、**确定性**。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Diag,Mem,Status,Store,
- *           Thread}.h、XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/Toolpath.h、
- *           XN/Sim/Time.h
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Diag,Handle,Mem,Status,
+ *           Store,Thread}.h、XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/Toolpath.h、
+ *           XN/Sim/{Sim,Time}.h
  *  导出:   用例 Unit.SimTimeFeedOverride
  *  不变量: 非有限倍率 ⇒ 旧入口返回 NaN、新入口返回 XN_BAD_PARAM 且不改写出参；
  *          合法倍率 ⇒ 两入口逐位相同；总工时对非有限倍率显式失真（NaN）；
@@ -72,6 +83,11 @@
  *  线程:   单线程（测试工具；诊断环形缓冲是进程级全局，本用例独占其读写窗口）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev5  W146 / D-174 裁①：并入**逐工位工时分解**（`…Stations`）
+ *                     的六条判据（**未新增用例名**——用例声明清单在
+ *                     `tests/Framework/TestMain.cpp`，**不在本组路权** ⇒ 并入已
+ *                     登记的 `Unit.SimTimeFeedOverride`）。为此新增**测试夹具**
+ *                     （带工位标记的刀路）与 `XN/Sim/Sim.h` 的引用（门面交叉验证）。
  *      2026-10-20  rev4  W74 裁决③：并入"`Compute` 的**刀具侧**诊断**上提**到
  *                     **调用级**"的判别性断言（新增 ⑪ 节：**4 条切削 Move** +
  *                     **非有限 `tool->dia`** ⇒ 刀具侧诊断**恰好 1 条**；pristine
@@ -90,6 +106,7 @@
  *                     失败契约 + 总工时 before/after；D-89 ③）
  *============================================================================*/
 #include "XN/Core/Diag.h"
+#include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
 #include "XN/Core/Store.h"
@@ -97,6 +114,7 @@
 #include "XN/Math/Pos.h"
 #include "XN/Tool/Tool.h"
 #include "XN/Motion/Toolpath.h"
+#include "XN/Sim/Sim.h"
 #include "XN/Sim/Time.h"
 
 #include <cmath>
@@ -314,6 +332,43 @@ XnStatus MakeMultiFeedToolpath(XnArena* arena, int32_t nMoves, XnToolpath** out)
     }
     for (int32_t i = 0; i < nMoves; ++i) {
         const XnMove mv = MakeFeedMove(static_cast<double>(i) * 100.0, 0.0, 0.0, 100.0);
+        st = XnToolpath_Push(tp, &mv);
+        if (st != XN_OK) {
+            return st;
+        }
+    }
+    *out = tp;
+    return XN_OK;
+}
+
+/// 造一条**带工位标记**的刀路（`XN_LINK_STATION`；FEED 切削 Move）。
+///
+/// @note **标记归属**：第 j 个标记**开启**第 j 个工位（0 起）⇒ **标记本身属
+///       该工位**；**第一个标记之前**的那段刀位归**第 0 工位**（与门面
+///       `XnSim_RunStations` **同一份判据**：`src/Sim/StationIndex.h`）。
+/// @note 相邻 Move 相距 100 mm（轴对齐 ⇒ 段长 **100 mm 逐位精确**）；第 1 条的
+///       段长为 0（无前驱）⇒ 名义进给 100 mm/min 时每段工时 **60 s 逐位精确**。
+/// @param arena   内存池（刀路归属之）
+/// @param nMoves  刀路里的 Move 条数（>= 1）
+/// @param marks   标记所在的 Move 下标（**升序**；可空 = 无标记）
+/// @param nMarks  标记数（0 = 无标记 ⇒ 整条刀路归**工位 0**，工位数 = 1）
+/// @param out     接收刀路指针
+/// @return `XN_OK`；分配或写入失败时返回相应状态码
+XnStatus MakeStationToolpath(XnArena* arena, int32_t nMoves, const int32_t* marks,
+                             int32_t nMarks, XnToolpath** out)
+{
+    XnToolpath* tp = nullptr;
+    XnStatus st = XnToolpath_Create(arena, &tp);
+    if (st != XN_OK) {
+        return st;
+    }
+    for (int32_t i = 0; i < nMoves; ++i) {
+        XnMove mv = MakeFeedMove(static_cast<double>(i) * 100.0, 0.0, 0.0, 100.0);
+        for (int32_t k = 0; k < nMarks; ++k) {
+            if (marks[k] == i) {
+                mv.link = XN_LINK_STATION;
+            }
+        }
         st = XnToolpath_Push(tp, &mv);
         if (st != XN_OK) {
             return st;
@@ -635,6 +690,14 @@ XN_TEST(Unit, SimTimeFeedOverride)
             XN_CHECK_TRUE(std::isnan(bd.cutTimeSec));
             XN_CHECK_TRUE(std::isnan(bd.materialCutTimeSec));
             XN_CHECK_TRUE(std::isnan(bd.minActualFeed));
+            /* **W146 补的回归护栏**：进给统计量**两个**都必须显式失真 ⇒
+             * `avgActualFeed` 与 `minActualFeed` **同款**为 NaN（一个坏进给 ⇒
+             * 整份进给统计都不可信）。本断言在 W146 的重构中**真的红过一次**
+             * （重构时 `avgActualFeed` 漏了 `feedSampleUnknown ⇒ NaN` 这条覆盖
+             * ⇒ 它给出 0.0 = "平均进给是 0" ⇒ 一个**看起来合理**的错数）⇒
+             * 由 pristine 树与本树的 **A/B 逐位对照**发现（`build/wave/
+             * w146_ab_compare.cpp`）。**不得**再删。 */
+            XN_CHECK_TRUE(std::isnan(bd.avgActualFeed));
             /* **长度**仍如实给出（长度是已知量，不因工时未知而丢失） */
             XN_CHECK_TRUE(BitsOf(&bd.cutLength) == BitsOf(&kHundred));
             XN_CHECK_EQ(bd.nCutMoves, 2);
@@ -1029,6 +1092,222 @@ XN_TEST(Unit, SimTimeFeedOverride)
                 XN_CHECK_TRUE(BitsOf(&r) == BitsOf(&kZero));
             }
             XN_CHECK_EQ(capped, 0);
+        }
+    }
+
+    /* ── ⑭ 逐工位工时分解（`XnSimTime_ComputeStations`；W146 / D-174 裁①）──────
+     *    **为什么并入本用例**：新增用例名须经 `tests/Framework/TestMain.cpp` 的
+     *    **声明清单**（**不在本组路权**）⇒ 并入**已登记**用例可让判据**本轮即执行**。
+     *
+     *    **形态**：**引擎侧单遍累加 + 按工位归属**（D-174 裁①）⇒ **一次遍历整条
+     *    刀路**，把每条 Move 的段工时记到它**所属的工位**上 ⇒ **不丢任何段**
+     *    （宿主侧切片会丢掉被切那条段首条 Move 的**整条**工时）。
+     *
+     *    ① **不丢段**：Σ 各工位 `cutTimeSec` 与整条 `cutTimeSec` 之差 **≤ 1e-12**
+     *       （**不用零容差**：整条是**单**累加器、各工位是**各自**累加器 ⇒
+     *       **求和结合律不同** ⇒ 至多差 1 ULP 量级——这是**结构性**的，不是缺陷）。
+     *    ② **逐位一致（同一段工时）**：工位里**只有一条**贡献 Move 时，该工位的
+     *       `cutTimeSec` **就是**那条 Move 的段工时 ⇒ 可与整条模式**逐位**比对
+     *       ⇒ 证明两模式**同一套算法**（**不是"两套近似"**）。
+     *    ③ **工位划分与门面逐位一致**：门面 `XnSim_RunStations` 对"工位数与刀路里
+     *       的标记数不符"是**显式报错**的 ⇒ 用**本入口算出的工位数**去调门面：
+     *       被接受 ⇒ 两侧工位数一致；故意多给 / 少给一个 ⇒ 门面**必须**报
+     *       `XN_BAD_PARAM`（**判别性**：证明确有这一判据在把关）。
+     *    ④ **两段式契约**：`cap` 不足 ⇒ `XN_OVERFLOW` + `*n` 写**需求数** +
+     *       `buf` **不可依赖**；`buf == NULL` ⇒ **只取工位数**；**零标记** ⇒
+     *       工位数 = 1（整条归工位 0；与门面**同款**）。
+     *    ⑤ **失败路径不改写出参**。
+     *    ⑥ **确定性**：同输入两次 ⇒ 逐位相同。 */
+    {
+        XnSimTimeOpts sOpts;
+        memset(&sOpts, 0, sizeof(sOpts));
+        sOpts.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
+        const double kOneTwenty = 120.0;
+        const double kOneEighty = 180.0;
+        const double kTwoForty = 240.0;
+
+        /* ── 刀路 A：**两个工位标记**（5 条 Move；段长 100 mm 逐位精确）──────
+         *    move0 (0,0,0)   NONE     → 工位 0
+         *    move1 (100,0,0) STATION  → 工位 0（**第一个标记开启工位 0**）
+         *    move2 (200,0,0) NONE     → 工位 0
+         *    move3 (300,0,0) STATION  → 工位 1（**第二个标记开启工位 1**）
+         *    move4 (400,0,0) NONE     → 工位 1
+         *    ⇒ 工位数 = 2；工位 0 = 3 条、工位 1 = 2 条；整条 4 段 × 60 s。 */
+        const int32_t marksA[2] = {1, 3};
+        XnToolpath* tpA = nullptr;
+        XN_CHECK_STATUS(MakeStationToolpath(arena, 5, marksA, 2, &tpA));
+        XN_REQUIRE_TRUE(tpA != nullptr);
+
+        XnSimTimeBreakdown wholeA;
+        memset(&wholeA, 0, sizeof(wholeA));
+        wholeA.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+        XN_CHECK_STATUS(XnSimTime_Compute(0, &sOpts, tpA, &wholeA));
+        XN_CHECK_EQ(wholeA.nMoves, 5);
+        XN_CHECK_EQ(wholeA.nCutMoves, 5);
+        XN_CHECK_TRUE(BitsOf(&wholeA.cutTimeSec) == BitsOf(&kTwoForty));
+
+        XnSimStationTime stA[2];
+        memset(stA, 0, sizeof(stA));
+        int32_t nStA = 0;
+        XN_CHECK_STATUS(XnSimTime_ComputeStations(0, &sOpts, tpA, stA, 2, &nStA));
+        XN_CHECK_EQ(nStA, 2);
+        XN_CHECK_EQ(stA[0].structSize, static_cast<int32_t>(sizeof(XnSimStationTime)));
+        XN_CHECK_EQ(stA[0].station, 0);
+        XN_CHECK_EQ(stA[1].station, 1);
+        XN_CHECK_EQ(stA[0].nMoves, 3);      // 工位 0 = move0 / move1(标记) / move2
+        XN_CHECK_EQ(stA[1].nMoves, 2);      // 工位 1 = move3(标记) / move4
+        XN_CHECK_EQ(stA[0].nCutMoves, 3);
+        XN_CHECK_EQ(stA[1].nCutMoves, 2);
+        XN_CHECK_TRUE(BitsOf(&stA[0].cutTimeSec) == BitsOf(&kOneTwenty));
+        XN_CHECK_TRUE(BitsOf(&stA[1].cutTimeSec) == BitsOf(&kOneTwenty));
+
+        /* ① **不丢段**：Σ 各工位 = 整条（**绝对容差**，非零容差：求和结合律不同） */
+        const double sumCutA = stA[0].cutTimeSec + stA[1].cutTimeSec;
+        XN_CHECK_NEAR(sumCutA, wholeA.cutTimeSec, 1.0e-12,
+                      "Σ 各工位切削工时 vs 整条（绝对容差 1e-12；求和结合律不同 ⇒ 不用零容差）");
+        const double sumTotA = stA[0].totalTimeSec + stA[1].totalTimeSec;
+        XN_CHECK_NEAR(sumTotA, wholeA.totalTimeSec, 1.0e-12,
+                      "Σ 各工位总工时 vs 整条（绝对容差 1e-12）");
+        /* 本例各段 60 s **逐位精确** ⇒ 两者的求和结合律**不产生**差异 */
+        XN_CHECK_TRUE(BitsOf(&sumCutA) == BitsOf(&wholeA.cutTimeSec));
+        XN_NOTE("stations(A): n=%d s0{moves=%d cut=%.17g} s1{moves=%d cut=%.17g} "
+                "sum=%.17g whole=%.17g", nStA, stA[0].nMoves, stA[0].cutTimeSec,
+                stA[1].nMoves, stA[1].cutTimeSec, sumCutA, wholeA.cutTimeSec);
+
+        /* ── 刀路 B：**三个工位**；工位 1 / 2 **各只有一条**贡献 Move ───────
+         *    ⇒ 每个工位的 `cutTimeSec` **就是**那条 Move 的段工时 ⇒ 可与整条
+         *    模式**逐位**比对（**同一段工时逐位相等**的判别性证据）。 */
+        const int32_t marksB[3] = {1, 2, 3};
+        XnToolpath* tpB = nullptr;
+        XN_CHECK_STATUS(MakeStationToolpath(arena, 4, marksB, 3, &tpB));
+        XN_REQUIRE_TRUE(tpB != nullptr);
+        XnSimTimeBreakdown wholeB;
+        memset(&wholeB, 0, sizeof(wholeB));
+        wholeB.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+        XN_CHECK_STATUS(XnSimTime_Compute(0, &sOpts, tpB, &wholeB));
+        XN_CHECK_TRUE(BitsOf(&wholeB.cutTimeSec) == BitsOf(&kOneEighty));
+        XnSimStationTime stB[3];
+        memset(stB, 0, sizeof(stB));
+        int32_t nStB = 0;
+        XN_CHECK_STATUS(XnSimTime_ComputeStations(0, &sOpts, tpB, stB, 3, &nStB));
+        XN_CHECK_EQ(nStB, 3);
+        XN_CHECK_EQ(stB[0].nMoves, 2);
+        XN_CHECK_EQ(stB[1].nMoves, 1);
+        XN_CHECK_EQ(stB[2].nMoves, 1);
+        XN_CHECK_TRUE(BitsOf(&stB[1].cutTimeSec) == BitsOf(&kSixty));
+        XN_CHECK_TRUE(BitsOf(&stB[2].cutTimeSec) == BitsOf(&kSixty));
+
+        /* ── ③ 工位划分与门面 `XnSim_RunStations` 逐位一致 ───────────────────
+         *    门面把"工位数与刀路里的标记数不符"当**显式错误**（不裁剪、不投影）
+         *    ⇒ 用**本入口算出的工位数**去调门面：被接受 ⇒ 两侧一致；多给 / 少给
+         *    一个 ⇒ 门面**必须**报 `XN_BAD_PARAM`（**判别性**）。 */
+        {
+            XnGougeStation gIn[4];
+            memset(gIn, 0, sizeof(gIn));
+            for (int32_t k = 0; k < 4; ++k) {
+                gIn[k].structSize = static_cast<int32_t>(sizeof(XnGougeStation));
+                gIn[k].station = k;
+                gIn[k].stock = nullptr;        // 缺包络 ⇒ 该工位**不判**（不误判）
+                gIn[k].tool = XN_HANDLE_NULL;
+            }
+            XnGougeStationResult gOut[4];
+            memset(gOut, 0, sizeof(gOut));
+            XnSimReport gRep;
+            memset(&gRep, 0, sizeof(gRep));
+            gRep.structSize = static_cast<int32_t>(sizeof(XnSimReport));
+            XnSimStationsReq gReq;
+            memset(&gReq, 0, sizeof(gReq));
+            gReq.structSize = static_cast<int32_t>(sizeof(XnSimStationsReq));
+            gReq.part = 0;
+            gReq.op = XN_HANDLE_NULL;
+            gReq.tp = tpA;
+            gReq.mach = XN_HANDLE_NULL;
+            gReq.opts = nullptr;
+            gReq.stations = gIn;
+            gReq.nStations = nStA;            // ← **本入口算出的**工位数
+            gReq.stock = nullptr;
+            gReq.out = gOut;
+            gReq.outCap = 4;
+            gReq.rep = &gRep;
+            /* 门面**接受**这个工位数（工位数不符 ⇒ 门面报 `XN_BAD_PARAM`） */
+            const XnStatus stG = XnSim_RunStations(&gReq);
+            XN_CHECK_TRUE(stG != XN_BAD_PARAM);
+            XN_CHECK_EQ(gOut[0].station, 0);
+            XN_CHECK_EQ(gOut[1].station, 1);
+            /* 故意**多给**一个工位 ⇒ 门面**必须**报错（判别性） */
+            gReq.nStations = 3;
+            XN_CHECK_STATUS_EQ(XnSim_RunStations(&gReq), XN_BAD_PARAM);
+            /* 故意**少给**一个工位 ⇒ 门面**必须**报错（判别性） */
+            gReq.nStations = 1;
+            XN_CHECK_STATUS_EQ(XnSim_RunStations(&gReq), XN_BAD_PARAM);
+        }
+
+        /* ── ④ 两段式契约：容量不足 ⇒ `XN_OVERFLOW` + `*n` 写**需求数** ───── */
+        {
+            XnSimStationTime over[2];
+            memset(over, 0, sizeof(over));
+            over[0].station = 777;            // 哨兵
+            over[0].structSize = 999;         // 哨兵
+            int32_t nOver = 4242;             // 哨兵
+            XN_CHECK_STATUS_EQ(XnSimTime_ComputeStations(0, &sOpts, tpA, over, 1, &nOver),
+                               XN_OVERFLOW);
+            XN_CHECK_EQ(nOver, 2);                     // **需求数**（必须写出）
+            /* `buf` 内容**不得依赖**（本实现**一个字节都不写**）⇒ 哨兵仍在 */
+            XN_CHECK_EQ(over[0].station, 777);
+            XN_CHECK_EQ(over[0].structSize, 999);
+        }
+        /* `buf == NULL` ⇒ **只取工位数**（长度查询；不读机床 / 刀具） */
+        {
+            int32_t nOnly = 0;
+            XN_CHECK_STATUS(XnSimTime_ComputeStations(0, &sOpts, tpA, nullptr, 0, &nOnly));
+            XN_CHECK_EQ(nOnly, 2);
+        }
+        /* **零标记** ⇒ 工位数 = 1（整条刀路归**工位 0**；与门面**同款**） */
+        {
+            XnToolpath* tpC = nullptr;
+            XN_CHECK_STATUS(MakeStationToolpath(arena, 3, nullptr, 0, &tpC));
+            XN_REQUIRE_TRUE(tpC != nullptr);
+            XnSimStationTime stC[1];
+            memset(stC, 0, sizeof(stC));
+            int32_t nC = 0;
+            XN_CHECK_STATUS(XnSimTime_ComputeStations(0, &sOpts, tpC, stC, 1, &nC));
+            XN_CHECK_EQ(nC, 1);
+            XN_CHECK_EQ(stC[0].nMoves, 3);
+            XN_CHECK_EQ(stC[0].nCutMoves, 3);
+        }
+
+        /* ── ⑤ 失败路径不改写出参（`opts->structSize` 不符 ⇒ `XN_BAD_PARAM`）─ */
+        {
+            XnSimTimeOpts badOpts;
+            memset(&badOpts, 0, sizeof(badOpts));
+            badOpts.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts)) + 1;
+            XnSimStationTime badBuf[2];
+            memset(badBuf, 0, sizeof(badBuf));
+            badBuf[0].station = 777;
+            int32_t nBad = 4242;
+            XN_CHECK_STATUS_EQ(XnSimTime_ComputeStations(0, &badOpts, tpA, badBuf, 2, &nBad),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(nBad, 4242);            // 哨兵未被改写
+            XN_CHECK_EQ(badBuf[0].station, 777);
+        }
+
+        /* ── ⑥ 确定性：同输入两次 ⇒ 逐位相同 ─────────────────────────────── */
+        {
+            XnSimStationTime d1[2];
+            XnSimStationTime d2[2];
+            memset(d1, 0, sizeof(d1));
+            memset(d2, 0, sizeof(d2));
+            int32_t n1 = 0;
+            int32_t n2 = 0;
+            XN_CHECK_STATUS(XnSimTime_ComputeStations(0, &sOpts, tpA, d1, 2, &n1));
+            XN_CHECK_STATUS(XnSimTime_ComputeStations(0, &sOpts, tpA, d2, 2, &n2));
+            XN_CHECK_EQ(n1, n2);
+            for (int32_t k = 0; k < 2; ++k) {
+                XN_CHECK_TRUE(BitsOf(&d1[k].cutTimeSec) == BitsOf(&d2[k].cutTimeSec));
+                XN_CHECK_TRUE(BitsOf(&d1[k].totalTimeSec) == BitsOf(&d2[k].totalTimeSec));
+                XN_CHECK_EQ(d1[k].nMoves, d2[k].nMoves);
+                XN_CHECK_EQ(d1[k].nCutMoves, d2[k].nCutMoves);
+            }
         }
     }
 

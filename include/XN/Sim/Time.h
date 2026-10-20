@@ -70,7 +70,8 @@
  *           motion/toolpath、sim/sim
  *  导出:   XnSimTimeSeg、XnSimTimeIssue、XnSimTimeBreakdown、XnSimTimeOpts、
  *           XnSimAirCutProbe、XnSimTime_EffectiveFeed、
- *           XnSimTime_EffectiveFeedEx、XnSimTime_Compute，以及内置空切记录
+ *           XnSimTime_EffectiveFeedEx、XnSimTime_Compute、XnSimStationTime、
+ *           XnSimTime_ComputeStations，以及内置空切记录
  *           条数上限宏 `XN_SIM_TIME_TOP_AIR_MAX`
  *  不变量: `totalTimeSec` == 切削（含空切）+ 换刀 + 定向 + 快移 + 定位稳定；
  *          `materialCutTimeSec` + `airCutTimeSec` == `cutTimeSec`；
@@ -79,6 +80,24 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev8  **D-180 负责人订正（纯注释、零布局变化、零 ABI）**：补两个
+ *                    入口的**句柄类错误码**：`XnSimTime_Compute` 与
+ *                    `XnSimTime_ComputeStations` 的实现**都**传播
+ *                    `XN_WRONG_PARTITION`（`opts` 内的机床 / 刀具句柄不属本分区）与
+ *                    `XN_STALE_HANDLE`（句柄悬空）——但公共头的 `@retval` **两个入口都
+ *                    没列** ⇒ 调用方按 `@retval` 写错误处理会**漏掉这两类**。
+ *                    ⇒ 现补上（**新入口与既有入口同款**）。⚠️ **这是负责人派工单里
+ *                    的规格遗漏**（逐字指定的 `@retval` 只列了两条）⇒ 组员按资料写、
+ *                    如实登记后由负责人补齐（23 篇 D-180 已登记该错）。
+ *                    另补：`XnSimTime_ComputeStations` 的**“只取工位数”模式不读
+ *                    机床 / 刀具**（刻意差异 ⇒ 两模式失败口径不同 ⇒ 调用方可见）。
+ *                    **结构体 / 枚举 / 函数签名一个未改**。
+ *      2026-10-21  rev7  **W146 / D-174 裁①：追加逐工位工时入口**（**只追加**、
+ *                    零布局变化、零 ABI 破坏）：① `XnSimStationTime`（逐工位的工时
+ *                    分解；**每工位一条**）；② `XnSimTime_ComputeStations`（**引擎侧
+ *                    单遍累加 + 按工位归属**的逐工位工时；口径与 `XnSimTime_Compute`
+ *                    **同款** ⇒ 两模式**同一段工时逐位相等**）。**既有结构体 / 枚举 /
+ *                    函数签名一个未改**。
  *      2026-10-21  rev6  **W139 查实 / D-174 裁定：补“切片式分段”的工时口径注记**
  *                    （**纯注记、零布局变化、零 ABI 破坏**）：① 披露“把刀路切成两
  *                    段分别求解 ⇒ 后一段首条 Move 的工时整条丢掉”的陷阱，并指明
@@ -316,6 +335,8 @@ XnStatus XnSimTime_EffectiveFeedEx(const XnMove* mv, const XnTool* tool,
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
  * @retval XN_SIM_FAULT 执行失败（原因见 `out->fault`）。
+ * @retval XN_WRONG_PARTITION `opts` 内的机床 / 刀具句柄不属本分区。
+ * @retval XN_STALE_HANDLE `opts` 内的机床 / 刀具句柄悬空。
  * @note **工时链的四段**：① 切削 = Σ(段长 / 实际进给)，其中空切单列；② 换刀 =
  *       `toolChangeSec` × 换刀次数（ATC），并在机床支持 M19（`spindle.orientable`
  *       非 0）时叠加 `orientSec` × 定向次数；③ 快移 = Σ(段长 / 快移速率)；
@@ -396,6 +417,52 @@ XnStatus XnSimTime_EffectiveFeedEx(const XnMove* mv, const XnTool* tool,
  */
 XnStatus XnSimTime_Compute(int32_t part, const XnSimTimeOpts* opts,
                            const XnToolpath* tp, XnSimTimeBreakdown* out);
+
+/// 逐工位的工时分解（**单遍累加**；每工位一条）[STABLE]
+typedef struct XnSimStationTime {
+    int32_t structSize;   ///< 必须为 `sizeof(XnSimStationTime)`；版本化打头
+    int32_t station;      ///< 工位号（0 起；与 IR 的 `XN_LINK_STATION` **出现序**一致）
+    int32_t nMoves;       ///< 归属该工位的 Move 数（含该工位内的全部 kind）
+    int32_t nCutMoves;    ///< 其中参与切削的 Move 数（口径同 `nCutMoves`）
+    double  cutTimeSec;   ///< 该工位的切削工时（s）
+    double  totalTimeSec; ///< 该工位的总工时（s；含快移与定位稳定）
+} XnSimStationTime;
+
+/**
+ * @brief 逐工位分解整条刀路的工时（**单遍累加**）。[STABLE]
+ * @param[in]  part 所属分区号。
+ * @param[in]  opts 时间选项（**可空** = 用缺省；口径与 `XnSimTime_Compute` **同款**）。
+ * @param[in]  tp   刀路（只读）。
+ * @param[out] buf  接收逐工位结果（**调用方提供**的缓冲，容量 `cap`）。
+ * @param[in]  cap  `buf` 的容量（元素数；**0** = 只取工位数）。
+ * @param[out] n    接收工位数（成功时为已写入数；溢出时为**需求数**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容**不得依赖**。
+ * @retval XN_BAD_PARAM 参数非法或 `opts->structSize` 不符。
+ * @retval XN_WRONG_PARTITION `opts` 内的机床 / 刀具句柄不属本分区。
+ * @retval XN_STALE_HANDLE `opts` 内的机床 / 刀具句柄悬空。
+ * @note **“只取工位数”模式不读机床 / 刀具**（**刻意的差异**）：`buf == NULL` 时本入口只做
+ *       **数工位**这一遍（`XN_OK` + `*n` = 工位数）⇒ **不读** `opts->mach` / `opts->tool`
+ *       ⇒ 该模式**不产生**句柄类错误——口径同 `XnSimReport_Serialize` 的“长度查询”
+ *       （`buf == NULL` ⇒ 只给长度）⇒ 容量查询**不该**被句柄问题挡住。
+ *       ⚠️ ⇒ **两模式的失败口径不同**：要工时，就得给**有效**的句柄。
+ * @note **工位划分口径与 `XnSim_RunStations` 逐位一致**：IR 里的 `XN_LINK_STATION` 标记
+ *       **按索引升序**出现 ⇒ 第 j 个标记**开启**第 j 个工位（0 起）⇒ **n 个标记 = n 个
+ *       工位**；**第一个标记之前**的那段刀位归**第 0 工位**。
+ * @note **为什么必须"单遍"而不是"切片"**（D-174 实测）：段长按「上一 Move 的刀尖 → 本 Move
+ *       的刀尖」算 ⇒ 切片后**后一段的首条 Move 没有上一 Move** ⇒ 被切那条段的工时**整条
+ *       丢掉**；且切片与整条的**求和结合律**不同 ⇒ 中间切点**可差 1 ULP 量级**。⇒ 本入口
+ *       **一次遍历整条刀路**，把每条 Move 的段工时记到它**所属的工位**上 ⇒ **不丢任何段**。
+ * @note **各工位之和与整条工时不是逐位相等**：整条是 `((t1+t2)+t3)+…` 的单累加器，各工位是
+ *       **各自**的累加器 ⇒ 两者的**求和结合律不同** ⇒ **至多差 1 ULP 量级**。⇒ 调用方比较
+ *       时**不得**用零容差（用 `1e-12` 之类的绝对容差即可）。
+ * @note **本入口只做工时，不做材料**：材料口径**不可按段分解**（"切到料 / 空切"判定依赖
+ *       **跨 Move 的去除历史**，D-174）⇒ 材料必须**整条算一次**。
+ * @see XnSimTime_Compute
+ */
+XnStatus XnSimTime_ComputeStations(int32_t part, const XnSimTimeOpts* opts,
+                                   const XnToolpath* tp,
+                                   XnSimStationTime* buf, int32_t cap, int32_t* n);
 
 #ifdef __cplusplus
 } /* extern "C" */
