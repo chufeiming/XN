@@ -143,6 +143,7 @@ include/XN/     公共契约头（API-First，ABI 冻结）—— 只读，禁�
 src/            实现层（按层分目录，CMake 自动 GLOB 收集，新增 .cpp 无需改 CMake）
 tests/          Framework(断言/Runner) · Contract(枚举/布局/宏/段映射) · Unit · GTest
 bench/          性能基准
+demo/           端到端演示程序（demo/xn_demo.cpp：一条链走完 + 当场自证）
 tools/          abi / depscan / plancheck / lint / contract_check / xn_watch
 cmake/          XNPlatform（平台假设审计）· XNGates（门禁注册）
 docs/ABI/       ABI 快照基线
@@ -177,6 +178,14 @@ python3 tools/abi.py --check --baseline docs/ABI/XN_0.1.0-abi.txt
 - **构建目录必须专用**（如 `/tmp/xnW22a`），**不得共用** `/tmp/xn_watch_build` 或他组目录。
 - **不得改门禁脚本**、不得改 `tools/lint-bless.txt` 绕过自己的问题。
 - 常驻守望进程：`python3 tools/xn_watch.py --interval 8 --outdir build/watch --builddir <builddir>`。
+
+**端到端演示**（验证"可行且自洽"用；不参与任何门禁）：
+```bash
+cmake -S . -B <builddir> -G Ninja -DCMAKE_BUILD_TYPE=Dev -DXN_WITH_XK=OFF -DXN_BUILD_TESTS=ON
+cmake --build <builddir> -j 8
+<builddir>/bin/xn_demo      # 毛坯→刀路→连刀→NC→回读等价→工时→材料→安全，自带 10 项自证
+```
+（`XK=ON` 构型下多跑材料核算与过切校核；`XK=OFF` 下**诚实降级**并如实标注未执行的环节。）
 
 ---
 

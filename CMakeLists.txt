@@ -374,6 +374,14 @@ if(XN_BUILD_BENCH)
     endif()
 endif()
 
+# ── 端到端演示 ────────────────────────────────────────────────────────────────
+# **与 bench 的分工**：bench 是**性能**量具（G6 门禁）；demo 是**可行性/正确性**
+# 的活证据（13 篇 §7 的演示关卡落地物）⇒ demo **不进任何门禁**，但**必须能构建**
+# （构建期失败会被所有构型发现 ⇒ 等于半个门禁）。
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/demo/CMakeLists.txt")
+    add_subdirectory(demo)
+endif()
+
 # ── 门禁（G1–G8 + 幽灵 API + 死选项）────────────────────────────────────────
 # 门禁脚本与构建解耦：既可作 ctest 项，也可 CI 独立调用。
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
