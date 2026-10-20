@@ -15,10 +15,10 @@
 #   **只登记真正审计并处理完的条目**；不得把全树一次性登记为已审计（那是假绿）
 #   ⇒ 未登记的条目让门禁**如实红着**，作为下一批清零的驱动。
 #
-# ── 当前状态（W94 批次后，2026-10-20；**唯一**的实时统计段）────────────────
+# ── 当前状态（W95 批次后，2026-10-20；**唯一**的实时统计段）────────────────
 #   全树清单 1112 条（64 个公共头 / 117 个含 double 的结构体 / 162 个入参方向入口）
-#   本台账已登记 922 条（逐条）+ 27 条（族级 / 不可枚举）
-#   ⇒ 未审计 148 条 + 盲区 7 个 ⇒ 待处理 155 条 ⇒ 门禁**故意红**（未审计即红）
+#   本台账已登记 957 条（逐条）+ 27 条（族级 / 不可枚举）
+#   ⇒ 未审计 113 条 + 盲区 7 个 ⇒ 待处理 120 条 ⇒ 门禁**故意红**（未审计即红）
 #   台账陈旧 0 条 / 坏条目 0 条。
 #   （下方各批次的"未审计 N 条"是该批次的**历史快照**，不是当前值。）
 #
@@ -57,6 +57,21 @@
 #   且 fault 位置位。合法入参**逐位不变**（D-93 位模式硬判据）。
 #   **判别性**：同一测试文件在 pristine 树 **38 条断言失败（红）**、本树 **0（绿）**。
 #   （详见 `txt/XN/23_项目决策记录.md` 的 D-132。）
+#
+#   **W95 批次（L10 后处理层 Post 子层第三类浮点入参审计）实测**：Post 层 **35 条**
+#   未审计键逐条核完：NA **24** / PRE-EXISTING **11** / GUARD **0** ⇒
+#   未审计 148 → **113**（**-35**），台账 922 → **957** 条逐条，盲区 **7** 不变，
+#   陈旧 0 / 坏条目 0。
+#   本批的**真发现（P0，过切级）**：`XnModal_Decide` 的浮点守卫**到不了"压缩关闭"
+#   支路** ⇒ 非有限进给一路流到写出层（`Emitter.cpp` 以 `mv->feed > 0.0` 决定是否
+#   写 F 字，而 **NaN > 0.0 恒假**）⇒ **F 字被静默省略** ⇒ 改前实测产出 **7 个
+#   没有 F 字的 G01 切削块**（`XN_OK`）⇒ 机床沿用上一块进给 ⇒ 程序与刀路不一致
+#   ⇒ **过切**。W88 的端到端证据只覆盖 `modal = 1`，这条支路当时未被测到。
+#   修复两处：① `Modal.cpp` 的族内入口补**同判据同错误码**的四字段 `isfinite`
+#   守卫，**置于 `memset(dec,…)` 之前** ⇒ 失败路径不再改写出参；② `Emitter.cpp`
+#   的 `XnEmitter_Move` 补**新增覆盖**守卫（`mv->feed`/`mv->rpm`），置于**任何
+#   落笔之前**（必要原因：宏派发**先于**模态判定 ⇒ 判定层守卫覆盖不到宏/循环支路）。
+#   （详见 `txt/XN/23_项目决策记录.md` 的 D-133。）
 #
 #   **W85 批次（L4 几何准备层 GeomPrep 子层第三类浮点入参审计）实测**：把
 #   GeomPrep 层的**全部**浮点入参键（8 个入口 / **75 条**，比 W82 快照的 46 条
@@ -1294,3 +1309,38 @@ STRUCTFLOAT-FAMILY | XnSimHit@include/XN/Sim/Sim.h | 族级登记：浮点承载
 STRUCTFLOAT-FAMILY | XnSimIssue@include/XN/Sim/Report.h | 族级登记：浮点承载 `pt.x`/`pt.y`/`pt.z` 与 `magnitude` 经**指针**间接到达（`XnSimIssueList.issues`）⇒ 静态不可逐字段枚举 ⇒ 门禁**枚举不到**逐字段键 ⇒ 按结构体整体登记。本批已**完整审计**：问题记录由 `XnSimReport_Build` 产出，其量值与位置**继承**命中数组与空切记录数组 ⇒ 那两处的守卫（src/Sim/Report.cpp:651 / 676）**逐点建立**了本结构体的有限性不变式；`XnSimReport_Serialize` 的渲染侧（src/Sim/Report.cpp:535 起的 `sRenderIssuesSection`）**原样带过**（文本把非有限**显式**写成 `nan`，可见 ⇒ 不拒）。**不读 ⇒ 不判** | W94 | W94 Sim组
 STRUCTFLOAT-FAMILY | XnSimTimeIssue@include/XN/Sim/Time.h | 族级登记：浮点承载 `pt.x`/`pt.y`/`pt.z` 与 `magnitude` 经**数组**间接到达（`XnSimTimeBreakdown.topAirCut`）⇒ 静态不可逐字段枚举 ⇒ 门禁**枚举不到**逐字段键 ⇒ 按结构体整体登记。本批已**完整审计**并补守卫：`XnSimReport_Build`（src/Sim/Report.cpp:676，判 `!sFinite(ti.magnitude)` 与 `!sVecFinite(ti.pt)`）⇒ 非有限 ⇒ `XN_BAD_PARAM`，出参**逐字节未改写**（实测）；理由：报告的**可定位性**是本层的硬要求（文件头"报告必须可定位，否则使用者无法据此改参数"）⇒ NaN 量值 / 位置 ⇒ 不可定位。**不读 ⇒ 不判** | W94 | W94 Sim组
 STRUCTFLOAT-FAMILY | XnSimHeadEnv@include/XN/Sim/Clash.h | 族级登记：浮点承载 `radius`/`height`/`standoff` 经**指针**间接到达（`XnSimClashOpts.head`）⇒ 静态不可逐字段枚举 ⇒ 门禁**枚举不到**逐字段键 ⇒ 按结构体整体登记。本批已**完整审计**并补守卫：`XnSimClash_Check`（src/Sim/Clash.cpp:384，判三个分量）⇒ 非有限 ⇒ `XN_BAD_PARAM`，`res` **逐字节未改写**（实测）；理由：非有限半径 ⇒ 求交请求的 `compRadius` 是 NaN ⇒ 后端多半回"不相交" ⇒ **主轴头碰撞被静默漏检**（本层头注：主轴头碰撞是**安全事故**）。**不读不判**：`head->valid == 0`（外形未建模）⇒ 三个字段**不被读** ⇒ 此时**不判**（不误拒） | W94 | W94 Sim组
+STRUCTFLOAT | XnDialect_Builtin | XnDialectTable.feedMax | NA | 该入口只交出内置静态表的借用视图（src/Post/Dialect.cpp:698），不读该字段；该字段在全树只被初始化（七张内置表恒为 0.0，见 src/Post/Dialect.cpp:192 等七处）⇒ 不适用，不做跨域校验 | W95 | W95 Post组
+STRUCTFLOAT | XnDialect_Builtin | XnDialectTable.rapidMax | NA | 该入口只交出内置静态表的借用视图（src/Post/Dialect.cpp:698），不读该字段；该字段在全树只被初始化（七张内置表恒为 0.0，见 src/Post/Dialect.cpp:193 等七处）⇒ 不适用，不做跨域校验 | W95 | W95 Post组
+STRUCTFLOAT | XnDialect_Capable | XnDialectTable.feedMax | NA | 该入口只读 table->caps 并做纯按位与（src/Post/Dialect.cpp:718-730），不读该字段 ⇒ 不适用，不做跨域校验 | W95 | W95 Post组
+STRUCTFLOAT | XnDialect_Capable | XnDialectTable.rapidMax | NA | 该入口只读 table->caps 并做纯按位与（src/Post/Dialect.cpp:718-730），不读该字段 ⇒ 不适用，不做跨域校验 | W95 | W95 Post组
+STRUCTFLOAT | XnDialect_Find | XnDialectTable.feedMax | NA | 该入口只按名字返回已注册表的借用视图（src/Post/Dialect.cpp:670-696），不读该字段 ⇒ 不适用；实测：上限为 NaN 的表注册后查回仍为 NaN（位模式原样保留），见 Unit.PostDialectCapability | W95 | W95 Post组
+STRUCTFLOAT | XnDialect_Find | XnDialectTable.rapidMax | NA | 该入口只按名字返回已注册表的借用视图（src/Post/Dialect.cpp:670-696），不读该字段 ⇒ 不适用；实测：上限为 +Inf 的表查回仍为 +Inf，见 Unit.PostDialectCapability | W95 | W95 Post组
+STRUCTFLOAT | XnDialect_Register | XnDialectTable.feedMax | NA | 该入口把表整体转交 XnDialect_Validate（src/Post/Dialect.cpp:650）并登记，自身不读该字段 ⇒ 不适用；实测：上限为 NaN 的表注册照常成功（不误拒合法调用方） | W95 | W95 Post组
+STRUCTFLOAT | XnDialect_Register | XnDialectTable.rapidMax | NA | 该入口把表整体转交 XnDialect_Validate（src/Post/Dialect.cpp:650）并登记，自身不读该字段 ⇒ 不适用；实测：上限为 +Inf 的表注册照常成功（不误拒合法调用方） | W95 | W95 Post组
+STRUCTFLOAT | XnDialect_Validate | XnDialectTable.feedMax | NA | 该入口只校验表的整型字段与能力位自洽性（src/Post/Dialect.cpp:548-640），不读该字段 ⇒ 不适用；实测：上限为 NaN 的表仍判合法（W88 的同一裁决：对不读的字段做非有限校验属过度校验 ⇒ 会误拒合法调用方） | W95 | W95 Post组
+STRUCTFLOAT | XnDialect_Validate | XnDialectTable.rapidMax | NA | 该入口只校验表的整型字段与能力位自洽性（src/Post/Dialect.cpp:548-640），不读该字段 ⇒ 不适用；实测：上限为 +Inf 的表仍判合法（同 W88 裁决） | W95 | W95 Post组
+STRUCTFLOAT | XnEmitter_Begin | XnDialectTable.feedMax | NA | 该入口只读 dialect->modalRapid/modalFeed 并保存表指针（src/Post/Emitter.cpp:577-582），不读该字段 ⇒ 不适用；实测：上限为 NaN 时照常 Begin 成功，见 Unit.PostNcOutput | W95 | W95 Post组
+STRUCTFLOAT | XnEmitter_Begin | XnDialectTable.rapidMax | NA | 该入口只读 dialect->modalRapid/modalFeed 并保存表指针（src/Post/Emitter.cpp:577-582），不读该字段 ⇒ 不适用；实测：上限为 +Inf 时照常 Begin 成功，见 Unit.PostNcOutput | W95 | W95 Post组
+STRUCTFLOAT | XnModal_Decide | XnModalEvent.feed | PRE-EXISTING | 既有守卫已覆盖：st->feed/st->rpm/mev->feed/mev->rpm 四个字段任一非有限 ⇒ XN_BAD_PARAM（src/Post/Modal.cpp:321-324，W88 补齐）；守卫位于任何落笔之前 ⇒ 失败时 *dec 逐字节未改写（实测哨兵）；判据与错误码原样保留（D-102 ①） | W95 | W95 Post组
+STRUCTFLOAT | XnModal_Decide | XnModalEvent.rpm | PRE-EXISTING | 既有守卫已覆盖（同 src/Post/Modal.cpp:321-324 的四字段守卫）：非有限 ⇒ XN_BAD_PARAM，出参逐字节未改写（实测哨兵），判据与错误码原样保留（D-102 ①）；另：族内入口 xn_modal_decide_with_opts 以同判据同错误码前置到落笔之前（src/Post/Modal.cpp:406-409）⇒ 压缩关闭支路亦拒 | W95 | W95 Post组
+STRUCTFLOAT | XnModal_Decide | XnModalState.feed | PRE-EXISTING | 既有守卫已覆盖（同 src/Post/Modal.cpp:321-324 的四字段守卫）：非有限 ⇒ XN_BAD_PARAM，出参逐字节未改写（实测哨兵），判据与错误码原样保留（D-102 ①）；另：族内入口 xn_modal_decide_with_opts 以同判据同错误码前置到落笔之前（src/Post/Modal.cpp:406-409）⇒ 压缩关闭支路亦拒 | W95 | W95 Post组
+STRUCTFLOAT | XnModal_Decide | XnModalState.rpm | PRE-EXISTING | 既有守卫已覆盖（同 src/Post/Modal.cpp:321-324 的四字段守卫）：非有限 ⇒ XN_BAD_PARAM，出参逐字节未改写（实测哨兵），判据与错误码原样保留（D-102 ①）；另：族内入口 xn_modal_decide_with_opts 以同判据同错误码前置到落笔之前（src/Post/Modal.cpp:406-409）⇒ 压缩关闭支路亦拒 | W95 | W95 Post组
+STRUCTFLOAT | XnModal_FitArcCheck | XnArcFit.center.x | NA | 该入口不读拟合圆心（可接受性判据只用 radius/maxDevMm/sweepErrDeg/sweepDeg 与两个容差，src/Post/Modal.cpp:507-572）⇒ 不适用；实测：圆心置 NaN 仍判可接受（不误拒），见 Unit.PostModalJoin | W95 | W95 Post组
+STRUCTFLOAT | XnModal_FitArcCheck | XnArcFit.center.y | NA | 该入口不读拟合圆心（可接受性判据只用 radius/maxDevMm/sweepErrDeg/sweepDeg 与两个容差，src/Post/Modal.cpp:507-572）⇒ 不适用；实测：圆心置 NaN 仍判可接受（不误拒），见 Unit.PostModalJoin | W95 | W95 Post组
+STRUCTFLOAT | XnModal_FitArcCheck | XnArcFit.center.z | NA | 该入口不读拟合圆心（可接受性判据只用 radius/maxDevMm/sweepErrDeg/sweepDeg 与两个容差，src/Post/Modal.cpp:507-572）⇒ 不适用；实测：圆心置 NaN 仍判可接受（不误拒），见 Unit.PostModalJoin | W95 | W95 Post组
+STRUCTFLOAT | XnModal_FitArcCheck | XnArcFit.maxDevMm | PRE-EXISTING | 既有守卫已覆盖：非有限 ⇒ XN_BAD_PARAM（src/Post/Modal.cpp:515-518）；守卫位于 *acceptable = 0 之前（src/Post/Modal.cpp:519）⇒ 失败时出参逐字节未改写（实测哨兵）；判据与错误码原样保留（D-102 ①） | W95 | W95 Post组
+STRUCTFLOAT | XnModal_FitArcCheck | XnArcFit.radius | PRE-EXISTING | 既有守卫已覆盖：非有限 ⇒ XN_BAD_PARAM（src/Post/Modal.cpp:500-502）；守卫位于任何落笔之前 ⇒ 失败时出参逐字节未改写（实测哨兵）；判据与错误码原样保留（D-102 ①） | W95 | W95 Post组
+STRUCTFLOAT | XnModal_FitArcCheck | XnArcFit.sweepDeg | PRE-EXISTING | 既有守卫已覆盖且口径不同：张角非有限 ⇒ XN_OK + acceptable = 0（src/Post/Modal.cpp:539-542）——张角只参与整圆自洽性判定、不是参数形态非法 ⇒ 判据与错误码原样保留（D-102 ①；冻结头 include/XN/Post/Modal.h:284-287 已明载该口径） | W95 | W95 Post组
+STRUCTFLOAT | XnModal_FitArcCheck | XnArcFit.sweepErrDeg | PRE-EXISTING | 既有守卫已覆盖：非有限 ⇒ XN_BAD_PARAM（src/Post/Modal.cpp:515-518）；守卫位于 *acceptable = 0 之前（src/Post/Modal.cpp:519）⇒ 失败时出参逐字节未改写（实测哨兵）；判据与错误码原样保留（D-102 ①） | W95 | W95 Post组
+STRUCTFLOAT | XnModal_FitArcCheck | XnModalOpts.fitTolDeg | PRE-EXISTING | 既有守卫已覆盖：容差非有限 ⇒ XN_BAD_PARAM（src/Post/Modal.cpp:515-518）；守卫位于 *acceptable = 0 之前 ⇒ 失败时出参逐字节未改写（实测哨兵）；判据与错误码原样保留（D-102 ①） | W95 | W95 Post组
+STRUCTFLOAT | XnModal_FitArcCheck | XnModalOpts.fitTolMm | PRE-EXISTING | 既有守卫已覆盖：容差非有限 ⇒ XN_BAD_PARAM（src/Post/Modal.cpp:515-518）；守卫位于 *acceptable = 0 之前 ⇒ 失败时出参逐字节未改写（实测哨兵）；判据与错误码原样保留（D-102 ①） | W95 | W95 Post组
+STRUCTFLOAT | XnModal_FitArcCheck | XnModalOpts.joinTolMm | NA | 该入口不读该字段（只读 enableArcFit/fitTolMm/fitTolDeg 与拟合结果，src/Post/Modal.cpp:507-572）⇒ 不适用；实测：置 NaN 仍判可接受（不误拒），见 Unit.PostModalJoin | W95 | W95 Post组
+STRUCTFLOAT | XnModal_Join | XnModalOpts.fitTolDeg | NA | 该入口不读该字段（只读 enableBlockJoin 与 joinTolMm，src/Post/Modal.cpp:448-505）⇒ 不适用；实测：置 NaN 判定逐位不变（不误拒），见 Unit.PostModalJoin | W95 | W95 Post组
+STRUCTFLOAT | XnModal_Join | XnModalOpts.fitTolMm | NA | 该入口不读该字段（只读 enableBlockJoin 与 joinTolMm，src/Post/Modal.cpp:448-505）⇒ 不适用；实测：置 NaN 判定逐位不变（不误拒），见 Unit.PostModalJoin | W95 | W95 Post组
+STRUCTFLOAT | XnModal_Join | XnModalOpts.joinTolMm | PRE-EXISTING | 既有守卫已覆盖：非有限 ⇒ XN_BAD_PARAM（src/Post/Modal.cpp:445-447）；守卫位于 *joinable = 0 之前（src/Post/Modal.cpp:448）⇒ 失败时出参逐字节未改写（实测哨兵）；判据与错误码原样保留（D-102 ①） | W95 | W95 Post组
+STRUCTFLOAT | XnNcCheck_Parse | XnDialectTable.feedMax | NA | 该入口只读 dialect->maxLineLen 与字面量（src/Post/NcWriter.cpp:1035 及 CollectCodes），不读该字段 ⇒ 不适用；实测：上限为 NaN 时自检照常通过，见 Unit.PostNcOutput | W95 | W95 Post组
+STRUCTFLOAT | XnNcCheck_Parse | XnDialectTable.rapidMax | NA | 该入口只读 dialect->maxLineLen 与字面量（src/Post/NcWriter.cpp:1035 及 CollectCodes），不读该字段 ⇒ 不适用；实测：上限为 +Inf 时自检照常通过，见 Unit.PostNcOutput | W95 | W95 Post组
+STRUCTFLOAT | XnNcNormalize | XnDialectTable.feedMax | NA | 该入口只读字序模板与程序头尾字面量（src/Post/NcWriter.cpp:1382-1385），不读该字段 ⇒ 不适用；实测：上限为 NaN 时归一照常成功，见 Unit.PostNcOutput | W95 | W95 Post组
+STRUCTFLOAT | XnNcNormalize | XnDialectTable.rapidMax | NA | 该入口只读字序模板与程序头尾字面量（src/Post/NcWriter.cpp:1382-1385），不读该字段 ⇒ 不适用；实测：上限为 +Inf 时归一照常成功，见 Unit.PostNcOutput | W95 | W95 Post组
+STRUCTFLOAT | XnNcWriter_Begin | XnDialectTable.feedMax | NA | 该入口只读小数位与行长与块号等整型字段（src/Post/NcWriter.cpp:867-888），不读该字段 ⇒ 不适用；实测：上限为 NaN 时 Begin 照常成功，见 Unit.PostNcOutput | W95 | W95 Post组
+STRUCTFLOAT | XnNcWriter_Begin | XnDialectTable.rapidMax | NA | 该入口只读小数位与行长与块号等整型字段（src/Post/NcWriter.cpp:867-888），不读该字段 ⇒ 不适用；实测：上限为 +Inf 时 Begin 照常成功，见 Unit.PostNcOutput | W95 | W95 Post组

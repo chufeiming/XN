@@ -113,6 +113,30 @@
  *                    `XnPostOpts` 的 `preRotDeg` 与 `wcsShift[3]` ⇒
  *                    `XN_BAD_PARAM` + 出参哨兵未改写（此前由写出层兜住，但报的是
  *                    `XN_POST_UNREPRESENTABLE`＝**诊断误导**）。
+ *      2026-10-20  rev7  W95：**D-94 第三类浮点入参审计（Post 批，35 键逐条核完）**
+ *                    ——并入既有用例，**未新增用例名**（用例声明清单在
+ *                    `tests/Framework/TestMain.cpp`）：
+ *                    ① `Unit.PostNcOutput` 补 ⑩.3：**压缩关闭**（`modal = 0`）时
+ *                    非有限进给 ⇒ 发射器**拒绝**（`XN_BAD_PARAM`）且**不产出没有 F 字
+ *                    的切削块**。**实测（改前为红）**：`modal = 0` + NaN 进给 ⇒ 发射器
+ *                    返回 `XN_OK` 且产出 **7 个无 F 字**的 G01 块 ⇒ 机床沿用上一块的
+ *                    进给 ⇒ **程序与刀路不一致 ⇒ 过切**（根因：判定层的族内入口在
+ *                    `enableCompress == 0` 时早退 ⇒ 那条支路从不校验浮点字段；已在
+ *                    `src/Post/Modal.cpp` 与 `src/Post/Emitter.cpp` 补齐）。
+ *                    ② `Unit.PostNcOutput` 补 ⑩.4：方言表上限字段 `feedMax`/
+ *                    `rapidMax` 的**四个下游入口**（`XnEmitter_Begin` /
+ *                    `XnNcWriter_Begin` / `XnNcCheck_Parse` / `XnNcNormalize`）的
+ *                    **NA 处置实测**（上限置 NaN/+Inf 仍全部成功 ⇒ 证明不读该字段）。
+ *                    ③ `Unit.PostDialectCapability` 补：`XnDialect_Builtin`（七张内置
+ *                    表上限恒为 0.0）与 `XnDialect_Register`/`XnDialect_Find`（上限为
+ *                    NaN 的表注册照常成功、查回位模式原样保留）的 **NA 处置实测**；
+ *                    ④ `Unit.PostModalJoin` 补 ⑫：`XnModal_FitArcCheck` 不读
+ *                    `opts->joinTolMm` 与 `fit->center`、`XnModal_Join` 不读
+ *                    `opts->fitTolMm`/`fitTolDeg` 的 **NA 处置实测**（置 NaN 判定逐位
+ *                    不变 ⇒ 不误拒合法调用方）。
+ *                    ⑤ **订正 W88 的保留意见**：`Unit.PostNcOutput` ⑩.2 原记"拒绝发生在
+ *                    模态判定、程序头已写出" ⇒ W95 把拒绝**提前到发射器入口**（置于任何
+ *                    落笔之前）⇒ 该保留意见**已消解**（错误码不变，D-102 ①）。
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -870,6 +894,55 @@ XN_TEST(Unit, PostModalJoin)
         XN_CHECK_STATUS(XnModal_FitArcCheck(&fitOpts, &nanSweep, &acc));
         XN_CHECK_EQ(acc, 0);
     }
+
+    /* ── ⑫ **NA 处置的实测**：**不被读**的字段即便非有限也**不拒**（不误拒合法
+     * 调用方；D-94 第三类，W95 逐条实测）────────────────────────────────────
+     * ① `XnModal_FitArcCheck` **不读** `opts->joinTolMm`（它只读 `enableArcFit` /
+     *    `fitTolMm` / `fitTolDeg`）⇒ 该字段非有限**不影响**判定。
+     * ② `XnModal_FitArcCheck` **不读** `fit->center`（三个分量）：拟合圆心**不参与
+     *    本层的可接受性判据** ⇒ 非有限**不影响**判定。
+     * ③ `XnModal_Join` **不读** `opts->fitTolMm` / `opts->fitTolDeg`（它只读
+     *    `enableBlockJoin` / `joinTolMm`）⇒ 两个拟合容差非有限**不影响**判定。
+     * **为什么这些是 NA 而不是 GUARD**：对**不读**的字段做非有限校验属**过度校验**
+     * ⇒ 会**误拒合法调用方**（W88 已就该对 `XnDialectTable.feedMax/rapidMax` 作出
+     * 同一裁决）⇒ 本层按"不读 ⇒ 不适用"登记，并在本段钉住该行为。 */
+    {
+        const double kNan4 = std::numeric_limits<double>::quiet_NaN();
+        const int32_t kS4 = 0x5A5A5A5A;
+
+        /* ① `XnModal_FitArcCheck` 不读 `opts->joinTolMm`。 */
+        XnModalOpts nanJoin = opts;
+        nanJoin.enableArcFit = 1;
+        nanJoin.joinTolMm = kNan4;
+        XnArcFit fit3;
+        memset(&fit3, 0, sizeof(fit3));
+        fit3.structSize = static_cast<int32_t>(sizeof(XnArcFit));
+        fit3.radius = 10.0;
+        fit3.maxDevMm = 0.0001;
+        fit3.sweepErrDeg = 0.001;
+        int32_t acc4 = kS4;
+        XN_CHECK_STATUS(XnModal_FitArcCheck(&nanJoin, &fit3, &acc4));
+        XN_CHECK_EQ(acc4, 1);                       // 判定照旧（未被 NaN 干扰）
+
+        /* ② `XnModal_FitArcCheck` 不读 `fit->center`（三个分量）。 */
+        XnArcFit nanCenter = fit3;
+        nanCenter.center.x = kNan4;
+        nanCenter.center.y = kNan4;
+        nanCenter.center.z = kNan4;
+        acc4 = kS4;
+        XN_CHECK_STATUS(XnModal_FitArcCheck(&nanJoin, &nanCenter, &acc4));
+        XN_CHECK_EQ(acc4, 1);
+
+        /* ③ `XnModal_Join` 不读 `opts->fitTolMm` / `opts->fitTolDeg`。 */
+        XnModalOpts nanFitTol = opts;
+        nanFitTol.fitTolMm = kNan4;
+        nanFitTol.fitTolDeg = kNan4;
+        int32_t join4 = kS4;
+        XN_CHECK_STATUS(XnModal_Join(&nanFitTol, &a, &b, &join4));
+        XN_CHECK_EQ(join4, 0);                      // 判定照旧（不可合并，理由不变）
+        XN_NOTE("W95 NA 实测：FitArcCheck 不读 joinTolMm/center、Join 不读 "
+                "fitTolMm/fitTolDeg ⇒ 不拒（非有限）⇒ 处置 NA（非过度校验）");
+    }
 }
 
 // ── L10-③ 方言表：能力位是"能不能表达"的唯一判据 ─────────────────────────
@@ -1009,6 +1082,41 @@ XN_TEST(Unit, PostDialectCapability)
         XN_CHECK_TRUE(nanLimits.feedMax != nanLimits.feedMax);
         XN_NOTE("W88 dialect-limits: feedMax/rapidMax 为**只写不读**字段（NA）——"
                 "表声明了上限却从不执行，待裁（夹紧属自动修正）");
+    }
+
+    /* ── W95：`XnDialectTable.feedMax` / `rapidMax` 的**逐入口**处置实测 ────────
+     * ① `XnDialect_Builtin`：七张内置表的两个上限**恒为 0.0**（= "不限"）⇒ 该入口
+     *    只交出静态表的**借用视图**，**不读**这两个字段（NA）。
+     * ② `XnDialect_Register` / `XnDialect_Find`：**不读** ⇒ 注册一张"上限为 NaN /
+     *    +Inf"的表**照常成功**，查回来的表里两个字段的**位模式原样保留**（未被
+     *    静默换成缺省、也未被静默清零）⇒ NA 的**行为证据**。
+     *    ⚠️ 本断言同时是**回归哨兵**：若日后有人接通"上限夹紧"（写出口真的读这两
+     *    个字段），注册路径就会开始拒绝这张表 ⇒ 本断言失败 ⇒ 强制重新审计这两个
+     *    字段的有限性处置（而不是让"未审计"悄悄变成"已审计"）。 */
+    {
+        const XnDialectTable* builtin = nullptr;
+        XN_CHECK_STATUS(XnDialect_Builtin(XN_DIALECT_FANUC, &builtin));
+        XN_REQUIRE_TRUE(builtin != nullptr);
+        XN_CHECK_TRUE(builtin->feedMax == 0.0);        // 内置表：不限
+        XN_CHECK_TRUE(builtin->rapidMax == 0.0);
+
+        XnDialectTable nanReg = *builtin;
+        nanReg.id = XN_DIALECT_CUSTOM;
+        nanReg.feedMax = std::numeric_limits<double>::quiet_NaN();
+        nanReg.rapidMax = std::numeric_limits<double>::infinity();
+        XN_CHECK_STATUS(XnDialect_Validate(&nanReg));  // 不读 ⇒ 仍合法
+        XN_CHECK_STATUS(XnDialect_Register("w95_nan_limits", &nanReg));
+        const XnDialectTable* foundNan = nullptr;
+        XN_CHECK_STATUS(XnDialect_Find("w95_nan_limits", &foundNan));
+        XN_REQUIRE_TRUE(foundNan != nullptr);
+        /* 位模式原样保留（NaN != NaN 恒真；+Inf > 0 恒真）⇒ 未被静默改写。 */
+        XN_CHECK_TRUE(foundNan->feedMax != foundNan->feedMax);
+        XN_CHECK_TRUE(foundNan->rapidMax > 0.0);
+        int32_t capNan = 99;
+        XN_CHECK_STATUS(XnDialect_Capable(foundNan, XN_DIALECT_CAP_ARC_XY, &capNan));
+        XN_CHECK_EQ(capNan, 1);
+        XN_NOTE("W95 dialect-limits NA 实测：Builtin/Register/Find/Capable 均**不读** "
+                "feedMax/rapidMax ⇒ 注册一张上限为 NaN 的表照常成功（不误拒）");
     }
 }
 
@@ -1786,12 +1894,110 @@ XN_TEST(Unit, PostNcOutput)
             XnMove nanFeed = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
             nanFeed.feed = kNan;
             XN_CHECK_STATUS_EQ(XnEmitter_Move(em, &nanFeed, 0), XN_BAD_PARAM);
-            /* ⚠️ **如实登记**：拒绝发生在**模态判定**（发射器第 ⑩ 步），而**程序头**
-             * 在第 ① 步已写出 ⇒ 发射器**内部**状态此时已含程序头 ⇒ "拒绝在**任何
-             * 落笔之前**"**只对判定层成立**，对发射器整体**不成立**。但**调用方拿
-             * 不到半截程序**：门面在失败时**不交付任何 NC**（见下一段）。 */
-            XN_NOTE("W88: 非有限进给 ⇒ 发射器在模态判定处拒绝；程序头在判定之前已写出"
-                    "（发射器内部状态含程序头）⇒ 但门面失败时**不交付 NC**");
+            /* ⚠️ **如实登记（W95 订正）**：W88 当时记录的是"拒绝发生在**模态判定**
+             * （发射器第 ⑩ 步），而**程序头**在第 ① 步已写出 ⇒ 发射器**内部**状态
+             * 此时已含程序头"。**W95 把拒绝提前到了发射器入口**（`XnEmitter_Move`
+             * 的浮点守卫，置于**任何落笔之前**）⇒ 该保留意见**已消解**：拒绝现在
+             * 发生在**程序头之前** ⇒ 状态机**逐字节未改写**（与本用例 ⑨ 段枚举
+             * 越界的同一条纪律）。**错误码不变**（`XN_BAD_PARAM`，D-102 ①）。 */
+            XN_NOTE("W95 订正：非有限进给 ⇒ 发射器**入口**即拒（置于任何落笔之前 ⇒ "
+                    "程序头未写出、状态机逐字节未改写）；W88 记录的『程序头已写出』已消解");
+        }
+
+        /* ⑩.3 **压缩关闭**（`modal = 0`）时：非有限进给 ⇒ 发射器**拒绝**（W95）。
+         *   **要害**：判定层的族内入口 `xn_modal_decide_with_opts`
+         *   （`src/Post/Modal.cpp`）在 `enableCompress == 0` 时**早退**（"全量输出"）
+         *   ⇒ 原先**根本不进** `XnModal_Decide` ⇒ **从不校验**那四个浮点字段 ⇒
+         *   非有限进给一路流到写出层（`src/Post/Emitter.cpp`：`mv->feed > 0.0`
+         *   对 NaN **恒假** ⇒ **F 字被静默省略**）⇒ 产出**没有进给字**的运动块 ⇒
+         *   机床沿用上一块的进给 ⇒ **程序与刀路不一致 ⇒ 过切**。
+         *   （W88 的端到端证据只覆盖了 `modal = 1` ⇒ **压缩关闭这条支路当时未被测到**。）
+         *   断言：拒绝（`XN_BAD_PARAM`）+ **不产出没有 F 字的切削块**。 */
+        {
+            const double kNan3 = std::numeric_limits<double>::quiet_NaN();
+            const XnDialectTable* fanuc3 = nullptr;
+            XN_CHECK_STATUS(XnDialect_Builtin(XN_DIALECT_FANUC, &fanuc3));
+            XN_REQUIRE_TRUE(fanuc3 != nullptr);
+            XnEmitter* em3 = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &em3));
+            XN_REQUIRE_TRUE(em3 != nullptr);
+            XnEmitterOpts eo3;
+            memset(&eo3, 0, sizeof(eo3));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eo3));
+            eo3.modal = 0;                        // **压缩关闭**（公开选项，合法配置）
+            eo3.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(em3, fanuc3, &eo3));
+
+            XnMove nanFeed3 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+            nanFeed3.feed = kNan3;
+            XN_CHECK_STATUS_EQ(XnEmitter_Move(em3, &nanFeed3, 0), XN_BAD_PARAM);
+
+            /* 即便收尾，程序里也**不得出现没有 F 字的切削运动块**。 */
+            XnEmitterStats st3;
+            memset(&st3, 0, sizeof(st3));
+            st3.structSize = static_cast<int32_t>(sizeof(XnEmitterStats));
+            XnNcText txt3;
+            memset(&txt3, 0, sizeof(txt3));
+            txt3.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnEmitter_End(em3, &st3, &txt3));
+            XN_REQUIRE_TRUE(txt3.text != nullptr);
+            for (int32_t ln = 1;; ++ln) {
+                const char* line = nullptr;
+                if (!NcLineAt(txt3.text, ln, &line)) {
+                    break;
+                }
+                if (strstr(line, "G01") == nullptr) {
+                    continue;
+                }
+                XN_CHECK_TRUE(strstr(line, "F") != nullptr);   // 切削块必须带进给字
+            }
+            XN_NOTE("W95: 压缩关闭（modal=0）+ 非有限进给 ⇒ 发射器拒绝"
+                    "（族内入口的压缩关闭早退曾**绕过**浮点守卫 ⇒ F 字被静默省略）");
+        }
+
+        /* ⑩.4 **方言表上限字段的 NA 实测**（W95）：`XnDialectTable.feedMax` /
+         *   `rapidMax` 在**全树**只被初始化、**无任何入口读它们** ⇒ 这四个下游入口
+         *   （`XnEmitter_Begin` / `XnNcWriter_Begin` / `XnNcCheck_Parse` /
+         *   `XnNcNormalize`）把上限置成 NaN / +Inf 仍**照常成功** ⇒ 证明它们
+         *   **不读**该字段（NA ⇒ 不做跨域校验，不误拒合法调用方）。
+         *   ⚠️ 同 `Unit.PostDialectCapability` 的登记：这是**回归哨兵**——若日后
+         *   接通上限夹紧（写出口真的读这两个字段），本断言会失败 ⇒ 强制重新审计。 */
+        {
+            XnDialectTable nanLimits2 = *fanuc;
+            nanLimits2.feedMax = std::numeric_limits<double>::quiet_NaN();
+            nanLimits2.rapidMax = std::numeric_limits<double>::infinity();
+
+            /* ① `XnEmitter_Begin`（只读 `modalRapid` / `modalFeed`）。 */
+            XnEmitter* em4 = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &em4));
+            XN_REQUIRE_TRUE(em4 != nullptr);
+            XnEmitterOpts eo4;
+            memset(&eo4, 0, sizeof(eo4));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eo4));
+            eo4.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(em4, &nanLimits2, &eo4));
+
+            /* ② `XnNcWriter_Begin`（只读小数位 / 行长 / 块号等整型字段）。 */
+            XnNcWriter* w4 = nullptr;
+            XN_CHECK_STATUS(XnNcWriter_Create(arena, &w4));
+            XN_REQUIRE_TRUE(w4 != nullptr);
+            XN_CHECK_STATUS(XnNcWriter_Begin(w4, &nanLimits2, nullptr));
+
+            /* ③ `XnNcCheck_Parse`（只读 `maxLineLen` 与字面量）。 */
+            XnNcCheckReport rep4;
+            memset(&rep4, 0, sizeof(rep4));
+            rep4.structSize = static_cast<int32_t>(sizeof(XnNcCheckReport));
+            XN_CHECK_STATUS(XnNcCheck_Parse(res.text, res.bytes, &nanLimits2,
+                                            XN_NC_CHECK_SEMANTIC, &rep4));
+            XN_CHECK_EQ(rep4.level, XN_NC_CHECK_OK);
+
+            /* ④ `XnNcNormalize`（只读字序模板与程序头尾字面量）。 */
+            XnNcNorm norm4;
+            memset(&norm4, 0, sizeof(norm4));
+            norm4.structSize = static_cast<int32_t>(sizeof(XnNcNorm));
+            XN_CHECK_STATUS(XnNcNormalize(arena, res.text, res.bytes, &nanLimits2, &norm4));
+            XN_NOTE("W95 dialect-limits NA 实测：Emitter/NcWriter/NcCheck/NcNormalize "
+                    "四个入口**不读** feedMax/rapidMax ⇒ 上限为 NaN 时仍全部成功");
         }
 
         /* ⑩.2′ **门面层**（`XnPost_Run`）：非有限进给 ⇒ 报错且**不产出任何 NC**。

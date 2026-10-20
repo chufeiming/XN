@@ -132,6 +132,25 @@
  *                         既有守卫（`structSize` / 空指针 / `radius` 的 NaN 判定 /
  *                         `maxDevMm` 与两个容差的非有限判定 / `sweepDeg` 的非有限
  *                         判定）**判据与错误码一律不动**（D-102 ①）。
+ *      2026-10-20  rev6  **W95：D-94 第三类浮点入参审计（Post 批，35 键逐条核完）**
+ *                      ——族内入口 `xn_modal_decide_with_opts` 补**同判据、同错误码**
+ *                      的浮点守卫（`XN_BAD_PARAM`，D-102 ①：既有判据与错误码原样保留）：
+ *                      ① **压缩关闭的早退支路原先根本不进 `XnModal_Decide`** ⇒ 那条
+ *                         支路**从不校验** `st->feed`/`st->rpm`/`mev->feed`/`mev->rpm`
+ *                         ⇒ 非有限进给一路流到写出层（`Emitter.cpp` 以 `mv->feed > 0.0`
+ *                         决定是否写 F 字，而 **NaN > 0.0 为 false** ⇒ **F 字被静默
+ *                         省略**）⇒ 产出**没有进给字**的运动块 ⇒ 机床沿用上一块的进给
+ *                         ⇒ **程序与刀路不一致 ⇒ 过切**（W95 实测：`modal = 0` + NaN
+ *                         进给 ⇒ 发射器返回 `XN_OK` 且产出 **7 个无 F 字**的 G01 块）。
+ *                      ② 守卫**置于 `memset(dec, …)` 之前** ⇒ 失败路径**不改写**调用方
+ *                         出参（铁律 1；原先 `memset` 先落笔、再由被委派的
+ *                         `XnModal_Decide` 拒绝 ⇒ 出参已被改写）。
+ *                      ③ `<= 0` 仍是**合法值**（0 = "不假定任何进给/转速"）⇒ 守卫
+ *                         **只判非有限**；合法值路径**逐位不变**。
+ *                      ④ **NA 处置（本批逐条实测）**：`XnModal_FitArcCheck` 不读
+ *                         `opts->joinTolMm` 与 `fit->center`；`XnModal_Join` 不读
+ *                         `opts->fitTolMm`/`fitTolDeg` ⇒ 这些字段**非有限也不拒**
+ *                         （对不读的字段做非有限校验属**过度校验** ⇒ 会误拒合法调用方）。
  *============================================================================*/
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
@@ -387,6 +406,24 @@ extern "C" XnStatus xn_modal_decide_with_opts(const XnModalOpts* opts, const XnM
         return XN_BAD_PARAM;
     }
     if (opts->structSize != static_cast<int32_t>(sizeof(XnModalOpts))) {
+        return XN_BAD_PARAM;
+    }
+    // **非有限浮点入参一律拒绝（D-94 第三类，W95 补齐）**：`st->feed` / `st->rpm` /
+    // `mev->feed` / `mev->rpm` 四个 double 任一为 NaN / Inf ⇒ `XN_BAD_PARAM`。
+    // **判据与错误码与 `XnModal_Decide` 的既有守卫逐字相同**（D-102 ①：既有判据与
+    // 错误码原样保留）——本处**只把它提前**，并补上它**原先到不了的支路**：
+    // ① **压缩关闭的早退支路原先根本不进 `XnModal_Decide`**（下方 ① 的早退）⇒ 那条
+    //    支路**从不校验**这四个字段 ⇒ 非有限进给一路流到写出层（`Emitter.cpp` 的
+    //    ⑪ 步以 `mv->feed > 0.0` 决定是否写 F 字，而 **NaN > 0.0 为 false** ⇒
+    //    **F 字被静默省略**）⇒ 产出**没有进给字**的运动块 ⇒ 机床沿用上一块的进给 ⇒
+    //    **程序与刀路不一致 ⇒ 过切**（W95 实测：`modal = 0` + NaN 进给 ⇒ 发射器
+    //    返回 `XN_OK` 且产出 **7 个无 F 字**的 G01 块；转速同理 ⇒ S 字被省略 ⇒
+    //    刀具过载）。
+    // ② **置于 `memset(dec, …)` 之前** ⇒ 失败路径**不改写**调用方出参（铁律 1）：
+    //    原先 `memset` 先落笔、再由被委派的 `XnModal_Decide` 拒绝 ⇒ 出参**已被改写**。
+    // `<= 0` 仍是**合法值**（0 = "不假定任何进给/转速"）⇒ 守卫**只判非有限**。
+    if (!isfinite(st->feed) || !isfinite(st->rpm) ||
+        !isfinite(mev->feed) || !isfinite(mev->rpm)) {
         return XN_BAD_PARAM;
     }
     memset(dec, 0, sizeof(*dec));
