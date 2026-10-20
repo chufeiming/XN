@@ -2077,6 +2077,85 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
         }
     }
 
+    // ═══ ⑰ D-135：`XnIkXf_ComposeStation`（换面 / 换装夹的变换接通）════════════
+    //
+    // **本段钉住四件事**：① 站位自带的 `wcs` / `part` **真的**进了复合变换
+    // （此前全树**无消费点** ⇒ 换面安装位姿**不可表达**）；② `out->station` 填
+    // 工位号（**逐刀位**的工位归属仍属 0.2.0）；③ **变换真的生效**——站位安装系
+    // 的原点平移 ⇒ 机床系点随之平移 ⇒ 不是"填了字段却没人用"；④ 非有限 ⇒ 拒 +
+    // 出参哨兵未改写，`structSize` 不符 ⇒ 拒（版本化结构体惯例）。
+    {
+        XnIkStation st;
+        memset(&st, 0, sizeof(st));
+        st.structSize = static_cast<int32_t>(sizeof(XnIkStation));
+        st.seq = 3;
+        st.part = BaseFrame();
+        st.wcs.frame = BaseFrame();
+        st.wcs.shift[0] = 5.0;
+
+        XnIkXf xf;
+        memset(&xf, 0, sizeof(xf));
+        xf.structSize = static_cast<int32_t>(sizeof(XnIkXf));
+
+        /* ⑰a 合成成功 ⇒ 工位号 + 两个坐标系**逐字节**落进出参。 */
+        XN_CHECK_STATUS(XnIkXf_ComposeStation(&st, &xf));
+        XN_CHECK_EQ(xf.station, 3);
+        XN_CHECK_TRUE(memcmp(&xf.part, &st.part, sizeof(st.part)) == 0);
+        XN_CHECK_TRUE(memcmp(&xf.wcs, &st.wcs, sizeof(st.wcs)) == 0);
+
+        /* ⑰b **变换真的生效**：工位 `wcs.shift.x = 5` ⇒ 机床系 X 平移 5；
+         *     工位 `part.origin.x = 10` ⇒ 再平移 10（安装系真的被消费）。 */
+        const XnVec3 pWork = XnVec3{ 1.0, 2.0, 3.0 };
+        XnVec3 pMachine;
+        XN_CHECK_STATUS(XnIkXf_ApplyPoint(&xf, &pWork, &pMachine));
+        XN_CHECK_NEAR(pMachine.x, 6.0, 1e-12, "工位 wcs.shift.x = 5 ⇒ 机床系 X 平移 5");
+        XN_CHECK_NEAR(pMachine.y, 2.0, 1e-12, "Y 不受平移影响");
+        XN_CHECK_NEAR(pMachine.z, 3.0, 1e-12, "Z 不受平移影响");
+
+        XnIkStation stShift = st;
+        stShift.part.origin = XnVec3{ 10.0, 0.0, 0.0 };
+        XnIkXf xfShift;
+        memset(&xfShift, 0, sizeof(xfShift));
+        xfShift.structSize = static_cast<int32_t>(sizeof(XnIkXf));
+        XN_CHECK_STATUS(XnIkXf_ComposeStation(&stShift, &xfShift));
+        XnVec3 pMachine2;
+        XN_CHECK_STATUS(XnIkXf_ApplyPoint(&xfShift, &pWork, &pMachine2));
+        XN_CHECK_NEAR(pMachine2.x, 16.0, 1e-12,
+                      "工位安装系原点 x = 10 ⇒ 机床系 X 再平移 10（安装系被消费）");
+
+        /* ⑰c 非有限 ⇒ 拒 + 出参哨兵未改写（工位的 `part` / `wcs` 都会被原样转发）。 */
+        for (int b = 0; b < 3; ++b) {
+            XnIkStation badSt = st;
+            badSt.part.origin.x = bad[b].value;
+            XnIkXf bx;
+            FillSentinel(&bx, sizeof(bx));
+            bx.structSize = static_cast<int32_t>(sizeof(XnIkXf));   // 头部须正确
+            XN_CHECK_STATUS_EQ(XnIkXf_ComposeStation(&badSt, &bx), XN_BAD_PARAM);
+            XN_CHECK_TRUE(AllSentinelAfterHead(&bx, sizeof(bx)));
+
+            XnIkStation badSt2 = st;
+            badSt2.wcs.rotary = bad[b].value;
+            XnIkXf bx2;
+            FillSentinel(&bx2, sizeof(bx2));
+            bx2.structSize = static_cast<int32_t>(sizeof(XnIkXf));
+            XN_CHECK_STATUS_EQ(XnIkXf_ComposeStation(&badSt2, &bx2), XN_BAD_PARAM);
+            XN_CHECK_TRUE(AllSentinelAfterHead(&bx2, sizeof(bx2)));
+        }
+
+        /* ⑰d 版本化结构体：`structSize` 不符 ⇒ 拒（**不静默重解释**）。 */
+        XnIkStation badSize = st;
+        badSize.structSize = static_cast<int32_t>(sizeof(XnIkStation)) + 4;
+        XnIkXf bx3;
+        memset(&bx3, 0, sizeof(bx3));
+        bx3.structSize = static_cast<int32_t>(sizeof(XnIkXf));
+        XN_CHECK_STATUS_EQ(XnIkXf_ComposeStation(&badSize, &bx3), XN_BAD_PARAM);
+
+        XnIkXf bx4;
+        memset(&bx4, 0, sizeof(bx4));
+        bx4.structSize = static_cast<int32_t>(sizeof(XnIkXf)) - 4;
+        XN_CHECK_STATUS_EQ(XnIkXf_ComposeStation(&st, &bx4), XN_BAD_PARAM);
+    }
+
     /* 覆盖矩阵如实披露（非有限样例 = %s / %s / %s；11 入口 × 各浮点槽位）。 */
     XN_NOTE("D-88/D-94 非有限入参矩阵：%s / %s / %s", bad[0].name, bad[1].name, bad[2].name);
     XN_NOTE("W81 P0：刀尖/刀轴三分量守卫（XnSingular_Detect / XnIk_Solve / "
@@ -2088,6 +2167,9 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
     XN_NOTE("W96：第三类浮点入参审计 21 键逐条核完（12 条 PRE-EXISTING 刀尖/刀轴"
             "三分量 + 6 条 PRE-EXISTING part.z 三分量 + 3 条 NA SelectStation 不读）；"
             "本段新增 part.z 逐分量断言与 SelectStation 的 NA 反向判据");
+    XN_NOTE("D-135：新增 XnIkXf_ComposeStation（换面/换装夹的变换接通）——站位的 "
+            "wcs/part 首次有消费点；本段钉住工位号落位、坐标系逐字节转发、"
+            "变换真的生效（非有限 ⇒ 拒 + 出参哨兵未改写）");
 }
 
 }  // namespace

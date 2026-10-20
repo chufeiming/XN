@@ -92,24 +92,37 @@
  *         仍返回 `XN_OK`、仍回传**同一借用视图**、调用方数组**逐字节未被改写**
  *         ⇒ 佐证"确实不读"。**全树佐证**：`XnIkStation` 在 `src/` 里**只出现于**
  *         本入口 ⇒ 其浮点承载**无任何读取点**（与 W75 已登记的同族 10 条 NA 一致）。
- *         ⚠️ **换面/装夹变换仍未接通**（本层已知功能缺口）：工位的浮点承载今天
- *         无人消费 ⇒ 守卫一旦加在**这里**就是无谓的跨域校验；正确的位置是**消费
- *         点**（真读工位的那一层）——那时须重新登记。
+ *         ⚠️ **换面/装夹变换的"消费点"已接通**（rev6，D-135）：新增
+ *         `XnIkXf_ComposeStation`（**追加式**，零破坏）把**工位**自带的 `wcs`/
+ *         `part` 落进复合变换 ⇒ `out->station = st->seq`、`out->part = st->part`、
+ *         `out->wcs = st->wcs` ⇒ 宿主终于能**表达**换面安装位姿（此前全树无消费
+ *         点 ⇒ 不可表达）。⇒ 本入口 `SelectStation` 仍是**只读不判**（它**不读**
+ *         浮点）；**真读工位的消费点是 `ComposeStation`** ⇒ 它的浮点守卫在
+ *         **那里**（非有限 ⇒ `XN_BAD_PARAM`，只报错不修正）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、ik/inverse
- *  导出:   XnIkXf_Compose、XnIkXf_ApplyPoint、XnIkXf_ApplyAxis、
- *          XnIkXf_SwappedWcs、XnIkXf_SelectStation、XnIkXf_SolveMove、
- *          XnIkXf_SolvePath
+ *  导出:   XnIkXf_Compose、XnIkXf_ComposeStation、XnIkXf_ApplyPoint、
+ *          XnIkXf_ApplyAxis、XnIkXf_SwappedWcs、XnIkXf_SelectStation、
+ *          XnIkXf_SolveMove、XnIkXf_SolvePath
  *           （`XnIkXf`、`XnIkStation`、`XnIkMoveSolve`、`XnIkPathReq` 为
  *             冻结头中的类型，实现在头里）
  *  不变量: 变换恒为**刚体变换**（旋转保长度、平移不改变方向）；`XnIkXf`
- *          的 `part` 恒取自 `chain.partFrame`；`XnIkMoveSolve.joints` 恒按
+ *          的 `part` 取自 `chain.partFrame`（`Compose`）**或** `station.part`
+ *          （`ComposeStation`，**站位优先**）；`XnIkMoveSolve.joints` 恒按
  *          物理串联序、长度 == 链内关节数；`XnIkMoveSolve.tip`/`axis` 恒在
  *          **机床系**
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  D-135（负责人）：**新增** `XnIkXf_ComposeStation`——
+ *                    把**工位**自带的 `wcs`/`part` 落进复合变换，接通**换面/换装夹**
+ *                    的安装位姿（此前站位浮点**全树无消费点** ⇒ 不可表达）：
+ *                    `out->station = st->seq`、`out->part = st->part`、
+ *                    `out->wcs = st->wcs`；非有限 ⇒ `XN_BAD_PARAM`（只报错不修正，
+ *                    置于任何落笔之前 ⇒ 失败时出参逐字节未改写）；**追加式**，
+ *                    零破坏、零布局变化；复合次序仍由既有 `ApplyPoint`/`ApplyAxis`
+ *                    承担（**不重复实现**）。
  *      2026-10-20  rev5  W96：第三类浮点入参审计（结构体承载浮点）**结论登记**——
  *                    `XnIkXf_ApplyPoint` / `XnIkXf_ApplyAxis` 的 `part.z` 三分量
  *                    处置 = **PRE-EXISTING**（既有守卫 `sXfFinite` → `sFrameFinite`
@@ -233,6 +246,51 @@ extern "C" XnStatus XnIkXf_Compose(const XnKinChain* chain, const XnWcs* wcs, Xn
         return XN_BAD_PARAM;
     }
     xn_ik::ComposeXf(*chain, *wcs, out);
+    return XN_OK;
+}
+
+// ── 按工位合成"工件系 → 机床系"的复合变换（换面 / 换装夹）────────────────────
+//
+// **D-135**：站位的浮点承载此前**全树无消费点**（`XnIkXf_SelectStation` 只校序号
+// 并回传借用视图）⇒ 换面换装夹的**安装位姿不可表达**（宿主能自己把
+// `&station.wcs` 传给 `Compose`，却**根本写不出** `station.part`）⇒ 本入口把
+// 站位自带的坐标系与安装系落进复合变换 ⇒ **"换面即换工位"可执行**。
+//
+// **次序不可交换**（`PostXf.h` 与《09 篇》§1.1）：
+//     p_machine = T_part · T_wcs · p_work
+// 先 `T_wcs`（工件系内部），再 `T_part`（工件安装到机床）——算式由既有的
+// `ApplyPoint` / `ApplyAxis` 承担，**本入口不重复实现**（无第二份实现 ⇒ 无失同步）。
+//
+// **"站位优先"**：本入口**不**收运动链 ⇒ 不存在"链级 `partFrame` 与站位 `part`
+// 打架"的情形（换**机床**换**链**，换**面**换**工位**，两者是不同维度）。
+extern "C" XnStatus XnIkXf_ComposeStation(const XnIkStation* st, XnIkXf* out)
+{
+    if (st == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (st->structSize != static_cast<int32_t>(sizeof(XnIkStation))) {
+        // 版本化结构体：布局不符即拒（**不静默重解释**）。
+        // ⚠️ 与同族 `XnIkXf_SelectStation`（**不**校 `structSize`）的**显式
+        // 不对称**：新入口**无既有调用方**要照顾 ⇒ 按全仓惯例校；改
+        // `SelectStation` 属行为变更 ⇒ 已登记为 0.2.0 清单项（D-137 ③③）。
+        return XN_BAD_PARAM;
+    }
+    if (out->structSize != static_cast<int32_t>(sizeof(XnIkXf))) {
+        return XN_BAD_PARAM;
+    }
+    // **D-94：结构体入参的浮点字段须有限**——`st->part`（**十二个**分量）与
+    // `st->wcs`（`frame` 十二 + `shift[3]` + `rotary`）都会被**原样落进出参** ⇒
+    // 非有限值一旦落进出参，后处理写 NC 的依据就是 `NaN`/`Inf`（与 W75 同源危害）。
+    // **只报错、绝不修正**（不夹 0、不换缺省）；校验在**任何落笔之前** ⇒ 失败时
+    // `*out` **逐字节未改写**（哨兵实测）。
+    if (!sFrameFinite(st->part) || !sWcsFinite(st->wcs)) {
+        return XN_BAD_PARAM;
+    }
+    out->station = st->seq;               // 工位号（0 起；换面时递增）
+    out->pad0 = 0;
+    out->pad1 = 0;
+    out->part = st->part;                 // 工位安装参考系（**站位优先**）
+    out->wcs = st->wcs;                   // 工位工件坐标系（偏置 + 旋转）
     return XN_OK;
 }
 

@@ -15,9 +15,9 @@
 #   **只登记真正审计并处理完的条目**；不得把全树一次性登记为已审计（那是假绿）
 #   ⇒ 未登记的条目让门禁**如实红着**，作为下一批清零的驱动。
 #
-# ── 当前状态（W96 批次后，2026-10-20；**唯一**的实时统计段）────────────────
-#   全树清单 1053 条（64 个公共头 / 117 个含 double 的结构体 / 146 个入参方向入口）
-#   本台账已登记 935 条（逐条）+ 27 条（族级 / 不可枚举）
+# ── 当前状态（W99 批次后，2026-10-20；**唯一**的实时统计段）────────────────
+#   全树清单 1066 条（64 个公共头 / 117 个含 double 的结构体 / 147 个入参方向入口）
+#   本台账已登记 948 条（逐条）+ 27 条（族级 / 不可枚举）
 #   ⇒ 未审计 76 条 + 盲区 8 个 ⇒ 待处理 84 条 ⇒ 门禁**故意红**（未审计即红）
 #   台账陈旧 0 条 / 坏条目 0 条。
 #   （下方各批次的"未审计 N 条"是该批次的**历史快照**，不是当前值。）
@@ -99,6 +99,17 @@
 #   **重点坑复核**：`XnSingular_Detect` **无** "NaN → 90.0" 假安全兜底（刀轴守卫
 #   先于 `singDist` 初值）；链侧 `joint.dir` 建机期已逐字段校验。
 #   （详见 `txt/XN/23_项目决策记录.md` 的 D-137。）
+#
+#   **W99 批次（负责人亲自落码：换面/换装夹的变换接通）实测**：新增公共入口
+#   `XnIkXf_ComposeStation`（**追加式**，零破坏）⇒ 站位自带的 `wcs`/`part` 首次
+#   有**消费点**（此前全树无 ⇒ 换面安装位姿不可表达，D-135）⇒ 新带出 **13 条**
+#   可枚举键（`XnIkStation.part.*` 十二 + `XnIkStation.wcs.rotary` 一）⇒ 本批
+#   **逐条登记**（GUARD 13，守卫 `sFrameFinite` / `sWcsFinite`）⇒ 未审计 76
+#   **不变**，台账 935 → **948** 条逐条，陈旧 0 / 坏条目 0。
+#   另：`XnIkStation.part` 的 **deadopts 豁免已撤除**——它此前被登记为"引擎不读"
+#   的死选项，而新入口**真的读了它** ⇒ 豁免失真 ⇒ 门禁报 STALE ⇒ **台账只减不
+#   增** ⇒ 删除该行（deadopts 复跑 0 违规）。
+#   （详见 `txt/XN/23_项目决策记录.md` 的 D-138。）
 #
 #   **W85 批次（L4 几何准备层 GeomPrep 子层第三类浮点入参审计）实测**：把
 #   GeomPrep 层的**全部**浮点入参键（8 个入口 / **75 条**，比 W82 快照的 46 条
@@ -1350,3 +1361,17 @@ STRUCTFLOAT | XnIkXf_ApplyAxis | XnIkXf.part.z.z | PRE-EXISTING | 既有守卫�
 STRUCTFLOAT | XnIkXf_SelectStation | XnIkStation.part.z.x | NA | 审计结论：不适用（NA）——XnIkXf_SelectStation（src/IK/PostXf.cpp:330）不读该字段：它只做序号越界校核并回传 list[seq] 的借用视图，不触碰任何浮点分量（全树 XnIkStation 的浮点承载无任何读取点：src/ 内 XnIkStation 仅出现于本入口）⇒ 按 D-94 口径「不读 ⇒ 不判」不做跨域非有限校验（对不读的字段做校验属过度校验）。实测（W96 离屏探针）：part.z 三分量分别喂 NaN/+Inf/-Inf ⇒ 仍返回 XN_OK、仍回传同一借用视图、调用方数组逐字节未被改写 ⇒ 佐证不读；若日后该工位被消费，须在消费点补守卫并重新登记。 | W96 | W96 IK组
 STRUCTFLOAT | XnIkXf_SelectStation | XnIkStation.part.z.y | NA | 审计结论：不适用（NA）——XnIkXf_SelectStation（src/IK/PostXf.cpp:330）不读该字段：它只做序号越界校核并回传 list[seq] 的借用视图，不触碰任何浮点分量（全树 XnIkStation 的浮点承载无任何读取点：src/ 内 XnIkStation 仅出现于本入口）⇒ 按 D-94 口径「不读 ⇒ 不判」不做跨域非有限校验（对不读的字段做校验属过度校验）。实测（W96 离屏探针）：part.z 三分量分别喂 NaN/+Inf/-Inf ⇒ 仍返回 XN_OK、仍回传同一借用视图、调用方数组逐字节未被改写 ⇒ 佐证不读；若日后该工位被消费，须在消费点补守卫并重新登记。 | W96 | W96 IK组
 STRUCTFLOAT | XnIkXf_SelectStation | XnIkStation.part.z.z | NA | 审计结论：不适用（NA）——XnIkXf_SelectStation（src/IK/PostXf.cpp:330）不读该字段：它只做序号越界校核并回传 list[seq] 的借用视图，不触碰任何浮点分量（全树 XnIkStation 的浮点承载无任何读取点：src/ 内 XnIkStation 仅出现于本入口）⇒ 按 D-94 口径「不读 ⇒ 不判」不做跨域非有限校验（对不读的字段做校验属过度校验）。实测（W96 离屏探针）：part.z 三分量分别喂 NaN/+Inf/-Inf ⇒ 仍返回 XN_OK、仍回传同一借用视图、调用方数组逐字节未被改写 ⇒ 佐证不读；若日后该工位被消费，须在消费点补守卫并重新登记。 | W96 | W96 IK组
+
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.origin.x | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.origin.y | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.origin.z | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.x.x | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.x.y | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.x.z | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.y.x | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.y.y | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.y.z | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.z.x | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.z.y | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.z.z | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
+STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.wcs.rotary | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sWcsFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 rotary 与 frame 十二分量 + shift[3]），置于任何落笔之前 | W99 | W99 负责人组

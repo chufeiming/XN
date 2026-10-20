@@ -64,7 +64,6 @@ DEADOPT | XnProbeResult.source | OUT | 探测结果由引擎回填（src/Plan/Pr
 DEADOPT | XnProbeResult.accuracy | OUT | 探测结果由引擎回填（src/Plan/Probe.cpp），由调用方读 | 2026-10-20 rev1 | 门禁工具组
 DEADOPT | XnFormatView.header | OUT | 存档视图由引擎回填（src/IO/XNFormat.cpp），由调用方读 | 2026-10-20 rev1 | 门禁工具组
 DEADOPT | XnChunkPlan.maxChunk | OUT | 分块计划由引擎回填（src/Core/Thread.cpp 的 XnThread_MakePlan），由调用方读 | 2026-10-20 rev1 | 门禁工具组
-DEADOPT | XnIkStation.part | OUT | 工位清单由调用方提供，引擎只按 seq 选站，part 由调用方读 | 2026-10-20 rev1 | 门禁工具组
 DEADOPT | XnModalEvent.arcFull | OUT | 模态事件由模态层产出、供调用方/宿主读；本层判定不依赖自己产出的字段（"本层不读自己的出参"是分层正常，非死选项） | 2026-10-20 rev2 | 负责人（D-61）
 DEADOPT | XnNcBlock.moveIndex | OUT | NC 块由写出器回填、供调用方读（追溯到 IR Move 序号）；引擎不据其再决策 | 2026-10-20 rev2 | 负责人（D-61）
 DEADOPT | XnNcBlock.event | OUT | 同上：触发该块的事件类型是写给调用方的元数据，引擎不据其再决策 | 2026-10-20 rev2 | 负责人（D-61）

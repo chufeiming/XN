@@ -24,6 +24,11 @@
  *      里不可见**——现有链接标记无法表达"此处工件系变了"，仿真与后处理会
  *      把坐标跳变当成连续运动，上机表现是工件突然转到另一个方位。该缺口
  *      已登记（09 篇 D-02），本层不私改已冻结的 IR 头。
+ *      **D-135**：站位的浮点承载此前**全树无消费点**（`SelectStation` 只回传
+ *      借用视图）⇒ 换面换装夹的**安装位姿不可表达**。⇒ 新增
+ *      `XnIkXf_ComposeStation`（**追加式**，零破坏）把站位自带的 `wcs`/`part`
+ *      落进复合变换 ⇒ **"换面即换工位"可执行**；**逐刀位**的工位归属与
+ *      **IR 换面标记**仍属 0.2.0（`XnIkMoveSolve` 增字段 + IR 头变更）。
  *
  *      **后处理要的不是角度而是"这段运动是什么"**：`XnMove` 的 A/B/C 与
  *      `jointValid` 是 L8 就地回填给 L10 的（ADR-5：角度与刀位一一对应，
@@ -47,15 +52,22 @@
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、ik/inverse
  *  导出:   XnIkXf、XnIkStation、XnIkMoveSolve、XnIkPathReq、XnIkXf_Compose、
- *          XnIkXf_ApplyPoint、XnIkXf_ApplyAxis、XnIkXf_SwappedWcs、
- *          XnIkXf_SelectStation、XnIkXf_SolveMove、XnIkXf_SolvePath
+ *          XnIkXf_ComposeStation、XnIkXf_ApplyPoint、XnIkXf_ApplyAxis、
+ *          XnIkXf_SwappedWcs、XnIkXf_SelectStation、XnIkXf_SolveMove、
+ *          XnIkXf_SolvePath
  *  不变量: 变换恒为**刚体变换**（旋转保长度、平移不改变方向）；`XnIkXf`
- *          的 `part` 恒取自 `chain.partFrame`；`XnIkMoveSolve.joints` 恒按
+ *          的 `part` 取自 `chain.partFrame`（`Compose`）**或** `station.part`
+ *          （`ComposeStation`，**站位优先**）；`XnIkMoveSolve.joints` 恒按
  *          物理串联序、长度 == 链内关节数；`XnIkMoveSolve.tip`/`axis` 恒在
  *          **机床系**
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  D-135：**新增** `XnIkXf_ComposeStation`（**追加式**，零
+ *                    破坏）——把**工位**自带的 `wcs`/`part` 落进复合变换，接通
+ *                    **换面/换装夹**的安装位姿（此前站位浮点**全树无消费点** ⇒
+ *                    不可表达）；不变量随之澄清（`part` 的两个来源：链级 /
+ *                    站位级，**站位优先**）；**纯追加 + 注释，零布局变化**。
  *      2026-10-20  rev2  D-123 ⑦：补**非有限浮点入参**的 `@note`（各入口读取的
  *                    浮点字段与处置；字段清单与实现一致）——**只补注释**，零 ABI
  *                    变化（未动任何字段 / 类型 / 签名）。
@@ -139,6 +151,36 @@ typedef struct XnIkPathReq {
  *       校验属**过度校验**）。**全零仍是合法值**（零偏置 / 零旋转角）。
  */
 XnStatus XnIkXf_Compose(const XnKinChain* chain, const XnWcs* wcs, XnIkXf* out);
+
+/**
+ * @brief 按**工位**合成"工件系 → 机床系"的复合变换（换面 / 换装夹）。[INTERNAL]
+ * @param[in]  st  工位（只读；一次装夹 / 一次换面；`st->structSize` 必须为
+ *             `sizeof(XnIkStation)`）。
+ * @param[out] out 接收复合变换（`out->structSize` 必须为 `sizeof(XnIkXf)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或**工位的坐标系 /
+ *         安装参考系出现 `NaN` / `±Inf`（**非有限**）。
+ * @note **换面即换工位**：刀轨（工件系）**不变**，换的是"这个刀轨相对哪个工位"
+ *       ⇒ 本入口把**该工位自带**的工件坐标系（`st->wcs`）与工件安装参考系
+ *       （`st->part`）落进复合变换 ⇒ `XnIkXf_ApplyPoint` / `_ApplyAxis` 随工位
+ *       改变而改变（此前站位的浮点承载**全树无消费点** ⇒ 换面安装位姿
+ *       **不可表达**，D-135）。
+ * @note **与 `XnIkXf_Compose` 的分工**：两者是**不同维度**——换**机床**换
+ *       **链**（`Compose` 取 `chain->partFrame` 与调用方自备的 `wcs`），换**面**
+ *       换**工位**（本入口取 `st->part` / `st->wcs`，**站位优先**）。
+ * @note 复合次序**不可交换**：`p_machine = T_part · T_wcs · p_work`（先 `T_wcs`
+ *       再 `T_part`）——算式由既有实现承担，本入口**不重复实现**。
+ * @note **非有限浮点入参一律拒**（D-94）：`st->part`（**十二个**分量）与
+ *       `st->wcs`（`frame` 十二 + `shift[3]` + `rotary`）出现 `NaN` 或 `±Inf`
+ *       ⇒ `XN_BAD_PARAM`，且**失败路径不改写 `out`**（逐字节未改写）。**只报错、
+ *       绝不修正**（不夹 0、不换缺省）；校验置于**任何落笔之前**。
+ * @warning **工位号只到本层为止**：`out->station` 填的是工位序号，但**逐刀位**
+ *       的工位归属（`XnIkMoveSolve`）与**刀路 IR 里的换面标记**（09 篇 D-02）
+ *       **尚未接通** ⇒ 仿真与后处理仍不能按工位分段（属 0.2.0 待做清单）。
+ * @see XnIkXf_Compose
+ * @see XnIkXf_SelectStation
+ */
+XnStatus XnIkXf_ComposeStation(const XnIkStation* st, XnIkXf* out);
 
 /**
  * @brief 把工件系的点变换到机床系。[INTERNAL]
