@@ -15,10 +15,10 @@
 #   **只登记真正审计并处理完的条目**；不得把全树一次性登记为已审计（那是假绿）
 #   ⇒ 未登记的条目让门禁**如实红着**，作为下一批清零的驱动。
 #
-# ── 当前状态（W99 批次后，2026-10-20；**唯一**的实时统计段）────────────────
+# ── 当前状态（W100 批次后，2026-10-20；**唯一**的实时统计段）────────────────
 #   全树清单 1066 条（64 个公共头 / 117 个含 double 的结构体 / 147 个入参方向入口）
-#   本台账已登记 948 条（逐条）+ 27 条（族级 / 不可枚举）
-#   ⇒ 未审计 76 条 + 盲区 8 个 ⇒ 待处理 84 条 ⇒ 门禁**故意红**（未审计即红）
+#   本台账已登记 948 条（逐条）+ 30 条（族级 / 不可枚举）
+#   ⇒ 未审计 76 条 + 盲区 5 个 ⇒ 待处理 81 条 ⇒ 门禁**故意红**（未审计即红）
 #   台账陈旧 0 条 / 坏条目 0 条。
 #   （下方各批次的"未审计 N 条"是该批次的**历史快照**，不是当前值。）
 #
@@ -110,6 +110,20 @@
 #   的死选项，而新入口**真的读了它** ⇒ 豁免失真 ⇒ 门禁报 STALE ⇒ **台账只减不
 #   增** ⇒ 删除该行（deadopts 复跑 0 违规）。
 #   （详见 `txt/XN/23_项目决策记录.md` 的 D-138。）
+#
+#   **W100 批次（原 W98，轮次消歧后；三个盲区收口）实测**：3 个盲区逐个查实并
+#   **族级登记** ⇒ 盲区 8 → **5**（−3），族级 27 → **30**，未审计 **76 不变**，
+#   台账逐条 948 不变，陈旧 0 / 坏条目 0。
+#   本批的**真发现**：`XnNcNormalize` 的**产出端**可造出非有限算子（词法层**无位数
+#   上限** ⇒ 400 位数字可累成 `Inf`）⇒ `XnNcCompare` 的等价判据
+#   `fabs(a-b) > 1e-6` 对 `NaN` **恒假** ⇒ 两份**不同**的程序被判"逐算子等价"
+#   ⇒ **G8 等价门禁被架空 ⇒ 漏报 = 过切侧**（D-98）⇒ 本批补产出端守卫
+#   （`sNormWordsFinite`，置于任何分配与任何落笔之前 ⇒ 失败时出参逐字节未改写）。
+#   另：W88 文件头声称"按族级登记"、实为**零条目** ⇒ 已订正（**注释必须真**）。
+#   **移交**：`XnUnreach` 全树**无活读点** ⇒ 不设守卫（不误拒合法调用方）；真判据
+#   在孪生结构体 `XnDefeatRec` 侧（`Defeature.cpp` 的 `sJudgeRec` 对 `rec->size`
+#   无非有限守卫 ⇒ `NaN` ⇒ 判成"可达" ⇒ 过切侧）⇒ **判据侧**另派一波。
+#   （详见 `txt/XN/23_项目决策记录.md` 的 D-139。）
 #
 #   **W85 批次（L4 几何准备层 GeomPrep 子层第三类浮点入参审计）实测**：把
 #   GeomPrep 层的**全部**浮点入参键（8 个入口 / **75 条**，比 W82 快照的 46 条
@@ -1375,3 +1389,7 @@ STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.z.x | GUARD | 本批（re
 STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.z.y | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
 STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.part.z.z | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sFrameFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 part 帧**十二个**分量：origin / z / x / y 各三分量），置于任何落笔之前 | W99 | W99 负责人组
 STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.wcs.rotary | GUARD | 本批（rev6 / D-135）新增入口补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，只报错不修正（不夹值、不换缺省），失败时出参逐字节未改写（哨兵实测）；守卫 sWcsFinite（src/IK/PostXf.cpp 的 XnIkXf_ComposeStation，判 rotary 与 frame 十二分量 + shift[3]），置于任何落笔之前 | W99 | W99 负责人组
+
+STRUCTFLOAT-FAMILY | XnNcOp@include/XN/Post/NcWriter.h | 族级登记：XnNcOp 的九个 double（end.x/end.y/end.z/center.x/center.y/center.z/radius/feed/rpm）经 XnNcNorm.ops 的指针数组间接到达 ⇒ 门禁的清单枚举不到（B 类盲区）⇒ 按结构体整体登记。W98 逐点查实：读点只有 OpFinite（src/Post/NcWriter.cpp：九个 isfinite）与 XnNcCompare 的逐字段比较；消费端守卫已就位（非有限 ⇒ XN_BAD_PARAM，置于 *out = r 之前 ⇒ 出参哨兵逐字节未改写，实测）；产出端本批补守卫（XnNcNormalize 的数块遍 sNormWordsFinite ⇒ 非有限 ⇒ XN_BAD_PARAM，置于任何分配与任何落笔之前 ⇒ 失败时 *out 逐字节未改写，实测）。改前实测（撤守卫判别性验证）：NC 文本里的 400 位数字 ⇒ 归一返回 XN_OK 且算子 end.x = +Inf ⇒ 垃圾从产出端就交给了调用方。既有守卫的判据与错误码一律未动（D-102 ①）。只判非有限，不判值域。附订正：W88 的 rev4 注释把九个 double 写作「八个」（漏计一个），其消费端守卫本身一直是九个。 | W100 | W100 盲区组
+STRUCTFLOAT-FAMILY | XnNcWord@include/XN/Post/NcWriter.h | 族级登记：XnNcWord 的唯一浮点承载是 value，经 XnNcBlock.words 的指针数组间接到达 ⇒ 门禁的清单枚举不到（B 类盲区）⇒ 按结构体整体登记。W98 逐点查实：全树读点只有渲染层的一句取值（src/Post/NcWriter.cpp 的 RenderBlockTo）⇒ 既有守卫 FormatValue 的 isfinite 就位 ⇒ 返回 0 ⇒ 渲染层报 XN_POST_UNREPRESENTABLE ⇒ 非有限值写不进 NC 文本（实测：追加失败、写出器既有输出逐字节不变、产出文本无 nan 字面量）。既有守卫的判据与错误码原样保留（D-102 ①，不改成 XN_BAD_PARAM）。生产侧只写不读（src/Post/Emitter.cpp 的三处赋值）⇒ 不构成读点 ⇒ 按不读不判口径不另加校验。 | W100 | W100 盲区组
+STRUCTFLOAT-FAMILY | XnUnreach@include/XN/GeomPrep/GeomSet.h | 族级登记：XnUnreach 的六个 double（size/reqREff/at.x/at.y/at.z/tolEff）经 XnStockReachQuery.unreach 的指针间接到达 ⇒ 门禁的清单枚举不到（B 类盲区）⇒ 按结构体整体登记。W98 逐点查实：全树无活读点 —— 本层两处读点都是整体拷贝（sBuildViews 与 XnGeomSet_AskUnreach），但创建路径恒以空报告建集（缺口 ④ ⇒ payload->unreach 为空且 nUnreach 为 0）⇒ 拷贝循环永不执行；另一宿主 XnStockQuery_Reach 是诚实桩（XN_NOT_IMPLEMENTED）且从不读 query->unreach（只读 toolR/tMin/tMax，已由既有守卫 reachQueryFinite 覆盖）⇒ 按 D-94 的不读不判口径不设守卫（不为让盲区消失而加无谓的跨域校验）。判据方向（交 Defeature 层）：真正的不可达判据在孪生结构体 XnDefeatRec 上（src/GeomPrep/Defeature.cpp 的 sJudgeRec）⇒ 非有限的 size 让比较恒假 ⇒ 判成可达 ⇒ 不可达特征被静默漏报 ⇒ 漏报 = 过切侧（D-98）⇒ 守卫须落在判据侧（Defeature 层），不是本层拷贝侧。附门禁待修：XnDefeatRec（六个 double）与 XnDefeatLogEntry（三个 double）既不在门禁清单也不在盲区清单（工具的可达性闭包只认 const T 指针入参，而这两者只经出参方向的缓冲到达）⇒ 违反 D-103 盲区必须可见 ⇒ 交负责人修门禁。 | W100 | W100 盲区组

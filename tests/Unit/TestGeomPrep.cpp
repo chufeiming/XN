@@ -88,6 +88,18 @@
  *                    写；`keepLog != 0` ⇒ 轨迹条数 == 记录条数、逐条 `elem` 相等、
  *                    判决值落在取值域内；`cap` 不足 ⇒ `XN_OVERFLOW` 且写需求数）。
  *      2026-10-20  rev1  初版（W31 测试组：L4 几何准备覆盖）
+ *      2026-10-20  rev5  W98：**`XnUnreach` 盲区查实**（族级；**并入既有用例**，
+ *                    未新增 `XN_TEST` 名）：
+ *                    ① `Unit.GeomPrepHonestStub`（XK 构型分支）：不可达报告**恒为
+ *                    空**（`nUnreach == 0`、借用视图为 `nullptr`、且
+ *                    `XnGeomSet_AskUnreach` **不碰**调用方的记录缓冲 ⇒ 拷贝循环
+ *                    确实没跑）⇒ 坐实 `XnUnreach` 的六个 double（`size` /
+ *                    `reqREff` / `at.x` / `at.y` / `at.z` / `tolEff`）**全树无
+ *                    活读点** ⇒ 按 D-94 的「不读不判」口径**不设守卫**。
+ *                    ② `Unit.GeomPrepFailureContract`：`XnGeomSet_AskUnreach` 的
+ *                    **失败契约**（`cap < 0` / 有容量无缓冲 ⇒ `XN_BAD_PARAM`；
+ *                    句柄悬垂 ⇒ `XN_STALE_HANDLE`）⇒ **一律不写 `*n`**、**不碰
+ *                    记录缓冲**（哨兵实测）。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
@@ -482,6 +494,30 @@ XN_TEST(Unit, GeomPrepHonestStub)
         back.structSize = static_cast<int32_t>(sizeof(XnXRef));
         XN_CHECK_STATUS(XnBody_Resolve(fx.part, view.body, &back));
         XN_CHECK_EQ(back.xkHandle, static_cast<uint64_t>(xkBody));
+
+        /* ── 不可达报告**恒为空**（W98 查实 ⇒ `XnUnreach` 的浮点字段无活读点）──
+         * `XnUnreach` 的六个 double（`size` / `reqREff` / `at.x` / `at.y` /
+         * `at.z` / `tolEff`）经 `XnStockReachQuery.unreach` 的**指针**间接到达
+         * ⇒ 门禁的清单枚举不到 ⇒ 族级登记（B 类盲区）。本层的读点只有两处
+         * **整体拷贝**（`sBuildViews` 与 `XnGeomSet_AskUnreach`），而**创建路径
+         * 恒以空报告建集**（缺口 ④：冻结的创建入口收不到已算好的报告）⇒
+         * 两处拷贝循环**永不执行** ⇒ 全树**无活读点** ⇒ 按 D-94 的「不读不判」
+         * 口径**不设守卫**（不为"让盲区消失"而加无谓的跨域校验）。
+         * 本段把该事实**钉成可执行判据**：报告长度为 0、借用视图为空、且
+         * `AskUnreach` **不碰调用方的记录缓冲**（拷贝循环确实没跑）。 */
+        XN_CHECK_EQ(view.nUnreach, 0);
+        XN_CHECK_TRUE(view.unreach == nullptr);
+        {
+            XnUnreach urecs[4];
+            memset(urecs, 0x5A, sizeof(urecs));
+            XnUnreach urecsBefore[4];
+            memcpy(urecsBefore, urecs, sizeof(urecs));
+            int32_t un = 4242;
+            XN_CHECK_STATUS(XnGeomSet_AskUnreach(geomSet, urecs, 4, &un));
+            XN_CHECK_EQ(un, 0);
+            /* 记录缓冲**逐字节未改写** ⇒ 拷贝循环确实没有执行（无活读点）。 */
+            XN_CHECK_TRUE(memcmp(urecs, urecsBefore, sizeof(urecs)) == 0);
+        }
     }
 
     /* ── ③ 毛坯干涉快检：XN_OK，且**包围盒与 XkBody_BBox 逐位相同** ────── */
@@ -1159,6 +1195,37 @@ XN_TEST(Unit, GeomPrepFailureContract)
     n = 4242;
     XN_CHECK_STATUS_EQ(XnGeomSet_AskUnreach(dead, nullptr, 0, &n), XN_STALE_HANDLE);
     XN_CHECK_EQ(n, 4242);
+
+    /* ── `XnUnreach` 的失败契约（族级盲区；W98 查实）──
+     * `XnUnreach` 的六个 double（`size` / `reqREff` / `at.x` / `at.y` /
+     * `at.z` / `tolEff`）经 `XnStockReachQuery.unreach` 的**指针**间接到达 ⇒
+     * 门禁的清单枚举不到 ⇒ 族级登记（B 类）。本层的读点只有两处**整体拷贝**，
+     * 而**创建路径恒以空报告建集**（缺口 ④）⇒ 两处拷贝循环**永不执行** ⇒
+     * 全树**无活读点** ⇒ 按 D-94 的「不读不判」口径**不设守卫**。
+     * 本段钉住**失败契约**（判据先于句柄查找 ⇒ 参数非法优先于悬垂）：除
+     * `XN_OVERFLOW` 外**一律不写 `*n`**、**不碰调用方的记录缓冲**。 */
+    {
+        XnUnreach recs[2];
+        memset(recs, 0x5A, sizeof(recs));
+        XnUnreach recsBefore[2];
+        memcpy(recsBefore, recs, sizeof(recs));
+
+        /* 容量为负 ⇒ 参数非法（`XN_BAD_PARAM`），且**不写 `*n`**。 */
+        int32_t n2 = 4242;
+        XN_CHECK_STATUS_EQ(XnGeomSet_AskUnreach(dead, recs, -1, &n2), XN_BAD_PARAM);
+        XN_CHECK_EQ(n2, 4242);
+
+        /* 容量为正却给空缓冲 ⇒ 参数非法，且**不写 `*n`**。 */
+        n2 = 4242;
+        XN_CHECK_STATUS_EQ(XnGeomSet_AskUnreach(dead, nullptr, 2, &n2), XN_BAD_PARAM);
+        XN_CHECK_EQ(n2, 4242);
+
+        /* 句柄悬垂 ⇒ `XN_STALE_HANDLE`，且**不写 `*n`**、**不碰记录缓冲**。 */
+        n2 = 4242;
+        XN_CHECK_STATUS_EQ(XnGeomSet_AskUnreach(dead, recs, 2, &n2), XN_STALE_HANDLE);
+        XN_CHECK_EQ(n2, 4242);
+        XN_CHECK_TRUE(memcmp(recs, recsBefore, sizeof(recs)) == 0);
+    }
 
     /* 查单个面的分组：失败不写分组出参。 */
     XnFaceGroup group = XN_FACEGRP_MACH;

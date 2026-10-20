@@ -49,6 +49,36 @@
  *           缺一段传递契约。本实现把归并入口收敛在本文件内的 sBuildViews，
  *           并在创建路径上按"由本层自取几何数据"的形态编排——**待裁**（建议在
  *           `GeomSet.h` 追加版本化的视图填充入口）。
+ *        ⑤ **`XnUnreach` 的六个 double（`size` / `reqREff` / `at.x` / `at.y` /
+ *           `at.z` / `tolEff`）= D-94 第三类盲区（B 类：经 `XnStockReachQuery.
+ *           unreach` 的**指针**间接到达 ⇒ 门禁的清单枚举不到 ⇒ 族级登记）**，
+ *           本批（W98）逐点查实：全树**无活读点** ⇒ **不设守卫**。
+ *           ① 本层的两处读点都是**整体拷贝**（`sBuildViews` 的 `buf[i] =
+ *              unreach[i]` 与 `XnGeomSet_AskUnreach` 的 `buf[i] =
+ *              payload->unreach[i]`），但**创建路径恒以空报告建集**
+ *              （`sBuildViews(arena, data, 0, nullptr, payload)` ⇒
+ *              `payload->unreach == nullptr` 且 `nUnreach == 0`，即缺口 ④ 的
+ *              直接后果）⇒ 两处拷贝循环**永不执行**。
+ *           ② 另一宿主 `XnStockQuery_Reach`（`src/Setup/StockQuery.cpp:1168`）
+ *              是**诚实桩**（`XN_NOT_IMPLEMENTED`）且**从不读** `query->unreach`
+ *              （只读 `toolR` / `tMin` / `tMax`，已由既有守卫
+ *              `reachQueryFinite` 覆盖）。
+ *           ⇒ 按 D-94 的「**不读不判**」口径**不设守卫**（也不为"让盲区消失"
+ *              而给不读该字段的入口加跨域校验 ⇒ 不误拒合法调用方）。
+ *           ⑥ **判据方向（交 Defeature 层）**：真正的"不可达"判据在**孪生**
+ *              结构体 `XnDefeatRec`（`include/XN/GeomPrep/Defeature.h`，同六个
+ *              浮点字段）上，由 `src/GeomPrep/Defeature.cpp` 的 `sJudgeRec`
+ *              执行（`rec->size < eff.minFeatRadius - tolEff` ⇒ 不可达，否则
+ *              可达）⇒ **非有限（NaN）的 `size` 让比较恒假 ⇒ 判成"可达" ⇒
+ *              不可达特征被静默漏报 ⇒ 漏报 = 过切侧（D-98）** ⇒ 守卫必须落在
+ *              **判据侧**（Defeature 层），**不是**本层的拷贝侧。
+ *           ⑦ **门禁盲区（交负责人修门禁）**：`XnDefeatRec`（6 个 double）与
+ *              `XnDefeatLogEntry`（3 个 double）**既不在门禁的清单里、也不在
+ *              盲区清单里**（实测 `tools/structfloat.py --list` 零命中）⇒
+ *              违反 D-103「盲区必须可见」。根因：工具的可达性闭包只认
+ *              `const T*` 入参，而这两者只经**出参方向**的 `XnDefeat_AskRecs(buf)`
+ *              / `XnDefeat_AskLogs(buf)` 到达，且其宿主 `XnDefeatReport` 是**纯值
+ *              视图**（无指针成员）⇒ 工具的 `indirect` 集合收不到它们。
  *------------------------------------------------------------------------------
  *  依赖:   core/handle、core/status、core/store、core/thread、math/pos、
  *          geomprep/geomset

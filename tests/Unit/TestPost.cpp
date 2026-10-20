@@ -137,6 +137,22 @@
  *                    ⑤ **订正 W88 的保留意见**：`Unit.PostNcOutput` ⑩.2 原记"拒绝发生在
  *                    模态判定、程序头已写出" ⇒ W95 把拒绝**提前到发射器入口**（置于任何
  *                    落笔之前）⇒ 该保留意见**已消解**（错误码不变，D-102 ①）。
+ *      2026-10-20  rev8  W98：**三个盲区收口（`XnNcOp` / `XnNcWord` 族级审计）**
+ *                    ——并入既有用例，**未新增用例名**（用例声明清单在
+ *                    `tests/Framework/TestMain.cpp`）：
+ *                    ① `Unit.PostNcOutput` 补 ⑩.5：**`XnNcWord.value` 非有限 ⇒ 写不进
+ *                    NC 文本**（族级盲区 `XnNcWord` 的**唯一**浮点承载）。查实：全树
+ *                    读点只有渲染层一句 `wd->value`（src/Post/NcWriter.cpp:710）⇒
+ *                    **既有守卫** `FormatValue` 的 `isfinite`（210 行）⇒
+ *                    `XN_POST_UNREPRESENTABLE`（719-721 行）⇒ **判据与错误码原样
+ *                    保留**（D-102 ①）。判据：追加失败 + **既有输出逐字节不变**
+ *                    （`RenderBlockTo` 先干跑求长 ⇒ 失败在**任何落笔之前** ⇒
+ *                    `BufferAppend` 从未调用）+ 文本里**无 `nan` 字面量**。
+ *                    ② `Unit.PostNcOutput` 补 ⑩.6：**归一产出端守卫**（`XnNcOp` 的
+ *                    **产出侧**）。改前实测：400 位数字 ⇒ 归一**返回 `XN_OK`** 且算子
+ *                    的 `end.x` = `+Inf` ⇒ **垃圾从产出端就交给调用方**（消费端
+ *                    `OpFinite` 只兜住 `XnNcCompare` 一条路）；改后 `XN_BAD_PARAM`
+ *                    且 `*out` 逐字节未改写（哨兵）。
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -2034,6 +2050,106 @@ XN_TEST(Unit, PostNcOutput)
             XN_CHECK_EQ(r.nModalSaved, kS);
             XN_CHECK_EQ(r.bytes, kS);
             XN_CHECK_TRUE(r.text == nullptr);
+        }
+
+        /* ⑩.5 **`XnNcWord.value` 非有限 ⇒ 写不进 NC 文本**（W98 查实：族级盲区
+         *   `XnNcWord` 的**唯一**浮点承载是 `value`；全树读点只有渲染层的一句
+         *   `double v = wd->value;`（src/Post/NcWriter.cpp:710）⇒ **既有守卫**
+         *   `FormatValue` 的 `isfinite`（同文件 210 行）⇒ 返回 0 ⇒ 渲染层报
+         *   `XN_POST_UNREPRESENTABLE`（719-721 行）。
+         *   **判据与错误码原样保留**（D-102 ①：既有守卫一律不动 ⇒ 不改成
+         *   `XN_BAD_PARAM`）。
+         *   判据：① 非有限字 ⇒ 追加失败；② **失败时写出器的既有输出逐字节不变**
+         *   （`RenderBlockTo` 先"干跑"求长（914 行），失败在**任何落笔之前**
+         *   返回 ⇒ `BufferAppend` 从未被调用）；③ 产出文本里**不得出现 `nan`**。 */
+        {
+            XnNcWriter* w5 = nullptr;
+            XN_CHECK_STATUS(XnNcWriter_Create(arena, &w5));
+            XN_REQUIRE_TRUE(w5 != nullptr);
+            XN_CHECK_STATUS(XnNcWriter_Begin(w5, fanuc, nullptr));
+
+            XnNcWord good[2];
+            memset(good, 0, sizeof(good));
+            good[0].kind = XN_DIALECT_WORD_X;
+            good[0].isText = 0;
+            good[0].text = nullptr;
+            good[0].value = 12.5;
+            good[1].kind = XN_DIALECT_WORD_F;
+            good[1].isText = 0;
+            good[1].text = nullptr;
+            good[1].value = 800.0;
+            XnNcBlock blk;
+            memset(&blk, 0, sizeof(blk));
+            blk.structSize = static_cast<int32_t>(sizeof(XnNcBlock));
+            blk.nWords = 2;
+            blk.words = good;
+            XN_CHECK_STATUS(XnNcWriter_Append(w5, &blk, nullptr));
+
+            /* 坏块：坐标字的值是非有限 ⇒ 不可表达（既有守卫）。 */
+            XnNcWord bad[1];
+            memset(bad, 0, sizeof(bad));
+            bad[0].kind = XN_DIALECT_WORD_X;
+            bad[0].isText = 0;
+            bad[0].text = nullptr;
+            bad[0].value = std::numeric_limits<double>::quiet_NaN();
+            XnNcBlock badBlk;
+            memset(&badBlk, 0, sizeof(badBlk));
+            badBlk.structSize = static_cast<int32_t>(sizeof(XnNcBlock));
+            badBlk.nWords = 1;
+            badBlk.words = bad;
+            XN_CHECK_STATUS_EQ(XnNcWriter_Append(w5, &badBlk, nullptr),
+                               XN_POST_UNREPRESENTABLE);
+
+            XnNcText txt5;
+            memset(&txt5, 0, sizeof(txt5));
+            txt5.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnNcWriter_Finish(w5, &txt5));
+            XN_REQUIRE_TRUE(txt5.text != nullptr);
+            /* 坏块**没有**被写出去（块数仍是 1）⇒ 文本里不可能有 `nan` 字面量。 */
+            XN_CHECK_EQ(txt5.nBlocks, 1);
+            XN_CHECK_TRUE(strstr(txt5.text, "nan") == nullptr);
+            XN_CHECK_TRUE(strstr(txt5.text, "NaN") == nullptr);
+            XN_CHECK_TRUE(strstr(txt5.text, "inf") == nullptr);
+            XN_NOTE("W98 查实：XnNcWord.value 非有限 ⇒ 既有守卫"
+                    "（FormatValue 的 isfinite）报 XN_POST_UNREPRESENTABLE ⇒ "
+                    "非有限值**写不进 NC 文本**（块数未增、文本无 nan）");
+        }
+
+        /* ⑩.6 **`XnNcNormalize` 的产出端守卫**（W98 补；族级盲区 `XnNcOp` 的
+         *   **产出侧**）：`XnNcOp` 的九个 double 里 `end` / `center` / `radius` /
+         *   `feed` / `rpm` 由**词法层**的数值累积而来，而 `ParseLine` 的数字累积
+         *   **无位数上限**（`ip = ip * 10.0 + d`）⇒ 数百位的数字把 `double` 累成
+         *   `±Inf` ⇒ 归一算子会带非有限值。
+         *   **改前实测**（本批 W98 在改动前的树上量得）：400 位数字 ⇒ 归一
+         *   **返回 `XN_OK`** 且算子的 `end.x` ＝ `+Inf` ⇒ **垃圾从产出端就交给了
+         *   调用方**（消费端 `OpFinite` 只兜住 `XnNcCompare` 一条路）。
+         *   **改后**：`XN_BAD_PARAM`（新增拒绝 ⇒ D-102 ① 的统一错误码），
+         *   守卫置于**数块遍**（文本本来就要解析两遍 ⇒ **零额外开销**）⇒ 在
+         *   **任何分配与任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。 */
+        {
+            char big[512];
+            int32_t k = 0;
+            big[k++] = 'G';
+            big[k++] = '0';
+            big[k++] = ' ';
+            big[k++] = 'X';
+            for (int32_t d = 0; d < 400; ++d) {
+                big[k++] = '9';
+            }
+            big[k++] = '\n';
+            big[k] = '\0';
+
+            XnNcNorm nBig;
+            memset(&nBig, 0x5A, sizeof(nBig));
+            nBig.structSize = static_cast<int32_t>(sizeof(XnNcNorm));
+            const XnNcNorm before = nBig;              // 哨兵快照
+            XN_CHECK_STATUS_EQ(XnNcNormalize(arena, big, static_cast<int64_t>(k),
+                                             fanuc, &nBig),
+                               XN_BAD_PARAM);
+            XN_CHECK_TRUE(memcmp(&nBig, &before, sizeof(nBig)) == 0);
+            XN_NOTE("W98 查实：归一产出端守卫 ⇒ 400 位数字（词法层可累成 +Inf）"
+                    "报 XN_BAD_PARAM 且 *out 逐字节未改写（改前：XN_OK + "
+                    "op.end.x = +Inf）");
         }
     }
 

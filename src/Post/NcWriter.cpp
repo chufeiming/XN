@@ -80,6 +80,27 @@
  *                     判"逐算子等价" ⇒ **G8 语义等价门禁被架空** ⇒ 过切。
  *                     `XnNcWord.value` 的既有守卫（`FormatValue` 的 `isfinite`
  *                     ⇒ `XN_POST_UNREPRESENTABLE`）**判据与错误码原样保留**。
+ *      2026-10-20  rev5  **W98：三个盲区收口（`XnNcOp` / `XnNcWord` 族级审计）**
+ *                     ——查实与订正（**只改注释与新增一处守卫，零 ABI**）：
+ *                     ① **W88 的族级登记并未落盘**：`tools/structfloat-audit.txt` 里
+ *                        `XnNcOp` / `XnNcWord` 的族级条目**实测为零** ⇒ 两者在门禁
+ *                        里**仍是未覆盖的盲区**（D-103「盲区必须可见」⇒ 不虚登记）
+ *                        ⇒ 本批给出**族级建议行**，交负责人登记。
+ *                     ② **字段数订正**：`XnNcOp` 的浮点承载是**九个** double
+ *                        （`end.x/y/z` + `center.x/y/z` + `radius` + `feed` + `rpm`），
+ *                        W88 的 rev4 注释写作"八个"是**漏计一个**（消费端守卫本身
+ *                        `OpFinite` 一直是九个，判据与错误码**未变** ⇒ D-102 ①）。
+ *                     ③ **产出端补守卫**（本批唯一的代码改动）：`XnNcNormalize` 的
+ *                        **数块遍**（文本本来就要解析两遍）加 `sNormWordsFinite`
+ *                        ⇒ 非有限 ⇒ `XN_BAD_PARAM`，**置于任何分配与任何落笔之前**
+ *                        ⇒ 失败时 `*out` 逐字节未改写。**改前实测**：NC 文本里的
+ *                        400 位数字 ⇒ 词法层无位数上限 ⇒ 归一**返回 XN_OK** 且算子
+ *                        的 `end.x = +Inf` ⇒ **垃圾从产出端就交给了调用方**（消费端
+ *                        `OpFinite` 只兜住 `XnNcCompare` 一条路）。**只报错、绝不修正**。
+ *                        ⚠️ **公共头契约缺口**：`include/XN/Post/NcWriter.h` 的
+ *                        `XnNcNormalize` 的 `@retval` 只写了"形参为 NULL 或
+ *                        `structSize` 不符"⇒ 本条新增拒绝**未在头文件登记**
+ *                        （公共头冻结 ⇒ 交负责人裁决，本批只在文件头登记）。
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -168,15 +189,54 @@ double dist3(double dx, double dy, double dz) {
 ///
 /// @param op 规范化算子（只读）。
 /// @return 全有限返回 true。
-/// @note `XnNcOp` 的八个 double（`end.x/y/z`、`center.x/y/z`、`radius`、`feed`、
-///       `rpm`）经 `XnNcNorm.ops` 的**指针数组**间接到达 ⇒ 门禁**静态不可逐字段
-///       枚举** ⇒ 按**族级**审计（登记见 `tools/structfloat-audit.txt`）。
+/// @note `XnNcOp` 的**九个** double（`end.x` / `end.y` / `end.z` / `center.x` /
+///       `center.y` / `center.z` / `radius` / `feed` / `rpm`；W88 的注释写作
+///       "八个"是**漏计一个**，本批订正）经 `XnNcNorm.ops` 的**指针数组**间接到达
+///       ⇒ 门禁的**清单**枚举不到它们（B 类盲区 ⇒ 族级登记的第三态，见
+///       `tools/structfloat.py`）⇒ 按**族级**审计。
+/// @note ⚠️ **W88 声称的"已按族级登记"并未落盘**：`tools/structfloat-audit.txt` 里
+///       `XnNcOp` / `XnNcWord` 的族级条目**为零**（本批 W98 实测）⇒ 该结构体在门禁
+///       里**仍是未覆盖的盲区**。本批已给出族级**建议行**（交负责人登记）；在登记
+///       之前门禁**如实红着**（D-103「盲区必须可见」⇒ 不虚登记）。
 /// @note **只判非有限**：`radius <= 0`、`feed <= 0` 等**值域**判据归比较入口的
 ///       既有判据，本函数**不碰**（不夹值、不换缺省 ⇒ 自动修正，`00 篇` §3.3 禁）。
 bool OpFinite(const XnNcOp& op) {
     return isfinite(op.end.x) && isfinite(op.end.y) && isfinite(op.end.z) &&
            isfinite(op.center.x) && isfinite(op.center.y) && isfinite(op.center.z) &&
            isfinite(op.radius) && isfinite(op.feed) && isfinite(op.rpm);
+}
+
+/// 判定一行里**归一器真正消费**的那些词，其数值是否全部有限。
+///
+/// @param ln 解析出的一行（只读）。
+/// @return 全有限返回 true。
+/// @note **只判被消费的词**：`N` 块号与本归一器不读的地址字**不参与**任何算子
+///       字段 ⇒ **不判**（D-94 的「只判真读到的分量」口径 ⇒ 不误拒合法调用方）。
+/// @note **为什么需要它（产出端）**：词法层的数字累积**无位数上限**
+///       （`ParseLine` 的 `ip = ip * 10.0 + d`）⇒ 数百位的数字把 `double` 累成
+///       `±Inf` ⇒ 归一算子的 `end` / `center` / `radius` / `feed` / `rpm` 会带
+///       非有限值 ⇒ **产出端**就把垃圾交给调用方（消费端 `OpFinite` 只兜住了
+///       `XnNcCompare` 一条路）。**只报错、绝不修正**（不夹值、不换缺省）。
+bool sNormWordsFinite(const XnNcLine& ln) {
+    for (int32_t i = 0; i < ln.nWords; ++i) {
+        const XnNcParsedWord& w = ln.words[i];
+        if (w.isCode == 0) {
+            switch (w.letter) {
+            case 'X': case 'Y': case 'Z':         // 坐标
+            case 'I': case 'J': case 'K':         // 圆心增量
+            case 'R':                            // 圆弧半径
+            case 'F': case 'S':                   // 进给 / 转速
+            case 'T': case 'O':                   // 刀号 / 程序号（按 int32 读取）
+                break;
+            default:
+                continue;                        // 未被消费的词：不判
+            }
+        }
+        if (!isfinite(w.value)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // ── 数值格式化（不经 printf；半值远离零；负零归一）───────────────────────
@@ -1362,6 +1422,16 @@ extern "C" XnStatus XnNcNormalize(XnArena* arena, const char* text, int64_t byte
                                 &ln, &err);
         if (!XN_SUCCEEDED(ps)) {
             return XN_POST_FAULT;
+        }
+        // **产出端守卫**（D-94 第三类，本批 W98 补）：词法层的数字累积**无位数上限**
+        // ⇒ 数百位的数字把 `double` 累成 `±Inf` ⇒ 归一算子的浮点承载（`end` /
+        // `center` / `radius` / `feed` / `rpm`）会带非有限值 ⇒ **只报错、绝不修正**
+        // （`XN_BAD_PARAM`：参数值非法 ⇒ D-102 ① 的新增拒绝口径）。
+        // **位置**：本遍是**数块遍**（文本本来就要解析两遍）⇒ 守卫落在
+        // **任何分配（`XN_ARENA_NEW`）与任何落笔（`ops[nOps] = op`）之前**
+        // ⇒ 失败时 `*out`（`nOps` / `ops`）**逐字节未改写**。
+        if (!sNormWordsFinite(ln)) {
+            return XN_BAD_PARAM;
         }
         if (ln.nWords > 0) {
             ++nBlocks;
