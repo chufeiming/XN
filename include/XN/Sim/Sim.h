@@ -57,6 +57,16 @@
  *  线程:   ctx-confined；内部可并行只读阶段（结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev7  **W134 / D-167：订正 `XnSim_RunStations` 的"句柄悬空"
+ *                    口径**（**纯注记、零布局变化、零 ABI 破坏**）：该入口此前把
+ *                    悬空**归一**为 `XN_BAD_PARAM`，与**同族**入口（`XnSim_Run` /
+ *                    `XnSim_CheckGougeEx` / `XnSim_CheckGougeStations`）**不一致**
+ *                    （它们都**原样传播** `XN_STALE_HANDLE`）⇒ `@retval` 把
+ *                    "句柄悬空"从 `XN_BAD_PARAM` 移出、**另列** `XN_STALE_HANDLE`。
+ *                    **跨分区仍是 `XN_WRONG_PARTITION`（不动）**——D-58 / D-69：
+ *                    "**属别的分区**"与"**未登记**"是**两回事**（两种病因）⇒
+ *                    归一会把两者混成一种 ⇒ 定位信息丢失。**结构体 / 枚举 / 函数
+ *                    签名一个未改** ⇒ **零布局变化**。
  *      2026-10-21  rev6  **W131：追加"门面级"的多工位入口**（D-153 ③ 的追加式纪律：
  *                    **新请求结构体 + 新入口**；既有结构体**一个字段未加** ⇒ **零
  *                    布局变化**、零 ABI 破坏）：① `XnSimStationsReq`（**请求结构体
@@ -269,7 +279,14 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
  * @param[in,out] req 请求（`structSize` 必须为 `sizeof(XnSimStationsReq)`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（`part < 0` / `nStations < 0` / `out == NULL` 而 `outCap > 0`
- *         / `outCap < nStations` / 句柄悬空 / `structSize` 不符）。
+ *         / `outCap < nStations` / `structSize` 不符）。
+ * @retval XN_STALE_HANDLE 句柄悬空（`op` / `mach` / 工序的 `tool` / 工位的 `tool`）——
+ *         **原样传播**（与 `XnSim_Run` / `XnSim_CheckGougeEx` /
+ *         `XnSim_CheckGougeStations` **同款口径**："**属别的分区**"
+ *         （`XN_WRONG_PARTITION`）与"**未登记**"（`XN_STALE_HANDLE`）是**两回事**）。
+ * @retval XN_SIM_FAULT 执行失败（**原因见 `rep->fault`**：`XN_SIM_INPUT` = 空刀路 /
+ *         `XN_SIM_MEMORY` = 体素分辨率过高）——**失败原因出参**（写它**不违反**失败契约：
+ *         "失败路径不改写调用方出参"指的是**其它**出参，**不含**失败原因出参）。
  * @note **旧入口 `XnSim_Run` 一个字节未改**（仍是"一份包络/一把刀"的单工位用法）。
  * @note **覆盖位沿用「全检语义」**（D-156 ①）：只有**每个工位段都判过**
  *       （`out[i].judged == 1`）才置 `XN_CLASHCOV_GOUGE_STOCK`；否则**不置位**

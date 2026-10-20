@@ -97,6 +97,21 @@
  *      未改写**；⑤ 命中 `moveIndex` = **整条 IR 里的下标**；⑥ **旧入口
  *      `XnSim_CheckGougeEx` 逐字段不变**（与 W112-A 基线**逐字节**相同）；⑦
  *      **确定性**（同一输入连跑两次 ⇒ 逐字节相同）。
+ *
+ *      **W134：族内口径订正 + R1~R7 回归护栏**：① **句柄悬空 ⇒ 原样传播
+ *      `XN_STALE_HANDLE`**（`XnSim_RunStations` 此前把悬空**归一**为
+ *      `XN_BAD_PARAM` ⇒ 与**同族**入口口径不一致 ⇒ 改回；**跨分区**仍是
+ *      `XN_WRONG_PARTITION`——D-58 / D-69："**属别的分区**"与"**未登记**"是
+ *      **两回事** ⇒ 不得归一）；② **空刀路 / 体素分辨率过高 ⇒ 写 `rep->fault`**
+ *      （与 `XnSim_Run` **同款** ⇒ 失败**细分原因可得**；⚠️ **写 `rep->fault`
+ *      不违反**失败契约——它**就是**失败原因出参，"失败路径不改写调用方出参"指的
+ *      是**其它**出参）；③ **R1~R7 回归护栏**（**只加断言、零行为变更**）：R1/R2
+ *      两条路径的 `cutTimeSec` / `totalTimeSec` **逐位相同**；R3 `nSpeedCapped`
+ *      相等**当且仅当**刀路**不含** `ARC_MORPH`；R4/R5 **切片不变式**（切片后
+ *      总工时**严格小于**整条工时，且**少算量严格等于被切那条段自身工时**）——
+ *      **两条路径同时锁**；R6 **圆弧切片必须报 `XN_MATH_DEGENERATE`**（IR 写入门
+ *      拒绝"首条即圆弧"⇒ 无起点）；R7 公共端 **`materialCutTimeSec +
+ *      `airCutTimeSec == cutTimeSec`**。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status,Store,
  *           Thread}.h、XN/Machine/Machine.h、XN/Math/Pos.h、XN/Motion/Toolpath.h、
@@ -105,9 +120,23 @@
  *  导出:   用例 Unit.SimVoxelUnitSemantics、Unit.SimVoxelAutoDerive、
  *          Unit.SimFailureContract
  *  不变量: 用户体素值按 µm 解释；自动派生按内部 mm 口径；失败不改写调用方出参
+ *          （`rep->fault` 作为**失败原因出参**除外）
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev7  W134 / D-167：并入 **族内口径订正**与 **R1~R7 回归
+ *                     护栏**的断言——① `XnSim_RunStations` 的**句柄悬空**断言
+ *                     改为期望 `XN_STALE_HANDLE`（**不再**归一为 `XN_BAD_PARAM`），
+ *                     并**新增**"跨分区 ⇒ `XN_WRONG_PARTITION`"（两种病因**不混**）；
+ *                     ② **新增**"空刀路 ⇒ `rep->fault = XN_SIM_INPUT`"与"体素分辨率
+ *                     过高 ⇒ `rep->fault = XN_SIM_MEMORY`"（失败**原因出参**被写、
+ *                     其余出参**未改写**）；③ **R1~R7** 护栏（**只加断言**）：R1/R2
+ *                     两条路径工时**逐位相同**、R3 `nSpeedCapped` 的 `ARC_MORPH`
+ *                     分歧点、R4/R5 **切片不变式**（少算量 **等于**被切那条段自身
+ *                     工时；**不等长**折线 ⇒ 三个切点的少算量**各不相同** ⇒ 对"是不是
+ *                     常数"敏感）、R6 **圆弧切片 ⇒ `XN_MATH_DEGENERATE`**、R7
+ *                     **空切分列之和 == 切削工时**。另**并入**三个辅助件
+ *                     （`FeedMoveSpec` / `MakeFeedToolpath` / `AirProbeMove1`）。
  *      2026-10-21  rev6  W123：并入 **逐工位过切校核**（`XnSim_CheckGougeStations`）
  *                     的判别性断言——**两个工位各判各的**（两份不同包络 + 两把不同
  *                     刃径 ⇒ 逐工位 **2** 条命中 vs 一份包络 **3** 条 ⇒ 对"是否真的
@@ -307,6 +336,67 @@ struct MoveSpec
     XnVec3     center;  ///< 圆心（**仅 `XN_MOVE_ARC` 用**）
     double     radius;  ///< 半径（**仅 `XN_MOVE_ARC` 用**；须 > 0）
 };
+
+/// 一条"待压入的 Move"（**进给 / 转速模式 / 转速可给**；W134）。
+///
+/// @note 与 `MoveSpec` 的差别：① 进给不固定（`MakeMoveList` 固定 100 mm/min）；
+///       ② `speedMode` / `rpm` 可给（**恒线速封顶**场景需要：封顶判据只在
+///       `XN_SPEED_SURFACE` 下生效）。
+struct FeedMoveSpec
+{
+    XnMoveKind  kind;      ///< Move 类型
+    XnVec3      pt;        ///< 刀尖（工件系，mm）
+    double      feed;      ///< 进给（mm/min；须 > 0）
+    XnSpeedMode speedMode; ///< 转速模式（`XN_SPEED_RPM` / `XN_SPEED_SURFACE`）
+    double      rpm;       ///< 转速（rpm）
+    XnVec3      center;    ///< 圆心（**仅圆弧类用**）
+    double      radius;    ///< 半径（**仅圆弧类用**；须 > 0）
+};
+
+/// 造一条刀路（**进给 / 转速模式逐条可给**）。
+///
+/// @note 与 `MakeMoveList` 的差别只有"载荷可给"；**圆弧的自洽性仍由 IR 写入门
+///       把关**（D-56）⇒ 圆弧规格必须给出自洽的圆心与半径。
+/// @param arena 内存池（刀路归属之）
+/// @param specs Move 规格列表
+/// @param n     Move 条数
+/// @param out   接收刀路指针
+/// @return `XN_OK`；分配或写入失败时返回相应状态码
+XnStatus MakeFeedToolpath(XnArena* arena, const FeedMoveSpec* specs, int32_t n,
+                          XnToolpath** out)
+{
+    XnToolpath* tp = nullptr;
+    XnStatus st = XnToolpath_Create(arena, &tp);
+    if (st != XN_OK) {
+        return st;
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        XnMove mv = MakeMove(specs[i].kind, specs[i].pt.x, specs[i].pt.y, specs[i].pt.z,
+                              specs[i].feed);
+        mv.speedMode = specs[i].speedMode;
+        mv.rpm = specs[i].rpm;
+        mv.center = specs[i].center;
+        mv.radius = specs[i].radius;
+        st = XnToolpath_Push(tp, &mv);
+        if (st != XN_OK) {
+            return st;
+        }
+    }
+    *out = tp;
+    return XN_OK;
+}
+
+/// 空切判别回调（`XnSimTimeOpts.airCut`）：**只把 Move 序号 1 判为空切**。
+///
+/// @note 其余 Move 一律判为"切到材料"⇒ 该回调的**判别点唯一** ⇒ 断言可**手算**。
+/// @param ctx       上下文（本回调**不解释**它）
+/// @param moveIndex Move 序号
+/// @return 非 0 = 空切；0 = 切到材料
+int32_t AirProbeMove1(void* ctx, int32_t moveIndex)
+{
+    (void)ctx;
+    return (moveIndex == 1) ? 1 : 0;
+}
 
 /// 造一条刀路（按给定的 Move 规格列表依次压入）。
 ///
@@ -2337,6 +2427,12 @@ XN_TEST(Unit, SimFailureContract)
                 XN_CHECK_EQ(fOut[0].station, 777);   // 哨兵未被改写
 
                 // (f) **句柄悬空**（世代/槽位不匹配 ⇒ 该实体查不到）
+                //     ⚠️ **W134 / D-167：族内口径订正**——悬空**原样传播**
+                //     `XN_STALE_HANDLE`（**不再**归一为 `XN_BAD_PARAM`）：与
+                //     `XnSim_Run` / `XnSim_CheckGougeEx` / `XnSim_CheckGougeStations`
+                //     **同款口径**（D-58 / D-69："**属别的分区**"
+                //     （`XN_WRONG_PARTITION`）与"**未登记**"（`XN_STALE_HANDLE`）是
+                //     **两回事** ⇒ 归一会把两种病因混成一种 ⇒ 定位信息丢失）。
                 {
                     XnGougeStation stale[2];
                     memcpy(stale, wIn, sizeof(stale));
@@ -2344,9 +2440,72 @@ XN_TEST(Unit, SimFailureContract)
                     PrepareReport(&fRep);
                     MakeStationsReq(&fReq, partId, XN_HANDLE_NULL, tpW, &fOpts, stale, 2,
                                     nullptr, fOut, 2, &fRep);
-                    XN_CHECK_STATUS_EQ(XnSim_RunStations(&fReq), XN_BAD_PARAM);
+                    XN_CHECK_STATUS_EQ(XnSim_RunStations(&fReq), XN_STALE_HANDLE);
                     XN_CHECK_EQ(static_cast<long long>(fRep.coverage), 0x5A5A5A5AL);
                     XN_CHECK_EQ(fOut[0].station, 777);
+                }
+
+                // (f2) **跨分区引用**（工位的刀属别的分区）⇒ `XN_WRONG_PARTITION`
+                //      （**不动**：与"未登记"是**两回事**，见上）
+                {
+                    XnGougeStation xPart[2];
+                    memcpy(xPart, wIn, sizeof(xPart));
+                    PrepareReport(&fRep);
+                    MakeStationsReq(&fReq, partId + 1000, XN_HANDLE_NULL, tpW, &fOpts, xPart,
+                                    2, nullptr, fOut, 2, &fRep);
+                    XN_CHECK_STATUS_EQ(XnSim_RunStations(&fReq), XN_WRONG_PARTITION);
+                    XN_CHECK_EQ(static_cast<long long>(fRep.coverage), 0x5A5A5A5AL);
+                    XN_CHECK_EQ(fOut[0].station, 777);
+                }
+
+                // (f3) **空刀路** ⇒ `XN_SIM_FAULT` + **写 `rep->fault`**（W134 / D-167
+                //      ①-B）：与 `XnSim_Run` **同款** ⇒ 失败**细分原因可得**。
+                //      ⚠️ **写 `rep->fault` 不违反**失败契约：它**就是**失败原因出参
+                //      （契约的一部分）⇒ "失败路径不改写调用方出参"指的是**其它**出参。
+                {
+                    XnToolpath* emptyTp = nullptr;
+                    XN_CHECK_STATUS(XnToolpath_Create(arena, &emptyTp));
+                    XN_REQUIRE_TRUE(emptyTp != nullptr);
+                    XN_CHECK_EQ(XnToolpath_Count(emptyTp), 0);
+                    XnSimReport eRep;
+                    PrepareReport(&eRep);
+                    XnSimStationsReq eReq;
+                    MakeStationsReq(&eReq, partId, XN_HANDLE_NULL, emptyTp, &fOpts, wIn, 2,
+                                    nullptr, fOut, 2, &eRep);
+                    XN_CHECK_STATUS_EQ(XnSim_RunStations(&eReq), XN_SIM_FAULT);
+                    XN_CHECK_EQ(eRep.fault, XN_SIM_INPUT);       // 失败**原因出参**被写
+                    XN_CHECK_EQ(eRep.nGouge, 222);               // 其余字段**未改写**
+                    XN_CHECK_NEAR(eRep.cutTimeSec, -11.0, 0.0,
+                                  "失败路径不改写其它出参（容差 0）");
+                    XN_CHECK_EQ(static_cast<long long>(eRep.coverage), 0x5A5A5A5AL);
+                }
+
+                // (f4) **体素分辨率过高** ⇒ `XN_SIM_FAULT` + **写 `rep->fault`**
+                //      （W134 / D-167 ①-B；与 `XnSim_Run` **同款**）
+                {
+                    XnToolpath* bigTp = nullptr;
+                    XN_CHECK_STATUS(MakeBoxToolpath(arena, 100.0, &bigTp));
+                    XN_REQUIRE_TRUE(bigTp != nullptr);
+                    XnSimOpts vOpts = opts;
+                    vOpts.voxel = 1;      // 1 µm ⇒ 网格 10¹⁵ 格 ⇒ 远超 64 Mi 上限
+                    XnSimReport vRep;
+                    PrepareReport(&vRep);
+                    // 零标记 ⇒ 工位数 = 1（门面口径）⇒ `nStations` 必须是 1
+                    XnGougeStation vIn[1];
+                    memset(vIn, 0, sizeof(vIn));
+                    vIn[0].structSize = static_cast<int32_t>(sizeof(XnGougeStation));
+                    vIn[0].station = 0;
+                    vIn[0].stock = nullptr;      // 缺包络 ⇒ 该工位**不判**（不是错）
+                    vIn[0].tool = XN_HANDLE_NULL;
+                    XnGougeStationResult vOut[1];
+                    memset(vOut, 0, sizeof(vOut));
+                    XnSimStationsReq vReq;
+                    MakeStationsReq(&vReq, partId, XN_HANDLE_NULL, bigTp, &vOpts, vIn, 1,
+                                    nullptr, vOut, 1, &vRep);
+                    XN_CHECK_STATUS_EQ(XnSim_RunStations(&vReq), XN_SIM_FAULT);
+                    XN_CHECK_EQ(vRep.fault, XN_SIM_MEMORY);      // 失败**原因出参**被写
+                    XN_CHECK_EQ(vRep.nGouge, 222);               // 其余字段**未改写**
+                    XN_CHECK_EQ(static_cast<long long>(vRep.coverage), 0x5A5A5A5AL);
                 }
 
                 // (g) 工位数与刀路里的工位标记数不符 ⇒ `XN_BAD_PARAM`
@@ -2475,6 +2634,324 @@ XN_TEST(Unit, SimFailureContract)
                 XN_CHECK_EQ(memcmp(wOut, out2, sizeof(wOut)), 0);      // 逐工位结果逐字节相同
                 XN_CHECK_EQ(memcmp(wHits, hits2, sizeof(wHits)), 0);  // 命中集合逐字节相同
                 XN_CHECK_EQ(memcmp(&wRep, &rep2, sizeof(wRep)), 0);   // 汇总报告逐字节相同
+            }
+        }
+
+        /* ══════════════════════════════════════════════════════════════════════
+         * **W134：R1~R7 回归护栏**（**只加断言、零行为变更**）
+         *
+         * **依据**：W130 的**只读差分实测**（`build/wave/w130_timeline_diff.md`）：
+         * 门面私有 `sRunTimeline` 与公共 `XnSimTime_Compute` **不是两套算法，而是
+         * "一个算法 + 两套输入面"** ⇒ 同输入下 `cutTimeSec` / `totalTimeSec`
+         * **逐位相同**（Δ 恒为 `+0.000000000000e+00 s`，8 组实测）；唯一的**算法
+         * 级分歧**是 `nSpeedCapped` 对 `XN_MOVE_ARC_MORPH` 的计数（门面把它当
+         * 切削类、公共端不当）；另有"**切片式分段首条长度恒 0 ⇒ 工时少算**"这条
+         * **两条路径共有**的缺陷（缺陷 ⇒ 公开化 ⇒ 将来统一工时口径时必须知道）。
+         *
+         * **两条路径的公共可观测面（**先核实字段名，不凭描述猜**）**：
+         *   · 门面 `XnSim_Run` ⇒ `XnSimReport.cutTimeSec` / `.totalTimeSec` /
+         *     `.nSpeedCapped`（`include/XN/Sim/Sim.h` 的 `XnSimReport`）；
+         *   · 公共端 `XnSimTime_Compute` ⇒ `XnSimTimeBreakdown.cutTimeSec` /
+         *     `.totalTimeSec` / `.nSpeedCapped` / `.materialCutTimeSec` /
+         *     `.airCutTimeSec` / `.nAirCutMoves`（`include/XN/Sim/Time.h`）。
+         *
+         * **"同输入"怎么给**：两条路径的**旋钮面不同**（门面缺换刀 / 定向时长、
+         * 只能由机床推导快移速率）⇒ 本块让**公共端**显式取**与门面同语义**的值：
+         * 同一台机床（⇒ 快移速率同源）、同一把刀（⇒ 刃径同源）、换刀 / 定向时长
+         * 取 0（门面**无此两段**）、倍率取 0（⇒ 1.0）、钻孔口径取"计入切削"
+         * （门面**恒**计入）。
+         * ==================================================================== */
+        {
+            // ── 机床（**两条路径的快移速率来源** ⇒ 必须**同一台**）────────────
+            XnMachineOpts mOpts = MakeTestMachineOpts();
+            mOpts.name = "W134_TEST_MACHINE";     // 避开他组用的同名机床
+            mOpts.limit.rapidMax[0] = 15000.0;
+            mOpts.limit.rapidMax[1] = 15000.0;
+            mOpts.limit.rapidMax[2] = 12000.0;    // ⇒ 保守快移速率 = 12000 mm/min
+            XnHandle machH = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnMachine_Create(partId, &mOpts, &machH));
+
+            // ── 工序（**门面侧的刀具来源**：`op->tool` ⇒ 刃径）────────────────
+            XnHandle strat = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_ZLEVEL, &strat));
+            XnSetup setupOpts;
+            memset(&setupOpts, 0, sizeof(setupOpts));
+            setupOpts.machine = machH;
+            setupOpts.stock = stockDef;
+            setupOpts.fixture.solid = XN_HANDLE_NULL;
+            setupOpts.fixture.clearance = XnVec3{ 0.0, 0.0, 0.0 };
+            setupOpts.fixture.clampPt = -1;
+            setupOpts.fixture.active = 0;
+            setupOpts.fixtureSetup = XN_HANDLE_NULL;
+            setupOpts.seq = 0;
+            setupOpts.name = "W134_SETUP";
+            XnHandle setupH = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnSetup_Create(partId, &setupOpts, &setupH));
+            XnHandle groupH = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnGroup_Create(partId, setupH, XN_HANDLE_NULL, &groupH));
+            XnOperation opAttr;
+            memset(&opAttr, 0, sizeof(opAttr));
+            opAttr.number = 0;
+            opAttr.strategy = strat;
+            opAttr.tool = toolH;              // 与公共端 `tOpts.tool` **同一把**
+            opAttr.group = XN_HANDLE_NULL;
+            opAttr.seq = 0;
+            opAttr.enabled = 1;
+            opAttr.simulated = 0;
+            opAttr.stockAllow = 0.0;
+            opAttr.comment = nullptr;
+            opAttr.skipReason = XN_SKIP_NONE;
+            XnHandle opH = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnOperation_Create(partId, groupH, &opAttr, &opH));
+
+            // ── 门面侧选项（`XnSimOpts`）─────────────────────────────────────
+            XnSimOpts fOpts2;
+            memset(&fOpts2, 0, sizeof(fOpts2));
+            fOpts2.structSize = static_cast<int32_t>(sizeof(XnSimOpts));
+            fOpts2.voxel = 1000;    // 1 mm（网格不超限；与工时无关）
+            fOpts2.parallel = 1;    // 本门面只有串行档
+            fOpts2.checkHolder = 0; // 碰撞不在请求集内
+
+            // ── 公共侧选项（`XnSimTimeOpts`）——**旋钮面与门面同语义** ───────
+            XnSimTimeOpts tOpts;
+            memset(&tOpts, 0, sizeof(tOpts));
+            tOpts.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
+            tOpts.mach = machH;         // 与门面同一台 ⇒ 快移速率**同源**
+            tOpts.tool = toolH;         // 与门面同一把 ⇒ 刃径**同源**
+            tOpts.settleOnRapid = 1;
+            tOpts.settleOnLead = 1;
+            tOpts.settleOnToolChange = 0;
+            tOpts.countDrillAsCut = 1;  // 门面**恒**把钻孔计入切削 ⇒ 同口径
+            // 换刀 / 定向时长 = 0（门面**无此两段** ⇒ 公共端也须为 0，否则
+            //   总工时结构性地多两段 ⇒ 不可比）；倍率 = 0（⇒ 1.0）；快移速率 = 0
+            //   （⇒ 由**同一台机床**推导）；空切回调 = 空（⇒ 不分列；R7 另测）。
+
+            /* ── **R1 / R2：同输入 ⇒ 两条路径的工时**逐位相同** ───────────────
+             * 刀路：FEED(0,0,0) → FEED(10,0,0) → RAPID(10,10,0) → FEED(10,10,10)
+             *   ⇒ 切削 20 mm（1000 mm/min ⇒ 1.2 s）+ 快移 10 mm（12000 mm/min
+             *   ⇒ 0.05 s）⇒ 切削工时 1.2 s、总工时 1.25 s（**手算**）。
+             * ⚠️ **判据是"逐位相同"**（容差 **0** ⇒ 差必须恒为 0.0）：W130 的 8 组
+             *   实测证明**可达**（不是"接近"）。 */
+            const FeedMoveSpec rSpecs[4] = {
+                { XN_MOVE_FEED,  XnVec3{  0.0,  0.0, 0.0}, 1000.0, XN_SPEED_RPM, 3000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                { XN_MOVE_FEED,  XnVec3{ 10.0,  0.0, 0.0}, 1000.0, XN_SPEED_RPM, 3000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                { XN_MOVE_RAPID, XnVec3{ 10.0, 10.0, 0.0}, 1000.0, XN_SPEED_RPM, 3000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                { XN_MOVE_FEED,  XnVec3{ 10.0, 10.0, 10.0}, 1000.0, XN_SPEED_RPM, 3000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 }
+            };
+            XnToolpath* tpR = nullptr;
+            XN_CHECK_STATUS(MakeFeedToolpath(arena, rSpecs, 4, &tpR));
+            XN_REQUIRE_TRUE(tpR != nullptr);
+            XnSimReport rRep;
+            PrepareReport(&rRep);
+            XN_CHECK_STATUS(XnSim_Run(partId, opH, tpR, machH, &fOpts2, nullptr, &rRep));
+            XnSimTimeBreakdown rBd;
+            memset(&rBd, 0, sizeof(rBd));
+            rBd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XN_CHECK_STATUS(XnSimTime_Compute(partId, &tOpts, tpR, &rBd));
+            // **R1 / R2**：逐位相同（容差 0）
+            XN_CHECK_NEAR(rRep.cutTimeSec, rBd.cutTimeSec, 0.0,
+                          "R1 切削工时逐位相同（容差 0）");
+            XN_CHECK_NEAR(rRep.totalTimeSec, rBd.totalTimeSec, 0.0,
+                          "R2 总工时逐位相同（容差 0）");
+            // **绝对锚点**（防"两边同时变成 0"那种假绿）
+            XN_CHECK_NEAR(rRep.cutTimeSec, 1.2, 1e-12,
+                          "切削工时 = 20 mm ÷ 1000 mm/min（容差 1e-12）");
+            XN_CHECK_NEAR(rRep.totalTimeSec, 1.25, 1e-12,
+                          "总工时 = 切削 1.2 s + 快移 10 mm ÷ 12000 mm/min（容差 1e-12）");
+
+            /* ── **R3：`nSpeedCapped` 相等 ⟺ 刀路不含 `ARC_MORPH`** ──────────
+             * **恒线速封顶场景**：刀 Ø4（`toolH`）⇒ 封顶后实际进给
+             * `π × 4 × 10000 / 1000 ≈ 125.66 mm/min` < 名义 1000 ⇒ **每条**恒线速
+             * 切削 Move 都被封顶。门面把 `ARC_MORPH` 也当切削类（`sIsCutting`
+             * 只排除 RAPID / DWELL）⇒ **多计 1**；公共端 `sIsCutKind` **不含**
+             * `ARC_MORPH` ⇒ 不计 ⇒ **两端口径分歧点被钉死**（W130 §2 G6）。 */
+            const FeedMoveSpec capSpecs[3] = {
+                { XN_MOVE_FEED, XnVec3{ 0.0, 0.0, 0.0}, 1000.0, XN_SPEED_SURFACE, 12000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                { XN_MOVE_FEED, XnVec3{ 5.0, 0.0, 0.0}, 1000.0, XN_SPEED_SURFACE, 12000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                { XN_MOVE_FEED, XnVec3{ 10.0, 0.0, 0.0}, 1000.0, XN_SPEED_SURFACE, 12000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 }
+            };
+            XnToolpath* tpCap = nullptr;
+            XN_CHECK_STATUS(MakeFeedToolpath(arena, capSpecs, 3, &tpCap));
+            XN_REQUIRE_TRUE(tpCap != nullptr);
+            XnSimReport cRep;
+            PrepareReport(&cRep);
+            XN_CHECK_STATUS(XnSim_Run(partId, opH, tpCap, machH, &fOpts2, nullptr, &cRep));
+            XnSimTimeBreakdown cBd;
+            memset(&cBd, 0, sizeof(cBd));
+            cBd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XN_CHECK_STATUS(XnSimTime_Compute(partId, &tOpts, tpCap, &cBd));
+            XN_CHECK_EQ(cRep.nSpeedCapped, 3);      // 三条恒线速 Move 全被封顶
+            XN_CHECK_EQ(cBd.nSpeedCapped, 3);
+            XN_CHECK_EQ(cRep.nSpeedCapped, cBd.nSpeedCapped);   // **无 ARC_MORPH ⇒ 相等**
+
+            // **含 `ARC_MORPH`** ⇒ 门面**多计 1**（`ARC_MORPH` 段长恒 0 ⇒ **工时不受影响**）
+            const FeedMoveSpec morphSpecs[4] = {
+                { XN_MOVE_FEED, XnVec3{ 0.0, 0.0, 0.0}, 1000.0, XN_SPEED_SURFACE, 12000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                { XN_MOVE_FEED, XnVec3{ 5.0, 0.0, 0.0}, 1000.0, XN_SPEED_SURFACE, 12000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                { XN_MOVE_ARC_MORPH, XnVec3{ 5.0, 0.0, 0.0}, 1000.0, XN_SPEED_SURFACE, 12000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                { XN_MOVE_FEED, XnVec3{ 10.0, 0.0, 0.0}, 1000.0, XN_SPEED_SURFACE, 12000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 }
+            };
+            XnToolpath* tpMorph = nullptr;
+            XN_CHECK_STATUS(MakeFeedToolpath(arena, morphSpecs, 4, &tpMorph));
+            XN_REQUIRE_TRUE(tpMorph != nullptr);
+            XnSimReport mRep2;
+            PrepareReport(&mRep2);
+            XN_CHECK_STATUS(XnSim_Run(partId, opH, tpMorph, machH, &fOpts2, nullptr, &mRep2));
+            XnSimTimeBreakdown mBd2;
+            memset(&mBd2, 0, sizeof(mBd2));
+            mBd2.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XN_CHECK_STATUS(XnSimTime_Compute(partId, &tOpts, tpMorph, &mBd2));
+            XN_CHECK_EQ(mRep2.nSpeedCapped, 4);     // 门面：3 条 FEED + 1 条 ARC_MORPH
+            XN_CHECK_EQ(mBd2.nSpeedCapped, 3);      // 公共端：`ARC_MORPH` **不计入**
+            XN_CHECK_EQ(mRep2.nSpeedCapped, mBd2.nSpeedCapped + 1);   // **恰好差 1**
+            // `ARC_MORPH` 段长恒 0 ⇒ **工时不受影响** ⇒ R1 / R2 仍成立
+            XN_CHECK_NEAR(mRep2.cutTimeSec, mBd2.cutTimeSec, 0.0,
+                          "含 ARC_MORPH 时切削工时仍逐位相同（容差 0）");
+            XN_CHECK_NEAR(mRep2.totalTimeSec, mBd2.totalTimeSec, 0.0,
+                          "含 ARC_MORPH 时总工时仍逐位相同（容差 0）");
+
+            /* ── **R4 / R5：切片不变式**（**两条路径同时锁**）───────────────────
+             * **成因**：`sSegmentLength(prev == nullptr) ⇒ 0` ⇒ 被切片后**后一段的
+             * 首条 Move 段长恒为 0** ⇒ 那一条 Move 的工时**整条丢掉**。
+             * **不变式**：切片后总工时 **严格小于** 整条工时，且**少算量严格等于
+             * "被切那条段自身的工时"**（**不是常数**：随该段长变化）。
+             * **判别数据**（**不等长**折线 ⇒ 三个切点的少算量**各不相同**）：
+             * 点位 0 → 10 → 30 → 31（mm）⇒ 段长 10 / 20 / 1 mm ⇒ 段工时
+             * 0.6 / 1.2 / 0.06 s ⇒ 整条 1.86 s。
+             * 切点 k（后一段从 Move 序号 k 起）⇒ 被切那条段 = 第 k 段（1 起）。 */
+            const FeedMoveSpec polySpecs[4] = {
+                { XN_MOVE_FEED, XnVec3{ 0.0, 0.0, 0.0}, 1000.0, XN_SPEED_RPM, 3000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                { XN_MOVE_FEED, XnVec3{ 10.0, 0.0, 0.0}, 1000.0, XN_SPEED_RPM, 3000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                { XN_MOVE_FEED, XnVec3{ 30.0, 0.0, 0.0}, 1000.0, XN_SPEED_RPM, 3000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                { XN_MOVE_FEED, XnVec3{ 31.0, 0.0, 0.0}, 1000.0, XN_SPEED_RPM, 3000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 }
+            };
+            XnToolpath* tpPoly = nullptr;
+            XN_CHECK_STATUS(MakeFeedToolpath(arena, polySpecs, 4, &tpPoly));
+            XN_REQUIRE_TRUE(tpPoly != nullptr);
+            XnSimReport pRep;
+            PrepareReport(&pRep);
+            XN_CHECK_STATUS(XnSim_Run(partId, opH, tpPoly, machH, &fOpts2, nullptr, &pRep));
+            XnSimTimeBreakdown pBd;
+            memset(&pBd, 0, sizeof(pBd));
+            pBd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XN_CHECK_STATUS(XnSimTime_Compute(partId, &tOpts, tpPoly, &pBd));
+            XN_CHECK_NEAR(pRep.cutTimeSec, 1.86, 1e-12,
+                          "整条折线切削工时 = 31 mm ÷ 1000 mm/min（容差 1e-12）");
+            XN_CHECK_NEAR(pBd.cutTimeSec, pRep.cutTimeSec, 0.0,
+                          "整条折线：两条路径逐位相同（容差 0）");
+            // 三个切点：少算量分别 = 0.6 / 1.2 / 0.06 s（**各不相同** ⇒ 对"少算量
+            // 是不是常数"敏感）
+            const double kSegTime[3] = { 0.6, 1.2, 0.06 };
+            for (int32_t k = 1; k <= 3; ++k) {
+                XnToolpath* tpA = nullptr;
+                XnToolpath* tpB = nullptr;
+                XN_CHECK_STATUS(MakeFeedToolpath(arena, &polySpecs[0], k, &tpA));
+                XN_CHECK_STATUS(MakeFeedToolpath(arena, &polySpecs[k], 4 - k, &tpB));
+                XN_REQUIRE_TRUE(tpA != nullptr);
+                XN_REQUIRE_TRUE(tpB != nullptr);
+                // **门面路径（R4）**
+                XnSimReport aRep;
+                PrepareReport(&aRep);
+                XN_CHECK_STATUS(XnSim_Run(partId, opH, tpA, machH, &fOpts2, nullptr, &aRep));
+                XnSimReport bRep;
+                PrepareReport(&bRep);
+                XN_CHECK_STATUS(XnSim_Run(partId, opH, tpB, machH, &fOpts2, nullptr, &bRep));
+                // **公共路径（R5）**
+                XnSimTimeBreakdown aBd;
+                memset(&aBd, 0, sizeof(aBd));
+                aBd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+                XN_CHECK_STATUS(XnSimTime_Compute(partId, &tOpts, tpA, &aBd));
+                XnSimTimeBreakdown bBd;
+                memset(&bBd, 0, sizeof(bBd));
+                bBd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+                XN_CHECK_STATUS(XnSimTime_Compute(partId, &tOpts, tpB, &bBd));
+
+                // ① **方向性事实**：切片后总工时 **严格小于** 整条工时
+                XN_CHECK_TRUE((aRep.cutTimeSec + bRep.cutTimeSec) < pRep.cutTimeSec);
+                XN_CHECK_TRUE((aBd.cutTimeSec + bBd.cutTimeSec) < pBd.cutTimeSec);
+                // ② **少算量 == 被切那条段自身工时**（两条路径**同时**锁）
+                XN_CHECK_NEAR(pRep.cutTimeSec - (aRep.cutTimeSec + bRep.cutTimeSec),
+                              kSegTime[k - 1], 1e-12,
+                              "R4 少算量 = 被切那条段自身工时（容差 1e-12）");
+                XN_CHECK_NEAR(pBd.cutTimeSec - (aBd.cutTimeSec + bBd.cutTimeSec),
+                              kSegTime[k - 1], 1e-12,
+                              "R5 少算量 = 被切那条段自身工时（容差 1e-12）");
+                // ③ 两条路径在切片后**仍逐位相同**（同一算法 + 同一输入面）
+                XN_CHECK_NEAR(aRep.cutTimeSec, aBd.cutTimeSec, 0.0,
+                              "切片后门面与公共端逐位相同（容差 0）");
+                XN_CHECK_NEAR(bRep.cutTimeSec, bBd.cutTimeSec, 0.0,
+                              "切片后门面与公共端逐位相同（容差 0）");
+            }
+
+            /* ── **R6：圆弧切片 ⇒ 不可构造**（`XN_MATH_DEGENERATE`）────────────
+             * 圆弧的**起点 = 上一条 Move 的刀尖**（IR 不携带起点）⇒ 切片后圆弧成了
+             * **首条** ⇒ **无起点** ⇒ IR 写入门**拒绝**（D-56）⇒ 该陷阱在圆弧场景
+             * **先以"构造失败"的形式暴露**，而不是"算少了"（W130 §3.4 实测）。 */
+            {
+                const FeedMoveSpec arcSpecs[2] = {
+                    { XN_MOVE_FEED, XnVec3{ 9.0, 0.0, 5.0}, 1000.0, XN_SPEED_RPM, 3000.0,
+                      XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                    { XN_MOVE_ARC,  XnVec3{ 0.0, 9.0, 5.0}, 1000.0, XN_SPEED_RPM, 3000.0,
+                      XnVec3{ 0.0, 0.0, 5.0 }, 9.0 }
+                };
+                XnToolpath* tpArc = nullptr;
+                XN_CHECK_STATUS(MakeFeedToolpath(arena, arcSpecs, 2, &tpArc));
+                XN_REQUIRE_TRUE(tpArc != nullptr);
+                // 把**圆弧**切成"新刀路的首条" ⇒ 无起点 ⇒ 写入门拒绝
+                XnToolpath* tpArcSlice = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &tpArcSlice));
+                XN_REQUIRE_TRUE(tpArcSlice != nullptr);
+                XnMove arcMv;
+                memset(&arcMv, 0, sizeof(arcMv));
+                arcMv.structSize = static_cast<int32_t>(sizeof(XnMove));
+                arcMv.kind = XN_MOVE_ARC;
+                arcMv.pt = XnVec3{ 0.0, 9.0, 5.0 };
+                arcMv.axis = XnAxis{ 0.0, 0.0, 1.0 };
+                arcMv.feed = 1000.0;
+                arcMv.speedMode = XN_SPEED_RPM;
+                arcMv.rpm = 3000.0;
+                arcMv.center = XnVec3{ 0.0, 0.0, 5.0 };
+                arcMv.radius = 9.0;
+                XN_CHECK_STATUS_EQ(XnToolpath_Push(tpArcSlice, &arcMv), XN_MATH_DEGENERATE);
+                XN_CHECK_EQ(XnToolpath_Count(tpArcSlice), 0);   // **流长不变**（未写入）
+            }
+
+            /* ── **R7：公共端的空切分列不变式** ────────────────────────────────
+             * `materialCutTimeSec + airCutTimeSec == cutTimeSec`（`Time.h` 的
+             * **不变量**段明文）⇒ 回调只把 Move 序号 1 判为空切 ⇒ 该 Move 的
+             * 10 mm（0.6 s）归空切，其余归材料 ⇒ 两边各 0.6 s。 */
+            {
+                XnSimTimeOpts aOpts = tOpts;
+                aOpts.airCut = AirProbeMove1;
+                aOpts.airCutCtx = nullptr;
+                XnSimTimeBreakdown aBd;
+                memset(&aBd, 0, sizeof(aBd));
+                aBd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+                XN_CHECK_STATUS(XnSimTime_Compute(partId, &aOpts, tpR, &aBd));
+                XN_CHECK_NEAR(aBd.materialCutTimeSec + aBd.airCutTimeSec, aBd.cutTimeSec,
+                              0.0, "R7 空切分列之和 == 切削工时（容差 0）");
+                XN_CHECK_EQ(aBd.nAirCutMoves, 1);
+                XN_CHECK_NEAR(aBd.airCutTimeSec, 0.6, 1e-12,
+                              "空切工时 = 10 mm ÷ 1000 mm/min（容差 1e-12）");
+                XN_CHECK_NEAR(aBd.materialCutTimeSec, 0.6, 1e-12,
+                              "材料切削工时 = 10 mm ÷ 1000 mm/min（容差 1e-12）");
+                XN_CHECK_NEAR(aBd.cutTimeSec, 1.2, 1e-12,
+                              "切削工时（含空切）= 20 mm ÷ 1000 mm/min（容差 1e-12）");
             }
         }
 

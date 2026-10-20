@@ -83,6 +83,21 @@
  *         不静默忽略**：少给 ⇒ 有工位段**无人判**而覆盖位仍可能置位 ⇒ 谎报
  *         "已检且干净"（D-18 反例）；多给 ⇒ 多出来的工位**并不存在**。
  *
+ *      **族内口径订正（W134 / D-167）——两处**（**本波**）：
+ *      ① **句柄悬空 ⇒ 原样传播 `XN_STALE_HANDLE`**：本入口此前把悬空**归一**为
+ *         `XN_BAD_PARAM`（私有助手 `sStaleToBadParam`）⇒ 与**同族**入口
+ *         （`XnSim_Run` / `XnSim_CheckGougeEx` / `XnSim_CheckGougeStations`）**口径
+ *         不一致**（它们都**原样传播**）⇒ **归一层已删**（W134）。**跨分区仍是
+ *         `XN_WRONG_PARTITION`（不动）**：D-58 / D-69 ——"**属别的分区**"与"**未
+ *         登记**"是**两回事**（两种病因）⇒ 归一会把两者混成一种 ⇒ 定位信息丢失。
+ *      ② **空刀路 / 体素分辨率过高 ⇒ 写 `rep->fault`**（`XN_SIM_INPUT` /
+ *         `XN_SIM_MEMORY`）：与 `XnSim_Run` **同款** ⇒ 失败**细分原因可得**。
+ *         ⚠️ **写 `rep->fault` 不违反**失败契约：两段式失败契约里的"失败路径不改写
+ *         调用方出参"指的是**其它**出参（`out` / 命中缓冲 / `rep` 的**其它**字段），
+ *         **不含**失败原因出参 `rep->fault`——**它就是契约的一部分**
+ *         （`Sim.h` 的 `XnSimReport.fault` 字段；本文件头「不变量」段的同款表述）。
+ *         ⇒ **别把"失败路径不写 `rep`"当成通用纪律**（那是误读）。
+ *
  *      **工时与材料：本波只做"过切那一半"**（W128 的两条陷阱）：① 工时**仍按整条
  *      刀路算一次**（复用 `sRunTimeline` ⇒ 与旧入口**同口径**；**不做**逐工位
  *      工时 ⇒ 不触发"切片式分段每段首条长度恒 0 ⇒ 工时少算"的陷阱）；② 材料仍
@@ -195,6 +210,34 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev10 **W134 / D-167：族内口径订正（两处行为变更）**——本波把
+ *                      `XnSim_RunStations` 与**同族**入口（`XnSim_Run` /
+ *                      `XnSim_CheckGougeEx` / `XnSim_CheckGougeStations`）的**两处口径
+ *                      不一致**改正（此前的不一致由**派工单**造成，非实现笔误）：
+ *                      ① **句柄悬空 ⇒ 原样传播 `XN_STALE_HANDLE`**：删除私有助手
+ *                      `sStaleToBadParam`（**4 处**调用点：`mach` / `op` / 工序的
+ *                      `tool` / 工位的 `tool`）⇒ 悬空**不再**被归一为
+ *                      `XN_BAD_PARAM`。**跨分区仍是 `XN_WRONG_PARTITION`（一字未动）**
+ *                      ——D-58 / D-69："**属别的分区**"与"**未登记**"是**两回事**
+ *                      （两种病因）⇒ 归一会丢定位信息。**公共头 `Sim.h` 同步**：
+ *                      `XnSim_RunStations` 的 `@retval` 把"句柄悬空"从
+ *                      `XN_BAD_PARAM` 移出、**另列** `XN_STALE_HANDLE`（**零布局
+ *                      变化**、零 ABI 破坏）。
+ *                      ② **空刀路 / 体素分辨率过高 ⇒ 写 `rep->fault`**
+ *                      （`XN_SIM_INPUT` / `XN_SIM_MEMORY`）：与 `XnSim_Run`
+ *                      **同款** ⇒ 失败**细分原因可得**（此前**不写** ⇒ 细分原因
+ *                      **不可得**）。⚠️ **写 `rep->fault` 不违反**失败契约：那条
+ *                      纪律指的是**其它**出参（`out` / 命中缓冲 / `rep` 的**其它**
+ *                      字段），**不含**失败原因出参 `rep->fault`——**它就是契约的
+ *                      一部分**（已在文件头「说明」与「不变量」段写明，避免下一个
+ *                      读代码的人误以为"失败路径一律不写"）。
+ *                      **本波不改**：`sRunTimeline` / `sSegmentLength` / `sArcLength`
+ *                      / `sEffectiveFeed` / `sCountStations` / `sPrepareStations` /
+ *                      `sJudgeStations` / `sRunGougeStock` **一字未动**；旧入口
+ *                      `XnSim_Run` / `XnSim_CheckGouge*` **一个字节未改** ⇒
+ *                      **其余行为逐条不变**（既有断言全绿）。**另加 R1~R7 回归
+ *                      护栏**（**只加测试、零行为变更**；W130 的只读差分实测结论
+ *                      的可执行化）。
  *      2026-10-21  rev9  **W131：订正文件头缺口 ③ 的过期注记**（D-166 ② 裁②；**纯
  *                      注记、零 ABI、零行为变化**）：原文称「**工时模块尚未落地**」
  *                      ——**整段过期**：`src/Sim/Time.cpp` **早已实现**
@@ -615,19 +658,6 @@ XnStatus sCheckHitsBuffer(const XnSimOpts* opts)
         return XN_BAD_PARAM;  // 有缓冲却无容量：截断语义无法判定
     }
     return XN_OK;
-}
-
-// ── 门面私有：悬空句柄 → 参数非法（**仅** `XnSim_RunStations` 用）────────────
-//
-// **为什么与同文件其它入口不同**（如实登记）：`XnSim_Run` / `XnSim_CheckGougeEx`
-// / `XnSim_CheckGougeStations` 都把 `XnTool_Ask` / `XnOperation_Ask` /
-// `XnMachine_Ask` 的返回码**原样传播**（悬空 ⇒ `XN_STALE_HANDLE`）；而
-// `XnSim_RunStations` 的**公开契约**把"**句柄悬空**"列在 `XN_BAD_PARAM` 名下 ⇒
-// 本入口把 `XN_STALE_HANDLE` **归一**为 `XN_BAD_PARAM`（**只归一悬空这一种病因**：
-// 跨分区仍是 `XN_WRONG_PARTITION`、其它失败码**原样传播**）。
-XnStatus sStaleToBadParam(XnStatus st)
-{
-    return (st == XN_STALE_HANDLE) ? XN_BAD_PARAM : st;
 }
 
 // ── 体素分辨率（`XnSimOpts.voxel`）的常量与网格规模核算 ───────────────────
@@ -1477,7 +1507,12 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
  * @param[in,out] req 请求（`structSize` 必须为 `sizeof(XnSimStationsReq)`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法（`part < 0` / `nStations < 0` / `out == NULL` 而 `outCap > 0`
- *         / `outCap < nStations` / 句柄悬空 / `structSize` 不符）。
+ *         / `outCap < nStations` / `structSize` 不符）。
+ * @retval XN_STALE_HANDLE 句柄悬空（`op` / `mach` / 工序的 `tool` / 工位的 `tool`）——
+ *         **原样传播**（与 `XnSim_Run` / `XnSim_CheckGougeEx` /
+ *         `XnSim_CheckGougeStations` **同款口径**：D-58 / D-69 ——"**属别的分区**"
+ *         （`XN_WRONG_PARTITION`）与"**未登记**"（`XN_STALE_HANDLE`）是**两回事**，
+ *         **不得**归一）。
  * @note **旧入口 `XnSim_Run` 一个字节未改**（仍是"一份包络/一把刀"的单工位用法）。
  * @note **覆盖位沿用「全检语义」**（D-156 ①）：只有**每个工位段都判过**
  *       （`out[i].judged == 1`）才置 `XN_CLASHCOV_GOUGE_STOCK`；否则**不置位**
@@ -1497,12 +1532,17 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
  * @note **命中缓冲**沿用门面的 `opts->hits` / `opts->capHits`（与 `XnSim_Run`
  *       **同款口径**）；容量不足 ⇒ **截断** + `rep->fault = XN_SIM_MEMORY`
  *       （**返回码仍是成功**）⇒ 命中数与 `maxGouge` **只覆盖已写入**的条目。
- * @note **失败路径不改写调用方出参**：`out` / `rep` / 命中缓冲**逐字节未改写**
+ * @note **失败路径不改写调用方出参**：`out` / 命中缓冲**逐字节未改写**
  *       （**预检遍零写入**；判定遍**不再失败** ⇒ 无半写）。
+ * @note **`rep->fault` 是"失败原因出参"**（**契约的一部分**）：空刀路 ⇒
+ *       `XN_SIM_INPUT`、体素分辨率过高 ⇒ `XN_SIM_MEMORY`（**与 `XnSim_Run` 同款**）
+ *       ⇒ **写它不违反**"失败路径不改写调用方出参"——那条纪律指的是**其它**出参，
+ *       **不含**失败原因出参。`rep` 的**其它**字段在失败路径上**逐字节未改写**。
  */
 XnStatus XnSim_RunStations(XnSimStationsReq* req)
 {
-    // ══ 预检遍（**零写入**：不碰 `out` / `rep` / 命中缓冲）════════════════════
+    // ══ 预检遍（**除失败原因出参 `rep->fault` 外零写入**：不碰 `out` / 命中缓冲，
+    //    `rep` 的**其它**字段也不碰）═════════════════════════════════════════════
     if (req == nullptr) {
         return XN_BAD_PARAM;
     }
@@ -1557,7 +1597,14 @@ XnStatus XnSim_RunStations(XnSimStationsReq* req)
         return XN_WRONG_PARTITION;
     }
     if (XnToolpath_Count(req->tp) <= 0) {
-        return XN_SIM_FAULT;   // 空刀路（**不改写调用方出参**）
+        /* **空刀路 ⇒ `XN_SIM_INPUT`**（与 `XnSim_Run` **同款**）：`rep->fault` 是
+           **失败原因出参**（契约的一部分）⇒ **写它不违反**"失败路径不改写调用方
+           出参"（那条纪律指的是**其它**出参）。其余出参（`out` / 命中缓冲）**仍
+           不改写**。 */
+        if (req->rep != nullptr) {
+            req->rep->fault = XN_SIM_INPUT;  // 空刀路：失败**原因出参**
+        }
+        return XN_SIM_FAULT;
     }
 
     // ── 机床（可空）：快移速率 / 定位稳定时间 / 主轴转速上限 ────────────────
@@ -1568,7 +1615,7 @@ XnStatus XnSim_RunStations(XnSimStationsReq* req)
         XnMachine machData = {};
         const XnStatus st = XnMachine_Ask(req->mach, &machData);
         if (st != XN_OK) {
-            return sStaleToBadParam(st);  // 句柄悬空：如实上报，不改写调用方出参
+            return st;  // 句柄悬空：**原样传播**（`XN_STALE_HANDLE`），不改写调用方出参
         }
         rapidRate = sRapidRate(&machData);
         settleSec = static_cast<double>(machData.settleTimeMs) / 1000.0;
@@ -1582,13 +1629,13 @@ XnStatus XnSim_RunStations(XnSimStationsReq* req)
         XnOperation opAttr = {};
         const XnStatus st = XnOperation_Ask(req->op, &opAttr);
         if (st != XN_OK) {
-            return sStaleToBadParam(st);
+            return st;  // 句柄悬空：**原样传播**（`XN_STALE_HANDLE`）
         }
         if (opAttr.tool != XN_HANDLE_NULL) {
             XnTool toolData = {};
             const XnStatus stTool = XnTool_Ask(opAttr.tool, &toolData);
             if (stTool != XN_OK) {
-                return sStaleToBadParam(stTool);
+                return stTool;  // 句柄悬空：**原样传播**（`XN_STALE_HANDLE`）
             }
             toolDia = toolData.dia;
         }
@@ -1642,7 +1689,8 @@ XnStatus XnSim_RunStations(XnSimStationsReq* req)
     st = sPrepareStations(req->part, req->stations, req->nStations, ctx);
     if (st != XN_OK) {
         XnArena_Destroy(owned);
-        return sStaleToBadParam(st);   // 尚未落笔 ⇒ `out` / `rep` **逐字节未改写**
+        return st;   // 句柄悬空：**原样传播**（`XN_STALE_HANDLE`）；尚未落笔 ⇒
+                     // `out` / `rep` / 命中缓冲 **逐字节未改写**
     }
 
     // ── 阶段 B：残料权威更新（**仅在调用方显式要求时**执行；**整条刀路**一次）─
@@ -1666,8 +1714,9 @@ XnStatus XnSim_RunStations(XnSimStationsReq* req)
 
     // ── 阶段 B'：体素分辨率与网格规模（**分辨率过高 ⇒ 失败**）──────────────
     //    （与 `XnSim_Run` **同款**：`voxel` 是残料/干涉判定的分辨率 ⇒ 网格过密
-    //    即内存不足 ⇒ `XN_SIM_MEMORY` 的分类语义。本入口**不写** `rep->fault`
-    //    ⇒ **失败路径不改写调用方出参**。）
+    //    即内存不足 ⇒ `XN_SIM_MEMORY` 的分类语义。本入口**写** `rep->fault`
+    //    （**失败原因出参** ⇒ 契约的一部分；**不违反**"失败路径不改写调用方出参"
+    //    ——那条纪律指的是**其它**出参）；其余出参（`out` / 命中缓冲）**不改写**。）
     XnVec3 bbMin = {};
     XnVec3 bbMax = {};
     bool haveBox = false;
@@ -1689,7 +1738,10 @@ XnStatus XnSim_RunStations(XnSimStationsReq* req)
             const int64_t cells = sGridCells(bbMin, bbMax, voxel);
             if (cells > kVoxelCellsMax) {
                 XnArena_Destroy(owned);
-                return XN_SIM_FAULT;   // 体素分辨率过高（**不改写调用方出参**）
+                if (req->rep != nullptr) {
+                    req->rep->fault = XN_SIM_MEMORY;  // 体素分辨率过高：失败**原因出参**
+                }
+                return XN_SIM_FAULT;   // 体素分辨率过高（其余出参**不改写**）
             }
         }
         // 分辨率不可解（范围不可得）时**不猜**：材料阶段照旧按"未执行"披露
