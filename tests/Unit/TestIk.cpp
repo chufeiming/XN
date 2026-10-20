@@ -2010,6 +2010,73 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
         }
     }
 
+    // ═══ ⑯ W96：`XnIkXf.part.z` 三分量 + `XnIkStation.part.z` 的 NA 口径 ═════
+    //
+    // **本段钉住两件事**（第三类浮点入参审计 · W96 批的 21 键之 9 条）：
+    // ① `XnIkXf_ApplyPoint` / `XnIkXf_ApplyAxis` 的 **`part.z` 三分量**
+    //    （`XnFrame.z` 是 `XnAxis`＝`XnVec3` 的**类型别名** ⇒ 三个 double）：
+    //    既有守卫 `sXfFinite` → `sFrameFinite` 覆盖 `part` 帧的**十二个**分量
+    //    （origin / z / x / y 各三分量）⇒ 非有限 ⇒ `XN_BAD_PARAM`，且**失败路径
+    //    不改写调用方出参**（哨兵逐字节未改写）。**为什么单列**：既有段 ⑧/⑨
+    //    只喂了 `part.origin.x` 与 `wcs.frame.z.x` ⇒ `part.z.*` 的**逐分量**
+    //    路径此前**没有断言**（守卫在，但没被钉住）。
+    // ② `XnIkXf_SelectStation` 的 `XnIkStation.part.z` 三分量：**NA（不适用）**
+    //    ——本入口**不读**任何浮点（只做序号越界校核 + 回传 `&list[seq]` 的**借用
+    //    视图**）⇒ 按 D-94 口径「**不读 ⇒ 不判**」**不做**跨域非有限校验（那属
+    //    **过度校验**）。**反向判据（钉住"确实不读"）**：把 `part.z` 的分量喂成
+    //    NaN / ±Inf ⇒ 仍返回 `XN_OK`、仍回传**同一借用视图**、且**调用方数组逐
+    //    字节未被改写** ⇒ 若日后有人给本入口加一个"看起来很负责"的非有限守卫，
+    //    这条断言会立刻变红 ⇒ **处置口径不会被人悄悄改掉**。
+    {
+        const XnIkXf xfLegal = BaseXf();
+        const XnVec3 pWork = XnVec3{ 10.0, 20.0, 30.0 };
+        const XnAxis aWork = XnVec3{ 0.0, 0.0, 1.0 };
+
+        /* ⑯a `part.z` 三分量逐个取非有限值 ⇒ 拒 + 出参哨兵未改写。 */
+        for (int comp = 0; comp < 3; ++comp) {
+            for (int b = 0; b < 3; ++b) {
+                XnIkXf bx = xfLegal;
+                if (comp == 0) { bx.part.z.x = bad[b].value; }
+                if (comp == 1) { bx.part.z.y = bad[b].value; }
+                if (comp == 2) { bx.part.z.z = bad[b].value; }
+
+                XnVec3 pm;
+                FillSentinel(&pm, sizeof(pm));
+                XN_CHECK_STATUS_EQ(XnIkXf_ApplyPoint(&bx, &pWork, &pm), XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinel(&pm, sizeof(pm)));
+
+                XnAxis am;
+                FillSentinel(&am, sizeof(am));
+                XN_CHECK_STATUS_EQ(XnIkXf_ApplyAxis(&bx, &aWork, &am), XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinel(&am, sizeof(am)));
+            }
+        }
+
+        /* ⑯b `XnIkXf_SelectStation`：**不读** ⇒ 不拒（NA 的反向判据）。 */
+        for (int comp = 0; comp < 3; ++comp) {
+            for (int b = 0; b < 3; ++b) {
+                XnIkStation list[2];
+                memset(list, 0, sizeof(list));
+                list[0].structSize = static_cast<int32_t>(sizeof(XnIkStation));
+                list[0].seq = 0;
+                list[1].structSize = static_cast<int32_t>(sizeof(XnIkStation));
+                list[1].seq = 1;
+                list[1].part = BaseFrame();
+                list[1].wcs.frame = BaseFrame();
+                if (comp == 0) { list[1].part.z.x = bad[b].value; }
+                if (comp == 1) { list[1].part.z.y = bad[b].value; }
+                if (comp == 2) { list[1].part.z.z = bad[b].value; }
+                XnIkStation snapshot[2];
+                memcpy(snapshot, list, sizeof(list));
+
+                const XnIkStation* view = nullptr;
+                XN_CHECK_STATUS(XnIkXf_SelectStation(list, 2, 1, &view));
+                XN_CHECK_TRUE(view == &list[1]);                         // 同一借用视图
+                XN_CHECK_TRUE(memcmp(snapshot, list, sizeof(list)) == 0); // 调用方数组未被改写
+            }
+        }
+    }
+
     /* 覆盖矩阵如实披露（非有限样例 = %s / %s / %s；11 入口 × 各浮点槽位）。 */
     XN_NOTE("D-88/D-94 非有限入参矩阵：%s / %s / %s", bad[0].name, bad[1].name, bad[2].name);
     XN_NOTE("W81 P0：刀尖/刀轴三分量守卫（XnSingular_Detect / XnIk_Solve / "
@@ -2018,6 +2085,9 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
             "的非有限守卫已补，出参哨兵未改写");
     XN_NOTE("W89 P0：七个 XnIk_Rot* 核（共用前置一处覆盖）与 XnIk_VerifyFk 的"
             "非有限守卫已补，出参哨兵未改写");
+    XN_NOTE("W96：第三类浮点入参审计 21 键逐条核完（12 条 PRE-EXISTING 刀尖/刀轴"
+            "三分量 + 6 条 PRE-EXISTING part.z 三分量 + 3 条 NA SelectStation 不读）；"
+            "本段新增 part.z 逐分量断言与 SelectStation 的 NA 反向判据");
 }
 
 }  // namespace

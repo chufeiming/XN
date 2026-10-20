@@ -17,8 +17,8 @@
 #
 # ── 当前状态（W96 批次后，2026-10-20；**唯一**的实时统计段）────────────────
 #   全树清单 1053 条（64 个公共头 / 117 个含 double 的结构体 / 146 个入参方向入口）
-#   本台账已登记 914 条（逐条）+ 27 条（族级 / 不可枚举）
-#   ⇒ 未审计 97 条 + 盲区 8 个 ⇒ 待处理 105 条 ⇒ 门禁**故意红**（未审计即红）
+#   本台账已登记 935 条（逐条）+ 27 条（族级 / 不可枚举）
+#   ⇒ 未审计 76 条 + 盲区 8 个 ⇒ 待处理 84 条 ⇒ 门禁**故意红**（未审计即红）
 #   台账陈旧 0 条 / 坏条目 0 条。
 #   （下方各批次的"未审计 N 条"是该批次的**历史快照**，不是当前值。）
 #
@@ -84,6 +84,21 @@
 #   成果丢失（那 43 条对应的入口**根本不读**这些浮点字段）。
 #   **本批未做**：`XnParamDesc` 盲区的**审计与族级登记**（它现在**可见** ⇒ 门禁
 #   如实红着）⇒ 留给下一批（不得凭空登记）。
+#
+#   **W96 批次（IK 层第三类浮点入参审计：21 键）实测**：21 键逐条核完 ⇒
+#   **PRE-EXISTING 18 / NA 3 / GUARD 0** ⇒ **行为零变更**（既有守卫已足，只补
+#   断言与口径登记）。未审计 97 → **76**（**-21**），盲区 **8** 不变，
+#   台账 914 → **935** 条逐条，陈旧 0 / 坏条目 0。
+#   逐条要点：① `XnIk_Solve` / `_SolveDetail` / `_SolveIncremental` /
+#   `XnSingular_Detect` 的 `XnVec3` 三分量 ⇒ 既有守卫已逐分量拒非有限
+#   （`XN_BAD_PARAM`，出参哨兵逐字节未改写）；② `XnIkXf_ApplyPoint` /
+#   `_ApplyAxis` 的 `XnIkXf.part.z.*` ⇒ `sXfFinite` → `sFrameFinite` 已覆盖
+#   （`part` 帧十二分量）；③ `XnIkXf_SelectStation` 的 `XnIkStation.part.z.*`
+#   ⇒ **NA**（入口**不读**任何浮点：只校序号并回传借用视图；离屏探针实测喂 NaN
+#   仍 `XN_OK`、同一借用视图、调用方数组逐字节未改写）。
+#   **重点坑复核**：`XnSingular_Detect` **无** "NaN → 90.0" 假安全兜底（刀轴守卫
+#   先于 `singDist` 初值）；链侧 `joint.dir` 建机期已逐字段校验。
+#   （详见 `txt/XN/23_项目决策记录.md` 的 D-137。）
 #
 #   **W85 批次（L4 几何准备层 GeomPrep 子层第三类浮点入参审计）实测**：把
 #   GeomPrep 层的**全部**浮点入参键（8 个入口 / **75 条**，比 W82 快照的 46 条
@@ -1313,3 +1328,25 @@ STRUCTFLOAT | XnNcNormalize | XnDialectTable.feedMax | NA | 该入口只读字�
 STRUCTFLOAT | XnNcNormalize | XnDialectTable.rapidMax | NA | 该入口只读字序模板与程序头尾字面量（src/Post/NcWriter.cpp:1382-1385），不读该字段 ⇒ 不适用；实测：上限为 +Inf 时归一照常成功，见 Unit.PostNcOutput | W95 | W95 Post组
 STRUCTFLOAT | XnNcWriter_Begin | XnDialectTable.feedMax | NA | 该入口只读小数位与行长与块号等整型字段（src/Post/NcWriter.cpp:867-888），不读该字段 ⇒ 不适用；实测：上限为 NaN 时 Begin 照常成功，见 Unit.PostNcOutput | W95 | W95 Post组
 STRUCTFLOAT | XnNcWriter_Begin | XnDialectTable.rapidMax | NA | 该入口只读小数位与行长与块号等整型字段（src/Post/NcWriter.cpp:867-888），不读该字段 ⇒ 不适用；实测：上限为 +Inf 时 Begin 照常成功，见 Unit.PostNcOutput | W95 | W95 Post组
+
+STRUCTFLOAT | XnIk_Solve | XnVec3.x | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：本入口把刀尖/刀轴委托给内核 XnIk_SolveDetail，守卫在 src/IK/Inverse.cpp:2181（逐分量判 Vec3Finite(tip) 与 Vec3Finite(axis)）⇒ 非有限 ⇒ XN_BAD_PARAM，判据与错误码原样保留、未改动；且 src/IK/IK.cpp:119-122 只在内核返回 XN_OK 之后才写出参 ⇒ 失败路径不改写调用方出参。实测（W96 离屏探针）：刀尖与刀轴的三分量各喂 NaN/+Inf/-Inf 共 18 组 ⇒ 全部返回 XN_BAD_PARAM 且出参哨兵 0x5A 逐字节未改写；合法位姿对照返回 XN_OK（守卫不是一律拒绝）。 | W96 | W96 IK组
+STRUCTFLOAT | XnIk_Solve | XnVec3.y | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：本入口把刀尖/刀轴委托给内核 XnIk_SolveDetail，守卫在 src/IK/Inverse.cpp:2181（逐分量判 Vec3Finite(tip) 与 Vec3Finite(axis)）⇒ 非有限 ⇒ XN_BAD_PARAM，判据与错误码原样保留、未改动；且 src/IK/IK.cpp:119-122 只在内核返回 XN_OK 之后才写出参 ⇒ 失败路径不改写调用方出参。实测（W96 离屏探针）：刀尖与刀轴的三分量各喂 NaN/+Inf/-Inf 共 18 组 ⇒ 全部返回 XN_BAD_PARAM 且出参哨兵 0x5A 逐字节未改写；合法位姿对照返回 XN_OK（守卫不是一律拒绝）。 | W96 | W96 IK组
+STRUCTFLOAT | XnIk_Solve | XnVec3.z | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：本入口把刀尖/刀轴委托给内核 XnIk_SolveDetail，守卫在 src/IK/Inverse.cpp:2181（逐分量判 Vec3Finite(tip) 与 Vec3Finite(axis)）⇒ 非有限 ⇒ XN_BAD_PARAM，判据与错误码原样保留、未改动；且 src/IK/IK.cpp:119-122 只在内核返回 XN_OK 之后才写出参 ⇒ 失败路径不改写调用方出参。实测（W96 离屏探针）：刀尖与刀轴的三分量各喂 NaN/+Inf/-Inf 共 18 组 ⇒ 全部返回 XN_BAD_PARAM 且出参哨兵 0x5A 逐字节未改写；合法位姿对照返回 XN_OK（守卫不是一律拒绝）。 | W96 | W96 IK组
+STRUCTFLOAT | XnIk_SolveDetail | XnVec3.x | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/Inverse.cpp:2181（Vec3Finite(tip) 与 Vec3Finite(axis) 三分量逐个判）⇒ 非有限 ⇒ XN_BAD_PARAM；守卫位于任何落笔之前（出参 res 的首次写在该行之后）⇒ 失败路径不改写调用方出参；判据与错误码原样保留、未改动。实测（W96 离屏探针）：三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且出参载荷区哨兵 0x5A 逐字节未改写；合法位姿对照 XN_OK。 | W96 | W96 IK组
+STRUCTFLOAT | XnIk_SolveDetail | XnVec3.y | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/Inverse.cpp:2181（Vec3Finite(tip) 与 Vec3Finite(axis) 三分量逐个判）⇒ 非有限 ⇒ XN_BAD_PARAM；守卫位于任何落笔之前（出参 res 的首次写在该行之后）⇒ 失败路径不改写调用方出参；判据与错误码原样保留、未改动。实测（W96 离屏探针）：三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且出参载荷区哨兵 0x5A 逐字节未改写；合法位姿对照 XN_OK。 | W96 | W96 IK组
+STRUCTFLOAT | XnIk_SolveDetail | XnVec3.z | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/Inverse.cpp:2181（Vec3Finite(tip) 与 Vec3Finite(axis) 三分量逐个判）⇒ 非有限 ⇒ XN_BAD_PARAM；守卫位于任何落笔之前（出参 res 的首次写在该行之后）⇒ 失败路径不改写调用方出参；判据与错误码原样保留、未改动。实测（W96 离屏探针）：三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且出参载荷区哨兵 0x5A 逐字节未改写；合法位姿对照 XN_OK。 | W96 | W96 IK组
+STRUCTFLOAT | XnIk_SolveIncremental | XnVec3.x | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/Inverse.cpp:2291（Vec3Finite(tip) 与 Vec3Finite(axis) 三分量逐个判）⇒ 非有限 ⇒ XN_BAD_PARAM；位于任何落笔之前 ⇒ 失败路径不改写调用方出参；判据与错误码原样保留、未改动。实测（W96 离屏探针）：三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且出参载荷区哨兵 0x5A 逐字节未改写；合法位姿对照 XN_OK。 | W96 | W96 IK组
+STRUCTFLOAT | XnIk_SolveIncremental | XnVec3.y | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/Inverse.cpp:2291（Vec3Finite(tip) 与 Vec3Finite(axis) 三分量逐个判）⇒ 非有限 ⇒ XN_BAD_PARAM；位于任何落笔之前 ⇒ 失败路径不改写调用方出参；判据与错误码原样保留、未改动。实测（W96 离屏探针）：三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且出参载荷区哨兵 0x5A 逐字节未改写；合法位姿对照 XN_OK。 | W96 | W96 IK组
+STRUCTFLOAT | XnIk_SolveIncremental | XnVec3.z | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/Inverse.cpp:2291（Vec3Finite(tip) 与 Vec3Finite(axis) 三分量逐个判）⇒ 非有限 ⇒ XN_BAD_PARAM；位于任何落笔之前 ⇒ 失败路径不改写调用方出参；判据与错误码原样保留、未改动。实测（W96 离屏探针）：三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且出参载荷区哨兵 0x5A 逐字节未改写；合法位姿对照 XN_OK。 | W96 | W96 IK组
+STRUCTFLOAT | XnSingular_Detect | XnVec3.x | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/Singular.cpp:147（axis 三分量逐个判 std::isfinite）⇒ 非有限 ⇒ XN_BAD_PARAM；位于任何落笔之前（rep 的四个出参首次写在该行之后）⇒ 失败路径不改写调用方出参；判据与错误码原样保留、未改动。实测（W96 离屏探针）：三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且 cause/lockedMask/lockedAxis/singDist 四个出参逐字节未改写；另实测本入口无 NaN→90.0 兜底（刀轴守卫先于 singDist 初值 90.0；链侧 joint.dir 在建机期已逐字段校验 src/Machine/Machine.cpp:482）。 | W96 | W96 IK组
+STRUCTFLOAT | XnSingular_Detect | XnVec3.y | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/Singular.cpp:147（axis 三分量逐个判 std::isfinite）⇒ 非有限 ⇒ XN_BAD_PARAM；位于任何落笔之前（rep 的四个出参首次写在该行之后）⇒ 失败路径不改写调用方出参；判据与错误码原样保留、未改动。实测（W96 离屏探针）：三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且 cause/lockedMask/lockedAxis/singDist 四个出参逐字节未改写；另实测本入口无 NaN→90.0 兜底（刀轴守卫先于 singDist 初值 90.0；链侧 joint.dir 在建机期已逐字段校验 src/Machine/Machine.cpp:482）。 | W96 | W96 IK组
+STRUCTFLOAT | XnSingular_Detect | XnVec3.z | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/Singular.cpp:147（axis 三分量逐个判 std::isfinite）⇒ 非有限 ⇒ XN_BAD_PARAM；位于任何落笔之前（rep 的四个出参首次写在该行之后）⇒ 失败路径不改写调用方出参；判据与错误码原样保留、未改动。实测（W96 离屏探针）：三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且 cause/lockedMask/lockedAxis/singDist 四个出参逐字节未改写；另实测本入口无 NaN→90.0 兜底（刀轴守卫先于 singDist 初值 90.0；链侧 joint.dir 在建机期已逐字段校验 src/Machine/Machine.cpp:482）。 | W96 | W96 IK组
+STRUCTFLOAT | XnIkXf_ApplyPoint | XnIkXf.part.z.x | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/PostXf.cpp:258（sXfFinite(xf) 与 sVec3Finite(pWork)）；sXfFinite 经 sFrameFinite（src/IK/PostXf.cpp:165-169）覆盖 part 帧的十二个分量（origin/z/x/y 各三分量）⇒ part.z 的三个分量在内 ⇒ 非有限 ⇒ XN_BAD_PARAM；位于任何落笔之前 ⇒ 失败时 pMachine 逐字节未改写；判据与错误码原样保留、未改动。实测（W96 离屏探针）：part.z 三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且出参哨兵 0x5A 逐字节未改写；合法值对照 XN_OK。 | W96 | W96 IK组
+STRUCTFLOAT | XnIkXf_ApplyPoint | XnIkXf.part.z.y | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/PostXf.cpp:258（sXfFinite(xf) 与 sVec3Finite(pWork)）；sXfFinite 经 sFrameFinite（src/IK/PostXf.cpp:165-169）覆盖 part 帧的十二个分量（origin/z/x/y 各三分量）⇒ part.z 的三个分量在内 ⇒ 非有限 ⇒ XN_BAD_PARAM；位于任何落笔之前 ⇒ 失败时 pMachine 逐字节未改写；判据与错误码原样保留、未改动。实测（W96 离屏探针）：part.z 三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且出参哨兵 0x5A 逐字节未改写；合法值对照 XN_OK。 | W96 | W96 IK组
+STRUCTFLOAT | XnIkXf_ApplyPoint | XnIkXf.part.z.z | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/PostXf.cpp:258（sXfFinite(xf) 与 sVec3Finite(pWork)）；sXfFinite 经 sFrameFinite（src/IK/PostXf.cpp:165-169）覆盖 part 帧的十二个分量（origin/z/x/y 各三分量）⇒ part.z 的三个分量在内 ⇒ 非有限 ⇒ XN_BAD_PARAM；位于任何落笔之前 ⇒ 失败时 pMachine 逐字节未改写；判据与错误码原样保留、未改动。实测（W96 离屏探针）：part.z 三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且出参哨兵 0x5A 逐字节未改写；合法值对照 XN_OK。 | W96 | W96 IK组
+STRUCTFLOAT | XnIkXf_ApplyAxis | XnIkXf.part.z.x | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/PostXf.cpp:274（sXfFinite(xf) 与 sVec3Finite(aWork)）；sXfFinite 经 sFrameFinite（src/IK/PostXf.cpp:165-169）覆盖 part 帧的十二个分量（origin/z/x/y 各三分量）⇒ part.z 的三个分量在内 ⇒ 非有限 ⇒ XN_BAD_PARAM；位于任何落笔之前 ⇒ 失败时 aMachine 逐字节未改写；判据与错误码原样保留、未改动。实测（W96 离屏探针）：part.z 三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且出参哨兵 0x5A 逐字节未改写；合法值对照 XN_OK。 | W96 | W96 IK组
+STRUCTFLOAT | XnIkXf_ApplyAxis | XnIkXf.part.z.y | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/PostXf.cpp:274（sXfFinite(xf) 与 sVec3Finite(aWork)）；sXfFinite 经 sFrameFinite（src/IK/PostXf.cpp:165-169）覆盖 part 帧的十二个分量（origin/z/x/y 各三分量）⇒ part.z 的三个分量在内 ⇒ 非有限 ⇒ XN_BAD_PARAM；位于任何落笔之前 ⇒ 失败时 aMachine 逐字节未改写；判据与错误码原样保留、未改动。实测（W96 离屏探针）：part.z 三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且出参哨兵 0x5A 逐字节未改写；合法值对照 XN_OK。 | W96 | W96 IK组
+STRUCTFLOAT | XnIkXf_ApplyAxis | XnIkXf.part.z.z | PRE-EXISTING | 既有守卫已覆盖（PRE-EXISTING）：守卫在 src/IK/PostXf.cpp:274（sXfFinite(xf) 与 sVec3Finite(aWork)）；sXfFinite 经 sFrameFinite（src/IK/PostXf.cpp:165-169）覆盖 part 帧的十二个分量（origin/z/x/y 各三分量）⇒ part.z 的三个分量在内 ⇒ 非有限 ⇒ XN_BAD_PARAM；位于任何落笔之前 ⇒ 失败时 aMachine 逐字节未改写；判据与错误码原样保留、未改动。实测（W96 离屏探针）：part.z 三分量 × NaN/+Inf/-Inf 共 9 组 ⇒ 全部 XN_BAD_PARAM 且出参哨兵 0x5A 逐字节未改写；合法值对照 XN_OK。 | W96 | W96 IK组
+STRUCTFLOAT | XnIkXf_SelectStation | XnIkStation.part.z.x | NA | 审计结论：不适用（NA）——XnIkXf_SelectStation（src/IK/PostXf.cpp:330）不读该字段：它只做序号越界校核并回传 list[seq] 的借用视图，不触碰任何浮点分量（全树 XnIkStation 的浮点承载无任何读取点：src/ 内 XnIkStation 仅出现于本入口）⇒ 按 D-94 口径「不读 ⇒ 不判」不做跨域非有限校验（对不读的字段做校验属过度校验）。实测（W96 离屏探针）：part.z 三分量分别喂 NaN/+Inf/-Inf ⇒ 仍返回 XN_OK、仍回传同一借用视图、调用方数组逐字节未被改写 ⇒ 佐证不读；若日后该工位被消费，须在消费点补守卫并重新登记。 | W96 | W96 IK组
+STRUCTFLOAT | XnIkXf_SelectStation | XnIkStation.part.z.y | NA | 审计结论：不适用（NA）——XnIkXf_SelectStation（src/IK/PostXf.cpp:330）不读该字段：它只做序号越界校核并回传 list[seq] 的借用视图，不触碰任何浮点分量（全树 XnIkStation 的浮点承载无任何读取点：src/ 内 XnIkStation 仅出现于本入口）⇒ 按 D-94 口径「不读 ⇒ 不判」不做跨域非有限校验（对不读的字段做校验属过度校验）。实测（W96 离屏探针）：part.z 三分量分别喂 NaN/+Inf/-Inf ⇒ 仍返回 XN_OK、仍回传同一借用视图、调用方数组逐字节未被改写 ⇒ 佐证不读；若日后该工位被消费，须在消费点补守卫并重新登记。 | W96 | W96 IK组
+STRUCTFLOAT | XnIkXf_SelectStation | XnIkStation.part.z.z | NA | 审计结论：不适用（NA）——XnIkXf_SelectStation（src/IK/PostXf.cpp:330）不读该字段：它只做序号越界校核并回传 list[seq] 的借用视图，不触碰任何浮点分量（全树 XnIkStation 的浮点承载无任何读取点：src/ 内 XnIkStation 仅出现于本入口）⇒ 按 D-94 口径「不读 ⇒ 不判」不做跨域非有限校验（对不读的字段做校验属过度校验）。实测（W96 离屏探针）：part.z 三分量分别喂 NaN/+Inf/-Inf ⇒ 仍返回 XN_OK、仍回传同一借用视图、调用方数组逐字节未被改写 ⇒ 佐证不读；若日后该工位被消费，须在消费点补守卫并重新登记。 | W96 | W96 IK组
