@@ -88,6 +88,29 @@
  *         处置——取**横向包围盒对角线**作该直径的**上界**（对 Z 向为棒轴的
  *         情形成立），偏保守（偏向下"装不下"的结论），并在输出中如实给出该
  *         数值。**待裁**：是否接入 `XkSection_Body` 逐层剖切求真值。
+ *
+ *      ⑧ **非有限浮点入参一律拒绝**（rev4，2026-10-20，W85）：现象——
+ *         本层的判据全是 `!(x > 0.0)` / `x <= 0.0` / `w >= 0.0` 一类 ⇒ `NaN`
+ *         与任何值的比较**恒为假**（D-88 ⇒ 判据静默失效），而 **`+Inf` 穿得
+ *         过 `!(x > 0.0)`**（`Inf > 0.0` 为真）⇒ 无限大的毛坯入库 ⇒ 后续建体
+ *         得到无界包围盒 ⇒ 加工区域无界 ⇒ **过切**（D-98：漏报 = 过切）；非
+ *         有限毛坯坐标系经 `makeAxis3` **原样透传**给几何内核 ⇒ 坐标系坏 ⇒
+ *         后续所有几何计算都建立在坏基座上 ⇒ **静默的错误几何**。
+ *         依据——D-94（结构体指针承载的浮点必须逐字段审计）+ D-93（精确可表
+ *         达量用位模式硬判据）+ D-102 ①（既有守卫的判据与错误码**一律不动**）。
+ *         处置——**逐字段 `isfinite` 守卫**：非有限 ⇒ `XN_BAD_PARAM`（**新增**
+ *         拒绝码；既有守卫照旧：`NaN` 与非正值在 `XnStock_Validate` 仍报
+ *         `XN_PREP_FAULT`）；**只判有限性**——不夹值、不换缺省、不判正交性
+ *         （缺口 ⑤ 的处置不变：全零帧仍是合法缺省）。
+ *         **守卫置于既有守卫之后**（D-102 ①）⇒ 既有判据与错误码逐字保留。
+ *         **守卫置于诚实桩之前** ⇒ 与几何内核在否**无关**（本工程出厂即
+ *         `-DXN_WITH_XK=OFF`，AGENTS.md §11 ⇒ 装在 XK 块里的守卫**保护不了**
+ *         出厂构型）；参数合法性本就先于能力检查（本层既有先例：空指针与
+ *         `structSize` 检查都在诚实桩之前）。
+ *         待裁——`XnStock_Validate` **不读** `frame`（故毛坯坐标系的有限性
+ *         判据落在**读它**的四个入口上；`XnStock_Validate` 的 12 条 `frame`
+ *         键仍登记为 `NA`，不虚登记）；缺口 ⑤ 的"轴向合法性是否纳入毛坯校
+ *         验"仍是待裁项（**有限性 ≠ 合法性**，两者不互相替代）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、math/pos、geomprep/stock
  *          （实现 TU 另向上 include setup/setup 取 `XnStock` 布局，见缺口 ①）
@@ -96,10 +119,26 @@
  *          内部跨 TU 共享（定义在 Prep.cpp）：XnGpMakeStockBody
  *  不变量: 毛坯包围盒体积 > 0；盒/棒毛坯的 `size` 各分量 > 0；实体/网格毛坯
  *          必须持有非空句柄；除 `*fault`（失败原因通道）外，失败路径不改写
- *          调用方出参
+ *          调用方出参；**非有限浮点入参一律 `XN_BAD_PARAM`**（D-94 第三类）
  *  线程:   partition-confined（`XnStock_Validate` 为 immutable 纯函数）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W85：L4 几何准备层的**第三类浮点入参**（D-94）逐条
+ *                    审计与补齐——① `XnStock_Validate` 既有判据 `!(x > 0.0)`
+ *                    **漏放 `+Inf`** ⇒ 补逐字段 `isfinite` 守卫（`NaN` 与非正值
+ *                    仍报 `XN_PREP_FAULT`，**新增覆盖**的 `±Inf` 报
+ *                    `XN_BAD_PARAM`；D-102 ①）；② `makeAxis3` **无任何有限性判
+ *                    判** ⇒ 非有限毛坯坐标系被**原样透传**给几何内核 ⇒ 改为
+ *                    带返回码的构造并在入口层（配置无关）拒绝；③ 夹持参数
+ *                    （`chuckDia` / `chuckLen` / `jawWidth` / `overhang[0..1]`）
+ *                    与装夹判定参数（`chuckDia` / `tChuck` / `eccentricity`）
+ *                    逐字段 `isfinite`；④ 余量选项（`toolREff` / `apMin` /
+ *                    `tSurface` / `faceWeight`）逐字段 `isfinite`（`NaN` 会被
+ *                    "`<= 0` 取默认"的**隐式换值**语义静默换成缺省 ⇒ 违反
+ *                    AGENTS.md §3.3「不自动修正」）。全部守卫**置于既有守卫之
+ *                    后**（既有判据与错误码**逐字不动**）、**置于任何落笔之
+ *                    前**（失败时出参逐字节未改写）、**置于诚实桩之前**（与几
+ *                    何内核在否无关 ⇒ 出厂构型也受保护）。
  *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
  *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev2  XK 接入阶段 2：四个几何依赖入口真实实现（毛坯体构造 /
@@ -197,7 +236,95 @@ void setFault(XnPrepFault* fault, XnPrepFault value)
     }
 }
 
+// ── 非有限浮点入参的逐字段判据（第三类浮点入参，D-94）────────────────────
+//
+// **为什么单独成判据**：结构体指针承载的浮点字段藏在签名之外，只按入口签名
+// 枚举必然漏掉这一类（D-94 的审计方法论）。`NaN` 与任何值的比较**恒为假**
+// ⇒ 穿得过一切 `>` / `>=` 类判据（D-88 ⇒ 判据静默失效）；`+Inf` 则穿得过
+// `!(x > 0.0)` 类判据 ⇒ 两者都必须用**全序判据**（有限性）单独拦下。
+//
+// **只判有限性**：不夹值、不换缺省、不判正交性、不判单位长 ⇒ 合法输入的
+// 行为**逐位不变**（D-93：这些量精确可表示 ⇒ 用位模式硬判据核对）。
+//
+// **判据的粒度 = 入口实际读到的分量**：不读的字段不做校验（D-94 的 `NA`
+// 口径）⇒ 对不读的字段做非有限校验属**过度校验**。
+
+/// 判定毛坯坐标系的**全部 12 个分量**是否有限。
+///
+/// @param[in] frame 毛坯坐标系。
+/// @return 非 0 = 全部有限（可安全转交几何内核）。
+/// @note 坐标系坏 ⇒ 后续所有几何计算都建立在坏基座上 ⇒ **静默的错误几何**
+///       （D-98：漏报 = 过切）；故非有限一律拒绝，**不静默归一化**。
+bool stockFrameFinite(const XnFrame& frame)
+{
+    return isfinite(frame.origin.x) && isfinite(frame.origin.y) &&
+           isfinite(frame.origin.z) && isfinite(frame.x.x) && isfinite(frame.x.y) &&
+           isfinite(frame.x.z) && isfinite(frame.y.x) && isfinite(frame.y.y) &&
+           isfinite(frame.y.z) && isfinite(frame.z.x) && isfinite(frame.z.y) &&
+           isfinite(frame.z.z);
+}
+
+/// 判定**夹持段构造**（`XnStock_BuildClamp`）实际读到的夹持参数分量是否有限。
+///
+/// @param[in] clamp 夹持建模参数。
+/// @return 非 0 = 全部有限。
+/// @note 只判本入口读到的五个分量（`chuckDia` / `chuckLen` / `jawWidth` /
+///       `overhang[0]` / `overhang[1]`）⇒ `tChuck` 与 `eccentricity` 不在此判
+///       （它们由 `XnStock_CheckBarFit` 读，见 `barClampFitFinite`）。
+bool barClampBuildFinite(const XnBarClamp& clamp)
+{
+    return isfinite(clamp.chuckDia) && isfinite(clamp.chuckLen) &&
+           isfinite(clamp.jawWidth) && isfinite(clamp.overhang[0]) &&
+           isfinite(clamp.overhang[1]);
+}
+
+/// 判定**装夹判定**（`XnStock_CheckBarFit`）实际读到的夹持参数分量是否有限。
+///
+/// @param[in] clamp 夹持建模参数。
+/// @return 非 0 = 全部有限。
+/// @note 只判本入口读到的三个分量（`chuckDia` / `tChuck` / `eccentricity`）：
+///       `NaN` 让两条判据的比较**恒为假** ⇒ `fits` 恒为 1 ⇒ **静默答"装得
+///       下"**（D-98：漏报 = 过切）；`chuckLen` / `jawWidth` 本入口不读 ⇒ 不判。
+bool barClampFitFinite(const XnBarClamp& clamp)
+{
+    return isfinite(clamp.chuckDia) && isfinite(clamp.tChuck) &&
+           isfinite(clamp.eccentricity);
+}
+
 }  // namespace
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  跨 TU 内部胶水（**定义在本 TU**，供 `Prep.cpp` 引用；**不进公共头**）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// 毛坯定义的**非有限浮点**判据（第三类浮点入参，D-94；rev4）。
+///
+/// @param[in] def 毛坯定义（可空）。
+/// @return XnStatus 全部有限返回 `XN_OK`；任一分量非有限返回 `XN_BAD_PARAM`。
+/// @note **定义在本 TU**（该 TU 已向上 include `XN/Setup/Setup.h`，见文件头
+///       缺口 ①）；`Prep.cpp` 需要同一判据 ⇒ 经本胶水调用（与本文件里已有的
+///       内部胶水同向：定义在 `Stock.cpp`、被 `Prep.cpp` 引用）。
+/// @note 判据内容：`size` 三分量 + 坐标系十二分量**全部有限**。
+/// @note **只判有限性**：不判正交性、不判单位长、**不夹值、不换缺省**
+///       （缺口 ⑤ 的待裁项不受影响）⇒ 合法入参的行为**逐位不变**（D-93）。
+/// @note **不判 `size` 的正负与体积**：那些是 `XnStock_Validate` 的既有判据
+///       （`!(x > 0.0)` ⇒ `XN_PREP_FAULT`），**判据与错误码一律不动**
+///       （D-102 ①）⇒ 本胶水**只**拦既有判据漏下的 `±Inf`（`NaN` 被既有判据
+///       拦下 ⇒ 仍报 `XN_PREP_FAULT`）。
+XnStatus XnGpCheckStockFinite(const XnStock* def)
+{
+    if (def == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (!isfinite(def->size.x) || !isfinite(def->size.y) ||
+        !isfinite(def->size.z)) {
+        return XN_BAD_PARAM;                    // 非有限尺寸（rev4 新增覆盖）
+    }
+    if (!stockFrameFinite(def->frame)) {
+        return XN_BAD_PARAM;                    // 非有限坐标系（rev4 新增覆盖）
+    }
+    return XN_OK;
+}
 
 #ifdef XN_HAVE_XK
 
@@ -218,7 +345,6 @@ void setFault(XnPrepFault* fault, XnPrepFault value)
 
 /// XK 状态码 → XN 状态码（语义等价逐条映射；定义在 `Prep.cpp`）。
 XnStatus XnGpMapStatus(XkStatus st);
-
 /// 解析"当前线程绑定的分区"，并校验其分区号与调用方传入的一致。
 XnStatus XnGpResolvePartition(int32_t part, XnPartition** out);
 
@@ -255,35 +381,47 @@ namespace {
 
 /// 毛坯坐标系 → XK 局部坐标系（`XkAxis3`）。
 ///
-/// @param[in] frame 毛坯坐标系。
-/// @return XkAxis3 XK 局部坐标系。
+/// @param[in]  frame 毛坯坐标系。
+/// @param[out] out   接收 XK 局部坐标系。
+/// @return XnStatus 成功返回 `XN_OK`。
+/// @retval XN_BAD_PARAM 坐标系的**任一分量非有限**（`NaN` / `±Inf`）。
 /// @note **全零帧按世界坐标系处理**（文件头缺口 ⑤）：`{0}` 是现有调用方的
 ///       合法缺省，不是"要修正的坏值"。非零但不合法的轴向**原样传递**给 XK
 ///       （由 XK 判奇异并如实上抛），本层**不静默归一化**。
-XkAxis3 makeAxis3(const XnFrame& frame)
+/// @note **非有限分量一律拒绝**（第三类浮点入参，D-94；rev4）：本函数把坐
+///       标系**原样**转交给几何内核 ⇒ 非有限分量会**原样透传**⇒ 坐标系坏 ⇒
+///       后续所有几何计算都建立在坏基座上 ⇒ **静默的错误几何**（D-98：漏报
+///       = 过切）。**有限性 ≠ 合法性**：本判据只拦非有限值，不判正交性、不
+///       判单位长（缺口 ⑤ 的待裁项不受本判据影响）。
+XnStatus makeAxis3(const XnFrame& frame, XkAxis3* out)
 {
+    if (out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (!stockFrameFinite(frame)) {
+        return XN_BAD_PARAM;                    // 非有限坐标系：不透传（rev4）
+    }
     const bool zeroFrame = (frame.origin.x == 0.0 && frame.origin.y == 0.0 &&
                             frame.origin.z == 0.0 &&
                             frame.x.x == 0.0 && frame.x.y == 0.0 && frame.x.z == 0.0 &&
                             frame.y.x == 0.0 && frame.y.y == 0.0 && frame.y.z == 0.0 &&
                             frame.z.x == 0.0 && frame.z.y == 0.0 && frame.z.z == 0.0);
-    XkAxis3 out;
     if (zeroFrame) {
-        out.origin.x = 0.0;
-        out.origin.y = 0.0;
-        out.origin.z = 0.0;
-        out.x.x = 1.0; out.x.y = 0.0; out.x.z = 0.0;
-        out.y.x = 0.0; out.y.y = 1.0; out.y.z = 0.0;
-        out.z.x = 0.0; out.z.y = 0.0; out.z.z = 1.0;
-        return out;
+        out->origin.x = 0.0;
+        out->origin.y = 0.0;
+        out->origin.z = 0.0;
+        out->x.x = 1.0; out->x.y = 0.0; out->x.z = 0.0;
+        out->y.x = 0.0; out->y.y = 1.0; out->y.z = 0.0;
+        out->z.x = 0.0; out->z.y = 0.0; out->z.z = 1.0;
+        return XN_OK;
     }
-    out.origin.x = frame.origin.x;
-    out.origin.y = frame.origin.y;
-    out.origin.z = frame.origin.z;
-    out.x.x = frame.x.x; out.x.y = frame.x.y; out.x.z = frame.x.z;
-    out.y.x = frame.y.x; out.y.y = frame.y.y; out.y.z = frame.y.z;
-    out.z.x = frame.z.x; out.z.y = frame.z.y; out.z.z = frame.z.z;
-    return out;
+    out->origin.x = frame.origin.x;
+    out->origin.y = frame.origin.y;
+    out->origin.z = frame.origin.z;
+    out->x.x = frame.x.x; out->x.y = frame.x.y; out->x.z = frame.x.z;
+    out->y.x = frame.y.x; out->y.y = frame.y.y; out->y.z = frame.y.z;
+    out->z.x = frame.z.x; out->z.y = frame.z.y; out->z.z = frame.z.z;
+    return XN_OK;
 }
 
 }  // namespace
@@ -315,7 +453,11 @@ XnStatus XnGpMakeStockBody(XnPartition* part, const XnStock* def, XkBody* out,
     }
     const int32_t typeRaw = sEnumRaw(def->type);      // **按位取值**（不读枚举值）
     if (typeRaw == XN_STOCK_BLOCK) {
-        const XkAxis3 frame = makeAxis3(def->frame);
+        XkAxis3 frame;
+        const XnStatus stAxis = makeAxis3(def->frame, &frame);
+        if (stAxis != XN_OK) {
+            return stAxis;                        // 非有限坐标系：不透传（rev4）
+        }
         XkBody body = 0u;
         const XkStatus st = XkModel_MakeBox(&frame, def->size.x, def->size.y,
                                             def->size.z, &body);
@@ -327,7 +469,11 @@ XnStatus XnGpMakeStockBody(XnPartition* part, const XnStock* def, XkBody* out,
         return XN_OK;
     }
     if (typeRaw == XN_STOCK_CYLINDER) {
-        const XkAxis3 frame = makeAxis3(def->frame);
+        XkAxis3 frame;
+        const XnStatus stAxis = makeAxis3(def->frame, &frame);
+        if (stAxis != XN_OK) {
+            return stAxis;                        // 非有限坐标系：不透传（rev4）
+        }
         XkBody body = 0u;
         const XkStatus st = XkModel_MakeCylinder(&frame, def->size.x * 0.5,
                                                   def->size.z, &body);
@@ -368,6 +514,11 @@ XnStatus XnGpMakeStockBody(XnPartition* part, const XnStock* def, XkBody* out,
 // 成立（NaN 与 0 的比较皆假 ⇒ 取反为真 ⇒ 判红），后者对 NaN 为假 ⇒ 漏放。
 // 荒谬输入必须被拦下，而不是带着 NaN 流入策略层。
 //
+// **`+Inf` 的处理**（rev4，W85）：`!(x > 0.0)` 对 **`+Inf` 不命中**（`Inf >
+// 0.0` 为真 ⇒ 取反为假）⇒ **无限大的毛坯尺寸会通过校验**（`NaN` 反而被拦下）
+// ⇒ 故在既有判据**之后**另立**有限性**判据（`!isfinite`）⇒ 非有限 ⇒
+// `XN_BAD_PARAM`；既有判据与错误码**一字不动**（D-102 ①）。
+//
 // 接上 XK 后要做的事：对实体/网格毛坯追加**包围盒体积 > 0** 的判定（须 XK 的
 // 包围盒查询）；其余判据不变。
 XnStatus XnStock_Validate(const XnStock* def, XnPrepFault* fault)
@@ -385,6 +536,17 @@ XnStatus XnStock_Validate(const XnStock* def, XnPrepFault* fault)
         if (!(def->size.x > 0.0) || !(def->size.y > 0.0) || !(def->size.z > 0.0)) {
             setFault(fault, XN_PREPFAULT_STOCK_SMALL);
             return XN_PREP_FAULT;
+        }
+        // **非有限尺寸的拒绝**（第三类浮点入参，D-94；rev4）：既有判据
+        // `!(x > 0.0)` 拒 `NaN` 与 `≤ 0`，但 **`+Inf` 通过**（`Inf > 0.0` 为
+        // 真）⇒ 无限大的毛坯被原样放行 ⇒ 后续建体得到无界包围盒 ⇒ 加工区域
+        // 无界 ⇒ **过切**（D-98：漏报 = 过切）。本判据**置于既有守卫之后**
+        // （D-102 ①：既有守卫的判据与错误码**一律不动**）⇒ `NaN` 与非正值仍
+        // 报 `XN_PREP_FAULT`，**新增覆盖**的 `±Inf` 报 `XN_BAD_PARAM`。
+        // **不改写 `*fault`**（与空指针路径同处置：无原因可写 ⇒ 不动出参）。
+        if (!isfinite(def->size.x) || !isfinite(def->size.y) ||
+            !isfinite(def->size.z)) {
+            return XN_BAD_PARAM;
         }
         if (!(stockNominalVolume(def) > 0.0)) {
             setFault(fault, XN_PREPFAULT_STOCK_SMALL);
@@ -430,6 +592,16 @@ XnStatus XnStock_Build(int32_t part, const XnStock* def, XnArena* arena,
     const XnStatus check = XnStock_Validate(def, nullptr);
     if (check != XN_OK) {
         return check;                           // 毛坯不自洽：原因见校验入口
+    }
+    // 毛坯坐标系的**非有限**拒绝（第三类浮点入参，D-94；rev4）：`frame` 经
+    // `makeAxis3` **原样**转交几何内核（缺口 ⑤：不静默归一化）⇒ 非有限分量
+    // 会**原样透传**⇒ 坐标系坏 ⇒ 后续所有几何计算都建立在坏基座上 ⇒
+    // **静默的错误几何**（D-98：漏报 = 过切）。**置于任何落笔之前** ⇒ 失败
+    // 时句柄出参逐字节未改写；**置于诚实桩之前** ⇒ 与几何内核在否**无关**
+    // （出厂构型 `-DXN_WITH_XK=OFF` 也受保护）。`makeAxis3` 内部另有同判据
+    // 作纵深防御（防止将来新增调用点绕过本入口）。
+    if (!stockFrameFinite(def->frame)) {
+        return XN_BAD_PARAM;
     }
     const int32_t typeRaw = sEnumRaw(def->type);      // **按位取值**（不读枚举值）
     if (typeRaw == XN_STOCK_MESH || typeRaw == XN_STOCK_SOLID) {
@@ -518,6 +690,19 @@ XnStatus XnStock_AskAllowance(int32_t part, XnHandle geomSet,
     }
     if (opts->toolREff <= 0.0) {
         return XN_BAD_PARAM;                    // R_eff 必须为正（θ_min 的分母）
+    }
+    // 选项浮点的**非有限**拒绝（第三类浮点入参，D-94；rev4）：
+    //   ① `toolREff` 是 `θ_min` 的分母 ⇒ `NaN` ⇒ `thetaMin = NaN` ⇒ 静默的
+    //      错误几何；既有判据 `toolREff <= 0.0` **漏放 `NaN`**（比较恒假）。
+    //   ② `apMin` / `tSurface` 以「`<= 0` 取默认」的**隐式换值**语义消费 ⇒
+    //      `NaN` 会被**静默换成缺省** ⇒ 违反 AGENTS.md §3.3「不自动修正」。
+    //   ③ `faceWeight` 的 `±Inf` 让归一分母变 `Inf` ⇒ `faceAllow = NaN`。
+    // **置于既有守卫之后**（D-102 ①：既有守卫的判据与错误码**一律不动**）⇒
+    // `toolREff <= 0` 仍报 `XN_BAD_PARAM`，**新增覆盖**的 `NaN` / `±Inf` 同样
+    // 报 `XN_BAD_PARAM`（同一失败码，不新增码）。
+    if (!isfinite(opts->toolREff) || !isfinite(opts->apMin) ||
+        !isfinite(opts->tSurface)) {
+        return XN_BAD_PARAM;
     }
     if (buf == nullptr && cap > 0) {
         return XN_BAD_PARAM;
@@ -667,6 +852,15 @@ XnStatus XnStock_AskAllowance(int32_t part, XnHandle geomSet,
             XnArena_Destroy(owned);
             return XN_BAD_PARAM;                // 负权重 / NaN
         }
+        // 权重的**非有限**拒绝（第三类浮点入参，D-94；rev4）：既有判据
+        // `!(w >= 0.0)` 拒负值与 `NaN`，但 **`+Inf` 通过**（`Inf >= 0.0` 为真）
+        // ⇒ 归一分母 `Σw_i` 变 `Inf` ⇒ `faceAllow = Δ · w / Σw_i = NaN` ⇒ 静默
+        // 的错误几何（D-98：漏报 = 过切）。**置于既有守卫之后**，既有判据与
+        // 错误码**一字不动**（D-102 ①）。
+        if (!isfinite(w)) {
+            XnArena_Destroy(owned);
+            return XN_BAD_PARAM;                // +Inf 权重（rev4 新增覆盖）
+        }
         wSum += w;
     }
     if (!(wSum > 0.0)) {
@@ -753,6 +947,16 @@ XnStatus XnStock_CheckBarFit(int32_t part, XnHandle geomSet,
     if (out->structSize != static_cast<int32_t>(sizeof(XnBarFit))) {
         return XN_BAD_PARAM;
     }
+    // 夹持参数的**非有限**拒绝（第三类浮点入参，D-94；rev4）：本入口把
+    // `chuckDia` / `tChuck` / `eccentricity` 直接送进两条判据 ⇒ `NaN` 让比较
+    // **恒为假**（D-88）⇒ `fits` 恒为 1 ⇒ **静默答"装得下"**（D-98：漏报 =
+    // 过切）；`±Inf` 则让判据退化为恒真/恒假的无意义比较。**置于任何落笔之
+    // 前** ⇒ 失败时 `*out` 逐字节未改写；**置于诚实桩之前** ⇒ 与几何内核在
+    // 否**无关**。`chuckLen` / `jawWidth` 本入口**不读** ⇒ 不判（D-94 的
+    // `NA` 口径，不做过度校验）。
+    if (!barClampFitFinite(*clamp)) {
+        return XN_BAD_PARAM;
+    }
 #ifndef XN_HAVE_XK
     (void)geomSet;
     return kHonestStub;                         // 缺 XK 的零件最大截面外接圆直径
@@ -835,6 +1039,17 @@ XnStatus XnStock_BuildClamp(int32_t part, const XnStock* stock,
     if (modeRaw == XN_CLAMP_NONE) {
         return XN_PREP_FAULT;                   // 不建模夹持（缺口 ②）
     }
+    // 夹持参数与毛坯的**非有限**拒绝（第三类浮点入参，D-94；rev4）：本入口把
+    // `chuckDia` / `chuckLen` / `jawWidth` / `overhang[0..1]` 直接交给几何算子，
+    // 把 `frame` / `size.z` 交给 `makeAxis3` 与尾座偏移 ⇒ 非有限值会**原样透
+    // 传**给几何内核（坐标系坏 ⇒ 坏基座 ⇒ 静默的错误几何；D-98：漏报 = 过切）。
+    // **置于任何落笔之前** ⇒ 失败时句柄出参逐字节未改写；**置于诚实桩之前**
+    // ⇒ 与几何内核在否**无关**。既有判据（`XN_CLAMP_NONE` ⇒ `XN_PREP_FAULT`）
+    // **在前**，判据与错误码**一字不动**（D-102 ①）。
+    if (!barClampBuildFinite(*clamp) || !stockFrameFinite(stock->frame) ||
+        !isfinite(stock->size.z)) {
+        return XN_BAD_PARAM;
+    }
 #ifndef XN_HAVE_XK
     (void)stock;
     return kHonestStub;                         // 缺 XK 的夹持段体构造
@@ -856,7 +1071,11 @@ XnStatus XnStock_BuildClamp(int32_t part, const XnStock* stock,
     // 夹持段沿毛坯坐标系主轴摆放：**主轴端**的卡盘/夹头落在毛坯起点**之前**
     // （双端余量 overhang[0]），**尾座端**落在毛坯末端**之后**（overhang[1]）
     // ——余量即"工件伸出夹持段之外的那一段长度"（《04 篇》§5.1 的棒料装夹）。
-    XkAxis3 frame = makeAxis3(stock->frame);
+    XkAxis3 frame;
+    const XnStatus stAxis = makeAxis3(stock->frame, &frame);
+    if (stAxis != XN_OK) {
+        return stAxis;                          // 非有限坐标系：不透传（rev4）
+    }
     const double over0 = clamp->overhang[0];
     const double over1 = clamp->overhang[1];
     if (modeRaw == XN_CLAMP_TAILSTOCK) {

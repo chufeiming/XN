@@ -46,6 +46,13 @@
  *  线程:   partition-confined（`XnStock_Validate` 为 immutable 纯函数）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W85：补**非有限浮点入参**的契约说明（**只改注释**，
+ *                    零 ABI）：`XnStock_Validate` 的 `size`（`±Inf` 放行 ⇒
+ *                    无限毛坯入库 ⇒ 过切）、`XnStock_Build` 的毛坯坐标系、
+ *                    `XnStock_BuildClamp` 的夹持参数与毛坯坐标系/长度、
+ *                    `XnStock_CheckBarFit` 的夹持判定参数、
+ *                    `XnStock_AskAllowance` 的余量选项 ⇒ 非有限一律
+ *                    `XN_BAD_PARAM`（既有判据与错误码**不变**）。
  *      2026-10-13  rev1  初版（阶段一：L4 几何准备契约冻结；`XnStock`/`XnStockType`
  *                    由 Setup.h 持有，本头以前置声明引用，避免 L4 → L5 向上依赖）
  *============================================================================*/
@@ -135,10 +142,17 @@ typedef struct XnBarFit {
  * @param[in]  def   毛坯定义（`XnStock`，字段定义见 `XN/Setup/Setup.h`）。
  * @param[out] fault 接收失败分类（可空）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM `def` 为空指针。
+ * @retval XN_BAD_PARAM `def` 为空指针；或盒/棒毛坯的 `size` 任一分量**非有限**
+ *                   （`NaN` / `±Inf`）——`NaN` 与非正值仍由既有判据判
+ *                   `XN_PREP_FAULT`（判据与错误码不变）。
  * @note 这是 `Setup.h` 不变量"毛坯包围盒体积 > 0"的**执行点**：把荒谬毛坯拦在
  *       导入期（毫秒级），而不是等到策略跑一半才以 `XN_STRAT_EMPTY_REGION` 暴露。
  * @note `XN_STOCK_NONE`（钣金/增材/线切割）恒通过——它没有包围盒可校验。
+ * @note **非有限尺寸被拒**（`±Inf`）：既有判据 `!(x > 0.0)` 拒 `NaN` 与 `≤ 0`，
+ *       但**放行 `+Inf`**（`Inf > 0.0` 为真）⇒ 无限大的毛坯会被原样放行 ⇒ 后续
+ *       建体得到无界包围盒 ⇒ 加工区域无界 ⇒ **过切**。故另立有限性判据。
+ * @note `XN_BAD_PARAM` 路径**不改写 `*fault`**（与空指针路径同处置：无原因可写
+ *       ⇒ 不动出参）；`*fault` 仅在 `XN_PREP_FAULT` 时有意义。
  * @warning 本入口是 `immutable` 纯函数：可在任意分区、任意线程调用，不触碰实体表。
  */
 XnStatus XnStock_Validate(const XnStock* def, XnPrepFault* fault);
@@ -151,13 +165,18 @@ XnStatus XnStock_Validate(const XnStock* def, XnPrepFault* fault);
  * @param[in]  arena Arena（构造过程中的临时体在其中分配）。
  * @param[out] out   接收毛坯体的外部引用句柄。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或毛坯自洽性校验失败（原因见 `XnStock_Validate`）。
+ * @retval XN_BAD_PARAM 参数非法、毛坯自洽性校验失败（原因见 `XnStock_Validate`），
+ *                   或毛坯坐标系的任一分量**非有限**（`NaN` / `±Inf`）。
  * @retval XN_STALE_HANDLE `def->solid` 句柄悬空。
  * @retval XN_WRONG_PARTITION `def->solid` 属其它分区。
  * @retval XN_OOM Arena 配额不足。
  * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**。
  * @note BLOCK/CYLINDER 走**解析体**而非网格化：残料模型（`XnStockModel_Create`）
  *       与 L9 仿真都直接消费体，做成解析体可省掉一次"网格近似 → 体积误差"传导。
+ * @note **非有限毛坯坐标系被拒**：坐标系会**原样**转交几何内核 ⇒ 非有限分量会
+ *       造成坏基座 ⇒ 静默的错误几何 ⇒ 一律 `XN_BAD_PARAM`（`XN_BAD_PARAM` 路径
+ *       **不改写 `*out`**）。该拒绝**与是否链接 XK 无关**（参数合法性先于能力
+ *       检查，与本层既有先例一致：空指针与 `structSize` 检查同样在降级之前）。
  */
 XnStatus XnStock_Build(int32_t part, const XnStock* def, XnArena* arena,
                        XnHandle* out);
@@ -172,7 +191,8 @@ XnStatus XnStock_Build(int32_t part, const XnStock* def, XnArena* arena,
  * @param[out] n      接收面数（`XN_OK` 时为已写入数；`XN_OVERFLOW` 时为**需求数**）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容调用方**不得依赖**。
- * @retval XN_BAD_PARAM 空指针、`cap < 0` 或 `opts->toolREff <= 0`。
+ * @retval XN_BAD_PARAM 空指针、`cap < 0`、`opts->toolREff <= 0`，或
+ *                   `opts->toolREff` / `apMin` / `tSurface` 任一**非有限**。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_PREP_TOO_FINE 存在余量小于 `A_p_min` 的面，无法按该方案分层加工。
  * @note **失败契约**（《17 篇》§3.1 主表）：除 `XN_OVERFLOW` 外的一切失败
@@ -194,7 +214,8 @@ XnStatus XnStock_AskAllowance(int32_t part, XnHandle geomSet,
  * @param[in]  clamp  夹持建模参数（`clamp->structSize` 必须为 `sizeof(XnBarClamp)`）。
  * @param[out] out    接收可行性结果（`out->structSize` 必须为 `sizeof(XnBarFit)`）。
  * @return XnStatus 成功返回 `XN_OK`（含"装不下"：**判定成功但结论为否**）。
- * @retval XN_BAD_PARAM 空指针或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 空指针、`structSize` 不符，或 `clamp->chuckDia` /
+ *                   `tChuck` / `eccentricity` 任一**非有限**。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**。
  * @note 装不下时**不返回错误码**，而是 `XN_OK` + `out->fits = 0` +
@@ -202,6 +223,9 @@ XnStatus XnStock_AskAllowance(int32_t part, XnHandle geomSet,
  *       不是执行失败（对照 `Status.h` 对 `XN_SIM_GOUGE_FOUND` 的同类处置）。
  * @note 两条判据（《04 篇》§5.1）：① 棒料直径 < 零件最大截面外接圆直径；
  *       ② 中心偏心量 > `t_chuck`（夹头夹不住）。任一成立即 `fits = 0`。
+ * @note **非有限夹持参数被拒**：`NaN` 让两条判据的比较**恒为假** ⇒ `fits` 恒为
+ *       1 ⇒ 静默答"装得下"（漏报 ⇒ 过切方向的风险）⇒ 一律 `XN_BAD_PARAM`
+ *       （该路径**不改写 `*out`**）。
  */
 XnStatus XnStock_CheckBarFit(int32_t part, XnHandle geomSet,
                              const XnBarClamp* clamp, XnBarFit* out);
@@ -214,13 +238,18 @@ XnStatus XnStock_CheckBarFit(int32_t part, XnHandle geomSet,
  * @param[in]  arena  Arena（夹持段实体在其中分配）。
  * @param[out] out    接收夹持段体的外部引用句柄。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 参数非法、`structSize` 不符，或夹持参数（`chuckDia` /
+ *                   `chuckLen` / `jawWidth` / `overhang[0..1]`）与毛坯坐标系、
+ *                   毛坯长度 `size.z` 任一**非有限**。
  * @retval XN_PREPFAULT_STOCK_SMALL 夹持方式为 `XN_CLAMP_NONE`（不建模夹持）。
  * @retval XN_OOM Arena 配额不足。
  * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**。
  * @note 夹持段是**刀路不可进入区**：车削策略读它来限制 Z 向起点，碰撞检查读它
  *       判断刀柄是否撞夹爪。建模它的收益来自五轴车铣复合——该场景下夹爪与
  *       刀尖轨迹的空间关系会直接决定一次撞刀。
+ * @note **非有限入参被拒**：这些分量会被**原样**交给几何算子 ⇒ 非有限值会
+ *       造成坏几何/坏基座 ⇒ 一律 `XN_BAD_PARAM`（该路径**不改写 `*out`**）；
+ *       该拒绝**与是否链接 XK 无关**（参数合法性先于能力检查）。
  */
 XnStatus XnStock_BuildClamp(int32_t part, const XnStock* stock,
                             const XnBarClamp* clamp, XnArena* arena,

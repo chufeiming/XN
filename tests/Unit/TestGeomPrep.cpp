@@ -55,6 +55,20 @@
  *  线程:   单线程（测试工具；每个用例自建上下文与分区，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  补 L4 几何准备层的**第三类浮点入参**（D-94）回归覆盖
+ *                    （**并入既有用例**，未新增 `XN_TEST` 名）：
+ *                    ① `Unit.GeomPrepStockValidate`：`+Inf` 毛坯尺寸 ⇒
+ *                    `XN_BAD_PARAM`（改前 `XN_OK` ⇒ **无限毛坯通过校验**），
+ *                    `*fault` 出参哨兵未改写；`-Inf` 仍由**既有**判据判
+ *                    `XN_PREP_FAULT`（判据与错误码未动）；合法入参**逐位不变**
+ *                    （D-93 位模式硬判据）。
+ *                    ② `Unit.GeomPrepFailureContract`：九个入口的逐字段非有限
+ *                    拒绝（毛坯尺寸 / 坐标系 / 夹持参数 / 余量选项 / 容差选项 /
+ *                    缝合容差）⇒ `XN_BAD_PARAM` + **出参哨兵逐字节未改写**；
+ *                    守卫**置于诚实桩之前** ⇒ 两构型同结论。
+ *                    ③ `Unit.GeomPrepHonestStub`（XK 构型分支）：`+Inf` 权重
+ *                    ⇒ `XN_BAD_PARAM`（改前 `faceAllow = NaN` ⇒ 静默错误几何）；
+ *                    合法余量分配两次**逐位相同**。
  *      2026-10-20  rev3  补两项去特征缺陷的回归覆盖（**并入既有用例**
  *                    `Unit.GeomPrepHonestStub`，未新增 `XN_TEST` 名）：
  *                    ① **记录含"可加工"者**（D-121 ④）：3mm 刀判 20×30×40 盒 ⇒
@@ -143,18 +157,18 @@ void TeardownPartition(XnTestPartition* f)
     }
 }
 
-#ifdef XN_HAVE_XK
 /// 位模式全等（`==` 会把 `0.0` 与 `-0.0` 判为相等，故用 `memcmp` 比位模式）。
 ///
 /// @param[in] a 值甲。
 /// @param[in] b 值乙。
 /// @return true 表示两者的 64 位位模式**逐位相同**。
+/// @note **两构型都可用**（rev4，W85）：非有限浮点守卫的回归断言要在**无 XK**
+///       构型下也能核对"合法入参逐位不变"（D-93）⇒ 该助手移出 `XN_HAVE_XK`
+///       条件块（原先只有 XK 构型用到它）。
 bool BitwiseEqual(double a, double b)
 {
     return memcmp(&a, &b, sizeof(double)) == 0;
 }
-#endif  // XN_HAVE_XK
-
 /// 造一个**活着**的外部几何体引用（`XN_STORE_BODY` 类槽位）。
 ///
 /// @note 本工程未接入 XK，故实体表里没有真正的 B-Rep；但"句柄在位 / 悬垂 / 跨区"
@@ -261,6 +275,34 @@ XN_TEST(Unit, GeomPrepStockValidate)
     XN_CHECK_STATUS_EQ(XnStock_Validate(&nanZ, &fault), XN_PREP_FAULT);
     XN_CHECK_EQ(fault, XN_PREPFAULT_STOCK_SMALL);
 
+    /* ── **+Inf 必须被拦下**（D-94 第三类浮点入参，rev4）────────────────────
+     * 既有判据 `!(x > 0.0)` 对 **`+Inf` 不命中**（`Inf > 0.0` 为真 ⇒ 取反为假）
+     * ⇒ **改前无限大的毛坯通过校验**（实测：改前 `XN_OK` + `*fault` 被写成
+     * `XN_PREPFAULT_OK` ⇒ 无限毛坯入库 ⇒ 后续建体得到无界包围盒 ⇒ 加工区域
+     * 无界 ⇒ **过切**，D-98）。
+     * 本批在既有守卫**之后**另立有限性判据（D-102 ①：既有判据与错误码**一字
+     * 不动**）⇒ 非有限 ⇒ `XN_BAD_PARAM`；**失败时 `*fault` 出参哨兵未改写**
+     * （与空指针路径同处置：无原因可写 ⇒ 不动出参）。 */
+    XnStock infX = MakeBlock(std::numeric_limits<double>::infinity(), 20.0, 30.0);
+    fault = XN_PREPFAULT_OTHER;
+    XN_CHECK_STATUS_EQ(XnStock_Validate(&infX, &fault), XN_BAD_PARAM);
+    XN_CHECK_EQ(fault, XN_PREPFAULT_OTHER);     // 出参哨兵未被改写
+
+    /* `-Inf` 由**既有**判据拦下（`!(x > 0.0)` 对 `-Inf` 成立）⇒ 仍报
+     * `XN_PREP_FAULT` + `XN_PREPFAULT_STOCK_SMALL`（判据与错误码未动）。 */
+    XnStock negInfZ = MakeBlock(10.0, 20.0,
+                                -std::numeric_limits<double>::infinity());
+    fault = XN_PREPFAULT_OTHER;
+    XN_CHECK_STATUS_EQ(XnStock_Validate(&negInfZ, &fault), XN_PREP_FAULT);
+    XN_CHECK_EQ(fault, XN_PREPFAULT_STOCK_SMALL);
+
+    /* 棒料毛坯的非有限尺寸同样被拦（`size.x` 是棒料直径）。 */
+    XnStock infCyl = MakeBlock(std::numeric_limits<double>::infinity(), 50.0, 100.0);
+    infCyl.type = XN_STOCK_CYLINDER;
+    fault = XN_PREPFAULT_OTHER;
+    XN_CHECK_STATUS_EQ(XnStock_Validate(&infCyl, &fault), XN_BAD_PARAM);
+    XN_CHECK_EQ(fault, XN_PREPFAULT_OTHER);     // 出参哨兵未被改写
+
     /* ── 棒料毛坯：直径 × 直径 × 高 ─────────────────────────────────── */
     XnStock cyl = MakeBlock(50.0, 50.0, 100.0);
     cyl.type = XN_STOCK_CYLINDER;
@@ -298,6 +340,36 @@ XN_TEST(Unit, GeomPrepStockValidate)
     const XnStatus st2 = XnStock_Validate(&negY, &fault2);
     XN_CHECK_EQ(st1, st2);
     XN_CHECK_EQ(fault, fault2);
+
+    /* ── **合法入参逐位不变**（D-93：精确可表示量 ⇒ **位模式硬判据**，0 容差）
+     * 本批新增的有限性守卫**只拦非有限值** ⇒ 合法毛坯的尺寸与坐标系分量
+     * 必须**逐位不变**（`memcmp` 比 64 位位模式 ⇒ `0.0` 与 `-0.0` 也分得开）。
+     * 同时核对：校验入口**不改写入参**（`const XnStock*`）。 */
+    {
+        XnStock legal = MakeBlock(10.0, 20.0, 30.0);
+        legal.frame.origin.x = 1.5;
+        legal.frame.origin.y = -2.25;
+        legal.frame.origin.z = 0.0;
+        legal.frame.x.x = 1.0;
+        legal.frame.y.y = 1.0;
+        legal.frame.z.z = 1.0;
+        const double sx = legal.size.x;
+        const double sy = legal.size.y;
+        const double sz = legal.size.z;
+        const double ox = legal.frame.origin.x;
+        const double oy = legal.frame.origin.y;
+        XnPrepFault f1 = XN_PREPFAULT_OTHER;
+        XnPrepFault f2 = XN_PREPFAULT_OTHER;
+        XN_CHECK_STATUS(XnStock_Validate(&legal, &f1));
+        XN_CHECK_STATUS(XnStock_Validate(&legal, &f2));
+        XN_CHECK_EQ(f1, XN_PREPFAULT_OK);
+        XN_CHECK_EQ(f1, f2);
+        XN_CHECK_TRUE(BitwiseEqual(legal.size.x, sx));
+        XN_CHECK_TRUE(BitwiseEqual(legal.size.y, sy));
+        XN_CHECK_TRUE(BitwiseEqual(legal.size.z, sz));
+        XN_CHECK_TRUE(BitwiseEqual(legal.frame.origin.x, ox));
+        XN_CHECK_TRUE(BitwiseEqual(legal.frame.origin.y, oy));
+    }
 
     /* ── 句柄在位的实体毛坯：几何缺席时**仍应通过**（句柄校验是纯值判据）── */
     XnTestPartition fx;
@@ -430,6 +502,54 @@ XN_TEST(Unit, GeomPrepHonestStub)
         XN_CHECK_TRUE(check.volRatio > 0.0);
         XN_CHECK_TRUE(check.volRatio < 1.0);
         XN_CHECK_TRUE(check.tolEff > 0.0);
+    }
+
+    /* ── ③-b 余量分配：权重的非有限拒绝（rev4，D-94 第三类浮点入参）───────
+     * `faceWeight` 的 `+Inf` 改前会让归一分母 `Σw_i = Inf` ⇒
+     * `faceAllow = Δ · w / Σw_i = NaN` ⇒ **静默的错误几何**（实测改前：
+     * `XN_OK` + `faceAllow = -nan` + `thetaMin = -nan`）⇒ 本批逐字段
+     * `isfinite` ⇒ `XN_BAD_PARAM`，且 **`*n` 未被改写**（失败契约）。 */
+    {
+        double weight[1];
+        weight[0] = std::numeric_limits<double>::infinity();
+        XnAllowOpts allow;
+        memset(&allow, 0, sizeof(allow));
+        allow.structSize = static_cast<int32_t>(sizeof(XnAllowOpts));
+        allow.toolREff = 3.0;
+        allow.stock = partRef;
+        allow.nFaceWeight = 1;
+        allow.faceWeight = weight;
+        XnFaceAllow buf[8];
+        memset(buf, 0, sizeof(buf));
+        int32_t n = 4242;                            // 哨兵
+        XN_CHECK_STATUS_EQ(XnStock_AskAllowance(fx.id, geomSet, &allow, buf, 8, &n),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(n, 4242);
+    }
+    /* ── ③-c **合法入参逐位不变**（D-93：位模式硬判据，0 容差）：同一份合法
+     * 选项跑两次余量分配 ⇒ 逐面的 `faceAllow` / `thetaMin` **逐位相同**
+     * （本批新增的有限性守卫不改变任何合法路径的数值）。 */
+    {
+        XnAllowOpts allow;
+        memset(&allow, 0, sizeof(allow));
+        allow.structSize = static_cast<int32_t>(sizeof(XnAllowOpts));
+        allow.toolREff = 3.0;
+        allow.stock = partRef;
+        XnFaceAllow buf1[8];
+        XnFaceAllow buf2[8];
+        memset(buf1, 0, sizeof(buf1));
+        memset(buf2, 0, sizeof(buf2));
+        int32_t n1 = 0;
+        int32_t n2 = 0;
+        XN_CHECK_STATUS(XnStock_AskAllowance(fx.id, geomSet, &allow, buf1, 8, &n1));
+        XN_CHECK_STATUS(XnStock_AskAllowance(fx.id, geomSet, &allow, buf2, 8, &n2));
+        XN_CHECK_EQ(n1, n2);
+        XN_REQUIRE_TRUE(n1 > 0);
+        for (int32_t i = 0; i < n1 && i < 8; ++i) {
+            XN_CHECK_TRUE(BitwiseEqual(buf1[i].faceAllow, buf2[i].faceAllow));
+            XN_CHECK_TRUE(BitwiseEqual(buf1[i].thetaMin, buf2[i].thetaMin));
+            XN_CHECK_TRUE(BitwiseEqual(buf1[i].total, buf2[i].total));
+        }
     }
 
     /* ── ④ 几何准备流水线：XN_OK，几何集可问、面数可读 ─────────────────── */
@@ -1140,6 +1260,169 @@ XN_TEST(Unit, GeomPrepFailureContract)
     XnDefeatOpts okOpts = MakeDefeatOpts();
     XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, dead, &okOpts, &defeat), XN_STALE_HANDLE);
     XN_CHECK_EQ(defeat, XN_HANDLE_NULL);
+
+    /* ══ 非有限浮点入参的拒绝（D-94 第三类浮点入参，rev4）══════════════════
+     *
+     * **为什么这些断言在两构型下都成立**：本批的有限性守卫一律**置于诚实桩
+     * 之前** ⇒ 与几何内核在否**无关**（出厂构型 `-DXN_WITH_XK=OFF` 也受保护）。
+     * **为什么每条都要埋哨兵**：失败路径**不改写调用方出参**（AGENTS.md §3.3）
+     * ⇒ 哨兵未被改写才是"拒得干净"的证据。
+     *
+     * **判别性**（改前实测）：这些断言在改前**全部判红**——改前同一批入参分别
+     * 落在 `XN_OK`（无限毛坯 / 无限夹持段**入库**）、`XN_PREP_FAULT`（XK 侧
+     * 拒绝非有限值 ⇒ 错误码不精确）、`XN_STALE_HANDLE`（先解引用零件体）与
+     * `XN_NOT_IMPLEMENTED`（无 XK 构型的诚实桩）——**没有一条**是
+     * `XN_BAD_PARAM`。 */
+    {
+        const double kInf = std::numeric_limits<double>::infinity();
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+        /* 句柄哨兵：一个**不可能**被正常写出的位模式（写入了就说明出参被动过） */
+        const XnHandle handleSentinel = static_cast<XnHandle>(0x10000000030ull);
+        XnArena* arena = nullptr;
+        XN_REQUIRE_TRUE(XnArena_Create(&arena, nullptr) == XN_OK);
+        XN_REQUIRE_TRUE(arena != nullptr);
+
+        /* ── 毛坯尺寸 `+Inf`：改前 `XN_OK` ⇒ **无限毛坯入库** ────────────── */
+        {
+            XnStock bad = MakeBlock(kInf, 20.0, 30.0);
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnStock_Build(fx.id, &bad, arena, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);       // 句柄出参哨兵未被改写
+        }
+        /* ── 毛坯坐标系非有限：改前**原样透传**给几何内核 ───────────────── */
+        {
+            XnStock bad = MakeBlock(10.0, 20.0, 30.0);
+            bad.frame.origin.x = kInf;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnStock_Build(fx.id, &bad, arena, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── 夹持段参数 `+Inf`：改前 `XN_OK` ⇒ **无限半径夹持段入库** ────── */
+        {
+            XnStock good = MakeBlock(50.0, 50.0, 100.0);
+            XnBarClamp clamp = MakeBarClamp();
+            clamp.chuckDia = kInf;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnStock_BuildClamp(fx.id, &good, &clamp, arena, &out),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── 夹持段的毛坯坐标系非有限 ───────────────────────────────────── */
+        {
+            XnStock bad = MakeBlock(50.0, 50.0, 100.0);
+            bad.frame.z.z = kNan;
+            XnBarClamp clamp = MakeBarClamp();
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnStock_BuildClamp(fx.id, &bad, &clamp, arena, &out),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── 夹持段的毛坯长度非有限（尾座模式读 `size.z`）────────────────── */
+        {
+            XnStock bad = MakeBlock(50.0, 50.0, kInf);
+            XnBarClamp clamp = MakeBarClamp();
+            clamp.mode = XN_CLAMP_TAILSTOCK;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnStock_BuildClamp(fx.id, &bad, &clamp, arena, &out),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── 毛坯快检：尺寸 / 坐标系 / 弦高公差三项非有限 ───────────────── */
+        {
+            XnStock bad = MakeBlock(kInf, 20.0, 30.0);
+            XnPrepStockCheck chk;
+            memset(&chk, 0, sizeof(chk));
+            chk.structSize = static_cast<int32_t>(sizeof(XnPrepStockCheck));
+            chk.bbMargin = -12345.0;                 // 哨兵
+            XN_CHECK_STATUS_EQ(XnPrep_CheckStock(fx.id, 0u, &bad, nullptr, &chk),
+                               XN_BAD_PARAM);
+            XN_CHECK_TRUE(BitwiseEqual(chk.bbMargin, -12345.0));
+        }
+        {
+            XnStock bad = MakeBlock(50.0, 50.0, 100.0);
+            bad.frame.x.y = kInf;
+            XnPrepStockCheck chk;
+            memset(&chk, 0, sizeof(chk));
+            chk.structSize = static_cast<int32_t>(sizeof(XnPrepStockCheck));
+            chk.bbMargin = -12345.0;
+            XN_CHECK_STATUS_EQ(XnPrep_CheckStock(fx.id, 0u, &bad, nullptr, &chk),
+                               XN_BAD_PARAM);
+            XN_CHECK_TRUE(BitwiseEqual(chk.bbMargin, -12345.0));
+        }
+        {
+            const XnStock good = MakeBlock(50.0, 50.0, 100.0);
+            XnPrepOpts opts = MakePrepOpts();
+            opts.chordTol = kInf;
+            XnPrepStockCheck chk;
+            memset(&chk, 0, sizeof(chk));
+            chk.structSize = static_cast<int32_t>(sizeof(XnPrepStockCheck));
+            chk.bbMargin = -12345.0;
+            XN_CHECK_STATUS_EQ(XnPrep_CheckStock(fx.id, 0u, &good, &opts, &chk),
+                               XN_BAD_PARAM);
+            XN_CHECK_TRUE(BitwiseEqual(chk.bbMargin, -12345.0));
+        }
+        /* ── 棒料装夹判定：`NaN` 直径让判据恒假 ⇒ 改前**静默答"装得下"** ── */
+        {
+            XnBarClamp clamp = MakeBarClamp();
+            clamp.chuckDia = kNan;
+            XnBarFit fit;
+            memset(&fit, 0, sizeof(fit));
+            fit.structSize = static_cast<int32_t>(sizeof(XnBarFit));
+            fit.fits = -1;                           // 哨兵
+            fit.barDia = -999.0;                     // 哨兵
+            XN_CHECK_STATUS_EQ(XnStock_CheckBarFit(fx.id, 0u, &clamp, &fit),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(fit.fits, -1);
+            XN_CHECK_TRUE(BitwiseEqual(fit.barDia, -999.0));
+        }
+        /* ── 余量分配：`NaN` 刀半径改前产出 `thetaMin = NaN`（静默错误几何）─ */
+        {
+            XnAllowOpts allow;
+            memset(&allow, 0, sizeof(allow));
+            allow.structSize = static_cast<int32_t>(sizeof(XnAllowOpts));
+            allow.toolREff = kNan;
+            int32_t n = 4242;                        // 哨兵
+            XN_CHECK_STATUS_EQ(XnStock_AskAllowance(fx.id, 0u, &allow, nullptr, 0, &n),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(n, 4242);
+        }
+        /* ── 余量分配：`+Inf` 最小切深（改前被当成真实值消费）───────────── */
+        {
+            XnAllowOpts allow;
+            memset(&allow, 0, sizeof(allow));
+            allow.structSize = static_cast<int32_t>(sizeof(XnAllowOpts));
+            allow.toolREff = 3.0;
+            allow.apMin = kInf;
+            int32_t n = 4242;
+            XN_CHECK_STATUS_EQ(XnStock_AskAllowance(fx.id, 0u, &allow, nullptr, 0, &n),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(n, 4242);
+        }
+        /* ── 容差族：非有限弦高公差（改前 `tCam = inf` ⇒ 全部容差判据失效）── */
+        {
+            XnPrepOpts opts = MakePrepOpts();
+            opts.chordTol = kInf;
+            XnPrepTol tol;
+            memset(&tol, 0, sizeof(tol));
+            tol.structSize = static_cast<int32_t>(sizeof(XnPrepTol));
+            tol.tCam = -999.0;                       // 哨兵
+            XN_CHECK_STATUS_EQ(XnPrep_AskTol(fx.id, 0u, &opts, &tol), XN_BAD_PARAM);
+            XN_CHECK_TRUE(BitwiseEqual(tol.tCam, -999.0));
+        }
+        /* ── 几何准备流水线：非有限缝合容差（改前 `gapTol = inf`）────────── */
+        {
+            XnPrepOpts opts = MakePrepOpts();
+            opts.sewTol = kInf;
+            XnPrepReport rep;
+            memset(&rep, 0, sizeof(rep));
+            rep.structSize = static_cast<int32_t>(sizeof(XnPrepReport));
+            rep.tCam = -999.0;                       // 哨兵
+            XN_CHECK_STATUS_EQ(XnGeomPrep_Build(fx.id, 0u, nullptr, &opts, &rep),
+                               XN_BAD_PARAM);
+            XN_CHECK_TRUE(BitwiseEqual(rep.tCam, -999.0));
+        }
+        XnArena_Destroy(arena);
+    }
 
     TeardownPartition(&fx);
 }

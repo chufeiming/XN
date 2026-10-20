@@ -85,6 +85,20 @@
  *           Arena 承载字段。处置——离散阶段**真实执行**（真实点数、真实配额
  *           校验），但 `rep->mesh` 记 0 并在阶段注释中登记该缺口。
  *           待裁——`XnXRef` 是否追加 Arena 承载（或改由 XK 提供常驻网格实体）。
+ *      ⑨ **非有限浮点入参一律拒绝**（rev4，2026-10-20，W85）：现象——本层的
+ *         选项与毛坯都带浮点，而「`<= 0` 取默认」的**隐式换值**语义让 `NaN`
+ *         被**静默换成缺省**（违反 AGENTS.md §3.3「不自动修正」），`±Inf` 则
+ *         直接进几何算子（无界毛坯 ⇒ 无界包围盒 ⇒ 加工区域无界 ⇒ **过切**；
+ *         非有限毛坯坐标系 ⇒ 坏基座 ⇒ **静默的错误几何**）。依据——D-94（结
+ *         构体指针承载的浮点必须逐字段审计）+ D-93（精确可表示量用位模式硬
+ *         判据）+ D-102 ①（既有守卫的判据与错误码**一律不动**）。
+ *         处置——**逐字段 `isfinite` 守卫**：非有限 ⇒ `XN_BAD_PARAM`；**只判
+ *         有限性**（不夹值、不换缺省）；**置于任何落笔之前**（失败时出参逐
+ *         字节未改写）；**置于诚实桩之前** ⇒ 与几何内核在否**无关**（本工程
+ *         出厂即 `-DXN_WITH_XK=OFF` ⇒ 装在 XK 块里的守卫保护不了出厂构型）。
+ *         待裁——有限**权重之和**溢出为 `Inf`（各权重本身有限）时，`δ_face`
+ *         会被算成 0 ⇒ 本层**未**改判据（那是**计算量**的有限性，不是**入参**
+ *         的有限性），留待后续批次裁。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/store、core/thread、core/xref、core/mem、
  *          geomprep/prep（prep.h 已含 geomprep/stock）
@@ -94,10 +108,19 @@
  *          XnGpFaceList、XnGpBinding、XnGpStockBBox、XnGpStockVolume
  *  不变量: 默认选项的字段值与《04 篇》§4.1（分界角、最小面面积）与
  *          §5.2（余量分配）的工程默认值一致；`tCam == max(tolEff, tChord,
- *          tSurface)`；粗网格档位只依赖体的包围盒（输入的纯函数）
+ *          tSurface)`；粗网格档位只依赖体的包围盒（输入的纯函数）；
+ *          **非有限浮点入参一律 `XN_BAD_PARAM`**（D-94 第三类）
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W85：L4 几何准备层的**第三类浮点入参**（D-94）逐条
+ *                    审计与补齐——① `XnPrep_CheckStock` 拒非有限毛坯尺寸 /
+ *                    坐标系 / `opts->chordTol`；② `XnPrep_AskTol` 拒非有限
+ *                    `opts->chordTol` / `opts->sewTol`；③ `XnGeomPrep_Build`
+ *                    拒非有限 `opts->sewTol` / `opts->chordTol`。守卫**置于任
+ *                    何落笔之前**（失败时出参逐字节未改写）、**置于诚实桩之
+ *                    前**（与几何内核在否无关 ⇒ 出厂构型也受保护）、**只判
+ *                    有限性**（不夹值、不换缺省 ⇒ 合法入参逐位不变，D-93）。
  *      2026-10-20  rev3  XK 接入阶段 2：几何依赖入口真实实现（毛坯快检 + 七阶段
  *                    流水线）；新增跨 TU 内部胶水 `XnGp*`；粗网格档位冻结为
  *                    「常量 + 输入的纯函数」；缝合失败如实上抛 `XN_PREP_UNSEWN`
@@ -169,6 +192,22 @@ constexpr double kMeshDegenerate = 1.0; ///< 退化包围盒（最长边 <= 0）
 constexpr XnStatus kHonestStub = XN_NOT_IMPLEMENTED; ///< 诚实桩：几何内核缺席
 
 }  // namespace
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  跨 TU 内部胶水（**定义在 `Stock.cpp`**，本文件引用；**不进公共头**）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// 毛坯定义的**非有限浮点**判据（第三类浮点入参，D-94；rev4）。
+///
+/// @param[in] def 毛坯定义（可空）。
+/// @return XnStatus 全部有限返回 `XN_OK`；非有限返回 `XN_BAD_PARAM`。
+/// @note **定义在 `Stock.cpp`**（该 TU 已向上 include `XN/Setup/Setup.h` 取
+///       `XnStock` 布局，见该文件缺口 ①）——**本 TU 看不到 `XnStock` 的字段**
+///       （公共头只前置声明该类型）⇒ 布局相关的有限性判据必须落在那个 TU。
+/// @note 与本文件里已有的内部胶水**同向**：定义在 `Stock.cpp`、被本文件引用；
+///       **本声明在 XK 条件编译块之外** ⇒ 该胶水在**两种构型下都在**
+///       （守卫的配置无关性依赖这一点）。
+XnStatus XnGpCheckStockFinite(const XnStock* def);
 
 #ifdef XN_HAVE_XK
 
@@ -1043,6 +1082,17 @@ XnStatus XnPrep_AskTol(int32_t part, XnHandle body, const XnPrepOpts* opts,
     if (part < 0) {
         return XN_BAD_PARAM;                    // 分区号非负（Thread.h）
     }
+    // 选项浮点的**非有限**拒绝（第三类浮点入参，D-94；rev4）：本入口读
+    // `opts->chordTol` 与 `opts->sewTol` 两个分量，二者都以「`<= 0` 取默认」
+    // 的**隐式换值**语义消费 ⇒ `NaN` 被**静默换成缺省** ⇒ 违反 AGENTS.md
+    // §3.3「不自动修正」。**置于任何落笔之前** ⇒ 失败时 `*out` 逐字节未改
+    // 写；**置于诚实桩之前** ⇒ 与几何内核在否**无关**。
+    // `opts->mergeTol` / `baseAngleDeg` / `minFaceArea` 本入口**不读** ⇒ 不判
+    // （D-94 的 `NA` 口径，不做过度校验）。
+    if (opts != nullptr &&
+        (!isfinite(opts->chordTol) || !isfinite(opts->sewTol))) {
+        return XN_BAD_PARAM;
+    }
 #ifndef XN_HAVE_XK
     (void)body;                                 // 未接几何内核：容差无从取起
     (void)opts;
@@ -1122,6 +1172,25 @@ XnStatus XnPrep_CheckStock(int32_t part, XnHandle partBody, const XnStock* stock
         return XN_BAD_PARAM;
     }
     if (part < 0 || stock == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    // 毛坯与选项的**非有限**拒绝（第三类浮点入参，D-94；rev4）：
+    //   ① `stock->size.*` / `stock->frame.*`：**本 TU 看不到 `XnStock` 的字段**
+    //      （公共头只前置声明该类型；向上 include `XN/Setup/Setup.h` 的例外点
+    //      **只在 `Stock.cpp`**）⇒ 布局相关的有限性判据落在**本文件的内部
+    //      胶水**（定义在 `Stock.cpp`）⇒ 本入口经它拒绝。
+    //      危害：`+Inf` 尺寸 ⇒ 无限大的毛坯入库 ⇒ 无界包围盒 ⇒ 加工区域无界
+    //      ⇒ **过切**；非有限坐标系 ⇒ 坏基座 ⇒ **静默的错误几何**
+    //      （D-98：漏报 = 过切）。
+    //   ② `opts->chordTol` 以「`<= 0` 取默认」的**隐式换值**语义消费 ⇒
+    //      `NaN` 被**静默换成缺省** ⇒ 违反 AGENTS.md §3.3「不自动修正」。
+    // **置于任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写；**置于诚实桩之前**
+    // ⇒ 与几何内核在否**无关**（出厂构型也受保护）。
+    const XnStatus stStockFinite = XnGpCheckStockFinite(stock);
+    if (stStockFinite != XN_OK) {
+        return stStockFinite;
+    }
+    if (opts != nullptr && !isfinite(opts->chordTol)) {
         return XN_BAD_PARAM;
     }
 #ifndef XN_HAVE_XK
@@ -1356,6 +1425,19 @@ XnStatus XnGeomPrep_Build(int32_t part, XnHandle partBody, const XnStock* stock,
         return XN_BAD_PARAM;
     }
     if (part < 0) {
+        return XN_BAD_PARAM;
+    }
+    // 选项浮点的**非有限**拒绝（第三类浮点入参，D-94；rev4）：本入口**实际
+    // 消费**的两个分量是 `opts->sewTol`（缝合缝隙容差）与 `opts->chordTol`
+    // （离散弦高公差），二者都以「`<= 0` 取默认」的**隐式换值**语义消费 ⇒
+    // `NaN` 被**静默换成缺省** ⇒ 违反 AGENTS.md §3.3「不自动修正」；`±Inf`
+    // 则直接进几何算子。**置于任何落笔之前** ⇒ 失败时 `*rep` 逐字节未改写；
+    // **置于诚实桩之前** ⇒ 与几何内核在否**无关**。
+    // `opts->mergeTol` / `baseAngleDeg` / `minFaceArea` 本入口**只拷贝进**本
+    // 地 `eff`、其值**不参与任何判据与输出**（MERGE / EXTRACT 阶段当前无可
+    // 执行算子）⇒ 不判（D-94 的 `NA` 口径，不做过度校验）。
+    if (opts != nullptr &&
+        (!isfinite(opts->sewTol) || !isfinite(opts->chordTol))) {
         return XN_BAD_PARAM;
     }
 #ifndef XN_HAVE_XK

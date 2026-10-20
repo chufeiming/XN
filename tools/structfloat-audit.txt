@@ -15,12 +15,27 @@
 #   **只登记真正审计并处理完的条目**；不得把全树一次性登记为已审计（那是假绿）
 #   ⇒ 未登记的条目让门禁**如实红着**，作为下一批清零的驱动。
 #
-# ── 当前状态（W78 类型别名盲区修复后，2026-10-20；**唯一**的实时统计段）──────
+# ── 当前状态（W85 批次后，2026-10-20；**唯一**的实时统计段）────────────────
 #   全树清单 1112 条（64 个公共头 / 117 个含 double 的结构体 / 162 个入参方向入口）
-#   本台账已登记 678 条（逐条）+ 18 条（族级 / 不可枚举）
-#   ⇒ 未审计 392 条 + 盲区 14 个 ⇒ 待处理 406 条 ⇒ 门禁**故意红**（未审计即红）
+#   本台账已登记 851 条（逐条）+ 20 条（族级 / 不可枚举）
+#   ⇒ 未审计 219 条 + 盲区 12 个 ⇒ 待处理 231 条 ⇒ 门禁**故意红**（未审计即红）
 #   台账陈旧 0 条 / 坏条目 0 条。
 #   （下方各批次的"未审计 N 条"是该批次的**历史快照**，不是当前值。）
+#
+#   **W85 批次（L4 几何准备层 GeomPrep 子层第三类浮点入参审计）实测**：把
+#   GeomPrep 层的**全部**浮点入参键（8 个入口 / **75 条**，比 W82 快照的 46 条
+#   多 29 条——W78 的类型别名修复让 `XnPrepOpts` / `XnAllowOpts` / `XnBarClamp`
+#   的键在更多入口上可见）逐条核完：**登记 75 条**（GUARD 54 / NA 21）
+#   ⇒ 未审计 294 → **219**（**-75**），**盲区 13 → 12**（闭合 `XnBarClamp`
+#   的数组字段 `overhang` ⇒ 族级登记 1 条），陈旧 0 / 坏条目 0。
+#   本批的**真发现（三条）**：① `XnStock_Validate` 的既有判据 `!(x > 0.0)`
+#   **漏放 `+Inf`** ⇒ 无限毛坯通过校验（实测改前 `XN_OK`）⇒ 补逐字段
+#   `isfinite` 守卫（`NaN` 与非正值仍报 `XN_PREP_FAULT`，D-102 ①）；②
+#   `makeAxis3` **无任何有限性判据** ⇒ 非有限毛坯坐标系被**原样透传**给几何
+#   内核（坏基座 ⇒ 静默的错误几何）⇒ 补守卫 + 入口层（配置无关）拒绝；
+#   ③ `NaN` 夹持直径让装夹判据**恒为假** ⇒ 静默答"装得下"（实测改前
+#   `fits=1`）⇒ 补守卫。
+#   （详见本文件末尾的 W85 批次段。）
 #
 #   **W82 批次（L4/L5 Setup 子层第三类浮点入参审计）实测**：把 Setup 结构体
 #   承载的**全部浮点键**（`include/XN/Setup/**` 的两个头 = 238 条）逐条核完：
@@ -34,7 +49,7 @@
 #   ⚠️ **46 条未登记**（缺口在**本组路权外**的 `src/GeomPrep/**`）：`+Inf` 毛坯
 #   尺寸与**非有限毛坯坐标系**在 GeomPrep 的 XK 路径被原样透传（`makeAxis3`
 #   无有限性判据）⇒ 需 GeomPrep 批次补守卫；按登记纪律**不虚登记** ⇒ 门禁
-#   **如实红着**（详见本文件末尾的 W82 批次段）。
+#   **如实红着**（**已由 W85 批次清零**，见上）。
 #
 #   **W78 批次（类型别名盲区修复）实测**：门禁枚举器补上**类型别名**解析
 #   （`typedef XnVec3 XnAxis;` 这类**无花括号**的 typedef）⇒ 清单 989 → 1112
@@ -1003,3 +1018,138 @@ STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.z.z | PRE-EXISTING | 既有守卫�
 STRUCTFLOAT-FAMILY | XnWcs@include/XN/Machine/Machine.h | 族级登记：浮点经**数组**承载 ⇒ 静态不可逐字段枚举（`XnWcs.shift[3]`）——**逐元素**校验：`XnIkXf_Compose`（src/IK/PostXf.cpp:204，本批新增守卫）与 `XnIkXf_SwappedWcs`（src/IK/PostXf.cpp:249，既有守卫）两处都判 `shift[0..2]` 的有限性 ⇒ 非有限 ⇒ XN_BAD_PARAM（实测） | W84 | W84 Machine组
 STRUCTFLOAT | XnIkXf_Compose | XnWcs.rotary | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
 STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.rotary | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+
+# -- W85 批次（L4 几何准备层 GeomPrep 子层第三类浮点入参审计，D-94）----
+#   本批逐条核完 L4 几何准备层的**全部**浮点入参键（8 个入口 / 75 条）：
+#   处置：GUARD 54 条 / NA 21 条 = 75 条；另**闭合盲区 1 个**
+#   （XnBarClamp 的数组字段 overhang ⇒ 族级登记）。
+#   守卫一律：非有限 ⇒ XN_BAD_PARAM；置于既有守卫之后（既有判据与错误码
+#   一字不动，D-102 ①）；置于任何落笔之前（出参逐字节未改写）；置于诚实桩
+#   之前（与几何内核在否无关 ⇒ 出厂构型也受保护）。
+STRUCTFLOAT | XnGeomPrep_Build | XnPrepOpts.baseAngleDeg | NA | 该入口只把该字段**拷贝**进本地生效选项 eff，其值**不参与任何判据与输出**（MERGE 与 EXTRACT 阶段当前无可执行算子）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnGeomPrep_Build | XnPrepOpts.chordTol | GUARD | 本批补逐字段 isfinite 守卫：改前被当作**真实弦高公差**消费（实测）⇒ 改后 XN_BAD_PARAM；*rep 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnGeomPrep_Build | XnPrepOpts.mergeTol | NA | 该入口只把该字段**拷贝**进本地生效选项 eff，其值**不参与任何判据与输出**（MERGE 与 EXTRACT 阶段当前无可执行算子）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnGeomPrep_Build | XnPrepOpts.minFaceArea | NA | 该入口只把该字段**拷贝**进本地生效选项 eff，其值**不参与任何判据与输出**（MERGE 与 EXTRACT 阶段当前无可执行算子）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnGeomPrep_Build | XnPrepOpts.sewTol | GUARD | 本批补逐字段 isfinite 守卫：改前被当作**真实缝合容差**消费（gapTol=inf，实测）⇒ 改后 XN_BAD_PARAM；*rep 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_AskTol | XnPrepOpts.baseAngleDeg | NA | 该入口不读该字段（只读 chordTol 与 sewTol）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnPrep_AskTol | XnPrepOpts.chordTol | GUARD | 本批补逐字段 isfinite 守卫：改前 XN_OK 且 tCam=inf（**全部容差判据退化**，实测）⇒ 改后 XN_BAD_PARAM；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_AskTol | XnPrepOpts.mergeTol | NA | 该入口不读该字段（只读 chordTol 与 sewTol）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnPrep_AskTol | XnPrepOpts.minFaceArea | NA | 该入口不读该字段（只读 chordTol 与 sewTol）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnPrep_AskTol | XnPrepOpts.sewTol | GUARD | 本批补逐字段 isfinite 守卫：改前 XN_OK 且缝合容差取 inf（实测）⇒ 改后 XN_BAD_PARAM；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnPrepOpts.baseAngleDeg | NA | 该入口不读该字段（只读 chordTol）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnPrepOpts.chordTol | GUARD | 本批补逐字段 isfinite 守卫：该字段以「<= 0 取默认」的**隐式换值**语义消费⇒ NaN 被**静默换成缺省**（违反 AGENTS.md §3.3 不自动修正）⇒ 非有限 ⇒ XN_BAD_PARAM；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnPrepOpts.mergeTol | NA | 该入口不读该字段（只读 chordTol）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnPrepOpts.minFaceArea | NA | 该入口不读该字段（只读 chordTol）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnPrepOpts.sewTol | NA | 该入口不读该字段（只读 chordTol）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.frame.origin.x | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 原样透传 ⇒ 坏基座 ⇒ 静默的错误几何）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.frame.origin.y | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 原样透传 ⇒ 坏基座 ⇒ 静默的错误几何）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.frame.origin.z | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 原样透传 ⇒ 坏基座 ⇒ 静默的错误几何）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.frame.x.x | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 原样透传 ⇒ 坏基座 ⇒ 静默的错误几何）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.frame.x.y | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 原样透传 ⇒ 坏基座 ⇒ 静默的错误几何）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.frame.x.z | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 原样透传 ⇒ 坏基座 ⇒ 静默的错误几何）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.frame.y.x | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 原样透传 ⇒ 坏基座 ⇒ 静默的错误几何）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.frame.y.y | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 原样透传 ⇒ 坏基座 ⇒ 静默的错误几何）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.frame.y.z | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 原样透传 ⇒ 坏基座 ⇒ 静默的错误几何）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.frame.z.x | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 原样透传 ⇒ 坏基座 ⇒ 静默的错误几何）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.frame.z.y | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 原样透传 ⇒ 坏基座 ⇒ 静默的错误几何）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.frame.z.z | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 原样透传 ⇒ 坏基座 ⇒ 静默的错误几何）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.size.x | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（+Inf 尺寸 ⇒ 无限毛坯 ⇒ 无界包围盒 ⇒ 过切，D-98）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.size.y | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（+Inf 尺寸 ⇒ 无限毛坯 ⇒ 无界包围盒 ⇒ 过切，D-98）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnPrep_CheckStock | XnStock.size.z | GUARD | 本批补逐字段 isfinite 守卫（经 XnGpCheckStockFinite：**定义在 Stock.cpp**，因本 TU 看不到 XnStock 的字段布局）：非有限 ⇒ XN_BAD_PARAM（+Inf 尺寸 ⇒ 无限毛坯 ⇒ 无界包围盒 ⇒ 过切，D-98）；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_AskAllowance | XnAllowOpts.apMin | GUARD | 本批补逐字段 isfinite 守卫：该字段以「<= 0 取默认」的**隐式换值**语义消费⇒ NaN 会被**静默换成缺省**（违反 AGENTS.md §3.3 不自动修正）⇒ 非有限 ⇒ XN_BAD_PARAM；*n 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_AskAllowance | XnAllowOpts.faceWeight | GUARD | 本批在权重读取点补逐元素 isfinite 守卫：既有判据 !(w >= 0.0) **漏放 +Inf**⇒ 改前 XN_OK 且 faceAllow=NaN（**静默的错误几何**，实测）⇒ 改后 XN_BAD_PARAM；*n 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_AskAllowance | XnAllowOpts.tSurface | GUARD | 本批补逐字段 isfinite 守卫：该字段以「<= 0 取默认」的**隐式换值**语义消费⇒ NaN 会被**静默换成缺省**（违反 AGENTS.md §3.3 不自动修正）⇒ 非有限 ⇒ XN_BAD_PARAM；*n 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_AskAllowance | XnAllowOpts.toolREff | GUARD | 本批补逐字段 isfinite 守卫：既有判据 toolREff <= 0.0 **漏放 NaN**（比较恒假）⇒ 改前 XN_OK 且 thetaMin=NaN（**静默的错误几何**，实测）⇒ 改后 XN_BAD_PARAM；既有判据与错误码原样保留（D-102 ①）；*n 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.frame.origin.x | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.frame.origin.y | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.frame.origin.z | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.frame.x.x | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.frame.x.y | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.frame.x.z | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.frame.y.x | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.frame.y.y | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.frame.y.z | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.frame.z.x | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.frame.z.y | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.frame.z.z | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.size.x | GUARD | 本批补逐字段 isfinite 守卫（判据落在 XnStock_Validate，本入口调用它）：非有限 ⇒ XN_BAD_PARAM；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.size.y | GUARD | 本批补逐字段 isfinite 守卫（判据落在 XnStock_Validate，本入口调用它）：非有限 ⇒ XN_BAD_PARAM；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Build | XnStock.size.z | GUARD | 本批补逐字段 isfinite 守卫（判据落在 XnStock_Validate，本入口调用它）：非有限 ⇒ XN_BAD_PARAM；失败时句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnBarClamp.chuckDia | GUARD | 本批补逐字段 isfinite 守卫：既有判据 !(chuckDia > 0.0) **漏放 +Inf**⇒ 改前 XN_OK 且**无限半径夹持段入库**（实测）⇒ 改后 XN_BAD_PARAM；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnBarClamp.chuckLen | GUARD | 本批补逐字段 isfinite 守卫：既有判据 !(chuckLen > 0.0) **漏放 +Inf**⇒ 改前 XN_OK（无限长夹持段入库，实测）⇒ 改后 XN_BAD_PARAM；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnBarClamp.eccentricity | NA | 该入口不读该字段（只读 chuckDia 与 chuckLen 与 jawWidth 与 overhang[0..1]）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnBarClamp.jawWidth | GUARD | 本批补逐字段 isfinite 守卫：既有判据只覆盖 chuckDia 与 chuckLen、本字段**无任何判据** ⇒ 非有限 ⇒ XN_BAD_PARAM（该分量被原样交给几何算子）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnBarClamp.tChuck | NA | 该入口不读该字段（只读 chuckDia 与 chuckLen 与 jawWidth 与 overhang[0..1]）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.frame.origin.x | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.frame.origin.y | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.frame.origin.z | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.frame.x.x | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.frame.x.y | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.frame.x.z | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.frame.y.x | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.frame.y.y | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.frame.y.z | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.frame.z.x | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.frame.z.y | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.frame.z.z | GUARD | 本批在入口补毛坯坐标系的逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM（坐标系经 makeAxis3 **原样透传**给几何内核 ⇒ 坏基座 ⇒ 静默的错误几何）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_BuildClamp | XnStock.size.z | GUARD | 本批补逐字段 isfinite 守卫：尾座模式读该字段（len = stock->size.z）⇒ 非有限 ⇒ XN_BAD_PARAM（尾座偏移会变成 Inf 或 NaN）；句柄出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_CheckBarFit | XnBarClamp.chuckDia | GUARD | 本批补逐字段 isfinite 守卫：NaN 让 barDia < maxSectionDia **恒为假**⇒ 改前 XN_OK 且 fits=1（**静默答装得下**，实测）⇒ 改后 XN_BAD_PARAM；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_CheckBarFit | XnBarClamp.chuckLen | NA | 该入口不读该字段（只读 chuckDia 与 tChuck 与 eccentricity）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnStock_CheckBarFit | XnBarClamp.eccentricity | GUARD | 本批补逐字段 isfinite 守卫：NaN 让 ecc > tChuck **恒为假**⇒ 改前静默 fits=1（漏报 ⇒ 过切方向的风险，实测）⇒ 改后 XN_BAD_PARAM；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_CheckBarFit | XnBarClamp.jawWidth | NA | 该入口不读该字段（只读 chuckDia 与 tChuck 与 eccentricity）⇒ 审计结论：不适用，不做过度校验 | W85 | W85
+STRUCTFLOAT | XnStock_CheckBarFit | XnBarClamp.tChuck | GUARD | 本批补逐字段 isfinite 守卫：NaN 让 ecc > tChuck **恒为假**⇒ 改前静默 fits=1（漏报 ⇒ 过切方向的风险，实测）⇒ 改后 XN_BAD_PARAM；*out 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Validate | XnStock.size.x | GUARD | 本批补逐字段 isfinite 守卫：既有判据 !(x > 0.0) **漏放 +Inf**（Inf > 0.0 为真 ⇒ 取反为假）⇒ 改前 XN_OK（**无限毛坯通过校验**，实测）⇒ 改后 XN_BAD_PARAM；既有判据与 XN_PREP_FAULT 原样保留（NaN 仍报 XN_PREP_FAULT，D-102 ①）；失败时 *fault 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Validate | XnStock.size.y | GUARD | 本批补逐字段 isfinite 守卫：既有判据 !(x > 0.0) **漏放 +Inf**（Inf > 0.0 为真 ⇒ 取反为假）⇒ 改前 XN_OK（**无限毛坯通过校验**，实测）⇒ 改后 XN_BAD_PARAM；既有判据与 XN_PREP_FAULT 原样保留（NaN 仍报 XN_PREP_FAULT，D-102 ①）；失败时 *fault 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT | XnStock_Validate | XnStock.size.z | GUARD | 本批补逐字段 isfinite 守卫：既有判据 !(x > 0.0) **漏放 +Inf**（Inf > 0.0 为真 ⇒ 取反为假）⇒ 改前 XN_OK（**无限毛坯通过校验**，实测）⇒ 改后 XN_BAD_PARAM；既有判据与 XN_PREP_FAULT 原样保留（NaN 仍报 XN_PREP_FAULT，D-102 ①）；失败时 *fault 出参哨兵未改写（实测） | W85 | W85
+STRUCTFLOAT-FAMILY | XnBarClamp@include/XN/GeomPrep/Stock.h | 族级登记：7 个 double（chuckDia 与 chuckLen 与 jawWidth 与 tChuck 与 eccentricity 与 overhang[0] 与 overhang[1]）已全部审计并处理——两个读它的入口各按**自己读到的分量**逐字段 isfinite（XnStock_BuildClamp 读 chuckDia 与 chuckLen 与 jawWidth 与 overhang[0..1]；XnStock_CheckBarFit 读 chuckDia 与 tChuck 与 eccentricity）⇒ 非有限 ⇒ XN_BAD_PARAM（实测）；**不可逐字段枚举** ⇒ 浮点经数组字段 overhang 承载 ⇒ 按结构体整体登记 | W85 | W85
+
+# -- W85 批次（L4 几何准备层 GeomPrep 子层第三类浮点入参审计，D-94）----
+#   本批逐条核完 L4 几何准备层的**全部**浮点入参键（8 个入口 / **75 条**）：
+#     XnStock_Validate(3) + XnStock_Build(15) + XnStock_BuildClamp(18) +
+#     XnStock_CheckBarFit(5) + XnStock_AskAllowance(4) + XnPrep_CheckStock(20) +
+#     XnPrep_AskTol(5) + XnGeomPrep_Build(5)。
+#     （比 W82 快照的 46 条多 29 条：W78 的类型别名修复让 XnPrepOpts /
+#      XnAllowOpts / XnBarClamp 的键在更多入口上可见 ⇒ **不是新增缺口**。）
+#   处置：GUARD 54 条 / NA 21 条 = 75 条；另**闭合盲区 1 个**（XnBarClamp 的
+#   数组字段 overhang ⇒ 族级登记 1 条）⇒ 盲区 13 → 12。
+#   **未审计 294 → 219（-75）**，陈旧 0 / 坏条目 0 ⇒ 门禁仍**故意红**（余量归
+#   他组批次）。
+#
+#   **守卫的统一形态**（本批）：
+#     ① 判据：逐字段 `isfinite`（**只判有限性**：不夹值、不换缺省、不判正交性）。
+#     ② 失败码：`XN_BAD_PARAM`（**新增**拒绝码；既有守卫的判据与错误码**一字
+#        不动** ⇒ `NaN` 与非正值在 XnStock_Validate 仍报 `XN_PREP_FAULT`）。
+#     ③ 位置：**置于既有守卫之后**（D-102 ①）、**置于任何落笔之前**（失败时出参
+#        逐字节未改写）、**置于诚实桩之前**（与几何内核在否无关 ⇒ 出厂构型
+#        `-DXN_WITH_XK=OFF` 也受保护；参数合法性先于能力检查是本层既有先例）。
+#
+#   **危害证明（改前 → 改后，实测；探针只读仓库、不改任何文件）**：
+#     ① XnStock_Validate(size.x=+Inf)：改前 `XN_OK`（`*fault` 被写成 OK ⇒
+#        **无限毛坯通过校验**）→ 改后 `XN_BAD_PARAM` + `*fault` 哨兵未改写。
+#     ② XnStock_Build(size.x=+Inf)（XK 构型）：改前 `XN_OK` 且**句柄出参被
+#        写入**（无限毛坯入库）→ 改后 `XN_BAD_PARAM` + 句柄哨兵未改写。
+#     ③ XnStock_BuildClamp(chuckDia=+Inf)（XK 构型）：改前 `XN_OK` 且句柄被
+#        写入（**无限半径夹持段入库**）→ 改后 `XN_BAD_PARAM` + 哨兵未改写。
+#     ④ XnStock_CheckBarFit(chuckDia=NaN)（XK 构型）：改前 `XN_OK` 且
+#        `fits=1`（**静默答"装得下"**）→ 改后 `XN_BAD_PARAM` + `*out` 哨兵未改写。
+#     ⑤ XnStock_AskAllowance(toolREff=NaN)（XK 构型）：改前 `XN_OK` 且
+#        `thetaMin=NaN`（**静默的错误几何**）→ 改后 `XN_BAD_PARAM` + `*n` 未改写。
+#     ⑥ XnStock_AskAllowance(faceWeight[0]=+Inf)（XK 构型）：改前 `XN_OK` 且
+#        `faceAllow=NaN` → 改后 `XN_BAD_PARAM`。
+#     ⑦ XnPrep_AskTol(chordTol=+Inf)（XK 构型）：改前 `XN_OK` 且 `tCam=inf`
+#        （**全部容差判据退化**）→ 改后 `XN_BAD_PARAM` + `*out` 哨兵未改写。
+#     ⑧ XnPrep_CheckStock(size.x=+Inf / 非有限坐标系 / chordTol=+Inf)：
+#        改前 `XN_STALE_HANDLE`（先解引用零件体）或 XK 侧的 `XN_PREP_FAULT`
+#        （错误码不精确）→ 改后 `XN_BAD_PARAM` + `*out` 哨兵未改写。
+#
+#   **合法入参逐位不变**（D-93：精确可表示量 ⇒ **位模式硬判据**，0 容差）：
+#     XnPrep_AskTol 合法入参改前改后 `tolEff=9.9999999999999995e-08`、
+#     `tCam=9.9999999999999995e-08` 逐位相同；XnStock_CheckBarFit 合法入参
+#     `maxSectionDia=36.055512754639892`、`eccentricity=0.10000000000000001`
+#     逐位相同；XnStock_Validate 的合法毛坯两次校验结论与入参分量逐位相同。
+#
+#   **判别性实测**（把实现回退到 HEAD、保留新断言）：no-XK 构型
+#     `failed=18`（其中 1 条是框架故意的 XFAIL ⇒ **17 条**新断言判红）、
+#     `gate-failed=2`；XK 构型 `failed=19`（⇒ **18 条**新断言判红）、
+#     `gate-failed=2` ⇒ 新断言**确实**钉住了本批的判据（守卫在位时
+#     `failed=1` / `gate-failed=0`，与改前基线同）。

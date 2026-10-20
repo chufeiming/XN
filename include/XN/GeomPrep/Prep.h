@@ -54,6 +54,11 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W85：补**非有限浮点入参**的契约说明（**只改注释**，
+ *                    零 ABI）：`XnPrep_CheckStock`（毛坯 `size` / 坐标系 /
+ *                    `chordTol`）、`XnPrep_AskTol`（`chordTol` / `sewTol`）、
+ *                    `XnGeomPrep_Build`（`sewTol` / `chordTol`）⇒ 非有限一律
+ *                    `XN_BAD_PARAM`（既有判据与错误码**不变**）。
  *      2026-10-13  rev1  初版（阶段一：L4 几何准备契约冻结；七阶段可失败语义按
  *                    "该阶段失败后下游结论是否仍可信"分档，见 XnPrepStage 注释）
  *============================================================================*/
@@ -188,7 +193,9 @@ XnStatus XnPrep_AskDefaults(XnPrepOpts* opts);
  * @param[in]  opts 准备选项（可空 = 全默认）。
  * @param[out] out  接收生效容差（`out->structSize` 必须为 `sizeof(XnPrepTol)`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 空指针或 `structSize` 不符；或选项 `chordTol` / `sewTol`
+ *                   任一**非有限**（`NaN` 会被「`<= 0` 取默认」的隐式换值语义
+ *                   静默换成缺省 ⇒ 违反「不自动修正」）。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_PREP_FAULT 容差非法（<= 0，或缝合容差与最小壁厚下限冲突）；**具体分类
  *                   见 `XnPrepFault`（`XN_PREPFAULT_TOL_BAD`）——分类枚举值不是
@@ -209,7 +216,8 @@ XnStatus XnPrep_AskTol(int32_t part, XnHandle body, const XnPrepOpts* opts,
  * @param[in]  opts     准备选项（可空 = 全默认）。
  * @param[out] out      接收快检结果（`out->structSize` 必须为 `sizeof(XnPrepStockCheck)`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针、`structSize` 不符，或毛坯自洽性校验失败。
+ * @retval XN_BAD_PARAM 空指针、`structSize` 不符、选项 `chordTol` 非有限，
+ *                   或毛坯自洽性校验失败。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_PREP_FAULT 零件包围盒越出毛坯包围盒（零件比毛坯大，荒谬输入）。
  * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**。
@@ -218,6 +226,10 @@ XnStatus XnPrep_AskTol(int32_t part, XnHandle body, const XnPrepOpts* opts,
  *       提前到毫秒级。
  * @note 快通道的三步（包围盒比对 / 余量下界 / 体积粗估）都是**上界近似**，
  *       **绝不作为生成刀路的依据**——可加工性判定必须走 XK 布尔的精通道。
+ * @note **非有限毛坯被拒**：毛坯的 `size` 与坐标系任一分量非有限（`NaN` /
+ *       `±Inf`）⇒ `XN_BAD_PARAM`（`±Inf` 尺寸 ⇒ 无限毛坯 ⇒ 无界包围盒 ⇒
+ *       过切；非有限坐标系 ⇒ 坏基座 ⇒ 静默的错误几何）。该拒绝**与是否链接
+ *       XK 无关**，且**不改写 `*out`**。
  */
 XnStatus XnPrep_CheckStock(int32_t part, XnHandle partBody, const XnStock* stock,
                            const XnPrepOpts* opts, XnPrepStockCheck* out);
@@ -231,7 +243,8 @@ XnStatus XnPrep_CheckStock(int32_t part, XnHandle partBody, const XnStock* stock
  * @param[out] rep      接收流水线报告（`rep->structSize` 必须为 `sizeof(XnPrepReport)`；
  *                      `rep->geomSet` 为产出的几何集合句柄）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 空指针或 `structSize` 不符；或选项 `sewTol` / `chordTol`
+ *                   任一**非有限**。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_PREP_FAULT 零件比毛坯大（`CHECK_STOCK` 的 hard 失败）。
  * @retval XN_PREP_UNSEWN 缝合失败：开口/自交/容差超限/非流形（`SEW` 的 hard 失败）。
