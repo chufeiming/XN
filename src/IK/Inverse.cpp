@@ -151,8 +151,23 @@
  *      的元素**不判**（D-94「不读 ⇒ 不判」）。**既有守卫的判据与错误码一字
  *      不动**（D-102 ①）：新判据置于 `XnMachine_Ask` / `PrevFinite` /
  *      `nAllRot > 3` **之后** ⇒ 既有错误码的优先级**逐位不变**。
+ *
+ *      **rev10：调用方工件系"整体取代"的可观测化（W155）**——`EffectiveWcs`
+ *      在 `opts->work` 给了时**整体取代**机床工件系：机床的 `wcs.rotary`（β）
+ *      与 `wcs.shift[0..2]`（G54 偏置）被**清零**（**不叠加**）。改前这次取代
+ *      对调用方**完全不可见**（返回码 / 覆盖位 / 诊断**均无差异**）⇒ 宿主
+ *      **无法自省**"β 被丢弃"⇒ 而 β 丢弃会**改变解出的 A/B 角**。处置：只在
+ *      **取代决策发生的唯一地点**（`EffectiveWcs`）发一条 `XN_DIAG_WARN` 诊断
+ *      （状态码 `XN_OK`）——**执行成功并告警**，不是错误码 ⇒ 不改返回码、不让
+ *      求解失败；**取代逻辑、判据、求解路径一字未改** ⇒ 关节角输出**逐位不变**。
+ *      **判据**：`opts != nullptr` 且 `LenSq(opts->work.z) > kTiny`（**逐字沿用**
+ *      取代判据，不另立判据）**且**机床侧存在**被丢弃的非零数值量**
+ *      （`wcs.rotary != 0` 或 `wcs.shift[0..2]` 有任一分量 `!= 0`）⇒ 否则
+ *      **不发**（没有东西被丢弃 ⇒ 不制造噪声）。**口径**：机床工件系的**姿态**
+ *      （`wcs.frame`）被替换**始终发生**，但那是**替换**、不是**丢弃** ⇒ 诊断
+ *      针对的是**数值量**的丢失（β 与 G54 偏置）。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、math/pos、machine/machine、
+ *  依赖:   core/status、core/handle、core/diag、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、ik/singular、ik/inverse
  *  导出:   XN_IK_MAX_BRANCHES、XnIkRotCtx、XnIkRotBranches、XnIkLinCtx、
  *          XnIkSolveDetail、XnIkPathStat、XnIkVerify、XnIk_RotTableTable、
@@ -170,6 +185,18 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev10 W155：**调用方工件系"整体取代"机床工件系的
+ *                    可观测化**——`EffectiveWcs` 在「`opts->work` 给了」（判据
+ *                    **逐字沿用**取代判据 `LenSq(f.z) > kTiny`）**且**机床侧
+ *                    存在**被丢弃的非零数值量**（`wcs.rotary != 0` 或
+ *                    `wcs.shift[0..2]` 有任一分量 `!= 0`）时，发一条
+ *                    `XN_DIAG_WARN` 诊断（状态码 `XN_OK`）：调用方工件系整体
+ *                    取代了机床工件系 ⇒ β 与 G54 偏置被丢弃（不叠加）⇒ 已发
+ *                    告警；本次求解照常完成。**这是"执行成功并告警"，不是错误
+ *                    码**（铁律：检出问题 ≠ 执行失败）⇒ 返回码与求解结果
+ *                    **一字未改**（关节角逐位不变）。**消息是静态字面量**
+ *                    （`XnDiagRecord.msg` 是借用视图 ⇒ 须静态存储期）。
+ *                    **零 ABI 变化**（未改任何公共头）。
  *      2026-10-21  rev9  W126 / D-161 ①：**批量路径的逐元素版本头校核**——
  *                    `SolvePathCore` 回填明细前**新增一遍预检**（只读
  *                    `out[idx].structSize`，**零写入**）：`structSize == 0`
@@ -223,6 +250,7 @@
  *                    模式下分块与不分块**逐位一致**（`eff.prev` 逐点推进、
  *                    函数作用域 ⇒ 跨块自然延续）。另补登记契约缺口 ⑦。
  *============================================================================*/
+#include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
@@ -263,6 +291,19 @@ constexpr double kDegToRadC = 0.01745329251994329577;  ///< 度 → 弧度
 constexpr double kTiny      = 1e-12;  ///< 数值零阈（长度 / 角度归一）
 constexpr double kAxisTol   = 1e-9;   ///< 两旋转轴正交性判据（1 − |cos|）
 constexpr double kBranchEps = 1e-9;   ///< 分支合并判据（度）
+
+/// W155：调用方工件系**整体取代**机床工件系 ⇒ 机床的 β 与 G54 偏置被丢弃时的
+/// 告警文本。
+///
+/// @note **静态字面量**：`XnDiagRecord.msg` 是**借用视图**（指向本常量）⇒ 须
+///       **静态存储期** ⇒ **禁** `snprintf` 拼数字（仓内约定：`src/Post/Emitter.cpp`、
+///       `src/Sim/Time.cpp` 的诊断消息全是静态字面量）。
+/// @note 文本**逐字固定**：诊断文本是宿主的**契约面**（宿主可据此做告警匹配）
+///       ⇒ 不做运行时格式化 ⇒ 内容里没有要随实例变化的数量。
+constexpr const char* kWcsOverrideMsg =
+    "IK：调用方工件系（opts.work 的 z 非零）**整体取代**了机床工件系"
+    " ⇒ 机床的 wcs.rotary（β）与 wcs.shift[0..2]（G54 偏置）**被丢弃**（**不叠加**）"
+    " ⇒ 已发告警；**本次求解照常完成**（不是失败）";
 
 // ── 向量 ────────────────────────────────────────────────────────────────────
 double Dot(const XnVec3& a, const XnVec3& b)
@@ -1277,17 +1318,56 @@ bool PrevFinite(const XnIkOpts* opts, int32_t nJoints)
 
 /// 有效工件坐标系：`opts->work` 给了就用它（零向量 z 视为"未给"），
 /// 否则取机床的默认工件坐标系。
+///
+/// @note **rev10（W155）：调用方工件系的"整体取代"现在是**可观测**的**。
+///       `opts->work` 给了（判据与取代判据**逐字一致**：`LenSq(f.z) > kTiny`
+///       ⇒ "给了"）⇒ 机床工件系被**整体取代**：`wcs.frame` 换成调用方的帧，
+///       且机床的 `wcs.rotary`（**β**）与 `wcs.shift[0..2]`（**G54 偏置**）
+///       被**清零**（**不叠加**）。改的是**局部副本** ⇒ 机床实体不被改写。
+///       改前这次取代对调用方**完全不可见**（返回码 / 覆盖位 / 诊断**均无
+///       差异**）⇒ 宿主**无法自省**"β 被丢弃"⇒ 而 β 丢弃会**改变解出的 A/B
+///       角**。故此处（**取代决策发生的唯一地点** ⇒ 三个调用点自然一致）
+///       发一条 `XN_DIAG_WARN` 诊断（状态码 `XN_OK`：**执行成功并告警**，不是
+///       错误码 ⇒ 不改返回码、不让求解失败）。
+/// @note **诊断的充要条件**：① `opts != nullptr` 且 `LenSq(opts->work.z) >
+///       kTiny`（**不另立判据**）；**且** ② 机床侧存在**被丢弃的非零数值量**
+///       （`mach.wcs.rotary != 0.0` 或 `mach.wcs.shift[0..2]` 有任一分量
+///       `!= 0.0`）。②不成立（机床 β=0 且 shift 全 0 ⇒ **没有东西被丢弃**）
+///       ⇒ **不发**（不制造噪声）。
+/// @note **口径**：机床工件系的**姿态**（`wcs.frame`）被替换**始终发生**，
+///       但那是**替换**、不是**丢弃** ⇒ 诊断针对的是**数值量**的丢失：
+///       **β 与 G54 偏置**。
+/// @note **零求解语义变化**：取代逻辑、判据、求解路径**一字未改** ⇒ 关节角
+///       输出**逐位不变**；新增的只是**一条诊断**（单点路径每次调用 1 条；
+///       批量路径 `SolvePathCore` 每批 1 条）。
 XnWcs EffectiveWcs(const XnMachine& mach, const XnIkOpts* opts)
 {
     XnWcs wcs = mach.wcs;
     if (opts != nullptr) {
         const XnFrame& f = opts->work;
         if (LenSq(f.z) > kTiny) {
+            /* **被丢弃的非零数值量**（读**机床侧原值** `mach.wcs`，不是已被
+             * 清零的副本 `wcs`）：β（`wcs.rotary`）与 G54 偏置
+             * （`wcs.shift[0..2]`）。判据用 `!= 0.0`（**精确比较**）——
+             * 这两个量在别处也是按"是否为零"判定有无的（`ApplyPoint` 直接加到
+             * 目标点上）⇒ 任何非零值都**真的**改变了目标点 ⇒ 都属"被丢弃"。 */
+            const bool dropRotary = (mach.wcs.rotary != 0.0);
+            const bool dropShift = (mach.wcs.shift[0] != 0.0) ||
+                                  (mach.wcs.shift[1] != 0.0) ||
+                                  (mach.wcs.shift[2] != 0.0);
             wcs.frame = f;
             wcs.shift[0] = 0.0;
             wcs.shift[1] = 0.0;
             wcs.shift[2] = 0.0;
             wcs.rotary = 0.0;
+            /* **告警**（W155）：这次取代对调用方**原本完全不可见**（返回码、
+             * 覆盖位、诊断均无差异）⇒ 宿主无法自省"β 被丢弃"⇒ 而 β 被丢弃
+             * 会**改变解出的 A/B 角**。**这是"执行成功并告警"，不是错误码**
+             * （铁律：检出问题 ≠ 执行失败）⇒ 不改返回码、不让求解失败。
+             * **零求解语义变化**：关节角输出逐位不变。 */
+            if (dropRotary || dropShift) {
+                XnDiag_Record(XN_DIAG_WARN, XN_OK, kWcsOverrideMsg);
+            }
         }
     }
     return wcs;

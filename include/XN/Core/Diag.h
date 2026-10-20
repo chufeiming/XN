@@ -29,6 +29,13 @@
  *  线程:   thread-safe（诊断写入加锁；记录本身不可变）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev3  **D-186 ③：订正 `XnDiagRecord.layer` 的注释**——曾写
+ *                    「所属模块段（`XN_SEG_*`）」，**不准确**：本字段是**状态码**派生
+ *                    （`XnStatus_Layer(status)`，`src/Core/Diag.cpp`），**不是发出诊断的
+ *                    模块段**；且 **API 无 layer 参数** ⇒ 宿主不能覆盖 ⇒ **INFO / WARN 级
+ *                    诊断的 status 恒为 `XN_OK`** ⇒ `layer` **恒为 `XN_SEG_CORE`**
+ *                    ⇒ **宿主不能靠 `layer` 区分来源层** ⇒ 来源须由**消息文本**判读
+ *                    ——**纯注释，零 ABI 变化**。
  *      2026-10-13  rev2  `XnDiag_Emit` 改名 `XnDiag_Read`（名字与语义相反，ABI
  *                    基线尚未生成，此刻改名成本为零）；补 `@retval`
  *      2026-10-12  rev1  初版（阶段一：Core 底座契约补全）
@@ -57,7 +64,12 @@ typedef enum XnDiagLevel {
 typedef struct XnDiagRecord {
     int32_t     structSize; ///< 必须为 `sizeof(XnDiagRecord)`
     XnDiagLevel level;      ///< 级别
-    int32_t     layer;      ///< 所属模块段（`XN_SEG_*`）
+    int32_t     layer;      ///< **状态码所属的模块段**（`XN_SEG_*`）——**不是发出诊断的模块段**
+                          ///< ⚠️ **D-186 ③**：本字段由 `XnStatus_Layer(status)` **自动派生**
+                          ///< （`src/Core/Diag.cpp`），而 **API 无 layer 参数** ⇒ 宿主**不能**
+                          ///< 覆盖 ⇒ **INFO / WARN 级诊断的 status 恒为 `XN_OK`** ⇒ 本字段
+                          ///< **恒为 `XN_SEG_CORE`** ⇒ **宿主不能靠 `layer` 区分诊断来自
+                          ///< 哪一层** ⇒ 来源须由**消息文本**自己判读。
     int32_t     line;       ///< 源文件行号（诊断宏注入）
     XnStatus    status;     ///< 对应错误码（INFO/WARN 时为 XN_OK）
     const char* file;       ///< 源文件名（借用视图，须为静态存储期）

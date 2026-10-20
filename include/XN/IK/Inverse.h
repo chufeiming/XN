@@ -68,6 +68,11 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev4  **D-186 ②：补 `XnIk_SolveIncremental` 的「可能发**两条**同内容
+ *                    取代告警」说明**（W155 实测：本函数与它委托的 `XnIk_SolveDetail`
+ *                    **各调一次** `EffectiveWcs` ⇒ 取代判定两次 ⇒ 两条 `XN_DIAG_WARN`；
+ *                    **刻意不去重**——去重需全局状态 ⇒ 禁；宿主须按「一次调用可能产生
+ *                    多条告警」读）——**只补注释，零 ABI 变化**。
  *      2026-10-20  rev3  W89：补两处"直调路径"的**非有限浮点入参** `@note`
  *                    （七个 `XnIk_Rot*` 旋转核：共用前置**一处**覆盖七核；
  *                    `XnIk_VerifyFk`：`joints[0..nJoints-1]` / `tip` /
@@ -447,6 +452,12 @@ XnStatus XnIk_SolvePathDetail(XnHandle mach, XnToolpath* tp, const XnIkOpts* opt
  * @note **非有限浮点入参一律拒**（D-94）：`opts` 的 `tolDeg` 与 `work` 帧的
  *       **十二个**分量、`prev[]` 的**被读槽位**、`tip` 与 `axis` 的三分量出现
  *       NaN 或 ±Inf ⇒ `XN_BAD_PARAM`，且**失败路径不改写 `res`**。
+ * @note ⚠️ **本入口可能发**两条**同内容的取代告警**（W155 实测）：本函数自己调一次
+ *       `EffectiveWcs`，其委托的 `XnIk_SolveDetail` **又调一次** ⇒ 取代判定发生两次
+ *       ⇒ **两条** `XN_DIAG_WARN`（内容相同，status 均为 `XN_OK`）。**这是既有控制流**
+ *       （双重调用先于 W155 就存在，只是那时没有诊断）⇒ **刻意不去重**（去重需全局
+ *       状态 ⇒ 禁）⇒ ⇒ 宿主**须按「一次调用可能产生多条告警」读**（若按条数计告警
+ *       数目，须按入口归并）。判定与告警的语义见 `IK/IK.h` 的 `XnIkOpts.work`。
  */
 XnStatus XnIk_SolveIncremental(XnHandle mach, const XnVec3* tip, const XnAxis* axis,
                                const XnIkOpts* opts, XnIkSolveDetail* res);

@@ -156,6 +156,7 @@
  *                    ④ **加字段不改变既有数值**（带标记与不带标记的**同一条**刀路
  *                    解出的 `tip`/`axis`/`joints`/状态/统计**逐位相同**）。
  *============================================================================*/
+#include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
 #include "XN/Core/Store.h"
@@ -175,6 +176,12 @@
 
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
+
+/* 前置声明（**定义在下方**，**文件作用域**——不在匿名命名空间内 ⇒ 声明必须与
+ * 定义**同作用域**，否则会构成两个不同的同名函数而调用歧义）：批量刀路的
+ * 构造器。`Unit.IkFkIkRoundTrip`（W155 的 A5）在其**定义之前**就要用。 */
+void MakeReachablePose(XnHandle mach, int32_t i, XnVec3* tip, XnAxis* axis);
+XnMove MakeFeedMove(XnVec3 pt, XnAxis axis);
 
 namespace {
 
@@ -351,6 +358,67 @@ XnIkOpts BaseIkOpts()
 ///       组员撞写。本组**不跨组改文件**，故把断言并入已登记的失败契约用例。
 void RunNonFiniteInputRejected(XnTestPartition& fx);
 
+/// 构造带**非零 β 与 G54 偏置**的 T-T 机床选项（与 `TableTableOpts()` **同链、
+/// 同姿态**：`wcs.frame` 留零 ⇒ 建机时归一为机床系 ⇒ 唯一变量是工件系的
+/// **数值量**：β 与 G54 偏置）。
+///
+/// @note 参数化取值（而非写死）⇒ 对照组（β=0、偏置全 0）由**同一个**构造器
+///       产出 ⇒ 两台机床**只差**这几个数 ⇒ 结果差异**可归因**。
+/// @note β=30°、偏置=(12, −7, 3) mm ⇒ 三个偏置分量**都非零** ⇒ 覆盖
+///       `shift[0]` / `shift[1]` / `shift[2]` 三条丢弃路径。
+XnMachineOpts TableTableOptsWithWcsNumbers(double rotary, double shift0,
+                                            double shift1, double shift2)
+{
+    XnMachineOpts o = TableTableOpts();
+    o.wcs.rotary = rotary;
+    o.wcs.shift[0] = shift0;
+    o.wcs.shift[1] = shift1;
+    o.wcs.shift[2] = shift2;
+    return o;
+}
+
+/// 诊断读回快照（`src/Core/Diag.cpp` 的**进程级**环形缓冲）。
+struct DiagSnapshot
+{
+    int32_t total = 0;   ///< 读回的记录总数
+    int32_t warn = 0;    ///< 其中 `XN_DIAG_WARN` 的条数
+    int32_t warnOk = 0;  ///< 其中 `XN_DIAG_WARN` **且** `status == XN_OK` 的条数
+    int32_t other = 0;   ///< 其它级别的条数（噪声）
+};
+
+/// 读回当前诊断缓冲并汇总（**不清空**：清空由调用方在触发**前**做）。
+///
+/// @note 诊断缓冲是**进程级**的 ⇒ 每组断言必须在触发**前** `XnDiag_Clear()`
+///       （与 `tests/Unit/TestPost.cpp` 的 `CountDiagWarn` 同一手法）⇒ 数到的
+///       **只**是本组自己触发的记录。
+/// @note `XnDiag_Read` 的 `n` 是**缓冲内的可用条数**（不是本次送达条数）⇒
+///       实际送达条数取 `min(n, cap)`。
+DiagSnapshot ReadDiagSnapshot()
+{
+    XnDiagRecord buf[64];
+    memset(buf, 0, sizeof(buf));
+    int32_t n = 0;
+    int32_t dropped = 0;
+    DiagSnapshot s;
+    const XnStatus st = XnDiag_Read(buf, 64, &n, &dropped);
+    if (st != XN_OK && st != XN_OVERFLOW) {
+        return s;                              // 读失败 ⇒ 全 0（断言会转红）
+    }
+    const int32_t avail = (n < 64) ? n : 64;
+    s.total = avail;
+    for (int32_t i = 0; i < avail; ++i) {
+        if (buf[i].level == XN_DIAG_WARN) {
+            ++s.warn;
+            if (buf[i].status == XN_OK) {
+                ++s.warnOk;
+            }
+        } else {
+            ++s.other;
+        }
+    }
+    return s;
+}
+
 } // namespace
 
 // ── 三轴机：解析基准（FK 是恒等映射，IK 退化为线性解）────────────────────
@@ -473,6 +541,131 @@ XN_TEST(Unit, IkFkIkRoundTrip)
                       "P6：同输入两次求解的关节角逐位相同");
     }
     XN_CHECK_NEAR(r2.axisErr, r1.axisErr, 0.0, "P6：同输入两次求解的误差逐位相同");
+
+    /* ══════════════════════════════════════════════════════════════════════
+     * W155：调用方工件系**整体取代**机床工件系 ⇒ 机床的 β 与 G54 偏置被
+     * **丢弃**（**不叠加**）——**可观测化**（诊断 + 断言）。
+     *
+     * **判据**（`src/IK/Inverse.cpp` 的 `EffectiveWcs`，**逐字沿用**取代判据）：
+     *   ① `opts != nullptr` 且 `LenSq(opts->work.z) > kTiny`（"调用方给了工件系"）
+     *      **且**
+     *   ② 机床侧存在**被丢弃的非零数值量**：`mach.wcs.rotary != 0` **或**
+     *      `mach.wcs.shift[0..2]` 有任一分量 `!= 0`。
+     *   级别 `XN_DIAG_WARN`、状态码 `XN_OK` ⇒ **执行成功并告警**，**不是错误码**
+     *   ⇒ 求解仍 `XN_OK`（铁律：检出问题 ≠ 执行失败）。
+     *
+     * **口径**：机床工件系的**姿态**（`wcs.frame`）被替换**始终发生**，但那是
+     * **替换**、不是**丢弃** ⇒ 诊断针对的是**数值量**的丢失（β 与 G54 偏置）。
+     *
+     * ⚠️ **既有断言一条未动**：本块是**纯追加**（前面所有断言原样保留）。
+     * ══════════════════════════════════════════════════════════════════════ */
+    {
+        /* 目标刀位：由 FK 从**已知关节角**生成（期望值**不手工编造** ⇒ 期望
+         * 来自正运动学本身，无外部权威解）。 */
+        const double qw[5] = { 11.0, 19.0, 55.0, 28.0, -17.0 };
+        XnVec3 tipW;
+        XnAxis axisW;
+
+        /* ── A1：机床 β≠0 + 偏置≠0 + 调用方 `work.z` 非零 ⇒ **恰好 1 条**
+         * WARN 诊断（状态码 `XN_OK`），**求解仍 `XN_OK`**。 ── */
+        XnMachineOpts mBeta = TableTableOptsWithWcsNumbers(30.0, 12.0, -7.0, 3.0);
+        XnHandle machBeta = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &mBeta, &machBeta));
+        XN_CHECK_STATUS(XnIk_Forward(machBeta, qw, 5, &tipW, &axisW));
+
+        XnIkOpts optsWork = BaseIkOpts();
+        optsWork.work = BaseFrame();             // 调用方给了工件系（z 非零 ⇒ 取代）
+
+        XnDiag_Clear();
+        XnIkResult resBeta;
+        memset(&resBeta, 0, sizeof(resBeta));
+        resBeta.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+        XN_CHECK_STATUS(XnIk_Solve(machBeta, &tipW, &axisW, &optsWork, &resBeta));
+        const DiagSnapshot dsA1 = ReadDiagSnapshot();
+        XN_CHECK_EQ(dsA1.total, 1);              // A1：缓冲里恰好 1 条
+        XN_CHECK_EQ(dsA1.warn, 1);               // A1：恰好 1 条 XN_DIAG_WARN
+        XN_CHECK_EQ(dsA1.warnOk, 1);             // A1：状态码 == XN_OK（不是错误码）
+        XN_CHECK_EQ(dsA1.other, 0);              // A1：无其它级别的记录
+
+        /* ── A2（对照组）：机床 β=0 + 偏置全 0 ⇒ **0 条**（没有东西被丢弃 ⇒
+         * 不制造噪声）。 ── */
+        XnMachineOpts mZero = TableTableOptsWithWcsNumbers(0.0, 0.0, 0.0, 0.0);
+        XnHandle machZero = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &mZero, &machZero));
+
+        XnDiag_Clear();
+        XnIkResult resZero;
+        memset(&resZero, 0, sizeof(resZero));
+        resZero.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+        XN_CHECK_STATUS(XnIk_Solve(machZero, &tipW, &axisW, &optsWork, &resZero));
+        const DiagSnapshot dsA2 = ReadDiagSnapshot();
+        XN_CHECK_EQ(dsA2.total, 0);              // A2：0 条诊断
+
+        /* ── A3：调用方 `work.z` 为**零向量**（= "未给" ⇒ **不取代** ⇒ 没有
+         * 丢弃）⇒ **0 条**诊断。 ── */
+        XnIkOpts optsNoWork = BaseIkOpts();      // work = XnFrame{} ⇒ z 是零向量
+        const double workZSq = optsNoWork.work.z.x * optsNoWork.work.z.x +
+                               optsNoWork.work.z.y * optsNoWork.work.z.y +
+                               optsNoWork.work.z.z * optsNoWork.work.z.z;
+        XN_CHECK_TRUE(workZSq <= 1e-12);         // 前提：work.z 零向量 ⇒ "未给"
+
+        XnDiag_Clear();
+        XnIkResult resNoWork;
+        memset(&resNoWork, 0, sizeof(resNoWork));
+        resNoWork.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+        XN_CHECK_STATUS(XnIk_Solve(machBeta, &tipW, &axisW, &optsNoWork, &resNoWork));
+        const DiagSnapshot dsA3 = ReadDiagSnapshot();
+        XN_CHECK_EQ(dsA3.total, 0);              // A3：0 条诊断（未取代 ⇒ 未丢弃）
+
+        /* A3 的**对照**：机床 β=30 **且未取代** ⇒ β **真的**参与求解 ⇒ 结果
+         * **必须**与 β=0 机床（A2）**不同**。这条是 A4 的"牙齿"：它证明 β 在
+         * 本机床上**确实有影响** ⇒ 于是 A4 的"逐位相同"只能解释为"β 被丢弃"。 */
+        XN_CHECK_TRUE(memcmp(resNoWork.joints, resZero.joints,
+                             sizeof(double) * 5) != 0);
+
+        /* ── A4：β 与 G54 偏置**被丢弃** ⇒ 机床的 β / 偏置**不进入**结果 ──
+         * 同一条刀位、同一份调用方工件系：机床（β=30、偏置≠0）与机床（β=0、
+         * 偏置全 0）两台 ⇒ **旋转关节角（A/B）逐位相同**。若 β / 偏置被应用
+         * ⇒ 两组结果必不同（W154 实测：程序 A/B 相差 8.108° / 7.320°）。 */
+        XN_CHECK_TRUE(memcmp(resBeta.joints, resZero.joints,
+                             sizeof(double) * 5) == 0);
+
+        /* ── A5：批量路径 ⇒ 诊断**恰好 1 条**（不是 N 条）──
+         * `SolvePathCore` 每批**只调一次** `EffectiveWcs` ⇒ 整条刀路只应
+         * 产生 1 条诊断。刀位由 FK 反推 ⇒ **可达**（非手工编造坐标）。 */
+        XnArena* arena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+        XN_REQUIRE_TRUE(arena != nullptr);
+        XnToolpath* tp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+        XN_REQUIRE_TRUE(tp != nullptr);
+        const int32_t nMoves = 5;                 // N ≥ 3（规格要求）
+        XN_CHECK_STATUS(XnToolpath_Reserve(tp, nMoves));
+        for (int32_t i = 0; i < nMoves; ++i) {
+            XnVec3 tip;
+            XnAxis axis;
+            MakeReachablePose(machBeta, i, &tip, &axis);
+            const XnMove mv = MakeFeedMove(tip, axis);
+            XN_CHECK_STATUS(XnToolpath_Push(tp, &mv));
+        }
+        XN_CHECK_EQ(XnToolpath_Count(tp), nMoves);
+
+        XnIkOpts optsBatch = BaseIkOpts();
+        optsBatch.work = BaseFrame();             // 调用方给了工件系（⇒ 会取代）
+
+        XnDiag_Clear();
+        int32_t nOk = 0;
+        int32_t nBad = 0;
+        int32_t nLocked = 0;
+        XN_CHECK_STATUS(XnIk_SolvePath(machBeta, tp, &optsBatch, &nOk, &nBad, &nLocked));
+        const DiagSnapshot dsA5 = ReadDiagSnapshot();
+        XN_CHECK_EQ(dsA5.total, 1);              // A5：整批恰好 1 条（不是 N 条）
+        XN_CHECK_EQ(dsA5.warn, 1);               // A5：恰好 1 条 XN_DIAG_WARN
+        XN_CHECK_EQ(dsA5.warnOk, 1);             // A5：状态码 == XN_OK
+        XN_CHECK_EQ(nOk, nMoves);                 // A5：批量解算仍成功（不是失败）
+        XN_CHECK_EQ(nBad, 0);
+        XN_CHECK_EQ(nLocked, 0);
+    }
 
     TeardownPartition(&fx);
 }
