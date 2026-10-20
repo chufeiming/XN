@@ -19,9 +19,19 @@
  *        ③ **不证明**：依赖 XK 真实几何的路径（实体/网格毛坯、**工件成品面**过切）
  *           在本 demo 里**如实显示为"未执行 / 覆盖位未置位 / nSkipped ≥ 1"**，
  *           绝不假装通过；**毛坯边界过切**这一类**真能跑**（且带"能报出"的越界探针）。
+ *        ④ **换面（多工位）场景**（rev2 新增，步骤 [10]–[12]）：两个装夹 →
+ *           工位分段计划 → 装配成**一条**带 `XN_LINK_STATION` 的 IR → NC（**G54 /
+ *           G55** 两行）→ **逐工位**过切校核 → 逐刀位工位号（IK）。这条链
+ *           **全程不依赖 XK** ⇒ 两种构型下**都真跑**、都当场自证。
+ *           ⚠️ **真正的换面需要机床侧的换刀/换装夹动作**；`XN_LINK_STATION`
+ *           **只切工件坐标系、不产生换刀动作** ⇒ 换面处会有一次**坐标跳变**
+ *           （连刀/进刀层只能最小化）⇒ 本场景**如实展示**该跳变，不掩盖。
  *
  *      **为何用方料毛坯**：`XN_STOCK_BLOCK` 由引擎原生解析（不经 XK）⇒ demo 在
  *      **无 XK** 构型下也能完整跑通几何无关的那条链（刀路/连刀/后处理/工时/材料）。
+ *      同理，**方料的高度场残料模型**（`XnStockModel_Create`）也是引擎原生的
+ *      ⇒ 步骤 [12] 的**逐工位过切校核**在 XK=OFF 构型下**同样真跑**（未判定的
+ *      只有"工件成品面过切"那一类 ⇒ `nSkipped ≥ 1`，如实披露）。
  *  依赖:   XN 公共头（include/XN/ 下的全部契约头）+ 引擎静态库
  *  导出:   main
  *  不变量: demo **只读公开入口**，不改写引擎的全局状态；自检失败只体现在
@@ -29,6 +39,14 @@
  *  线程:   单线程（分区绑定在主线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  W127 / D-163：**新增换面（多工位）端到端场景**（步骤
+ *                    [10]–[12]）——两个装夹 → `XnWorkflow_PlanStations`（**故意
+ *                    反序传入工序** ⇒ 计划仍按**装夹序**编号）→ `XnWorkflow_
+ *                    AssembleStations`（装配成一条带 `XN_LINK_STATION` 的 IR）→
+ *                    `XnPost_Run`（`wcsIndex = 1` ⇒ NC 出 **G54 / G55** 两行）
+ *                    → `XnSim_CheckGougeStations`（**逐工位**各自的包络与刃径）
+ *                    → `XnIkXf_SolvePath`（**逐刀位**工位号）。既有 9 个步骤与
+ *                    既有自证项**一个不减**，新增断言**并入**同一套自证机制。
  *      2026-10-20  rev1  初版（负责人：端到端演示 + 当场自证）
  *============================================================================*/
 #include "XN/Core/Mem.h"
@@ -36,9 +54,11 @@
 #include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
 #include "XN/GeomPrep/Stock.h"
+#include "XN/IK/PostXf.h"
 #include "XN/Machine/Machine.h"
 #include "XN/Motion/Link.h"
 #include "XN/Motion/Toolpath.h"
+#include "XN/Plan/Workflow.h"
 #include "XN/Post/Emitter.h"
 #include "XN/Post/NcWriter.h"
 #include "XN/Post/Post.h"
@@ -48,6 +68,8 @@
 #include "XN/Sim/Material.h"
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Time.h"
+#include "XN/Strategy/Strategy.h"
+#include "XN/Strategy/ZLevel.h"
 #include "XN/Tool/Tool.h"
 
 #include <cmath>
@@ -90,6 +112,8 @@ const char* StatusName(XnStatus st)
     case XN_PREP_FAULT:         return "XN_PREP_FAULT";
     case XN_STRAT_FAULT:        return "XN_STRAT_FAULT";
     case XN_SIM_FAULT:          return "XN_SIM_FAULT";
+    case XN_SIM_GOUGE_FOUND:    return "XN_SIM_GOUGE_FOUND（检出过切·执行成功）";
+    case XN_SIM_CLASH_FOUND:    return "XN_SIM_CLASH_FOUND（检出碰撞·执行成功）";
     case XN_POST_FAULT:         return "XN_POST_FAULT";
     case XN_IO_FAULT:           return "XN_IO_FAULT";
     default:                    return "XnStatus(见数值)";
@@ -115,6 +139,69 @@ void PrintProgram(const char* title, const char* text, int64_t bytes)
         }
     }
     std::printf("\n");
+}
+
+/// 扫描 NC 文本里的**行**，统计或定位匹配行（**按行号升序**遍历，P6）。
+///
+/// @param text   NC 文本（可空 = 无行）。
+/// @param bytes  字节数。
+/// @param needle 目标串（非空）。
+/// @param mode   0 = **整行**（去首尾空白后）恰好等于 `needle`；
+///                1 = 行内**包含** `needle`。
+/// @param want   非 0 = 返回**第一个**匹配行的**行号**（1 起；无则 0）；
+///                0 = 返回**匹配行数**。
+/// @return 行号或行数（0 = 无匹配）。
+///
+/// @note 判定**逐行**做（不做跨行匹配）⇒ 行号与 demo 打印的带号文本**一一对应**。
+/// @note 失败路径：本入口是纯查询，无出参可改写。
+int32_t ScanNcLines(const char* text, int64_t bytes, const char* needle, int mode, int want)
+{
+    if (text == nullptr || bytes <= 0 || needle == nullptr) {
+        return 0;
+    }
+    const std::size_t nLen = std::strlen(needle);
+    if (nLen == 0u) {
+        return 0;                       // 空串 ⇒ 不匹配任何行（避免"全行命中"的歧义）
+    }
+    int32_t count = 0;
+    int32_t lineNo = 1;
+    int64_t i = 0;
+    while (i < bytes) {
+        int64_t e = i;
+        while (e < bytes && text[e] != '\n') {
+            ++e;
+        }
+        int64_t b = i;                   // 行首（去空白）
+        while (b < e && (text[b] == ' ' || text[b] == '\t' || text[b] == '\r')) {
+            ++b;
+        }
+        int64_t t = e;                   // 行尾（去空白）
+        while (t > b && (text[t - 1] == ' ' || text[t - 1] == '\t' || text[t - 1] == '\r')) {
+            --t;
+        }
+        const int64_t len = t - b;
+        bool hit = false;
+        if (mode == 0) {
+            hit = (static_cast<std::size_t>(len) == nLen) &&
+                  (std::memcmp(text + b, needle, nLen) == 0);
+        } else if (static_cast<std::size_t>(len) >= nLen) {
+            for (int64_t k = 0; k + static_cast<int64_t>(nLen) <= len; ++k) {
+                if (std::memcmp(text + b + k, needle, nLen) == 0) {
+                    hit = true;
+                    break;
+                }
+            }
+        }
+        if (hit) {
+            if (want != 0) {
+                return lineNo;           // 第一个匹配行
+            }
+            ++count;
+        }
+        ++lineNo;
+        i = e + 1;
+    }
+    return (want != 0) ? 0 : count;
 }
 
 /// 标准刀尖参考系（z = +Z，x = +X，右手系）。
@@ -187,13 +274,13 @@ int32_t BuildZigzag(XnToolpath* tp, double z, double feed, int32_t nLanes, doubl
 int main()
 {
     std::printf("================================================================================\n");
-    std::printf(" XN 端到端演示：方料 20x20x10 mm · Ø10 平底立铣刀（3 刃）· 三轴立式\n");
+    std::printf(" XN 端到端演示：方料 40×40×10 mm · Ø10 平底立铣刀（3 刃）· 三轴立式\n");
     std::printf(" 目标：把「刀路 → 连刀 → NC 程序 → 回读等价 → 工时 → 材料 → 过切校核」\n");
     std::printf("       一条链**走完**，并对关键性质**当场自证**\n");
     std::printf("================================================================================\n");
 
     // ── [1] 上下文与分区 ──────────────────────────────────────────────────
-    Step(1, 9, "引擎上下文与分区（实体创建的锁域）");
+    Step(1, 12, "引擎上下文与分区（实体创建的锁域）");
     XnContext* ctx = nullptr;
     if (XnContext_Create(nullptr, &ctx) != XN_OK) {
         std::printf("      上下文建立失败\n");
@@ -218,7 +305,7 @@ int main()
     }
 
     // ── [2] 毛坯（方料，引擎原生支持）────────────────────────────────────
-    Step(2, 9, "毛坯：方料 20×20×10（XN_STOCK_BLOCK，**不经 XK**）");
+    Step(2, 12, "毛坯：方料 40×40×10（XN_STOCK_BLOCK，**不经 XK**）");
     XnStock stock;
     std::memset(&stock, 0, sizeof(stock));
     stock.type = XN_STOCK_BLOCK;
@@ -259,7 +346,7 @@ int main()
     }
 
     // ── [3] 刀具与机床 ────────────────────────────────────────────────────
-    Step(3, 9, "刀具（Ø10 平底立铣刀，3 刃）与机床（三轴立式）");
+    Step(3, 12, "刀具（Ø10 平底立铣刀，3 刃）与机床（三轴立式）");
     XnToolOpts toolOpts;
     std::memset(&toolOpts, 0, sizeof(toolOpts));
     toolOpts.structSize = static_cast<int32_t>(sizeof(XnToolOpts));
@@ -300,6 +387,15 @@ int main()
     machOpts.chain.kin = XN_KIN_3AXIS;
     machOpts.chain.toolFrame = BaseFrame();
     machOpts.chain.partFrame = BaseFrame();
+    /* 工件坐标系取**单位正交系**（`machOpts` 整体清零 ⇒ 该帧原本是**退化零帧**）。
+     * 步骤 [12] 的 IK 逐刀位解算会走"工件系 → 机床系"的复合变换（`T_part · T_wcs`）
+     * ⇒ 零帧会让刀尖恒映射到机床原点（变换矩阵全零）⇒ 解算虽能跑通但**毫无意义**。
+     * ⇒ 这里显式给一个单位帧（原点 0）⇒ 复合变换为恒等 ⇒ 解算结果可读。 */
+    machOpts.wcs.frame = BaseFrame();
+    machOpts.wcs.shift[0] = 0.0;
+    machOpts.wcs.shift[1] = 0.0;
+    machOpts.wcs.shift[2] = 0.0;
+    machOpts.wcs.rotary = 0.0;
     machOpts.spindle.rpmMin = 100;
     machOpts.spindle.rpmMax = 10000;
     machOpts.spindle.powerKw = 15.0;
@@ -322,7 +418,7 @@ int main()
                 machOpts.spindle.rpmMin, machOpts.spindle.rpmMax, machOpts.atc.nStations);
 
     // ── [4] 刀路（IR 写入门）─────────────────────────────────────────────
-    Step(4, 9, "刀路：两层 Z 字（每层 2 条切削线，纯切削）+ 连刀");
+    Step(4, 12, "刀路：两层 Z 字（每层 2 条切削线，纯切削）+ 连刀");
     const double kFeed = 800.0;   // mm/min
     XnToolpath* tp = nullptr;
     st = XnToolpath_Create(arena, &tp);
@@ -339,7 +435,7 @@ int main()
                 nMovesIn, nLayer1, nLayer2);
 
     // ── [5] 连刀（Motion 层的真算法）──────────────────────────────────────
-    Step(5, 9, "连刀：XnLink_Connect 把两层的切块接起来（抬刀 → 横移 → 落刀）");
+    Step(5, 12, "连刀：XnLink_Connect 把两层的切块接起来（抬刀 → 横移 → 落刀）");
     XnLinkOpts linkOpts;
     std::memset(&linkOpts, 0, sizeof(linkOpts));
     linkOpts.structSize = static_cast<int32_t>(sizeof(XnLinkOpts));
@@ -395,7 +491,7 @@ int main()
     Check(nMovesOut > nMovesIn, "连刀确实补出了过渡段（输出 Move 数多于输入）");
 
     // ── [6] NC 程序（模态压缩 + 全量各一份）──────────────────────────────
-    Step(6, 9, "后处理：模态压缩版与全量版各生成一份 NC 程序");
+    Step(6, 12, "后处理：模态压缩版与全量版各生成一份 NC 程序");
     const XnDialectTable* dialect = nullptr;
     st = XnDialect_Builtin(XN_DIALECT_FANUC, &dialect);
     if (st != XN_OK) {
@@ -503,7 +599,7 @@ int main()
                 static_cast<long long>(textFull.bytes - textModal.bytes));
 
     // ── [7] 回读等价（G8 等价门的实操版）─────────────────────────────────
-    Step(7, 9, "回读等价：把两份程序都归一后**逐算子**比对");
+    Step(7, 12, "回读等价：把两份程序都归一后**逐算子**比对");
     XnNcNorm normA;
     XnNcNorm normB;
     std::memset(&normA, 0, sizeof(normA));
@@ -533,7 +629,7 @@ int main()
     Check(cmp.equivalent != 0, "模态压缩与全量输出**归一后逐算子等价**（压缩不改语义）");
 
     // ── [8] 工时与材料 ───────────────────────────────────────────────────
-    Step(8, 9, "工时核算与材料核算（Sim 层）");
+    Step(8, 12, "工时核算与材料核算（Sim 层）");
     XnSimTimeOpts timeOpts;
     std::memset(&timeOpts, 0, sizeof(timeOpts));
     timeOpts.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
@@ -609,7 +705,7 @@ int main()
     }
 
     // ── [9] 过切 / 碰撞校核 + 安全性质自证 ──────────────────────────────
-    Step(9, 9, "过切/碰撞校核，以及**安全性质**自证（非有限进给必须被拒）");
+    Step(9, 12, "过切/碰撞校核，以及**安全性质**自证（非有限进给必须被拒）");
     XnSimOpts simOpts;
     std::memset(&simOpts, 0, sizeof(simOpts));
     simOpts.structSize = static_cast<int32_t>(sizeof(XnSimOpts));
@@ -707,6 +803,501 @@ int main()
         Check(statsAfter.nMoves == statsBefore.nMoves, "被拒后刀路**逐字节未变**（未污染已写内容）");
     }
 
+    // ═══════════════════════════════════════════════════════════════════════
+    //  换面（多工位）场景：两个装夹 → 工位计划 → 装配 → NC → 逐工位过切 → IK
+    // ═══════════════════════════════════════════════════════════════════════
+    //
+    // ── [10] 两个装夹 + 工位分段计划 + 装配成一条带标记的 IR ───────────────
+    Step(10, 12, "换面（多工位）：两个装夹 → 工位分段计划 → 装配成一条带 `XN_LINK_STATION` 的 IR");
+
+    /* **场景设定（刻意设计，不是随手取数）**：
+     *   装夹 A（工位 0）：方料 40×40×10，毛坯系原点 (0,0,0)  ⇒ 包络 x∈[-20,20] y∈[-20,20] z∈[0,10]
+     *   装夹 B（工位 1）：方料 40×40×10，毛坯系原点 (20,0,0) ⇒ 包络 x∈[  0,40] y∈[-20,20] z∈[0,10]
+     * **两个装夹的毛坯刻意不同** ⇒ 两个工位的**包络不同** ⇒ 步骤 [12] 的逐工位校核
+     * 才有判别力（一份包络给不出"各自命中自己那段"的结果 —— 见步骤 [12] 的对照）。
+     *
+     * ⚠️ **真正的换面需要机床侧的换刀/换装夹动作**；`XN_LINK_STATION` **只切工件
+     * 坐标系、不产生换刀动作** ⇒ 换面处会有一次**坐标跳变**（连刀/进刀层只能最小化）
+     * ⇒ 步骤 [11] 的 NC 文本里**如实可见**该跳变（X24.000 → X7.000），**不掩盖**。 */
+
+    // 第二把刀（工位 1 用）：Ø6 平底立铣刀 ⇒ **刃径与工位 0 不同**
+    // ⇒ 逐工位校核必须用**各自的**刃径，否则结论会被"恰好同一把刀"掩盖。
+    XnToolOpts tool2Opts;
+    std::memset(&tool2Opts, 0, sizeof(tool2Opts));
+    tool2Opts.structSize = static_cast<int32_t>(sizeof(XnToolOpts));
+    tool2Opts.number = 2;
+    tool2Opts.kind = XN_TOOL_MILL;
+    tool2Opts.geom = XN_GEOM_FLAT;
+    tool2Opts.dia = 6.0;
+    tool2Opts.cornerR = 0.0;
+    tool2Opts.fluteLen = 25;
+    tool2Opts.fluteZ = 3;
+    tool2Opts.shankDia = 0.0;
+    tool2Opts.fluteToHolder = 0.0;
+    tool2Opts.maxVc = 0.0;
+    tool2Opts.maxFz = 0.0;
+    tool2Opts.name = "T2 D6 FLAT 3F";
+    XnHandle tool2H = XN_HANDLE_NULL;
+    st = XnTool_Create(partId, &tool2Opts, &tool2H);
+    if (st != XN_OK) {
+        std::printf("      第二把刀建立失败：%s\n", StatusName(st));
+        return 2;
+    }
+
+    /* 策略句柄：工序**必须**引用一条已登记的策略（否则工序根本建不出来）。
+     * 这里只借它当"工序的工艺身份"，**不跑策略**（策略族入口是几何桩，见 23 篇）。 */
+    XnHandle stratH = XN_HANDLE_NULL;
+    st = XnStrategy_Find(XN_STRAT_KEY_ZLEVEL, &stratH);
+    if (st != XN_OK) {
+        std::printf("      策略句柄获取失败：%s\n", StatusName(st));
+        return 2;
+    }
+
+    XnStock stockA;
+    std::memset(&stockA, 0, sizeof(stockA));
+    stockA.type = XN_STOCK_BLOCK;
+    stockA.frame = BaseFrame();
+    stockA.frame.origin = XnVec3{ 0.0, 0.0, 0.0 };
+    stockA.size = XnVec3{ 40.0, 40.0, 10.0 };
+    stockA.solid = XN_HANDLE_NULL;
+
+    XnStock stockB;
+    std::memset(&stockB, 0, sizeof(stockB));
+    stockB.type = XN_STOCK_BLOCK;
+    stockB.frame = BaseFrame();
+    stockB.frame.origin = XnVec3{ 20.0, 0.0, 0.0 };  // **装夹原点平移 20 mm** ⇒ 包络不同
+    stockB.size = XnVec3{ 40.0, 40.0, 10.0 };
+    stockB.solid = XN_HANDLE_NULL;
+
+    XnHandle setupAH = XN_HANDLE_NULL;
+    XnHandle setupBH = XN_HANDLE_NULL;
+    {
+        XnSetup setupA;
+        std::memset(&setupA, 0, sizeof(setupA));
+        setupA.machine = machH;
+        setupA.part = XN_HANDLE_NULL;
+        setupA.stock = stockA;
+        setupA.seq = 0;                       // **装夹顺序** = 工位排序的首键
+        setupA.name = "SETUP_A";
+        st = XnSetup_Create(partId, &setupA, &setupAH);
+        if (st != XN_OK) {
+            std::printf("      装夹 A 建立失败：%s\n", StatusName(st));
+            return 2;
+        }
+        XnSetup setupB;
+        std::memset(&setupB, 0, sizeof(setupB));
+        setupB.machine = machH;
+        setupB.part = XN_HANDLE_NULL;
+        setupB.stock = stockB;
+        setupB.seq = 1;                       // **装夹顺序** = 工位排序的首键
+        setupB.name = "SETUP_B";
+        st = XnSetup_Create(partId, &setupB, &setupBH);
+        if (st != XN_OK) {
+            std::printf("      装夹 B 建立失败：%s\n", StatusName(st));
+            return 2;
+        }
+    }
+
+    XnHandle groupAH = XN_HANDLE_NULL;
+    XnHandle groupBH = XN_HANDLE_NULL;
+    st = XnGroup_Create(partId, setupAH, XN_HANDLE_NULL, &groupAH);
+    if (st != XN_OK) {
+        std::printf("      组 A 建立失败：%s\n", StatusName(st));
+        return 2;
+    }
+    st = XnGroup_Create(partId, setupBH, XN_HANDLE_NULL, &groupBH);
+    if (st != XN_OK) {
+        std::printf("      组 B 建立失败：%s\n", StatusName(st));
+        return 2;
+    }
+
+    XnHandle opAH = XN_HANDLE_NULL;
+    XnHandle opBH = XN_HANDLE_NULL;
+    {
+        XnOperation opA;
+        std::memset(&opA, 0, sizeof(opA));
+        opA.strategy = stratH;
+        opA.tool = toolH;
+        opA.group = groupAH;
+        opA.enabled = 1;
+        opA.stockAllow = 0.0;
+        opA.comment = "OP1 工位0 面铣";
+        opA.skipReason = XN_SKIP_NONE;
+        st = XnOperation_Create(partId, groupAH, &opA, &opAH);
+        if (st != XN_OK) {
+            std::printf("      工序 A 建立失败：%s\n", StatusName(st));
+            return 2;
+        }
+        XnOperation opB;
+        std::memset(&opB, 0, sizeof(opB));
+        opB.strategy = stratH;
+        opB.tool = tool2H;
+        opB.group = groupBH;
+        opB.enabled = 1;
+        opB.stockAllow = 0.0;
+        opB.comment = "OP2 工位1 面铣";
+        opB.skipReason = XN_SKIP_NONE;
+        st = XnOperation_Create(partId, groupBH, &opB, &opBH);
+        if (st != XN_OK) {
+            std::printf("      工序 B 建立失败：%s\n", StatusName(st));
+            return 2;
+        }
+    }
+    std::printf("      两个装夹 OK（SETUP_A seq=0 / SETUP_B seq=1）· 各自一道工序 OK\n");
+
+    /* 每道工序**给一条自己的刀路**（宿主自造 Move —— demo 的既有做法）。
+     * **第二刀刻意越出本工位的毛坯边界**（越界探针）：工位 0 的刀刃 Ø10 走到
+     * X=24 ⇒ 刃圆 19..29 ⇒ 越出装夹 A 的 +X 侧 20 ⇒ 越界 9 mm；工位 1 的刀刃
+     * Ø6 走到 X=-4 ⇒ 刃圆 -7..1 ⇒ 越出装夹 B 的 -X 侧 0 ⇒ 越界 7 mm。
+     * ⚠️ **两处越界互不可见**：工位 0 的越界点对装夹 B 的包络**合法**，工位 1 的
+     * 越界点对装夹 A 的包络**合法** ⇒ "各自命中自己那段"是**一份包络给不出的**结果。 */
+    XnToolpath* pathA = nullptr;
+    XnToolpath* pathB = nullptr;
+    XnToolpath_Create(arena, &pathA);
+    XnToolpath_Create(arena, &pathB);
+    {
+        XnMove a1 = MakeMove(XN_MOVE_FEED, 14.0, 0.0, 5.0, kFeed);
+        XnMove a2 = MakeMove(XN_MOVE_FEED, 24.0, 0.0, 5.0, kFeed);
+        XnToolpath_Push(pathA, &a1);
+        XnToolpath_Push(pathA, &a2);
+        XnMove b1 = MakeMove(XN_MOVE_FEED, 7.0, 0.0, 5.0, kFeed);
+        XnMove b2 = MakeMove(XN_MOVE_FEED, -4.0, 0.0, 5.0, kFeed);
+        b1.tool = 2;                          // 工位 1 换刀（T1 → T2）
+        b2.tool = 2;
+        XnToolpath_Push(pathB, &b1);
+        XnToolpath_Push(pathB, &b2);
+    }
+
+    /* ── 工位分段计划：**故意把工序数组反序传入**（先工位 1 的工序）────────
+     * 依据：`Workflow.h` 的 `XnWorkflow_PlanStations` @note —— "**工位号由本层算，
+     * 调用方不得自行编号**"（自行编号会把"装夹顺序"与"刀路顺序"搞反 ⇒ 坐标系与
+     * 实际装夹反过来 ⇒ 过切）。⇒ 计划**仍按装夹序**编号，就是这条纪律的活证据。 */
+    XnHandle opsRev[2] = { opBH, opAH };
+    XnStationPlanEntry stPlan[2];
+    std::memset(stPlan, 0, sizeof(stPlan));
+    int32_t nPlan = 0;
+    st = XnWorkflow_PlanStations(partId, opsRev, 2, stPlan, 2, &nPlan);
+    if (st != XN_OK) {
+        std::printf("      工位分段计划失败：%s\n", StatusName(st));
+        return 2;
+    }
+    std::printf("      工位分段计划（调用方数组**故意反序**：opsRev[0] = 工位 1 的工序）\n");
+    std::printf("        %-10s %-10s %-10s %-10s\n", "计划下标", "opIndex", "工位号", "新工位");
+    for (int32_t k = 0; k < nPlan; ++k) {
+        std::printf("        %-10d %-10d %-10d %-10s\n", k, stPlan[k].opIndex, stPlan[k].station,
+                    (stPlan[k].isNewStation != 0) ? "是" : "否");
+    }
+    std::printf("      ⇒ 工位号按**装夹顺序**（setup.seq）连续编号，与调用方数组顺序**无关**\n");
+    Check(nPlan == 2, "工位分段计划返回 2 条（两道工序各一条）");
+    Check(nPlan == 2 && stPlan[0].opIndex == 1 && stPlan[0].station == 0 && stPlan[0].isNewStation == 1,
+          "反序传入时，计划第 1 条仍指向**装夹序在前**的工序（opIndex=1）且工位号 = 0");
+    Check(nPlan == 2 && stPlan[1].opIndex == 0 && stPlan[1].station == 1 && stPlan[1].isNewStation == 1,
+          "工位号按**装夹顺序**连续编号（0 / 1），**不是**按调用方数组下标（宿主不能自己编号）");
+
+    /* ── 装配：把两道工序的刀路拼成**一条** IR，逐工位打 `XN_LINK_STATION` ──── */
+    XnOpPathPair items[2];
+    std::memset(items, 0, sizeof(items));
+    items[0].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+    items[0].op = opBH;                      // **同样反序** ⇒ 拼接顺序必须由本层定
+    items[0].path = pathB;
+    items[1].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+    items[1].op = opAH;
+    items[1].path = pathA;
+
+    XnToolpath* multiTp = nullptr;
+    st = XnToolpath_Create(arena, &multiTp);
+    if (st != XN_OK) {
+        std::printf("      装配输出刀路创建失败：%s\n", StatusName(st));
+        return 2;
+    }
+    st = XnWorkflow_AssembleStations(partId, items, 2, multiTp, arena);
+    if (st != XN_OK) {
+        std::printf("      工位程序装配失败：%s\n", StatusName(st));
+        return 2;
+    }
+
+    const int32_t nMulti = XnToolpath_Count(multiTp);
+    int32_t markIdx[8];
+    int32_t nMark = 0;
+    for (int32_t i = 0; i < nMulti; ++i) {
+        const XnMove* mv = nullptr;
+        if (XnToolpath_At(multiTp, i, &mv) != XN_OK || mv == nullptr) {
+            std::printf("      取 Move 失败（i = %d）\n", i);
+            return 2;
+        }
+        /* `link` 由引擎写入且**在枚举域内** ⇒ 直接比较安全（无需按位取值）。 */
+        if (mv->link == XN_LINK_STATION && nMark < 8) {
+            markIdx[nMark] = i;
+            ++nMark;
+        }
+    }
+    std::printf("      装配结果：%d 条 Move（工位 0 的 2 条 + 工位 1 的 2 条）\n", nMulti);
+    for (int32_t k = 0; k < nMark; ++k) {
+        const XnMove* mv = nullptr;
+        XnToolpath_At(multiTp, markIdx[k], &mv);
+        std::printf("        工位 %d 的 `XN_LINK_STATION` 标记：Move #%d（刀尖 %.3f, %.3f, %.3f）\n",
+                    k, markIdx[k], mv->pt.x, mv->pt.y, mv->pt.z);
+    }
+    Check(nMark == 2, "装配出的 IR 里**每工位恰好一个** `XN_LINK_STATION` 标记");
+    Check(nMark == 2 && markIdx[0] == 0, "工位 0 的标记落在**该工位的首条 Move**（Move #0）");
+    Check(nMark == 2 && markIdx[1] == 2, "工位 1 的标记落在**该工位的首条 Move**（Move #2）");
+    {
+        const XnMove* mv0 = nullptr;
+        const XnMove* mv1 = nullptr;
+        XnToolpath_At(multiTp, 0, &mv0);
+        XnToolpath_At(multiTp, (nMark > 1) ? markIdx[1] : 0, &mv1);
+        Check(mv0 != nullptr && mv1 != nullptr &&
+              std::fabs(mv0->pt.x - 14.0) < 1e-9 && std::fabs(mv1->pt.x - 7.0) < 1e-9,
+              "拼接顺序由**装夹序**决定（调用方数组反序 ⇒ IR 仍先是工位 0 的刀路）");
+    }
+
+    // ── [11] 多工位 NC：写出器按工位标记切 G54 族 ─────────────────────────
+    Step(11, 12, "多工位 NC：写出器按工位标记切 G54 族（工位 0 → G54，工位 1 → G55）");
+    XnPostOpts postOpts;
+    std::memset(&postOpts, 0, sizeof(postOpts));
+    postOpts.structSize = static_cast<int32_t>(sizeof(XnPostOpts));
+    postOpts.dialect = XN_DIALECT_FANUC;
+    postOpts.machine = machH;
+    postOpts.programNo = 2;
+    postOpts.modal = 1;
+    postOpts.blockJoin = 0;
+    postOpts.metric = 1;
+    postOpts.decimals = 0;                   // 0 = 用方言默认（FANUC = 3 位小数）
+    postOpts.safetyLine = 0;
+    postOpts.station = 0;                    // 工位数由 IR 的标记给出（门面不读本字段）
+    postOpts.preRotDeg = 0.0;
+    postOpts.wcsShift[0] = 0.0;
+    postOpts.wcsShift[1] = 0.0;
+    postOpts.wcsShift[2] = 0.0;
+    /* **偏置"二选一"守卫**（W113' / D-157）：门面的 `wcsShift` 与机床侧
+     * `XnMachine.wcs.shift` **不得同时非零** ⇒ 此处两者都是零 ⇒ 放行。 */
+    XnPostResult pres;
+    std::memset(&pres, 0, sizeof(pres));
+    pres.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+    /* **多工位下 `wcsIndex` 的取值域被收窄**（W110 / D-149 的门面侧）：工位 0 恒为
+     * G54 ⇒ `wcsIndex` **必须**解析为 slot 0（∈ {1, 54}）；"`<= 0` = 用机床默认"与
+     * "工位 0 = G54"**语义冲突** ⇒ 两种解释都**不可表达** ⇒ 报错，**不裁剪、不投影、
+     * 不静默忽略、不自动修正运动**。⇒ 先用 `wcsIndex = 0` 撞一次这道守卫。 */
+    {
+        XnPostOpts badOpts = postOpts;
+        badOpts.wcsIndex = 0;                // **故意**＝"用机床默认"
+        XnPostResult badRes;
+        std::memset(&badRes, 0, sizeof(badRes));
+        badRes.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+        const XnStatus stBad = XnPost_Run(machH, multiTp, &badOpts, arena, &badRes);
+        std::printf("      对照（多工位 + `wcsIndex = 0`＝用机床默认）：%s\n", StatusName(stBad));
+        Check(stBad == XN_BAD_PARAM,
+              "多工位下 `wcsIndex` 必须解析为 slot 0（∈ {1, 54}）⇒ \"用机床默认\"被**拒**（XN_BAD_PARAM）");
+    }
+    postOpts.wcsIndex = 1;                  // 工位 0 恒为 G54 ⇒ slot 0
+    st = XnPost_Run(machH, multiTp, &postOpts, arena, &pres);
+    if (st != XN_OK) {
+        std::printf("      多工位后处理失败：%s（fault = %d）\n",
+                    StatusName(st), static_cast<int>(pres.fault));
+        return 2;
+    }
+    std::printf("      多工位 NC：%d 块 / %d 行 / %lld 字节\n", pres.nBlocks, pres.nLines,
+                static_cast<long long>(pres.bytes));
+    PrintProgram("NC 程序（两工位）", pres.text, pres.bytes);
+
+    const int32_t iG54 = ScanNcLines(pres.text, pres.bytes, "G54", 0, 1);
+    const int32_t iG55 = ScanNcLines(pres.text, pres.bytes, "G55", 0, 1);
+    const int32_t nG54Lines = ScanNcLines(pres.text, pres.bytes, "G54", 0, 0);
+    const int32_t nG55Lines = ScanNcLines(pres.text, pres.bytes, "G55", 0, 0);
+    const int32_t iToolA = ScanNcLines(pres.text, pres.bytes, "T1 M06", 1, 1);
+    const int32_t iToolB = ScanNcLines(pres.text, pres.bytes, "T2 M06", 1, 1);
+    const int32_t iS0First = ScanNcLines(pres.text, pres.bytes, "X14.000", 1, 1);
+    const int32_t iS1First = ScanNcLines(pres.text, pres.bytes, "X7.000", 1, 1);
+    std::printf("      行号定位：G54 @%d · G55 @%d · 换刀 T1 @%d / T2 @%d · 工位 0 首刀位 @%d · 工位 1 首刀位 @%d\n",
+                iG54, iG55, iToolA, iToolB, iS0First, iS1First);
+    std::printf("      ⚠️ **换面处的坐标跳变**（**如实展示，不掩盖**）：工位 0 末刀位 X24.000 → 工位 1 首刀位 X7.000\n");
+    std::printf("         `XN_LINK_STATION` **只切工件坐标系、不产生换刀动作** ⇒ 这次跳变由**机床侧**的\n");
+    std::printf("         换刀/换装夹动作消解；连刀/进刀层只能**最小化**它，**消除不了**它。\n");
+    Check(nG54Lines == 1 && nG55Lines == 1,
+          "NC 里 **G54 / G55 各恰好一行**（工位 0 → G54，工位 1 → G55）");
+    Check(iG54 > 0 && iS0First > 0 && iG54 < iS0First,
+          "G54 行排在**工位 0 的第一个刀位之前**（那一刀才在 G54 坐标系里跑）");
+    Check(iG55 > 0 && iS1First > 0 && iG55 < iS1First,
+          "G55 行排在**工位 1 的第一个刀位之前**");
+    Check(iS0First > 0 && iG55 > 0 && iS0First < iG55,
+          "G55 是**工位切换行**（排在工位 0 的刀位之后），不是程序头行");
+    Check(iToolA > 0 && iG54 > iToolA && iToolB > 0 && iG55 > iToolB,
+          "G54 / G55 均排在**换刀块之后** ⇒ 它们是**工位切换行** ⇒ **程序头未写**基准 WCS 行");
+    Check(nG54Lines == 1,
+          "程序头**未写**基准 WCS 行（若写了 ⇒ 会多出第二行 G54：`WcsLiteral` 因非空槽 > 1 返回空串）");
+
+    // ── [12] 逐工位过切校核 + 逐刀位工位号 ────────────────────────────────
+    Step(12, 12, "逐工位过切校核（各工位各自的包络与刃径）+ 逐刀位工位号（IK 回填）");
+
+    /* **每工位各自的毛坯模型**：方料的**高度场残料模型是引擎原生的**
+     * （`XnStockModel_Create` 对 `XN_STOCK_BLOCK` 走解析包围盒 ⇒ **不经 XK**）
+     * ⇒ 本环节在 XK=OFF 构型下**同样真跑**；未判定的只有"工件成品面过切"那一类
+     * （XK 的 B-Rep 包含判定未接通）⇒ 由 `nSkipped` 如实披露。 */
+    XnStockModel* modelA = nullptr;
+    XnStockModel* modelB = nullptr;
+    st = XnStockModel_Create(partId, &stockA, arena, &modelA);
+    if (st != XN_OK) {
+        std::printf("      工位 0 毛坯模型建立失败：%s\n", StatusName(st));
+        return 2;
+    }
+    st = XnStockModel_Create(partId, &stockB, arena, &modelB);
+    if (st != XN_OK) {
+        std::printf("      工位 1 毛坯模型建立失败：%s\n", StatusName(st));
+        return 2;
+    }
+    {
+        XnStockModelInfo infoA;
+        XnStockModelInfo infoB;
+        std::memset(&infoA, 0, sizeof(infoA));
+        std::memset(&infoB, 0, sizeof(infoB));
+        infoA.structSize = static_cast<int32_t>(sizeof(XnStockModelInfo));
+        infoB.structSize = static_cast<int32_t>(sizeof(XnStockModelInfo));
+        XnStockQuery_Info(modelA, &infoA);
+        XnStockQuery_Info(modelB, &infoB);
+        std::printf("      工位 0 毛坯包络：bbMin = (%.3f, %.3f, %.3f) · bbMax = (%.3f, %.3f, %.3f) · 刃径 %.1f\n",
+                    infoA.bbMin.x, infoA.bbMin.y, infoA.bbMin.z,
+                    infoA.bbMax.x, infoA.bbMax.y, infoA.bbMax.z, tool.dia);
+        std::printf("      工位 1 毛坯包络：bbMin = (%.3f, %.3f, %.3f) · bbMax = (%.3f, %.3f, %.3f) · 刃径 %.1f\n",
+                    infoB.bbMin.x, infoB.bbMin.y, infoB.bbMin.z,
+                    infoB.bbMax.x, infoB.bbMax.y, infoB.bbMax.z, tool2Opts.dia);
+    }
+
+    XnGougeStation stations[2];
+    std::memset(stations, 0, sizeof(stations));
+    stations[0].structSize = static_cast<int32_t>(sizeof(XnGougeStation));
+    stations[0].station = 0;
+    stations[0].stock = modelA;
+    stations[0].tool = toolH;
+    stations[1].structSize = static_cast<int32_t>(sizeof(XnGougeStation));
+    stations[1].station = 1;
+    stations[1].stock = modelB;
+    stations[1].tool = tool2H;
+
+    XnGougeStationResult sres[2];
+    std::memset(sres, 0, sizeof(sres));
+    XnSimHit shits[64];
+    std::memset(shits, 0, sizeof(shits));
+    XnSimReport srep;
+    std::memset(&srep, 0, sizeof(srep));
+    srep.structSize = static_cast<int32_t>(sizeof(XnSimReport));
+
+    st = XnSim_CheckGougeStations(partId, multiTp, stations, 2, sres, 2, shits, 64, &srep);
+    /* **"检出过切"是"执行成功并检出了问题"** ⇒ **不是**失败码（AGENTS §3.3）。 */
+    if (st != XN_OK && st != XN_SIM_GOUGE_FOUND) {
+        std::printf("      逐工位过切校核未执行：%s（**如实报告，不假装通过**）\n", StatusName(st));
+    } else {
+        std::printf("      逐工位过切校核（**已执行**）：\n");
+        for (int32_t k = 0; k < 2; ++k) {
+            std::printf("        工位 %d：%s · 过切命中 %d · 最大过切深度 %.4f mm\n",
+                        sres[k].station, (sres[k].judged != 0) ? "已判" : "**未判**",
+                        sres[k].nGouge, sres[k].maxGouge);
+        }
+        std::printf("      汇总：覆盖位 = 0x%08x · nSkipped = %d · 命中 %d\n",
+                    srep.coverage, srep.nSkipped, srep.nGouge);
+        Check(sres[0].judged == 1 && sres[1].judged == 1, "两个工位**都判过**（各自有包络与刃径）");
+        Check(sres[0].nGouge == 1 && sres[1].nGouge == 1, "**各自命中自己那段**（每工位各 1 处越界）");
+        Check(std::fabs(sres[0].maxGouge - 9.0) < 1e-9 && std::fabs(sres[1].maxGouge - 7.0) < 1e-9,
+              "越界深度取自**各自**的包络与刃径（工位 0 = 9 mm / 工位 1 = 7 mm）");
+        Check((srep.coverage & XN_CLASHCOV_GOUGE_STOCK) != 0u,
+              "全检（每工位都判过）⇒ 覆盖位 `XN_CLASHCOV_GOUGE_STOCK` **置位**");
+        Check(srep.nSkipped == 1,
+              "未判定项恰为 1（\"工件成品面过切\"那一类 ⇒ XK 的 B-Rep 包含判定未接通）");
+    }
+
+    /* **对照：一份包络给不出上面的结果** —— 同一刀路用**单份**包络（工位 0 的）
+     * 走旧入口 `XnSim_CheckGougeEx` ⇒ 工位 1 的越界**必然漏报**（它对装夹 A 的
+     * 包络**合法**）⇒ 这就是"各自命中自己那段"**一份包络时不可能得到**的证据。 */
+    {
+        XnSimOpts oneOpts;
+        std::memset(&oneOpts, 0, sizeof(oneOpts));
+        oneOpts.structSize = static_cast<int32_t>(sizeof(XnSimOpts));
+        XnSimHit oneHits[64];
+        std::memset(oneHits, 0, sizeof(oneHits));
+        oneOpts.hits = oneHits;
+        oneOpts.capHits = 64;
+        XnSimReport oneRep;
+        std::memset(&oneRep, 0, sizeof(oneRep));
+        oneRep.structSize = static_cast<int32_t>(sizeof(XnSimReport));
+        const XnStatus stOne = XnSim_CheckGougeEx(partId, multiTp, modelA, toolH,
+                                                   &oneOpts, oneHits, &oneRep);
+        std::printf("      对照（**一份包络** + 旧入口 `XnSim_CheckGougeEx`）：%s · 命中 %d · 覆盖位 = 0x%08x · nSkipped = %d\n",
+                    StatusName(stOne), oneRep.nGouge, oneRep.coverage, oneRep.nSkipped);
+        Check(oneRep.nGouge == 1,
+              "**一份包络**只报出 1 处命中 ⇒ 工位 1 的越界**被漏报**（逐工位才有 2 处）");
+        Check((oneRep.coverage & XN_CLASHCOV_GOUGE_STOCK) == 0u,
+              "多工位下**一份包络** ⇒ 覆盖位**不置位**（\"没判全\"绝不读成\"已检且干净\"）");
+    }
+
+    /* **覆盖披露**：故意给工位 1 **缺包络** ⇒ 该工位 `judged = 0`、**覆盖位不置位**、
+     * `nSkipped` +1 ⇒ "没判全"绝不读成"已检且干净"。 */
+    {
+        XnGougeStation miss[2];
+        std::memset(miss, 0, sizeof(miss));
+        miss[0].structSize = static_cast<int32_t>(sizeof(XnGougeStation));
+        miss[0].station = 0;
+        miss[0].stock = modelA;
+        miss[0].tool = toolH;
+        miss[1].structSize = static_cast<int32_t>(sizeof(XnGougeStation));
+        miss[1].station = 1;
+        miss[1].stock = nullptr;              // **故意缺包络**
+        miss[1].tool = tool2H;
+
+        XnGougeStationResult mres[2];
+        std::memset(mres, 0, sizeof(mres));
+        XnSimHit mhits[64];
+        std::memset(mhits, 0, sizeof(mhits));
+        XnSimReport mrep;
+        std::memset(&mrep, 0, sizeof(mrep));
+        mrep.structSize = static_cast<int32_t>(sizeof(XnSimReport));
+
+        const XnStatus stMiss = XnSim_CheckGougeStations(partId, multiTp, miss, 2, mres, 2,
+                                                        mhits, 64, &mrep);
+        std::printf("      缺包络对照（工位 1 无毛坯模型）：%s\n", StatusName(stMiss));
+        for (int32_t k = 0; k < 2; ++k) {
+            std::printf("        工位 %d：%s · 过切命中 %d\n", mres[k].station,
+                        (mres[k].judged != 0) ? "已判" : "**未判**", mres[k].nGouge);
+        }
+        std::printf("      汇总：覆盖位 = 0x%08x · nSkipped = %d\n", mrep.coverage, mrep.nSkipped);
+        Check(mres[0].judged == 1 && mres[1].judged == 0,
+              "缺包络 ⇒ **该工位不判**（judged = 0）⇒ 不把\"没判\"读成\"干净\"");
+        Check((mrep.coverage & XN_CLASHCOV_GOUGE_STOCK) == 0u,
+              "缺包络 ⇒ **覆盖位不置位**（\"没判全\"≠\"已检且干净\"）");
+        Check(mrep.nSkipped == 2, "缺包络 ⇒ `nSkipped` **+1**（成品面那一类 1 + 未判工位 1）");
+        Check(mres[0].nGouge == 1, "其它工位**照判**（缺资料不牵连邻工位）");
+    }
+
+    /* **逐刀位工位号**（D-149 / W111）：IK 批量解算按 IR 的 `XN_LINK_STATION`
+     * 标记回填**逐刀位**的工位号 ⇒ 必须与 IR 的标记序**一致**。 */
+    {
+        XnIkMoveSolve solves[16];
+        std::memset(solves, 0, sizeof(solves));
+        for (int32_t k = 0; k < 16; ++k) {
+            solves[k].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+        }
+        XnIkPathReq req;
+        std::memset(&req, 0, sizeof(req));
+        req.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+        req.cap = nMulti;
+        req.out = solves;
+        const XnStatus stIk = XnIkXf_SolvePath(machH, multiTp, nullptr, &req);
+        if (stIk != XN_OK) {
+            std::printf("      逐刀位工位号**未执行**：%s（**如实报告，不假装通过**）\n",
+                        StatusName(stIk));
+        } else {
+            std::printf("      逐刀位工位号：");
+            for (int32_t i = 0; i < req.nOut; ++i) {
+                std::printf("%d ", solves[i].station);
+            }
+            std::printf("（共 %d 个刀位）\n", req.nOut);
+            bool ok = (req.nOut == nMulti);
+            for (int32_t i = 0; ok && i < nMulti; ++i) {
+                const int32_t expect = (i < 2) ? 0 : 1;   // 标记本身及其后属该工位
+                ok = (solves[i].station == expect);
+            }
+            Check(ok, "IK 回填的**逐刀位**工位号与 IR 的标记序**一致**（0, 0, 1, 1）");
+        }
+    }
+
     // ── 结论 ─────────────────────────────────────────────────────────────
     std::printf("\n================================================================================\n");
     std::printf(" 自证合计：通过 %d 项 / 失败 %d 项\n", g_pass, g_fail);
@@ -716,6 +1307,9 @@ int main()
         std::printf(" 链路状态：刀路 → 连刀 → NC → 回读等价 → 工时 → 安全 **走通**；\n");
         std::printf("           毛坯/材料/过切**未执行**（几何内核未接入 ⇒ 诚实降级，**不计入「全链」**）\n");
     }
+    std::printf(" 换面链：两工位 → 工位计划 → IR 装配 → NC(G54/G55) → 逐工位过切 → 逐刀位工位号\n");
+    std::printf("         （**不经 XK**：方料的高度场包络是引擎原生的 ⇒ 两种构型下都真跑、都当场自证）\n");
+    std::printf("         （**未判定**：\"工件成品面过切\"那一类 ⇒ XK 的 B-Rep 包含判定未接通 ⇒ nSkipped ≥ 1）\n");
     if (g_fail == 0) {
         std::printf(" 结论：**可行且自洽**（关键性质当场自证通过）\n");
     } else {
