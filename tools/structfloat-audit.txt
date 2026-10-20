@@ -928,3 +928,78 @@ STRUCTFLOAT | XnStep_Adaptive | XnStepOpts.rho | PRE-EXISTING | 既有守卫已�
 STRUCTFLOAT | XnStockQuery_WallDist | XnVec3.x | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ `XN_BAD_PARAM`）：判据与错误码原样保留（实测） | W80 | W80 Math组
 STRUCTFLOAT | XnStockQuery_WallDist | XnVec3.y | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ `XN_BAD_PARAM`）：判据与错误码原样保留（实测） | W80 | W80 Math组
 STRUCTFLOAT | XnStockQuery_WallDist | XnVec3.z | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ `XN_BAD_PARAM`）：判据与错误码原样保留（实测） | W80 | W80 Math组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.partFrame.origin.x | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.partFrame.origin.y | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.partFrame.origin.z | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.partFrame.x.x | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.partFrame.x.y | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.partFrame.x.z | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.partFrame.y.x | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.partFrame.y.y | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.partFrame.y.z | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.partFrame.z.x | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.partFrame.z.y | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.partFrame.z.z | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.frame.origin.x | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.frame.origin.y | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.frame.origin.z | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.frame.x.x | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.frame.x.y | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.frame.x.z | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.frame.y.x | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.frame.y.y | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.frame.y.z | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.frame.z.x | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.frame.z.y | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.frame.z.z | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.toolFrame.origin.x | NA | 审计结论：**不适用（NA）**——`XnIkXf_Compose` 不读 `chain.toolFrame`（只经 `ComposeXf` 读 `partFrame`）；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.toolFrame.origin.y | NA | 审计结论：**不适用（NA）**——`XnIkXf_Compose` 不读 `chain.toolFrame`（只经 `ComposeXf` 读 `partFrame`）；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.toolFrame.origin.z | NA | 审计结论：**不适用（NA）**——`XnIkXf_Compose` 不读 `chain.toolFrame`（只经 `ComposeXf` 读 `partFrame`）；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.toolFrame.x.x | NA | 审计结论：**不适用（NA）**——`XnIkXf_Compose` 不读 `chain.toolFrame`（只经 `ComposeXf` 读 `partFrame`）；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.toolFrame.x.y | NA | 审计结论：**不适用（NA）**——`XnIkXf_Compose` 不读 `chain.toolFrame`（只经 `ComposeXf` 读 `partFrame`）；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.toolFrame.x.z | NA | 审计结论：**不适用（NA）**——`XnIkXf_Compose` 不读 `chain.toolFrame`（只经 `ComposeXf` 读 `partFrame`）；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.toolFrame.y.x | NA | 审计结论：**不适用（NA）**——`XnIkXf_Compose` 不读 `chain.toolFrame`（只经 `ComposeXf` 读 `partFrame`）；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.toolFrame.y.y | NA | 审计结论：**不适用（NA）**——`XnIkXf_Compose` 不读 `chain.toolFrame`（只经 `ComposeXf` 读 `partFrame`）；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.toolFrame.y.z | NA | 审计结论：**不适用（NA）**——`XnIkXf_Compose` 不读 `chain.toolFrame`（只经 `ComposeXf` 读 `partFrame`）；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.toolFrame.z.x | NA | 审计结论：**不适用（NA）**——`XnIkXf_Compose` 不读 `chain.toolFrame`（只经 `ComposeXf` 读 `partFrame`）；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.toolFrame.z.y | NA | 审计结论：**不适用（NA）**——`XnIkXf_Compose` 不读 `chain.toolFrame`（只经 `ComposeXf` 读 `partFrame`）；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnKinChain.toolFrame.z.z | NA | 审计结论：**不适用（NA）**——`XnIkXf_Compose` 不读 `chain.toolFrame`（只经 `ComposeXf` 读 `partFrame`）；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.toolFrame.origin.x | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 只读 `nJoints` 与 `joints[].type/dir`；实测：对应分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.toolFrame.origin.y | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 只读 `nJoints` 与 `joints[].type/dir`；实测：对应分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.toolFrame.origin.z | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 只读 `nJoints` 与 `joints[].type/dir`；实测：对应分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.toolFrame.x.x | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 只读 `nJoints` 与 `joints[].type/dir`；实测：对应分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.toolFrame.x.y | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 只读 `nJoints` 与 `joints[].type/dir`；实测：对应分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.toolFrame.x.z | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 只读 `nJoints` 与 `joints[].type/dir`；实测：对应分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.toolFrame.y.x | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 只读 `nJoints` 与 `joints[].type/dir`；实测：对应分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.toolFrame.y.y | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 只读 `nJoints` 与 `joints[].type/dir`；实测：对应分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.toolFrame.y.z | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 只读 `nJoints` 与 `joints[].type/dir`；实测：对应分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.toolFrame.z.x | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 只读 `nJoints` 与 `joints[].type/dir`；实测：对应分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.toolFrame.z.y | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 只读 `nJoints` 与 `joints[].type/dir`；实测：对应分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.toolFrame.z.z | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 只读 `nJoints` 与 `joints[].type/dir`；实测：对应分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.partFrame.origin.x | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 不读 `partFrame`；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.partFrame.origin.y | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 不读 `partFrame`；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.partFrame.origin.z | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 不读 `partFrame`；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.partFrame.x.x | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 不读 `partFrame`；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.partFrame.x.y | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 不读 `partFrame`；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.partFrame.x.z | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 不读 `partFrame`；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.partFrame.y.x | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 不读 `partFrame`；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.partFrame.y.y | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 不读 `partFrame`；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.partFrame.y.z | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 不读 `partFrame`；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.partFrame.z.x | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 不读 `partFrame`；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.partFrame.z.y | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 不读 `partFrame`；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnSingular_Distance | XnKinChain.partFrame.z.z | NA | 审计结论：**不适用（NA）**——`XnSingular_Distance` 不读 `partFrame`；实测：该分量置 NaN 时入口仍 XN_OK 且出参逐位不变 ⇒ 不做过度校验 | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.origin.x | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.origin.y | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.origin.z | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.x.x | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.x.y | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.x.z | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.y.x | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.y.y | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.y.z | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.z.x | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.z.y | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.frame.z.z | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
+STRUCTFLOAT-FAMILY | XnWcs@include/XN/Machine/Machine.h | 族级登记：浮点经**数组**承载 ⇒ 静态不可逐字段枚举（`XnWcs.shift[3]`）——**逐元素**校验：`XnIkXf_Compose`（src/IK/PostXf.cpp:204，本批新增守卫）与 `XnIkXf_SwappedWcs`（src/IK/PostXf.cpp:249，既有守卫）两处都判 `shift[0..2]` 的有限性 ⇒ 非有限 ⇒ XN_BAD_PARAM（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_Compose | XnWcs.rotary | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W84 | W84 Machine组
+STRUCTFLOAT | XnIkXf_SwappedWcs | XnWcs.rotary | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM）：判据与错误码原样保留（实测） | W84 | W84 Machine组
