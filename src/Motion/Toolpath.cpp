@@ -109,6 +109,26 @@
  *         本守卫**排在既有守卫之后**⇒ "既有的坏值组合"仍由既有守卫按原错误码拒绝）。
  *         值域口径**待裁**：公共头的 `@retval` 尚未列本项（**契约缺口**，由负责人
  *         补文档；D-118 ③ 已把"公共头枚举字段改 `int32_t`"登记为 0.2.0 的专门动作）。
+ *         **rev6 兑现 D-149 的 `link` 侧**：`XN_LINK_STATION`（工位/换面段开始）已
+ *         收录 ⇒ 本层与 `src/IO/CL.cpp` 的集合**重新一致**（两侧都含该值：IO 侧
+ *         由 W109 追加，本层由 W108 追加）⇒ 带工位标记的 Move **进得了 IR**，
+ *         写出器（`src/Post/Emitter.cpp`，W105 已放行）才能按标记切换工件坐标系。
+ *         **只追加这一个具体值**⇒ 值域外的取值（如 6 / 99）**仍** `XN_BAD_PARAM`
+ *         （**不**放宽成"任何枚举值都收"）。
+ *      ⑩ **连刀层会改写切块首条的 `link` 标记**（D-149 的工位标记在 L7 内**被吞**）：
+ *         现象——`src/Motion/Link.cpp` 的 `XnLink_Connect` 在两处**改写**切块首条
+ *         Move 的 `link`：① `Link.cpp:486`（`markCut` 补打 CUT）把首条的 `link`
+ *         **覆盖**为 `XN_LINK_CUT` ⇒ 首条若带 `XN_LINK_STATION` 则该标记**丢失**；
+ *         ② `Link.cpp:464-467` 的"下降段"按"首条是否为 CUT"二选一生成
+ *         `XN_LINK_CUT` / `XN_LINK_NONE`，并在 `Link.cpp:481-484` **跳过**原首条
+ *         ⇒ 带 `XN_LINK_STATION` 的首条被**整体替换**。依据——D-149（`23 篇` §③ 3）：
+ *         工位标记必须在 IR 里**存活到写出器**（写出器按 `XN_LINK_STATION` 切换工件
+ *         坐标系）；`Link.cpp` 的补打 CUT 契约（其文件头 R3）只说"切块首条打 CUT"，
+ *         **未说**"覆盖既有的 STATION"。处置——**本波不改 `Link.cpp`**（不在本组路权
+ *         内）⇒ 本层**如实登记**，不在实现里偷偷绕过；本层写入门**照常放行**
+ *         `XN_LINK_STATION`（否则带标记的 Move 连 IR 都进不去 ⇒ 问题只会更靠后暴露）。
+ *         待裁——由负责人裁决连刀层的标记优先级（如"STATION 优先于 CUT 补打"，或
+ *         "连刀层不覆盖既有非 NONE 标记"），改动落在 `src/Motion/Link.cpp`。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、math/pos、motion/toolpath
  *  导出:   XnToolpath_Create / _Reserve / _Push / _Count / _At / _Stats
@@ -131,6 +151,12 @@
  *      2026-10-20  rev5  **清掉「读枚举判越界」UB**：全部枚举读点改**按位取值**
  *                     （`sEnumRaw`）+ **按整数值**判；按值枚举形参改 `const E&`；
  *                     写入端**新增**枚举字段值域守卫（`XN_BAD_PARAM`，见缺口 ⑨）
+ *      2026-10-20  rev6  W108 / D-149：**写入门放行 `XN_LINK_STATION`**（工位/换面
+ *                     段开始）⇒ 带该标记的 Move **进得了 IR**（写出器侧 W105 已放行）
+ *                     ⇒ 换面标记贯通。**只追加这一个具体值**：值域外仍 `XN_BAD_PARAM`；
+ *                     既有枚举值 0..4 与既有守卫的判据/顺序/错误码**一字不动**。
+ *                     连带登记缺口 ⑩（连刀层 `Link.cpp` 会改写切块首条的 `link`
+ *                     ⇒ 标记在 L7 内被吞；**本波不改该文件**，待负责人裁决）
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -312,6 +338,7 @@ bool sMoveEnumsInDomain(const XnMove& mv)
     case XN_LINK_RETRACT:
     case XN_LINK_SUB_BEGIN:
     case XN_LINK_SUB_END:
+    case XN_LINK_STATION:   // 工位/换面段开始（D-149；枚举追加，既有值未动）
         break;
     default:
         return false;

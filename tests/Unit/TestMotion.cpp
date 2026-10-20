@@ -24,6 +24,10 @@
  *         一个 Move 的 `pt`）与**终点**到 `center` 的距离必须等于 `radius`；首条即
  *         圆弧（无前点）⇒ 一并拒绝。判据**通用**（不特判"起点落在圆心"）⇒ 垃圾
  *         进就报错，不产出"看起来正常"的刀路。
+ *      ⑤ **`link` 的值域是**"逐个列出的具体值"（D-149）：`XN_LINK_STATION`（工位/
+ *         换面段开始）**必须放行**（否则带该标记的 Move 进不了 IR ⇒ 写出器无法按
+ *         标记切换工件坐标系 ⇒ 门面路径不可达）；**值域外仍须拒**（`XN_BAD_PARAM`）
+ *         ⇒ **既不漏放、也不放宽**；既有枚举值 0..4 的行为**逐位不变**。
  *
  *      **确定性优先于速度**（P6）：同一输入两次生成的 IR 必须**逐字节相同**。
  *      本用例对进退刀构造与统计汇总各做一次"两次生成、逐字节比对"。
@@ -83,6 +87,17 @@
  *      ⑥ **第三类浮点入参（结构体指针承载）**（D-94）——四段全文见用例内的断言段注释
  *         （`XnEntryOpts` / `XnSmoothOpts` / **`XnCornerOpts` + `XnTool`** /
  *         **`XnLinkOpts` + `XnLinkBlock`**）。
+ *      ⑦ 现象——**连刀层会改写切块首条的 `link` 标记**：`src/Motion/Link.cpp` 的
+ *         `XnLink_Connect` 在 `Link.cpp:486`（补打 CUT）把切块首条的 `link`
+ *         **覆盖**为 `XN_LINK_CUT`，并在 `Link.cpp:464-467` / `481-484`（下降段
+ *         改写 + 跳过原首条）**整体替换**首条 ⇒ 首条若带 `XN_LINK_STATION`，
+ *         **工位标记在 L7 内被吞**（进不了写出器）。
+ *         依据——D-149（`23 篇` §③ 3）：工位标记必须存活到写出器。
+ *         处置——**本波不改 `src/Motion/Link.cpp`**（不在本组路权内）⇒ 本用例
+ *         **只在 IR 写入门层**断言 `XN_LINK_STATION` 的放行/收紧，**不断言**
+ *         连刀后的标记存活（那是连刀层的契约，待裁决）。
+ *         待裁——由负责人裁决连刀层的标记优先级（见 `src/Motion/Toolpath.cpp`
+ *         文件头缺口 ⑩）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/{Entry,Smooth,Corner,Link,Toolpath}.h
@@ -94,6 +109,11 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev12 W108：并入 D-149 的 **`link` 值域**断言（用例
+ *                     `Unit.MotionIrKindInvariant` 内，**未新增用例名**）：
+ *                     `XN_LINK_STATION` 放行（`XN_OK` + 读回**逐位**相等 +
+ *                     整条 Move 逐字节相同）、值域外（6 / 99）**仍** `XN_BAD_PARAM`
+ *                     且流长不变、既有枚举值 0..4 **仍**放行且读回逐字节相同
  *      2026-10-20  rev11 W93：并入 D-94 第三类浮点入参的**连刀族**矩阵
  *                     （`XnLinkOpts` 选项域 5 字段**恒判** + `XnLinkBlock` 块域
  *                     按"读取条件的镜像"判：`zTop` 恒判、`wallNormal` 按
@@ -528,6 +548,68 @@ XN_TEST(Unit, MotionIrKindInvariant)
         XN_CHECK_STATUS(XnToolpath_At(tp, before, &view));
         XN_REQUIRE_TRUE(view != nullptr);
         XN_CHECK_TRUE(memcmp(view, &src, sizeof(XnMove)) == 0);
+    }
+
+    /* ── D-149：`link` 的**值域**——工位/换面标记 `XN_LINK_STATION` 放行 ─────
+     *
+     * 契约：`XnLinkKind` **枚举追加** `XN_LINK_STATION = 5`（既有值 0..4 一个未动
+     *       ⇒ 零布局变化）。工位/换面标记必须**存活到写出器**（写出器按它切换
+     *       工件坐标系）⇒ **IR 写入门必须放行它**：放行前，带该标记的 Move
+     *       **进不了 IR**（`XN_BAD_PARAM`）⇒ 门面路径不可达。
+     * 依据：`src/Motion/Toolpath.cpp` 的 `sMoveEnumsInDomain`（与
+     *       `src/IO/CL.cpp` 的 `ValidateMove` 同一集合：IO 侧 W109 已含该值）。
+     * 处置：**只追加这一个具体值**——既不漏放（`XN_LINK_STATION` 必须进得来），
+     *       也**不放宽**（值域外仍拒）；既有枚举值 0..4 的行为**逐位不变**。
+     *
+     * 本块放在**最后**（"合法路径逐字节不变"块之后）：它会压入 Move ⇒ 放在前面
+     *   会挪动上面用例按 `nBefore` 取下标的断言的落点。 */
+    {
+        /* ① 工位/换面标记 ⇒ 放行，且读回**逐位**相等。 */
+        XnMove stMove = MakeMove(XN_MOVE_FEED, 31.0, 0.0, 0.0, 800.0);
+        stMove.link = XN_LINK_STATION;
+        const int32_t stBefore = XnToolpath_Count(tp);
+        XN_CHECK_STATUS(XnToolpath_Push(tp, &stMove));
+        XN_CHECK_EQ(XnToolpath_Count(tp), stBefore + 1);
+        const XnMove* stView = nullptr;
+        XN_CHECK_STATUS(XnToolpath_At(tp, stBefore, &stView));
+        XN_REQUIRE_TRUE(stView != nullptr);
+        /* 读回的 `link` 的**整数值**逐位等于 `XN_LINK_STATION`（按位取值，不读枚举值）。 */
+        int32_t stLinkRaw = 0;
+        memcpy(&stLinkRaw, &stView->link, sizeof(stLinkRaw));
+        int32_t stWantRaw = 0;
+        memcpy(&stWantRaw, &stMove.link, sizeof(stWantRaw));
+        XN_CHECK_EQ(stLinkRaw, stWantRaw);
+        XN_CHECK_EQ(stLinkRaw, static_cast<int32_t>(XN_LINK_STATION));
+        /* 整条 Move **逐字节相同**（写入端只校验、不修正）。 */
+        XN_CHECK_TRUE(memcmp(stView, &stMove, sizeof(XnMove)) == 0);
+
+        /* ② **反向判据**：值域外（6 / 99）⇒ **仍** `XN_BAD_PARAM`，流长不变
+         *    ⇒ 证明本波**只追加了一个具体值**，没有放宽成"什么都收"。 */
+        const int32_t badLinks[2] = {6, 99};
+        for (int32_t i = 0; i < 2; ++i) {
+            XnMove badLink = MakeMove(XN_MOVE_FEED, 32.0, 0.0, 0.0, 800.0);
+            memcpy(&badLink.link, &badLinks[i], sizeof(badLinks[i]));  // **按位写**（不写 `= 6`）
+            const int32_t badBefore = XnToolpath_Count(tp);
+            XN_CHECK_STATUS_EQ(XnToolpath_Push(tp, &badLink), XN_BAD_PARAM);
+            XN_CHECK_EQ(XnToolpath_Count(tp), badBefore);
+            XN_NOTE("link out-of-domain(%d) => XN_BAD_PARAM, count unchanged (%d)",
+                    badLinks[i], badBefore);
+        }
+
+        /* ③ 既有枚举值 0..4：**仍**放行，且读回**逐字节相同**（行为逐位不变）。 */
+        const XnLinkKind okLinks[5] = {XN_LINK_NONE, XN_LINK_CUT, XN_LINK_RETRACT,
+                                       XN_LINK_SUB_BEGIN, XN_LINK_SUB_END};
+        for (int32_t i = 0; i < 5; ++i) {
+            XnMove okLink = MakeMove(XN_MOVE_FEED, 33.0, 0.0, 0.0, 800.0);
+            okLink.link = okLinks[i];
+            const int32_t okBefore = XnToolpath_Count(tp);
+            XN_CHECK_STATUS(XnToolpath_Push(tp, &okLink));
+            XN_CHECK_EQ(XnToolpath_Count(tp), okBefore + 1);
+            const XnMove* okView = nullptr;
+            XN_CHECK_STATUS(XnToolpath_At(tp, okBefore, &okView));
+            XN_REQUIRE_TRUE(okView != nullptr);
+            XN_CHECK_TRUE(memcmp(okView, &okLink, sizeof(XnMove)) == 0);
+        }
     }
 
     XnArena_Destroy(arena);
