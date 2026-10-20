@@ -52,6 +52,10 @@
  *  线程:   ctx-confined（纯数据头；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  **只改注释**（W102 / D-142 ⑤）：`XnTemplate_Resolve` 补
+ *                    "引擎默认值 `defVal` 非有限 ⇒ `XN_BAD_PARAM`"；`XnTemplate_AskParams`
+ *                    补"参数表边界（`minVal`/`maxVal`）非有限 ⇒ `XN_BAD_PARAM`
+ *                    ⇒ **坏表不外借**"。**零 ABI 变化**。
  *      2026-10-19  rev1  初版（阶段一：L11 工艺规划契约冻结；工艺规划组）
  *============================================================================*/
 #ifndef XN_PLAN_TEMPLATE_H
@@ -338,7 +342,8 @@ XnStatus XnTemplate_SetOverride(XnHandle h, const XnOverride* ov);
  * @param[out] out  接收参数集合（**借用视图**，随 Arena 生命周期）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 空指针；**或 `ctx` 非空且 `ctx->stockDim` 为 NaN / ±Inf**
- *         ——**形态非法**。
+ *         ——**形态非法**；**或引擎默认值的 `defVal` 为 NaN / ±Inf**（默认值被
+ *         **物化进工艺参数集** ⇒ 非有限值直接进后续判据）。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_PLAN_FAULT 父链断裂、参数键不在策略参数表内、或单位漂移。
  * @note **解析只做一次扁平化**：按父链深度优先求出"根 → … → 本层"的覆盖序，
@@ -427,7 +432,10 @@ XnStatus XnTemplate_Find(const char* key, const XnSemVer* ver, XnHandle* out);
  * @param[out] params 接收参数描述数组指针（**借用视图**，指向注册时的表）。
  * @param[out] n      接收参数个数。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针。
+ * @retval XN_BAD_PARAM 空指针；**或参数描述表的边界（`minVal`/`maxVal`）为
+ *         `NaN` / `±Inf`**——**形态非法**（边界非有限 ⇒ 越界判据 `minVal <=
+ *         maxVal` **恒假** ⇒ **越界值被静默接受**）⇒ **坏表不外借**（合法表的
+ *         行为逐位不变）。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_PLAN_FAULT 模板绑定的策略未登记，或模板声明了参数表里没有的键。
  * @note **本入口同时是一次"模板 ↔ 策略"的一致性检查**：模板里出现的每个

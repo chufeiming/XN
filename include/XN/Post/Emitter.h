@@ -72,6 +72,11 @@
  *  线程:   ctx-confined（状态机实例由调用方独占；方言表与机床句柄只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  **只改注释**（W103 / D-143 ④③）：`XnEmitter_Move` 补
+ *                    "`mv` 的浮点字段（`pt`/`center`/`axis`/`a`/`b`/`c`）非有限 ⇒
+ *                    `XN_BAD_PARAM`"的 `@retval` 与危害说明（`center` 非有限 ⇒ 圆弧
+ *                    半径判据恒假 ⇒ **判据被架空**；`a`/`b`/`c` 非有限 ⇒ 角度原样写进
+ *                    NC 的 A/B/C 字）。**零 ABI 变化**。
  *      2026-10-19  rev1  初版（L10 后处理契约冻结：门面 `Post.h` 的内部拆分之一）
  *============================================================================*/
 #ifndef XN_POST_EMITTER_H
@@ -183,7 +188,11 @@ XnStatus XnEmitter_Begin(XnEmitter* em, const XnDialectTable* dialect,
  * @param[in]     mv    待消费的 Move（只读；`mv->structSize` 须为 `sizeof(XnMove)`）。
  * @param[in]     index 该 Move 在刀路中的序号（>= 0；用于块与 Move 的对应关系）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM `em`/`mv` 为 NULL、`structSize` 不符、序号为负或未 Begin。
+ * @retval XN_BAD_PARAM `em`/`mv` 为 NULL、`structSize` 不符、序号为负或未 Begin；
+ *         **或 `mv` 的浮点字段（`pt`/`center`/`axis`/`a`/`b`/`c`）为 `NaN` /
+ *         `±Inf`**——**形态非法**（`center` 非有限 ⇒ 圆弧半径判据 `fabs(r1-r2)>tol`
+ *         **恒假** ⇒ 判据被架空；`a`/`b`/`c` 非有限 ⇒ 角度原样写进 NC 的 A/B/C 字）。
+ *         校验置于**任何落笔之前** ⇒ 失败时**不改写**写出器既有状态。
  * @retval XN_POST_UNREPRESENTABLE 运动不可表达（圆弧 / 超限 / 关节角缺失）。
  * @retval XN_POST_DIALECT_UNKNOWN 方言缺所需能力（此时**不产出**任何块）。
  * @retval XN_POST_MACRO_ERROR 宏在本次事件中运行期出错。

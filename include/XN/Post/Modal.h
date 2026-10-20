@@ -46,6 +46,10 @@
  *  线程:   ctx-confined（判据为纯函数；状态由状态机独占）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  **只改注释**（W103 / D-143 ④③）：`XnModal_Join` 补
+ *                    "`mv` 的 `pt` 三分量或 `feed` 非有限 ⇒ `XN_BAD_PARAM`"的
+ *                    `@retval` 与危害说明（`pt` 非有限 ⇒ 段长判据恒真 ⇒ **静默判
+ *                    不可合并、调用方零告警**）。**零 ABI 变化**。
  *      2026-10-19  rev1  初版（L10 后处理契约冻结：门面 `Post.h` 的内部拆分之一）
  *      2026-10-20  rev2  **只改注释**（W88，D-94 第三类浮点入参审计）：`XnModal_Decide`
  *                    增"进给/转速非有限 ⇒ `XN_BAD_PARAM`"的 `@retval` 与判据说明；
@@ -252,6 +256,10 @@ XnStatus XnModal_Decide(const XnModalState* st, const XnModalEvent* mev,
  * @param[out] joinable  接收判定结果（非 0 = 可合并）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 形参为 NULL。
+ * @retval XN_BAD_PARAM **`mv` 的 `pt` 三分量或 `feed` 为 `NaN` / `±Inf`**——
+ *         **形态非法**（`pt` 非有限 ⇒ 段长判据恒真 ⇒ **静默判不可合并、调用方
+ *         零告警**；`feed` 非有限 ⇒ 进给相等判据静默失效）。校验置于**任何落笔
+ *         之前** ⇒ 失败时 `*joinable` **逐字节未改写**。
  * @retval XN_BAD_PARAM **`opts->joinTolMm` 为 NaN / Inf**。`<= 0` **合法**
  *         （0 = 用缺省 1e-6 mm）⇒ 守卫**只判非有限**。
  * @note 合并条件：两块均为直线切削（`XN_MOVE_FEED`）、刀具号相同、补偿模式

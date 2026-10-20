@@ -76,6 +76,11 @@
  *  线程:   immutable（纯编解码与校验，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  **只改注释**（W97 / D-143 ④③）：`XnProject_Validate` 与
+ *                    `XnProject_Write` 补"元信息容差（`chordTol`/`geomTol`/`surfTol`）
+ *                    非有限 ⇒ `XN_BAD_PARAM`"的 `@return` / `@retval` 与危害说明
+ *                    （非有限容差会被**原样持久化**进工程文件 ⇒ "打开时才炸"的雷）。
+ *                    **零 ABI 变化**（未改字段 / 类型 / 签名）。
  *      2026-10-20  rev2  订正 `XnProject_Validate` 的 `@return` / `@retval` /
  *                    `@note 校验项`（**纯注释，零 ABI**）：旧措辞只写
  *                    `XN_IO_MALFORMED`，而**实现早已在 ⑨（表段记录数超限）返回
@@ -342,7 +347,11 @@ typedef struct XnProjectLoad {
  * @param[in]  arena  Arena（工程文件字节在其中分配）。
  * @param[out] out    接收工程文件字节（**借用视图**，随 Arena 生命周期）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法。
+ * @retval XN_BAD_PARAM 参数非法；**或 `proj->meta` 的容差（`chordTol`/`geomTol`/
+ *         `surfTol`）为 `NaN` / `±Inf`**——非有限容差会被**原样持久化**进工程
+ *         文件、读回时又原样还原 ⇒ 一颗"打开时才炸"的雷 ⇒ 写前即拒（**只报错、
+ *         不修正**：不夹值、不换缺省），校验置于**任何分配与落笔之前** ⇒ 失败时
+ *         `*out` 逐字节未改写。
  * @retval XN_IO_MALFORMED 内容不自洽（id 重复、引用不闭合、相对路径越界等）。
  * @retval XN_IO_LIMIT 产出字节数超出上限。
  * @retval XN_OOM Arena 配额不足。
@@ -379,9 +388,12 @@ XnStatus XnProject_Read(const uint8_t* data, int64_t len, const XnFormatLimits* 
  * @param[in]  limits 安全上限（可空 ⇒ 用引擎默认）。
  * @param[out] diag   接收诊断（`diag->structSize` 必须为 `sizeof(XnProjectDiag)`；
  *                    可空 ⇒ 不取诊断）。
- * @return XnStatus 自洽返回 `XN_OK`；否则返回 `XN_IO_MALFORMED`（内容不自洽）
- *         或 `XN_IO_LIMIT`（超出安全上限）。
- * @retval XN_BAD_PARAM 参数非法。
+ * @return XnStatus 自洽返回 `XN_OK`；否则返回 `XN_BAD_PARAM`（参数或**元信息
+ *         的浮点字段非有限**）、`XN_IO_MALFORMED`（内容不自洽）或 `XN_IO_LIMIT`
+ *         （超出安全上限）。
+ * @retval XN_BAD_PARAM 参数非法；**或 `proj->meta` 的容差（`chordTol`/`geomTol`/
+ *         `surfTol`）为 `NaN` / `±Inf`**——**形态非法**（容差非有限 ⇒ 后续一切
+ *         以它为"让开量"的判据恒假 ⇒ 静默答错）。
  * @retval XN_IO_MALFORMED 内容不自洽（详见 `diag`）。
  * @retval XN_IO_LIMIT 超出安全上限（**表段记录数**或**单字符串字节数**）——
  *         **超限不是"格式错"**：它与宿主可收紧的 `limits` 直接相关
