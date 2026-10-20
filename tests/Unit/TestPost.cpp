@@ -76,6 +76,22 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W88：**D-94 第三类浮点入参审计（Post 批）**——并入既有用例，
+ *                    **未新增用例名**（用例声明清单在 `tests/Framework/TestMain.cpp`）：
+ *                    ① `Unit.PostModalDecide` 补 ⑩⑪：合法入参的判定结果**逐字节
+ *                    指纹**（FNV-1a，含填充字节 ⇒ 零容差的位模式硬判据，D-93）+
+ *                    四个浮点字段（`st->feed`/`st->rpm`/`mev->feed`/`mev->rpm`）
+ *                    非有限 ⇒ `XN_BAD_PARAM` 且**出参逐字节未改写**（哨兵 0x5A）。
+ *                    ② `Unit.PostModalJoin` 补：`joinTolMm` 非有限 ⇒ `XN_BAD_PARAM`
+ *                    且出参哨兵未改写；并钉住 `XnModal_FitArcCheck` 的**既有守卫**
+ *                    （五个字段 ⇒ `XN_BAD_PARAM`；`sweepDeg` ⇒ `XN_OK` + 不可接受）。
+ *                    ③ `Unit.PostNcOutput` 补 ⑩：`XnNcCompare` 的算子浮点字段
+ *                    （族级：`XnNcOp` 经 `ops` **指针数组**间接到达）非有限 ⇒
+ *                    `XN_BAD_PARAM` 且出参逐字节未改写；外加**端到端**证据：非有限
+ *                    进给 ⇒ 发射器拒绝且**不产出任何块**（改前是产出**无 F 字**的
+ *                    块 ⇒ 程序与刀路不一致 ⇒ 过切）。
+ *                    ④ `Unit.PostDialectCapability` 补：`feedMax`/`rapidMax` 的
+ *                    **NA 处置**行为证据（本入口**不读** ⇒ 表仍合法）。
  *      2026-10-20  rev5  W83：并入 **Move 枚举字段越界**的**判别性断言**（D-109 ③）
  *                    ——在既有用例 `Unit.PostNcOutput` 内新增 ⑨：按**字节偏移**
  *                    **按位**注入越界值（`memcpy`，**不写 `= 99`**——把越界的整数
@@ -210,6 +226,25 @@ bool NcLineAt(const char* text, int32_t idx, const char** line)
     }
     *line = p;
     return true;
+}
+
+/// 逐字节 FNV-1a 哈希（64 位）——"合法入参**逐位**不变"的指纹。
+///
+/// @param p  字节首地址。
+/// @param n  字节数。
+/// @return 哈希值。
+/// @note 指纹覆盖**每一个字节**（含结构体填充字节）⇒ 任何一位变化都会改指纹 ⇒
+///       可用于"改前 / 改后**逐位**相同"的机械比对（D-93：精确可表示量用**位模式
+///       硬判据**，零容差）。
+uint64_t Fnv1a64(const void* p, size_t n)
+{
+    const uint8_t* b = static_cast<const uint8_t*>(p);
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n; ++i) {
+        h ^= static_cast<uint64_t>(b[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
 }
 
 /// 造一条零填充的 Move。
@@ -551,6 +586,114 @@ XN_TEST(Unit, PostModalDecide)
     memset(&dec, 0, sizeof(dec));
     dec.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
     XN_CHECK_STATUS_EQ(XnModal_Decide(&st, &badEv, &dec), XN_BAD_PARAM);
+
+    /* ── ⑩ 合法入参的判定结果（**逐位指纹**）：W88 的守卫不得改变合法路径 ────
+     * 指纹 = 判定结果结构体的**逐字节** FNV-1a 哈希（含填充字节 ⇒ 任何一位变化
+     * 都改指纹；D-93：精确可表示量用**位模式硬判据**，零容差）。
+     * 判别性实测：把 W88 的守卫改回去（改前）⇒ 本指纹**不变**（合法路径逐位
+     * 不变），而下面的坏值断言**变红**。 */
+    XnModalState legalSt = st;
+    legalSt.plane = XN_ARC_XY;
+    legalSt.motion = XN_MOVE_FEED;
+    legalSt.comp = XN_COMP_OFF;
+    legalSt.tool = 3;
+    legalSt.feed = 800.0;
+    legalSt.rpm = 3000.0;
+    XnModalEvent legalEv = ev;
+    legalEv.event = XN_EV_CUT_BEGIN;
+    legalEv.kind = XN_MOVE_FEED;
+    legalEv.plane = XN_ARC_XY;
+    legalEv.comp = XN_COMP_LEFT;
+    legalEv.tool = 3;
+    legalEv.feed = 1234.5;
+    legalEv.rpm = 3000.0;
+    XnModalDecision legalDec;
+    memset(&legalDec, 0, sizeof(legalDec));
+    legalDec.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+    XN_CHECK_STATUS(XnModal_Decide(&legalSt, &legalEv, &legalDec));
+    XN_CHECK_EQ(legalDec.needFeed, 1);         // 1234.5 != 800.0 ⇒ 须输出 F 字
+    XN_CHECK_EQ(legalDec.needSpindle, 0);     // 3000.0 == 3000.0 ⇒ 省略 S 字
+    XN_CHECK_EQ(legalDec.needPlane, 0);
+    XN_CHECK_EQ(legalDec.needMotion, 0);
+    XN_CHECK_EQ(legalDec.needComp, 1);
+    XN_CHECK_EQ(legalDec.full, 0);
+    XN_CHECK_EQ(legalDec.reason, XN_MODAL_REASON_COMP);
+    XN_NOTE("W88 legal-fingerprint decide=%016llx needFeed=%d needSpindle=%d "
+            "needComp=%d reason=%d",
+            static_cast<unsigned long long>(Fnv1a64(&legalDec, sizeof(legalDec))),
+            static_cast<int>(legalDec.needFeed), static_cast<int>(legalDec.needSpindle),
+            static_cast<int>(legalDec.needComp), static_cast<int>(legalDec.reason));
+
+    /* ── ⑪ 非有限浮点入参一律拒绝（D-94 第三类，W88）────────────────────────
+     * **要害**：判定层的判据是 `mev->feed != st->feed`，而 **NaN 与任何值的比较
+     * 恒为 true** ⇒ NaN 把"值不同才输出"判据**恒真化**；写出层又以
+     * `mv->feed > 0.0` 决定是否写 F 字 ⇒ **NaN > 0.0 为 false** ⇒ **F 字被静默
+     * 省略** ⇒ 程序里那一块**没有进给** ⇒ 机床沿用上一块的进给（首块则是机床
+     * 自身的缺省）⇒ **程序与刀路不一致 ⇒ 过切**（D-98：漏报 = 过切）。
+     * **处置**：只报错、绝不修正（不夹 0、不换缺省 ⇒ 自动修正，`00 篇` §3.3 禁）；
+     * 拒绝发生在**任何落笔之前** ⇒ **出参逐字节未改写**（哨兵整片 0x5A）。
+     * **`<= 0` 是合法值**（0 = "不假定任何进给/转速"）⇒ 守卫**只判非有限**。 */
+    const double kNan = std::numeric_limits<double>::quiet_NaN();
+    const double kInf = std::numeric_limits<double>::infinity();
+
+    /* ⑪.1 事件侧：进给 NaN / 转速 +Inf ─────────────────────────────────── */
+    {
+        XnModalDecision sentinel;
+        memset(&sentinel, 0x5A, sizeof(sentinel));
+        sentinel.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+        const XnModalDecision before = sentinel;
+
+        XnModalEvent nanFeed = legalEv;
+        nanFeed.feed = kNan;
+        XN_CHECK_STATUS_EQ(XnModal_Decide(&legalSt, &nanFeed, &sentinel),
+                           XN_BAD_PARAM);
+        XN_CHECK_TRUE(memcmp(&sentinel, &before, sizeof(sentinel)) == 0);
+
+        XnModalEvent infRpm = legalEv;
+        infRpm.rpm = kInf;
+        XN_CHECK_STATUS_EQ(XnModal_Decide(&legalSt, &infRpm, &sentinel),
+                           XN_BAD_PARAM);
+        XN_CHECK_TRUE(memcmp(&sentinel, &before, sizeof(sentinel)) == 0);
+    }
+
+    /* ⑪.2 状态侧：进给 NaN / 转速 -Inf ─────────────────────────────────── */
+    {
+        XnModalDecision sentinel;
+        memset(&sentinel, 0x5A, sizeof(sentinel));
+        sentinel.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+        const XnModalDecision before = sentinel;
+
+        XnModalState nanSt = legalSt;
+        nanSt.feed = kNan;
+        XN_CHECK_STATUS_EQ(XnModal_Decide(&nanSt, &legalEv, &sentinel),
+                           XN_BAD_PARAM);
+        XN_CHECK_TRUE(memcmp(&sentinel, &before, sizeof(sentinel)) == 0);
+
+        XnModalState infSt = legalSt;
+        infSt.rpm = -kInf;
+        XN_CHECK_STATUS_EQ(XnModal_Decide(&infSt, &legalEv, &sentinel),
+                           XN_BAD_PARAM);
+        XN_CHECK_TRUE(memcmp(&sentinel, &before, sizeof(sentinel)) == 0);
+    }
+
+    /* ⑪.3 **合法路径逐位不变**：有限值（含 `<= 0` 的"不假定"语义）仍照旧判定
+     * ⇒ 守卫只拦非有限，不拦合法值。 */
+    {
+        XnModalState zeroSt = legalSt;
+        zeroSt.feed = 0.0;                            // 合法：0 = 不假定任何进给
+        zeroSt.rpm = 0.0;
+        XnModalEvent zeroEv = legalEv;
+        zeroEv.feed = 0.0;
+        zeroEv.rpm = 0.0;
+        XnModalDecision zeroDec;
+        memset(&zeroDec, 0, sizeof(zeroDec));
+        zeroDec.structSize = static_cast<int32_t>(sizeof(XnModalDecision));
+        XN_CHECK_STATUS(XnModal_Decide(&zeroSt, &zeroEv, &zeroDec));
+        XN_CHECK_EQ(zeroDec.needFeed, 0);
+        XN_CHECK_EQ(zeroDec.needSpindle, 0);
+        XN_CHECK_EQ(zeroDec.needComp, 1);
+        XN_CHECK_EQ(zeroDec.reason, XN_MODAL_REASON_COMP);
+    }
 }
 
 // ── L10-② 块合并判据：共线不可证明 ⇒ 拒绝合并（不"合并并吃掉偏差"）────────
@@ -634,6 +777,99 @@ XN_TEST(Unit, PostModalJoin)
     fit.radius = 0.0;                                // 半径非正 ⇒ 拟合不成立
     XN_CHECK_STATUS(XnModal_FitArcCheck(&opts, &fit, &acceptable));
     XN_CHECK_EQ(acceptable, 0);
+
+    /* ── 非有限浮点入参一律拒绝（D-94 第三类，W88）──────────────────────────
+     * ① **`opts->joinTolMm`**：它是**调用方给出的数值判据**，NaN / Inf 既非
+     *    "`<= 0` 用缺省"也非具体容差 ⇒ 参数值非法。**要害**：缺省口径是
+     *    `joinTolMm > 0.0`，而 **NaN > 0.0 为 false** ⇒ NaN 被**静默换成缺省
+     *    1e-6 mm**（调用方给的容差从未生效）；`+Inf` 则让容差恒真 ⇒ 每一对相邻
+     *    块都被判"退化" ⇒ 合并恒被拒。两者都是**静默改写调用方的参数**（属
+     *    "自动修正"，`00 篇` §3.3 禁）⇒ 改为**只报错、绝不修正**。
+     *    拒绝发生在 `*joinable = 0;` **之前** ⇒ **出参逐字节未改写**。
+     * ② **`XnModal_FitArcCheck` 的既有守卫**（**判据与错误码原样保留**，D-102 ①）：
+     *    半径 / 弦高偏差 / 张角误差 / 两个拟合容差任一非有限 ⇒ `XN_BAD_PARAM`
+     *    （**既有守卫**，本批未动）；张角 `sweepDeg` 非有限 ⇒ **判为不可接受**
+     *    （`XN_OK` + `acceptable = 0`）——它只参与"整圆自洽性"判定，**不是参数
+     *    形态非法** ⇒ 按既有判据报错即拒，**不改判据也不改错误码**。
+     * ③ **`<= 0` 是合法值**（0 = 用缺省）⇒ 守卫**只判非有限**。 */
+    {
+        int32_t joinSentinel = 0x5A5A5A5A;
+        XnModalOpts badTol = opts;
+        badTol.joinTolMm = std::numeric_limits<double>::quiet_NaN();
+        XN_CHECK_STATUS_EQ(XnModal_Join(&badTol, &a, &b, &joinSentinel),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(joinSentinel, 0x5A5A5A5A);       // 出参哨兵未被改写
+
+        joinSentinel = 0x5A5A5A5A;
+        badTol.joinTolMm = std::numeric_limits<double>::infinity();
+        XN_CHECK_STATUS_EQ(XnModal_Join(&badTol, &a, &b, &joinSentinel),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(joinSentinel, 0x5A5A5A5A);
+
+        /* 合法路径：`<= 0` 用缺省 1e-6 mm（**不是**非法值）⇒ 行为逐位不变。 */
+        XnModalOpts legalTol = opts;
+        legalTol.joinTolMm = 0.0;
+        int32_t legalJoin = 99;                       // 哨兵
+        XN_CHECK_STATUS(XnModal_Join(&legalTol, &a, &b, &legalJoin));
+        XN_CHECK_EQ(legalJoin, 0);
+        XN_NOTE("W88 legal-fingerprint join tol=0 joinable=%d", static_cast<int>(legalJoin));
+    }
+    {
+        /* 既有守卫（PRE-EXISTING）：五个字段非有限 ⇒ `XN_BAD_PARAM`，出参未改写。 */
+        XnModalOpts fitOpts = opts;
+        fitOpts.enableArcFit = 1;
+        XnArcFit fit2;
+        memset(&fit2, 0, sizeof(fit2));
+        fit2.structSize = static_cast<int32_t>(sizeof(XnArcFit));
+        fit2.radius = 10.0;
+        fit2.maxDevMm = 0.0001;
+        fit2.sweepErrDeg = 0.001;
+        const int32_t kSentinel = 0x5A5A5A5A;
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+        const double kInf = std::numeric_limits<double>::infinity();
+
+        int32_t acc = kSentinel;
+        XnArcFit nanRadius = fit2;
+        nanRadius.radius = kNan;
+        XN_CHECK_STATUS_EQ(XnModal_FitArcCheck(&fitOpts, &nanRadius, &acc),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(acc, kSentinel);
+
+        acc = kSentinel;
+        XnArcFit nanDev = fit2;
+        nanDev.maxDevMm = kNan;
+        XN_CHECK_STATUS_EQ(XnModal_FitArcCheck(&fitOpts, &nanDev, &acc),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(acc, kSentinel);
+
+        acc = kSentinel;
+        XnArcFit nanErr = fit2;
+        nanErr.sweepErrDeg = kNan;
+        XN_CHECK_STATUS_EQ(XnModal_FitArcCheck(&fitOpts, &nanErr, &acc),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(acc, kSentinel);
+
+        acc = kSentinel;
+        XnModalOpts nanTol = fitOpts;
+        nanTol.fitTolMm = kInf;
+        XN_CHECK_STATUS_EQ(XnModal_FitArcCheck(&nanTol, &fit2, &acc),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(acc, kSentinel);
+
+        acc = kSentinel;
+        XnModalOpts nanTolDeg = fitOpts;
+        nanTolDeg.fitTolDeg = kNan;
+        XN_CHECK_STATUS_EQ(XnModal_FitArcCheck(&nanTolDeg, &fit2, &acc),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(acc, kSentinel);
+
+        /* 张角非有限 ⇒ **判为不可接受**（既有口径：`XN_OK` + `acceptable = 0`）。 */
+        acc = kSentinel;
+        XnArcFit nanSweep = fit2;
+        nanSweep.sweepDeg = kNan;
+        XN_CHECK_STATUS(XnModal_FitArcCheck(&fitOpts, &nanSweep, &acc));
+        XN_CHECK_EQ(acc, 0);
+    }
 }
 
 // ── L10-③ 方言表：能力位是"能不能表达"的唯一判据 ─────────────────────────
@@ -744,6 +980,36 @@ XN_TEST(Unit, PostDialectCapability)
     XN_CHECK_STATUS_EQ(XnDialect_Find(nullptr, &found), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnDialect_Register(nullptr, mine), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnDialect_Register("w31_nofull", nullptr), XN_BAD_PARAM);
+
+    /* ── `XnDialectTable.feedMax` / `rapidMax`：**本入口不读** ⇒ 处置 NA ──────
+     * 审计结论（D-94 第三类，W88）：这两个 double 在**全树**内**只被初始化**
+     * （八个内置表一律置 0.0 = "不限"）⇒ **没有任何入口读它们** ⇒ 对它们做
+     * 非有限校验属**过度校验**（把不读的字段当入参校验 ⇒ 误拒合法调用方）⇒
+     * 处置 **NA**（逐条见交付报告的判定表）。
+     * **行为证据**：把二者置成 NaN / Inf，方言表**仍然合法**——表自洽性校验与
+     * 能力位判定**全部照旧通过** ⇒ 证明这些入口**不读**它们。
+     * ⚠️ **待裁（本批已登记，未改）**：这两个字段是**只写不读**的"活字段"——
+     * 表里声明了"进给上限 / 快移上限"却**从不执行**（写出层直接写 `mv->feed`）。
+     * 若日后接通上限夹紧，**夹紧属"自动修正"**（`00 篇` §3.3）⇒ 须另立裁决，
+     * 且本断言须同步改写。 */
+    {
+        XnDialectTable nanLimits = *fanuc;
+        nanLimits.feedMax = std::numeric_limits<double>::quiet_NaN();
+        nanLimits.rapidMax = std::numeric_limits<double>::infinity();
+        XN_CHECK_STATUS(XnDialect_Validate(&nanLimits));   // 不读 ⇒ 仍合法
+        int32_t cap = 99;                                   // 哨兵
+        XN_CHECK_STATUS(XnDialect_Capable(&nanLimits, XN_DIALECT_CAP_ARC_XY, &cap));
+        XN_CHECK_EQ(cap, 1);
+        XN_CHECK_STATUS(XnDialect_Capable(&nanLimits,
+                                          static_cast<uint32_t>(XN_DIALECT_CAP_ARC_XY) |
+                                              static_cast<uint32_t>(XN_DIALECT_CAP_TROCHOID),
+                                          &cap));
+        XN_CHECK_EQ(cap, 0);
+        /* NaN 的**位模式原样保留**（未被静默换成缺省）：NaN != NaN 恒真。 */
+        XN_CHECK_TRUE(nanLimits.feedMax != nanLimits.feedMax);
+        XN_NOTE("W88 dialect-limits: feedMax/rapidMax 为**只写不读**字段（NA）——"
+                "表声明了上限却从不执行，待裁（夹紧属自动修正）");
+    }
 }
 
 // ── L10-④ NC 产出：格式合法 / 语义等价 / 逐字节确定 / 不可表达即报错 ────────
@@ -1404,6 +1670,163 @@ XN_TEST(Unit, PostNcOutput)
             XN_CHECK_EQ(r.nLines, kSentinel);
             XN_CHECK_EQ(r.nModalSaved, kSentinel);
             XN_CHECK_EQ(r.bytes, kSentinel);
+            XN_CHECK_TRUE(r.text == nullptr);
+        }
+    }
+
+    /* ── ⑩ **结构体承载浮点的入参审计**（D-94 第三类，W88）───────────────────
+     * ⑩.1 **`XnNcCompare` 的算子浮点字段**（族级：`XnNcOp` 的八个 double 经
+     *      `XnNcNorm.ops` 的**指针数组**间接到达 ⇒ 门禁静态不可逐字段枚举 ⇒
+     *      按**族级**登记）。**要害**：本入口的判据是 `fabs(a - b) > 1e-6`，而
+     *      **NaN 与任何值的比较恒为 false** ⇒ NaN 算子**穿过**判据 ⇒ **差异被
+     *      静默漏报** ⇒ 两个**不同**的程序被判"逐算子等价"⇒ **G8 语义等价门禁
+     *      被架空** ⇒ 模态压缩的真缺陷可以蒙混过关（D-98：漏报 = 过切）。
+     *      **处置**：只报错（`XN_BAD_PARAM`）、绝不修正；拒绝发生在 `*out = r;`
+     *      **之前** ⇒ **出参逐字节未改写**。
+     * ⑩.2 **端到端**：`XnEmitter_Move` 喂**非有限进给** ⇒ 改后 `XN_BAD_PARAM`
+     *      且**不产出任何块**；改前（守卫缺位）则是 `XN_OK` 且产出一个**没有 F
+     *      字**的运动块（写出层以 `mv->feed > 0.0` 决定是否写 F 字 ⇒ **NaN > 0.0
+     *      为 false** ⇒ F 字被静默省略）⇒ 机床沿用上一块的进给 ⇒ **程序与刀路
+     *      不一致 ⇒ 过切**。
+     * ⑩.3 **合法路径逐位不变**：有限算子 ⇒ 等价判定照旧（`equivalent = 1`）。 */
+    {
+        XnNcOp goodOps[2];
+        memset(goodOps, 0, sizeof(goodOps));
+        for (int32_t i = 0; i < 2; ++i) {
+            goodOps[i].structSize = static_cast<int32_t>(sizeof(XnNcOp));
+            goodOps[i].kind = XN_NC_OP_MOTION;
+            goodOps[i].motion = XN_MOVE_FEED;
+            goodOps[i].plane = XN_ARC_XY;
+            goodOps[i].comp = XN_COMP_OFF;
+            goodOps[i].end = XnVec3{1.0 + static_cast<double>(i), 2.0, 3.0};
+            goodOps[i].feed = 800.0;
+            goodOps[i].rpm = 3000.0;
+        }
+        XnNcNorm nA;
+        memset(&nA, 0, sizeof(nA));
+        nA.structSize = static_cast<int32_t>(sizeof(XnNcNorm));
+        nA.nOps = 2;
+        nA.ops = goodOps;
+        XnNcNorm nB;
+        memset(&nB, 0, sizeof(nB));
+        nB.structSize = static_cast<int32_t>(sizeof(XnNcNorm));
+        nB.nOps = 2;
+        nB.ops = goodOps;
+
+        /* ⑩.1-a 合法路径：两份相同 ⇒ 逐算子等价。 */
+        XnNcCompareResult legalCmp;
+        memset(&legalCmp, 0, sizeof(legalCmp));
+        legalCmp.structSize = static_cast<int32_t>(sizeof(XnNcCompareResult));
+        XN_CHECK_STATUS(XnNcCompare(&nA, &nB, &legalCmp));
+        XN_CHECK_EQ(legalCmp.equivalent, 1);
+        XN_CHECK_EQ(legalCmp.firstDiff, -1);
+        XN_CHECK_EQ(legalCmp.diffKind, XN_NC_DIFF_NONE);
+        XN_NOTE("W88 legal-fingerprint compare=%016llx equivalent=%d firstDiff=%d",
+                static_cast<unsigned long long>(
+                    Fnv1a64(&legalCmp, sizeof(legalCmp))),
+                static_cast<int>(legalCmp.equivalent),
+                static_cast<int>(legalCmp.firstDiff));
+
+        /* ⑩.1-b 非有限算子 ⇒ `XN_BAD_PARAM`，且出参逐字节未改写。 */
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+        const double kInf = std::numeric_limits<double>::infinity();
+        const size_t kFloatOff[9] = {
+            offsetof(XnNcOp, end.x),     offsetof(XnNcOp, end.y),
+            offsetof(XnNcOp, end.z),     offsetof(XnNcOp, center.x),
+            offsetof(XnNcOp, center.y),  offsetof(XnNcOp, center.z),
+            offsetof(XnNcOp, radius),    offsetof(XnNcOp, feed),
+            offsetof(XnNcOp, rpm) };
+        for (int32_t f = 0; f < 9; ++f) {
+            XnNcOp badOps[2];
+            memcpy(badOps, goodOps, sizeof(badOps));
+            const double badVal = (f == 8) ? kInf : kNan;
+            memcpy(reinterpret_cast<uint8_t*>(&badOps[1]) + kFloatOff[f],
+                   &badVal, sizeof(badVal));
+            XnNcNorm nBad;
+            memset(&nBad, 0, sizeof(nBad));
+            nBad.structSize = static_cast<int32_t>(sizeof(XnNcNorm));
+            nBad.nOps = 2;
+            nBad.ops = badOps;
+
+            XnNcCompareResult sentinel;
+            memset(&sentinel, 0x5A, sizeof(sentinel));
+            sentinel.structSize = static_cast<int32_t>(sizeof(XnNcCompareResult));
+            const XnNcCompareResult before = sentinel;
+            XN_CHECK_STATUS_EQ(XnNcCompare(&nBad, &nB, &sentinel), XN_BAD_PARAM);
+            XN_CHECK_TRUE(memcmp(&sentinel, &before, sizeof(sentinel)) == 0);
+        }
+
+        /* ⑩.1-c 算子数非零却无算子数组（自相矛盾）⇒ 拒绝（不崩）。 */
+        {
+            XnNcNorm nNull;
+            memset(&nNull, 0, sizeof(nNull));
+            nNull.structSize = static_cast<int32_t>(sizeof(XnNcNorm));
+            nNull.nOps = 1;
+            nNull.ops = nullptr;
+            XnNcCompareResult sentinel;
+            memset(&sentinel, 0x5A, sizeof(sentinel));
+            sentinel.structSize = static_cast<int32_t>(sizeof(XnNcCompareResult));
+            XN_CHECK_STATUS_EQ(XnNcCompare(&nNull, &nB, &sentinel), XN_BAD_PARAM);
+        }
+
+        /* ⑩.2 端到端：非有限进给 ⇒ 发射器拒绝（**不静默省略 F 字**）。 */
+        {
+            const XnDialectTable* fanuc2 = nullptr;
+            XN_CHECK_STATUS(XnDialect_Builtin(XN_DIALECT_FANUC, &fanuc2));
+            XN_REQUIRE_TRUE(fanuc2 != nullptr);
+            XnEmitter* em = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &em));
+            XN_REQUIRE_TRUE(em != nullptr);
+            XnEmitterOpts eo;
+            memset(&eo, 0, sizeof(eo));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eo));
+            eo.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(em, fanuc2, &eo));
+
+            XnMove nanFeed = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+            nanFeed.feed = kNan;
+            XN_CHECK_STATUS_EQ(XnEmitter_Move(em, &nanFeed, 0), XN_BAD_PARAM);
+            /* ⚠️ **如实登记**：拒绝发生在**模态判定**（发射器第 ⑩ 步），而**程序头**
+             * 在第 ① 步已写出 ⇒ 发射器**内部**状态此时已含程序头 ⇒ "拒绝在**任何
+             * 落笔之前**"**只对判定层成立**，对发射器整体**不成立**。但**调用方拿
+             * 不到半截程序**：门面在失败时**不交付任何 NC**（见下一段）。 */
+            XN_NOTE("W88: 非有限进给 ⇒ 发射器在模态判定处拒绝；程序头在判定之前已写出"
+                    "（发射器内部状态含程序头）⇒ 但门面失败时**不交付 NC**");
+        }
+
+        /* ⑩.2′ **门面层**（`XnPost_Run`）：非有限进给 ⇒ 报错且**不产出任何 NC**。
+         *   注入位置：**已入库**的 Move（IR 写入门自身拒绝非有限值 ⇒ 只能在入库
+         *   之后按位改写）⇒ 与 ⑨-b 的注入手法同形。 */
+        {
+            XnToolpath* tpNan = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &tpNan));
+            XnMove m0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 10.0, 0.0, 1);
+            XN_CHECK_STATUS(XnToolpath_Push(tpNan, &m0));
+            XnMove m1 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 10.0, 800.0, 1);
+            XN_CHECK_STATUS(XnToolpath_Push(tpNan, &m1));
+            const XnMove* stored = nullptr;
+            XN_CHECK_STATUS(XnToolpath_At(tpNan, 1, &stored));
+            XN_REQUIRE_TRUE(stored != nullptr);
+            const double badFeed = kNan;
+            memcpy(&const_cast<XnMove*>(stored)->feed, &badFeed, sizeof(badFeed));
+
+            XnPostOpts o = MakePostOpts();
+            XnPostResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            const int32_t kS = 0x5A5A5A5A;
+            r.nBlocks = kS;
+            r.nLines = kS;
+            r.nModalSaved = kS;
+            r.bytes = kS;
+            XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tpNan, &o, arena, &r),
+                               XN_BAD_PARAM);
+            /* 失败路径**不改写调用方出参** ⇒ 哨兵原样还在；且**没有产出任何 NC**
+             * （`text` 仍为空）⇒ 改前那种"无 F 字的运动块"**根本不会交付给用户**。 */
+            XN_CHECK_EQ(r.nBlocks, kS);
+            XN_CHECK_EQ(r.nLines, kS);
+            XN_CHECK_EQ(r.nModalSaved, kS);
+            XN_CHECK_EQ(r.bytes, kS);
             XN_CHECK_TRUE(r.text == nullptr);
         }
     }

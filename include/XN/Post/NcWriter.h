@@ -48,6 +48,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（L10 后处理契约冻结：门面 `Post.h` 的内部拆分之一）
+ *      2026-10-20  rev2  **只改注释**（W88，D-94 第三类浮点入参审计）：`XnNcCompare`
+ *                    增"算子含非有限浮点 ⇒ `XN_BAD_PARAM`"的 `@retval` 与判据说明
+ *                    （`XnNcOp` 的浮点承载经 `ops` **指针数组**间接到达 ⇒ 族级登记）。
+ *                    **零 ABI 变化**（未改字段 / 类型 / 签名）。
  *============================================================================*/
 #ifndef XN_POST_NCWRITER_H
 #define XN_POST_NCWRITER_H
@@ -343,8 +347,13 @@ XnStatus XnNcNormalize(XnArena* arena, const char* text, int64_t bytes,
  * @param[out] out 接收比对结果（`out->structSize` 须为 `sizeof(XnNcCompareResult)`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 形参为 NULL 或 `structSize` 不符。
+ * @retval XN_BAD_PARAM **算子含非有限浮点**（`XnNcOp` 的 `end` / `center` /
+ *         `radius` / `feed` / `rpm` 任一为 NaN / Inf）或算子数非零而无算子数组。
  * @note 等价判据：算子数相同，且逐算子的**种类、几何、模态、刀号**相同；
  *       数值比较按归一精度（`1e-6`）判等，故纯格式化差异不算不等价。
+ * @note **非有限算子必须拒绝而非判"等价"**：判据是 `fabs(a - b) > 1e-6`，而
+ *       **NaN 与任何值的比较恒为 false** ⇒ NaN 会让**差异被静默漏报** ⇒ 两份
+ *       不同的程序被判"逐算子等价" ⇒ 等价性门禁被架空（D-98：漏报 = 过切）。
  * @note 失败时**不写** `*out`（17 篇 §3.1 的失败契约）。
  */
 XnStatus XnNcCompare(const XnNcNorm* a, const XnNcNorm* b,

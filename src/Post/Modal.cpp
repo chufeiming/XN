@@ -117,6 +117,21 @@
  *      2026-10-20  rev4  **D-64 全树浮点入参审计的同族补齐**：`XnModal_FitArcCheck`
  *                      的 `maxDevMm`/`sweepErrDeg`/`fitTolMm`/`fitTolDeg` 非有限 ⇒
  *                      `XN_BAD_PARAM`（`sweepDeg` 口径待裁，见说明段缺口 ⑩）。
+ *      2026-10-20  rev5  **W88：D-94 第三类浮点入参审计（Post 批）**：
+ *                      ① `XnModal_Decide` 增四个浮点字段（`st->feed`/`st->rpm`/
+ *                         `mev->feed`/`mev->rpm`）的逐字段 `isfinite` 守卫 ⇒ 非有限
+ *                         ⇒ `XN_BAD_PARAM`（**置于任何落笔之前** ⇒ `*dec` 逐字节
+ *                         未改写）；**要害**：NaN 让"值不同才输出"判据恒真化，而
+ *                         写出层以 `feed > 0.0` 决定是否写 F 字 ⇒ **NaN > 0.0 为
+ *                         false** ⇒ **F 字被静默省略** ⇒ 程序该块没有进给 ⇒ 过切。
+ *                      ② `XnModal_Join` 增 `opts->joinTolMm` 的 `isfinite` 守卫 ⇒
+ *                         非有限 ⇒ `XN_BAD_PARAM`（置于 `*joinable = 0;` **之前**
+ *                         ⇒ 出参哨兵未改写）；**要害**：NaN 被缺省口径
+ *                         `joinTolMm > 0.0` **静默换成 1e-6 mm**（自动修正）。
+ *                         ③ **`<= 0` 是合法值**（用缺省）⇒ 两个守卫**只判非有限**。
+ *                         既有守卫（`structSize` / 空指针 / `radius` 的 NaN 判定 /
+ *                         `maxDevMm` 与两个容差的非有限判定 / `sweepDeg` 的非有限
+ *                         判定）**判据与错误码一律不动**（D-102 ①）。
  *============================================================================*/
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
@@ -290,6 +305,23 @@ extern "C" XnStatus XnModal_Decide(const XnModalState* st, const XnModalEvent* m
     if (dec->structSize != static_cast<int32_t>(sizeof(XnModalDecision))) {
         return XN_BAD_PARAM;
     }
+    // **非有限浮点入参一律报 `XN_BAD_PARAM`（D-94 第三类，本批 W88 补齐）**：
+    // `st->feed` / `st->rpm` / `mev->feed` / `mev->rpm` 四个 double 任一为
+    // NaN / Inf ⇒ 拒绝。**只报错、绝不修正**（不夹 0、不换缺省 ⇒ 属"自动修正"，
+    // `00 篇` §3.3 禁）；失败路径**不改写** `*dec`（守卫在 `dec->fullMask = mask;`
+    // **之前** ⇒ 调用方的出参哨兵原样还在）。
+    // **要害**：本函数的判据是 `mev->feed != st->feed`，而 **NaN 与任何值的比较
+    // 恒为 true** ⇒ NaN 把"值不同才输出"判据**恒真化**；更坏的是写出层以
+    // `mv->feed > 0.0` 决定是否写 F 字 ⇒ **NaN > 0.0 为 false** ⇒ **F 字被
+    // 静默省略** ⇒ 程序里那一块**没有进给** ⇒ 机床沿用上一块的进给（首块则是
+    // 机床自身的缺省）⇒ **程序与刀路不一致 ⇒ 过切**。转速同理（S 字被省略 ⇒
+    // 主轴沿用旧转速 ⇒ 刀具过载）。
+    // **`<= 0` 是合法值**（0 = "不假定任何进给/转速"，见 `XnModal_InitState`）
+    // ⇒ 守卫**只判非有限**，不判 `<= 0`。
+    if (!isfinite(st->feed) || !isfinite(st->rpm) ||
+        !isfinite(mev->feed) || !isfinite(mev->rpm)) {
+        return XN_BAD_PARAM;
+    }
     // ① 强制全量边界（由**事件种类**决定，与当前状态无关）
     uint32_t mask = 0;
     XnStatus stt = XnModal_FullBoundary(mev->event, &mask);
@@ -380,6 +412,19 @@ extern "C" XnStatus XnModal_Join(const XnModalOpts* opts, const XnMove* a,
                                   const XnMove* b, int32_t* joinable) {
     if ((opts == nullptr) || (a == nullptr) || (b == nullptr) ||
         (joinable == nullptr)) {
+        return XN_BAD_PARAM;
+    }
+    // **非有限容差一律报 `XN_BAD_PARAM`（D-94 第三类，本批 W88 补齐）**：
+    // `opts->joinTolMm` 是**调用方给出的数值判据**，NaN / Inf 既非"`<= 0` 用缺省"
+    // 也非具体容差 ⇒ **参数值非法**。**要害**：下一行取缺省的口径是
+    // `opts->joinTolMm > 0.0`，而 **NaN > 0.0 为 false** ⇒ NaN 被**静默换成缺省
+    // 1e-6 mm**（调用方给的容差从未生效）；`+Inf` 则让容差恒真 ⇒ **每一对相邻块
+    // 都被判"退化"** ⇒ 合并恒被拒。两者都是**静默改写调用方的参数**（属"自动
+    // 修正"，`00 篇` §3.3 禁）⇒ 改为**只报错、绝不修正**（不夹 0、不换缺省）。
+    // **`<= 0` 是合法值**（0 = 用缺省 1e-6 mm）⇒ 守卫**只判非有限**。
+    // 失败路径**不改写** `*joinable`（守卫在 `*joinable = 0;` **之前** ⇒ 出参
+    // 哨兵原样还在）。
+    if (!isfinite(opts->joinTolMm)) {
         return XN_BAD_PARAM;
     }
     *joinable = 0;

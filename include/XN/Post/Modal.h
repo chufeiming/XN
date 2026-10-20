@@ -47,6 +47,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（L10 后处理契约冻结：门面 `Post.h` 的内部拆分之一）
+ *      2026-10-20  rev2  **只改注释**（W88，D-94 第三类浮点入参审计）：`XnModal_Decide`
+ *                    增"进给/转速非有限 ⇒ `XN_BAD_PARAM`"的 `@retval` 与判据说明；
+ *                    `XnModal_Join` 增"`joinTolMm` 非有限 ⇒ `XN_BAD_PARAM`"的
+ *                    `@retval` 与判据说明。**零 ABI 变化**（未改字段 / 类型 / 签名）。
  *============================================================================*/
 #ifndef XN_POST_MODAL_H
 #define XN_POST_MODAL_H
@@ -223,12 +227,19 @@ XnStatus XnModal_FullBoundary(XnPostEvent ev, uint32_t* mask);
  * @param[out] dec 接收判定结果（`dec->structSize` 须为 `sizeof(XnModalDecision)`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 形参为 NULL 或 `structSize` 不符。
+ * @retval XN_BAD_PARAM **`st` / `mev` 的进给或转速为 NaN / Inf**（`feed` / `rpm`
+ *         四个字段任一非有限）。`<= 0` **合法**（0 = "不假定任何进给/转速"）⇒
+ *         守卫**只判非有限**。
  * @note 判定规则：① 命中 `XnModal_FullBoundary` 的边界 ⇒ `full = 1` 且所有
  *       `need*` 置 1；② 否则逐项比较 `st` 与 `mev`，值不同者其 `need*` 置 1；
  *       ③ 压缩未启用 ⇒ `full = 1`、`reason = XN_MODAL_REASON_DISABLED`。
  * @note 判据是**"值不同才输出"**，不是"值相同就省略"——后者在状态机与实际
  *       控制器状态不一致时会静默丢字。故本判据的输入是**状态机自己的状态**，
  *       而状态机是唯一被允许推进状态的地方。
+ * @note **非有限值必须拒绝而非放行**：判据是 `mev->feed != st->feed`，而 **NaN
+ *       与任何值的比较恒为 true** ⇒ NaN 让判据**恒真化**；写出层又以
+ *       `feed > 0.0` 决定是否写 F 字 ⇒ **NaN > 0.0 为 false** ⇒ **F 字被静默
+ *       省略** ⇒ 程序里那一块没有进给 ⇒ **程序与刀路不一致 ⇒ 过切**。
  */
 XnStatus XnModal_Decide(const XnModalState* st, const XnModalEvent* mev,
                         XnModalDecision* dec);
@@ -241,11 +252,17 @@ XnStatus XnModal_Decide(const XnModalState* st, const XnModalEvent* mev,
  * @param[out] joinable  接收判定结果（非 0 = 可合并）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 形参为 NULL。
+ * @retval XN_BAD_PARAM **`opts->joinTolMm` 为 NaN / Inf**。`<= 0` **合法**
+ *         （0 = 用缺省 1e-6 mm）⇒ 守卫**只判非有限**。
  * @note 合并条件：两块均为直线切削（`XN_MOVE_FEED`）、刀具号相同、补偿模式
  *       相同、进给相同，且三点共线偏差不超过 `opts->joinTolMm`。
  * @note **合并不改变运动**：合并的是"两个块"而非"两段运动"，终点仍是 `b` 的
  *       终点，中间的 `a` 终点只作为共线校验点。若共线不成立则**不合并**，
  *       绝不"合并并把偏差吃掉"——那正是 20 篇 §4.3 禁止的自动修正。
+ * @note **非有限容差必须拒绝而非静默换缺省**：缺省口径是 `joinTolMm > 0.0`，
+ *       而 **NaN > 0.0 为 false** ⇒ NaN 会被**静默换成缺省 1e-6 mm**（调用方
+ *       给的容差从未生效）；`+Inf` 则让容差恒真 ⇒ 合并恒被拒。两者都是**静默
+ *       改写调用方的参数**（属"自动修正"，`00 篇` §3.3 禁）⇒ 只报错。
  */
 XnStatus XnModal_Join(const XnModalOpts* opts, const XnMove* a, const XnMove* b,
                        int32_t* joinable);
@@ -257,10 +274,17 @@ XnStatus XnModal_Join(const XnModalOpts* opts, const XnMove* a, const XnMove* b,
  * @param[out] acceptable  接收判定结果（非 0 = 可接受）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 形参为 NULL。
+ * @retval XN_BAD_PARAM **拟合结果或拟合容差含非有限浮点**（`fit->radius` /
+ *         `fit->maxDevMm` / `fit->sweepErrDeg` / `opts->fitTolMm` /
+ *         `opts->fitTolDeg` 任一为 NaN / Inf）⇒ 参数值非法。
  * @note 接受条件：`fit->maxDevMm <= opts->fitTolMm` 且
  *       `fabs(fit->sweepErrDeg) <= opts->fitTolDeg` 且 `fit->radius > 0`。
  * @note **不接受即拒绝**：超容差的拟合结果必须被丢弃并报错，而不是"尽量接近"。
  *       拟合改的是几何，几何的正确性归策略层——后处理无权替它决定。
+ * @note **张角 `sweepDeg` 非有限 ⇒ 判为"不可接受"（`XN_OK` + `acceptable = 0`）**，
+ *       与上面几个字段的"`XN_BAD_PARAM`"**口径不同**：张角只参与"整圆自洽性"
+ *       判定（自称整圆却不是整圈 ⇒ 结果自相矛盾 ⇒ 拒绝），**不是参数形态非法**
+ *       ⇒ 按既有判据**报错即拒**、不改判据也不改错误码（D-102 ①）。
  */
 XnStatus XnModal_FitArcCheck(const XnModalOpts* opts, const XnArcFit* fit,
                               int32_t* acceptable);

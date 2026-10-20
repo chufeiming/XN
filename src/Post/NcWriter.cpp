@@ -69,6 +69,17 @@
  *      2026-10-20  rev1  初版（W23a 实现组：渲染器 + G8 三层自检 + 归一化 + 比对）
  *      2026-10-20  rev2  `XnNcWriter_DefaultOpts` 改为**写入** `structSize`（D-53）：
  *                     与同层其余四个 `*_DefaultOpts` 的出参口径统一
+ *      2026-10-20  rev4  **W88：D-94 第三类浮点入参审计（Post 批，族级）**：
+ *                     `XnNcOp` 的八个 double（`end.x/y/z`、`center.x/y/z`、
+ *                     `radius`、`feed`、`rpm`）经 `XnNcNorm.ops` 的**指针数组**
+ *                     间接到达 `XnNcCompare` ⇒ 门禁**静态不可逐字段枚举** ⇒ 按
+ *                     **族级**登记；本层在**消费端**补逐字段 `isfinite` 守卫 ⇒
+ *                     非有限 ⇒ `XN_BAD_PARAM`（置于 `*out = r;` **之前** ⇒ 出参
+ *                     哨兵未改写）。**要害**：判据 `fabs(a - b) > 1e-6` 与 NaN
+ *                     的比较恒为 false ⇒ **差异被静默漏报** ⇒ 两份不同的程序被
+ *                     判"逐算子等价" ⇒ **G8 语义等价门禁被架空** ⇒ 过切。
+ *                     `XnNcWord.value` 的既有守卫（`FormatValue` 的 `isfinite`
+ *                     ⇒ `XN_POST_UNREPRESENTABLE`）**判据与错误码原样保留**。
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -151,6 +162,21 @@ struct XnNcParseResult {
 /// 三维距离。
 double dist3(double dx, double dy, double dz) {
     return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+/// 判定一个规范化算子的**全部浮点字段**是否有限。
+///
+/// @param op 规范化算子（只读）。
+/// @return 全有限返回 true。
+/// @note `XnNcOp` 的八个 double（`end.x/y/z`、`center.x/y/z`、`radius`、`feed`、
+///       `rpm`）经 `XnNcNorm.ops` 的**指针数组**间接到达 ⇒ 门禁**静态不可逐字段
+///       枚举** ⇒ 按**族级**审计（登记见 `tools/structfloat-audit.txt`）。
+/// @note **只判非有限**：`radius <= 0`、`feed <= 0` 等**值域**判据归比较入口的
+///       既有判据，本函数**不碰**（不夹值、不换缺省 ⇒ 自动修正，`00 篇` §3.3 禁）。
+bool OpFinite(const XnNcOp& op) {
+    return isfinite(op.end.x) && isfinite(op.end.y) && isfinite(op.end.z) &&
+           isfinite(op.center.x) && isfinite(op.center.y) && isfinite(op.center.z) &&
+           isfinite(op.radius) && isfinite(op.feed) && isfinite(op.rpm);
 }
 
 // ── 数值格式化（不经 printf；半值远离零；负零归一）───────────────────────
@@ -1520,6 +1546,26 @@ extern "C" XnStatus XnNcCompare(const XnNcNorm* a, const XnNcNorm* b,
     r.nOpsB = b->nOps;
     r.firstDiff = -1;
     int32_t n = (a->nOps < b->nOps) ? a->nOps : b->nOps;
+    // **算子的浮点承载一律须有限（D-94 第三类，本批 W88 补齐；族级审计）**：
+    // `XnNcOp` 的八个 double 经 `XnNcNorm.ops` 的**指针数组**间接到达本入口 ⇒
+    // 门禁**静态不可逐字段枚举** ⇒ 按**族级**登记（理由是强制字段）。
+    // **要害**：本入口的判据是 `fabs(a - b) > kEps`，而 **NaN 与任何值的比较恒为
+    // false** ⇒ NaN 算子**穿过**判据 ⇒ **差异被静默漏报** ⇒ 两个**不同**的程序
+    // 被判"逐算子等价"⇒ **G8 语义等价门禁被架空** ⇒ 模态压缩的真缺陷可以蒙混
+    // 过关 ⇒ **程序与刀路不一致 ⇒ 过切**（D-98：漏报 = 过切）。
+    // 另有**产出端**的溢出路径：词法层的数字累积无位数上限 ⇒ 数百位的数字把
+    // `double` 累成 `+Inf` ⇒ `Inf - Inf` 得 NaN ⇒ 圆心/半径也会变 NaN（本批在
+    // **消费端**兜住；产出端的位数上限已登记为待裁项）。
+    // **只报错、绝不修正**（不夹 0、不换缺省 ⇒ 自动修正，`00 篇` §3.3 禁）；
+    // 失败路径**不改写** `*out`（守卫在 `*out = r;` **之前** ⇒ 出参哨兵原样还在）。
+    if ((n > 0) && ((a->ops == nullptr) || (b->ops == nullptr))) {
+        return XN_BAD_PARAM;          // 算子数非零却无算子数组（自相矛盾）
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        if (!OpFinite(a->ops[i]) || !OpFinite(b->ops[i])) {
+            return XN_BAD_PARAM;
+        }
+    }
     for (int32_t i = 0; i < n; ++i) {
         const XnNcOp* oa = &a->ops[i];
         const XnNcOp* ob = &b->ops[i];
