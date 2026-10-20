@@ -91,10 +91,24 @@
  *  不变量: FK(IK(FK(q))) 的刀尖与刀轴与 FK(q) 一致（在 1e-9 容差内）；
  *          批量解算的逐刀位结果与逐点解算**逐位相同**（`memcmp` 比位模式），
  *          且 `XnIkPathStat` 与逐点解算的聚合一致；非有限浮点入参 ⇒
- *          `XN_BAD_PARAM` 且出参逐字节未改写
+ *          `XN_BAD_PARAM` 且出参逐字节未改写；**批量路径的逐元素版本头口径与
+ *          单点路径一致**（旧尺寸 ⇒ `XN_BAD_PARAM` 且 `out`/`stat` 逐字节
+ *          未改写；未预置（0）⇒ 沿用现状；相符 ⇒ 正常）
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev8  W126 / D-161 ①：**批量路径的逐元素版本头校核**——
+ *                    **并入既有用例**（`Unit.IkFailureContract` 的断言体
+ *                    `RunNonFiniteInputRejected` 的第 ⑳ 段），**未新增用例名**、
+ *                    **未新建测试文件**、**未改 `tests/Framework/TestMain.cpp`**：
+ *                    ① 预置**旧尺寸 112** ⇒ **`XN_BAD_PARAM`**（**与单点路径
+ *                    `XnIkXf_SolveMove` 同码**）+ `out` 数组与 `stat` 出参
+ *                    **逐字节未改写**（**预检遍零写入**）+ `req.nOut` 未改写 +
+ *                    刀路**不被就地回填**；
+ *                    ② **逐元素**语义（第 0 个相符、第 1 个旧尺寸 ⇒ 仍拒）；
+ *                    ③ 预置 **0**（未预置）⇒ **正常**（引擎代写当前布局）；
+ *                    ④ 预置 **120**（相符）⇒ **正常**；且 ③ 与 ④ 的解算结果
+ *                    **逐字节相同** ⇒ 新判据**不改变**既有行为。
  *      2026-10-20  rev6  W89 P0：并入七个 `XnIk_Rot*` 旋转核（共用前置**一处**
  *                    覆盖七核）与 `XnIk_VerifyFk` 的非有限守卫断言——坏值 ⇒
  *                    `XN_BAD_PARAM` + 出参哨兵逐字节未改写；合法路径**逐位不变**
@@ -2481,6 +2495,154 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
         XnArena_Destroy(arena);
     }
 
+    // ═══ ⑳ W126 / D-161 ①：批量路径的**逐元素版本头**校核 ═════════════════
+    //
+    // **缺陷（真实越界写 / UB）**：W111 在 `XnIkMoveSolve` **末尾追加** `station`
+    // ⇒ `sizeof` 112 → 120（偏移 112、对齐仍 8）。`SolvePathCore`
+    // （`src/IK/Inverse.cpp`）回填明细时**只写不校**每元素的 `structSize`、并
+    // **以新步长 120** 寻址 ⇒ **旧调用方**（按 112 B/元素分配数组）被**越界
+    // 写**（ASan 实测：`heap-buffer-overflow, WRITE of size 4`，一般式 `8N−8`
+    // 字节越界）。**单点路径**（`XnIkXf_SolveMove`，`src/IK/PostXf.cpp`）**校了**
+    // `structSize` ⇒ 旧调用方在单点路径上**响亮失败**；批量路径却**静默越界**
+    // ⇒ **两入口口径不一致**。
+    //
+    // **本段钉住四条**（判据与单点路径**同码** `XN_BAD_PARAM`）：
+    //   ① 预置**旧尺寸**（112）⇒ **`XN_BAD_PARAM`**，且 `out` 数组与 `stat`
+    //      出参**逐字节未改写**（**预检遍零写入**）、`req.nOut` 未改写、刀路
+    //      **不被就地回填**；
+    //   ② **逐元素**语义：第 0 个元素**相符**（120）、第 1 个元素**旧尺寸**
+    //      （112）⇒ **仍然拒**（不是只看第 0 个）；
+    //   ③ 预置 **0**（**未预置**）⇒ **正常**（引擎按当前布局代写）；
+    //   ④ 预置**当前尺寸**（120）⇒ **正常**；且 ③ 与 ④ 的**解算结果逐字节
+    //      相同** ⇒ 新判据**不改变**既有行为（既有调用点**逐位不变**）。
+    {
+        XnArena* arena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+        XnToolpath* tp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+        const int32_t kN = 4;
+        for (int32_t i = 0; i < kN; ++i) {
+            XnVec3 tip;
+            XnAxis axis;
+            MakeReachablePose(mach, i, &tip, &axis);          // 可达位姿（保证能解）
+            const XnMove mv = MakeFeedMove(tip, axis);
+            XN_CHECK_STATUS(XnToolpath_Push(tp, &mv));
+        }
+        XN_CHECK_EQ(XnToolpath_Count(tp), kN);
+        const XnIkOpts opts = BaseIkOpts();
+
+        /* ⑳① **预置旧尺寸 112**（= W111 追加 `station` **之前**的 `sizeof`）
+         *   ⇒ `XN_BAD_PARAM`（**与单点路径同码**）+ 出参**逐字节未改写**。 */
+        {
+            XnIkMoveSolve det[kN];
+            FillSentinel(det, sizeof(det));
+            for (int32_t i = 0; i < kN; ++i) {
+                det[i].structSize = 112;                     // 旧布局的版本头
+            }
+            XnIkMoveSolve detCopy[kN];
+            memcpy(detCopy, det, sizeof(det));
+            XnIkPathStat stat;
+            FillSentinel(&stat, sizeof(stat));
+            stat.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+            XnIkPathStat statCopy;
+            memcpy(&statCopy, &stat, sizeof(stat));
+            XnIkPathReq req;
+            FillSentinel(&req, sizeof(req));
+            req.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+            req.cap = kN;
+            req.out = det;
+            req.stat = &stat;
+
+            XN_CHECK_STATUS_EQ(XnIkXf_SolvePath(mach, tp, &opts, &req), XN_BAD_PARAM);
+            /* **预检遍零写入**：`out` 数组与 `stat` 出参**逐字节未改写**。 */
+            XN_CHECK_TRUE(memcmp(det, detCopy, sizeof(det)) == 0);
+            XN_CHECK_TRUE(memcmp(&stat, &statCopy, sizeof(stat)) == 0);
+            XN_CHECK_EQ(static_cast<long long>(req.nOut),
+                        static_cast<long long>(kOutSentinelI32));
+            /* 刀路**不被就地回填**（失败路径不改写调用方数据）。 */
+            for (int32_t i = 0; i < kN; ++i) {
+                const XnMove* mv = nullptr;
+                XN_CHECK_STATUS(XnToolpath_At(tp, i, &mv));
+                XN_CHECK_EQ(static_cast<long long>(mv->jointValid), 0LL);
+            }
+        }
+
+        /* ⑳② **逐元素**语义：第 0 个**相符**、第 1 个**旧尺寸** ⇒ **仍然拒**
+         *   （证：判据是**逐元素**的，不是只看第 0 个）。 */
+        {
+            XnIkMoveSolve det[kN];
+            FillSentinel(det, sizeof(det));
+            for (int32_t i = 0; i < kN; ++i) {
+                det[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+            }
+            det[1].structSize = 112;                         // 只有第 1 个是旧布局
+            XnIkPathStat stat;
+            memset(&stat, 0, sizeof(stat));
+            stat.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+            XnIkPathReq req;
+            memset(&req, 0, sizeof(req));
+            req.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+            req.cap = kN;
+            req.out = det;
+            req.stat = &stat;
+            XN_CHECK_STATUS_EQ(XnIkXf_SolvePath(mach, tp, &opts, &req), XN_BAD_PARAM);
+            XN_CHECK_EQ(static_cast<long long>(req.nOut), 0LL);
+        }
+
+        /* ⑳③ **未预置**（`structSize == 0`）⇒ **正常**（引擎按当前布局代写）。
+         *   ⑳④ **相符**（120）⇒ **正常**；且两者结果**逐字节相同**。 */
+        XnIkMoveSolve detUnset[kN];                           // ⑳③ 的结果（对照）
+        XnIkPathStat statUnset;
+        {
+            XnIkMoveSolve det[kN];
+            memset(det, 0, sizeof(det));                      // `structSize` 全 0
+            XnIkPathStat stat;
+            memset(&stat, 0, sizeof(stat));
+            stat.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+            XnIkPathReq req;
+            memset(&req, 0, sizeof(req));
+            req.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+            req.cap = kN;
+            req.out = det;
+            req.stat = &stat;
+            XN_CHECK_STATUS(XnIkXf_SolvePath(mach, tp, &opts, &req));
+            XN_CHECK_EQ(req.nOut, kN);
+            XN_CHECK_EQ(stat.nOk, kN);
+            XN_CHECK_EQ(stat.nBad, 0);
+            for (int32_t i = 0; i < kN; ++i) {
+                XN_CHECK_EQ(det[i].structSize,
+                            static_cast<long long>(sizeof(XnIkMoveSolve)));
+            }
+            memcpy(detUnset, det, sizeof(det));
+            memcpy(&statUnset, &stat, sizeof(stat));
+        }
+        {
+            XnIkMoveSolve det[kN];
+            memset(det, 0, sizeof(det));
+            for (int32_t i = 0; i < kN; ++i) {
+                det[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+            }
+            XnIkPathStat stat;
+            memset(&stat, 0, sizeof(stat));
+            stat.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+            XnIkPathReq req;
+            memset(&req, 0, sizeof(req));
+            req.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+            req.cap = kN;
+            req.out = det;
+            req.stat = &stat;
+            XN_CHECK_STATUS(XnIkXf_SolvePath(mach, tp, &opts, &req));
+            XN_CHECK_EQ(req.nOut, kN);
+            XN_CHECK_EQ(stat.nOk, kN);
+            /* ⑳④ **未预置**与**相符**两条路径的解算结果**逐字节相同**
+             *   ⇒ 新判据**不改变**既有行为（既有调用点**逐位不变**）。 */
+            XN_CHECK_TRUE(memcmp(det, detUnset, sizeof(det)) == 0);
+            XN_CHECK_TRUE(memcmp(&stat, &statUnset, sizeof(stat)) == 0);
+        }
+
+        XnArena_Destroy(arena);
+    }
+
     /* 覆盖矩阵如实披露（非有限样例 = %s / %s / %s；11 入口 × 各浮点槽位）。 */
     XN_NOTE("D-88/D-94 非有限入参矩阵：%s / %s / %s", bad[0].name, bad[1].name, bad[2].name);
     XN_NOTE("W81 P0：刀尖/刀轴三分量守卫（XnSingular_Detect / XnIk_Solve / "
@@ -2502,6 +2664,11 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
     XN_NOTE("W111 / D-149（0.2.0 清单第 8 项后半）：逐刀位工位号 XnIkMoveSolve.station "
             "——批量解算按 XN_LINK_STATION 标记回填（标记本身属新工位；标记之前为 -1；"
             "无标记全为 -1）；单点入口恒 -1；重解幂等；加字段不改变既有数值");
+    XN_NOTE("W126 / D-161 ①：批量路径的逐元素版本头校核——预置旧尺寸 112 ⇒ "
+            "XN_BAD_PARAM（与单点路径同码）+ out 数组与 stat 出参逐字节未改写"
+            "（预检遍零写入）+ 刀路不被就地回填；逐元素语义（第 0 个相符、第 1 个"
+            "旧尺寸 ⇒ 仍拒）；未预置（0）⇒ 沿用现状；相符（120）⇒ 正常；"
+            "未预置与相符两条路径的解算结果逐字节相同");
 }
 
 }  // namespace

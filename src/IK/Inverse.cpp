@@ -133,6 +133,24 @@
  *      导出入口** ⇒ 宿主可直调）。改前实测：`vf->tip.x = NaN` ⇒ `XN_OK` +
  *      `posErr` = NaN。处置：非有限 ⇒ `XN_BAD_PARAM`（**失败不改写 `axisErr` /
  *      `posErr`**）。
+ *
+ *      **rev9：批量路径的逐元素版本头校核（W126 / D-161 ①）**——W111 在
+ *      `XnIkMoveSolve` **末尾追加** `station` ⇒ `sizeof` 112 → 120（偏移 112、
+ *      对齐仍 8）。`SolvePathCore` 回填明细时**只写不校**每元素的 `structSize`、
+ *      并**以新步长 120** 寻址 ⇒ **旧调用方**（按 112 B/元素分配数组）被
+ *      **越界写**（ASan 实测：`heap-buffer-overflow, WRITE of size 4`，一般式
+ *      `8N−8` 字节越界）。**单点路径**（`XnIkXf_SolveMove`，
+ *      `src/IK/PostXf.cpp`）**校了** `structSize` ⇒ 旧调用方在单点路径上
+ *      **响亮失败**，批量路径却**静默越界** ⇒ **两入口口径不一致**。
+ *      处置：**回填之前**加一遍**预检**（只读 `out[idx].structSize`，**零写入**）：
+ *      ① `== 0`（未预置）⇒ **沿用现状**（引擎按当前布局代写，**不报错**——
+ *      未预置的调用方**不可能**声明旧布局 ⇒ 它按当前布局分配）；② `== sizeof
+ *      (XnIkMoveSolve)` ⇒ 相符，正常；③ **其它**（典型的旧调用方 112）⇒
+ *      **`XN_BAD_PARAM`**（**与单点路径同码** ⇒ 两入口口径一致；**把 UB 换成
+ *      显式错误**）。**只扫将被写的元素**（`idx < n && idx < outCap`）⇒ 未被写
+ *      的元素**不判**（D-94「不读 ⇒ 不判」）。**既有守卫的判据与错误码一字
+ *      不动**（D-102 ①）：新判据置于 `XnMachine_Ask` / `PrevFinite` /
+ *      `nAllRot > 3` **之后** ⇒ 既有错误码的优先级**逐位不变**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、ik/singular、ik/inverse
@@ -145,10 +163,26 @@
  *  不变量: 输出的关节向量长度恒 == 链内关节数且**按物理串联序**（旋转轴在
  *          链中的位置由构型决定，不得假设"线性在前"）；非 `AXIS_LOCKED` 时
  *          刀轴与目标刀轴的夹角 <= 容差；每个解都过 FK 往返校核；超限解
- *          一律报错而不裁剪；掩码的位号是**链内关节号**
+ *          一律报错而不裁剪；掩码的位号是**链内关节号**；**批量路径与单点
+ *          路径对 `structSize` 的口径一致**——两者都校版本头：未预置（0）
+ *          ⇒ 沿用现状（引擎代写当前布局）；等于当前 `sizeof` ⇒ 相符；其它
+ *          ⇒ `XN_BAD_PARAM`（**不静默按旧布局解释**）
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev9  W126 / D-161 ①：**批量路径的逐元素版本头校核**——
+ *                    `SolvePathCore` 回填明细前**新增一遍预检**（只读
+ *                    `out[idx].structSize`，**零写入**）：`structSize == 0`
+ *                    （未预置）⇒ **沿用现状**（引擎按当前布局代写，不报错）；
+ *                    `== sizeof(XnIkMoveSolve)` ⇒ 相符，正常；**其它**（典型
+ *                    旧调用方的 112）⇒ **`XN_BAD_PARAM`**（**与单点路径
+ *                    `XnIkXf_SolveMove`（`src/IK/PostXf.cpp`）同码** ⇒ 两入口
+ *                    口径一致）。**只扫将被写的元素**（`idx < n && idx < outCap`）
+ *                    ⇒ 未被写的元素不判（D-94「不读 ⇒ 不判」）。**既有守卫的
+ *                    判据与错误码一字不动**（D-102 ①；新判据置于
+ *                    `XnMachine_Ask` / `PrevFinite` / `nAllRot > 3` **之后**
+ *                    ⇒ 既有错误码优先级逐位不变）。**零布局变化**、**零 ABI
+ *                    变化**；合法路径（未预置 / 相符）**逐位不变**。
  *      2026-10-20  rev8  W111 / D-149（0.2.0 清单第 8 项后半）：`SolvePathCore`
  *                    **逐刀位回填** `XnIkMoveSolve.station`（**逐刀位工位号**）——
  *                    按 IR 的 `XN_LINK_STATION` 标记、**按索引升序**遍历（P6）：
@@ -1315,6 +1349,47 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
     }
     if (nAllRot > 3) {
         return XN_MACH_TOPO_BAD;                   // A/B/C 装不下（见文末缺口 ⑤）
+    }
+
+    /* **逐元素版本头校核（W126 / D-161 ①）——预检遍（只读，绝不写）。**
+     *
+     * **为什么必须校（真实越界写，ASan 实测）**：W111 在 `XnIkMoveSolve` **末尾
+     * 追加** `station` ⇒ `sizeof` 112 → 120（偏移 112、对齐仍 8）。本函数回填
+     * 明细时**只写不校**每元素的 `structSize`、并**以新步长 120** 寻址 ⇒ **旧
+     * 调用方**（按 112 B/元素分配数组）被**越界写**（ASan 实测：
+     * `heap-buffer-overflow, WRITE of size 4`，一般式 `8N−8` 字节越界）。
+     * **单点路径**（`XnIkXf_SolveMove`，`src/IK/PostXf.cpp`）**校了** `structSize`
+     * ⇒ 旧调用方在单点路径上**响亮失败**；批量路径却**静默越界** ⇒ **两入口口径
+     * 不一致**。⇒ 本条把**越界写（UB）**换成**显式错误**。
+     *
+     * **判据（三条，与单点路径同码）**：
+     *   ① `structSize == 0` ⇒ **未预置** ⇒ **沿用现状**（引擎按当前布局代写）
+     *      ⇒ **不报错**（未预置的调用方**不可能**声明旧布局 ⇒ 它按当前布局分配
+     *      ⇒ 安全）。
+     *   ② `structSize == sizeof(XnIkMoveSolve)` ⇒ **相符** ⇒ 正常处理。
+     *   ③ 其它（非 0 且不等于当前尺寸）⇒ **调用方声明了别的布局**（典型的旧
+     *      调用方：112）⇒ **`XN_BAD_PARAM`**（**与单点路径 `PostXf.cpp` 的既有
+     *      `XN_BAD_PARAM` 同码** ⇒ 两入口口径一致）。
+     *
+     * **只扫将被写的元素**（`idx < n && idx < outCap`）⇒ 与本函数的落笔集合
+     * **逐点相同** ⇒ 未被写的元素**不判**（D-94「不读 ⇒ 不判」）。
+     *
+     * **零写入**：本遍在**落笔之前**扫完全部元素（只读 `structSize`）⇒ 不符时
+     * `out` 数组与 `stat` 出参**逐字节未改写**，且**刀路不被就地回填**
+     * （`jointValid` 仍为 0）⇒ 失败路径不改写调用方出参。
+     *
+     * **既有守卫一字不动**（D-102 ①）：本条是**新增覆盖**；位置在
+     * `XnMachine_Ask` / `PrevFinite` / `nAllRot > 3` **之后** ⇒ 既有错误码的
+     * 优先级**逐位不变**。 */
+    if (out != nullptr) {
+        const int32_t nCheck = (n < outCap) ? n : outCap;
+        for (int32_t idx = 0; idx < nCheck; ++idx) {
+            const int32_t ss = out[idx].structSize;
+            if (ss == 0 || ss == static_cast<int32_t>(sizeof(XnIkMoveSolve))) {
+                continue;                            // 未预置 / 相符 ⇒ 沿用现状
+            }
+            return XN_BAD_PARAM;                     // 调用方声明了别的布局（旧的 112）
+        }
     }
 
     const XnWcs wcs = EffectiveWcs(machInfo, opts);
