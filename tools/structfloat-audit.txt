@@ -15,10 +15,10 @@
 #   **只登记真正审计并处理完的条目**；不得把全树一次性登记为已审计（那是假绿）
 #   ⇒ 未登记的条目让门禁**如实红着**，作为下一批清零的驱动。
 #
-# ── 当前状态（W95 批次后，2026-10-20；**唯一**的实时统计段）────────────────
-#   全树清单 1112 条（64 个公共头 / 117 个含 double 的结构体 / 162 个入参方向入口）
-#   本台账已登记 957 条（逐条）+ 27 条（族级 / 不可枚举）
-#   ⇒ 未审计 113 条 + 盲区 7 个 ⇒ 待处理 120 条 ⇒ 门禁**故意红**（未审计即红）
+# ── 当前状态（W96 批次后，2026-10-20；**唯一**的实时统计段）────────────────
+#   全树清单 1053 条（64 个公共头 / 117 个含 double 的结构体 / 146 个入参方向入口）
+#   本台账已登记 914 条（逐条）+ 27 条（族级 / 不可枚举）
+#   ⇒ 未审计 97 条 + 盲区 8 个 ⇒ 待处理 105 条 ⇒ 门禁**故意红**（未审计即红）
 #   台账陈旧 0 条 / 坏条目 0 条。
 #   （下方各批次的"未审计 N 条"是该批次的**历史快照**，不是当前值。）
 #
@@ -72,6 +72,18 @@
 #   的 `XnEmitter_Move` 补**新增覆盖**守卫（`mv->feed`/`mv->rpm`），置于**任何
 #   落笔之前**（必要原因：宏派发**先于**模态判定 ⇒ 判定层守卫覆盖不到宏/循环支路）。
 #   （详见 `txt/XN/23_项目决策记录.md` 的 D-133。）
+#
+#   **D-136 批次（门禁判据 rev3：出参方向 + 陈旧双键）实测**：`const Xxx**`（**双指针**
+#   形参）是**出参方向**（被调方写 `*out = …`，**不读** `Xxx` 的字段）⇒ 旧判据把
+#   出参误判成入参 ⇒ 清单凭空多出 **59 条假键**（`XnMove` 16 / `XnParamDesc` 39 /
+#   `XnDialectTable` 4）⇒ 清单 1112 → **1053**、入口 162 → **146**；`XnParamDesc`
+#   的浮点因此**只经指针间接到达** ⇒ 归**盲区 B**（盲区 7 → **8**，**可见**）。
+#   另：台账条目的身份是**双键** ⇒ **陈旧判定改双键**（旧判据只看「结构体.字段」
+#   ⇒ 掩盖了已登记假键的陈旧）⇒ 撤除 **43 条**陈旧登记（39 条 `XnParamDesc` +
+#   4 条 `XnDialect_Find`/`_Builtin`）——**撤除的是"从未真审"的空登记**，不是审计
+#   成果丢失（那 43 条对应的入口**根本不读**这些浮点字段）。
+#   **本批未做**：`XnParamDesc` 盲区的**审计与族级登记**（它现在**可见** ⇒ 门禁
+#   如实红着）⇒ 留给下一批（不得凭空登记）。
 #
 #   **W85 批次（L4 几何准备层 GeomPrep 子层第三类浮点入参审计）实测**：把
 #   GeomPrep 层的**全部**浮点入参键（8 个入口 / **75 条**，比 W82 快照的 46 条
@@ -310,18 +322,6 @@ STRUCTFLOAT | XnSpeed_Resolve | XnSpeedIn.vcTarget | PRE-EXISTING | 既有守卫
 STRUCTFLOAT | XnStrategy_Run | XnStratCommon.chordTol | PRE-EXISTING | 既有守卫已覆盖（`sValidateCommon`：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写）：判据与错误码原样保留（实测） | W58 | W58
 STRUCTFLOAT | XnStrategy_Run | XnStratCommon.stepover | PRE-EXISTING | 既有守卫已覆盖（`sValidateCommon`：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写）：判据与错误码原样保留（实测） | W58 | W58
 STRUCTFLOAT | XnStrategy_Run | XnStratCommon.safeZ | PRE-EXISTING | 既有守卫已覆盖（`sValidateCommon`：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写）：判据与错误码原样保留（实测） | W58 | W58
-STRUCTFLOAT | XnStrategy_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒 | W58 | W58
-STRUCTFLOAT | XnStrategy_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒 | W58 | W58
-STRUCTFLOAT | XnStrategy_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒 | W58 | W58
-STRUCTFLOAT | XnSwarf_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验 | W58 | W58
-STRUCTFLOAT | XnSwarf_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验 | W58 | W58
-STRUCTFLOAT | XnSwarf_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验 | W58 | W58
-STRUCTFLOAT | XnTrochoid_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验 | W58 | W58
-STRUCTFLOAT | XnTrochoid_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验 | W58 | W58
-STRUCTFLOAT | XnTrochoid_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验 | W58 | W58
-STRUCTFLOAT | XnZLevel_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验 | W58 | W58
-STRUCTFLOAT | XnZLevel_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验 | W58 | W58
-STRUCTFLOAT | XnZLevel_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验 | W58 | W58
 #
 # ── 本台账覆盖范围（W57 批次：L2 刀具 / L3 机床 / L10 后处理 / L11 模板）──────
 #   src/Tool/Tool.cpp（`XnToolOpts` 经 `XnTool_Create`）、src/Machine/Machine.cpp
@@ -355,9 +355,6 @@ STRUCTFLOAT | XnTemplate_SetOverride | XnOverride.cond.num | GUARD | 既有守�
 STRUCTFLOAT | XnTemplate_Resolve | XnResolveCtx.stockDim | GUARD | 本批**新增覆盖**：`stockDim` 参与条件判据求值 ⇒ NaN 让 `>=`/`<=` **恒不成立**（条件覆盖被静默跳过 ⇒ 声明的工艺参数退回默认值）⇒ 非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W57 | W57
 STRUCTFLOAT | XnTemplate_Serialize | XnResolveCtx.stockDim | GUARD | 同 `XnTemplate_Resolve`（序列化走同一上下文）：本批**新增覆盖** ⇒ 非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W57 | W57
 STRUCTFLOAT | XnTemplate_Diff | XnResolveCtx.stockDim | GUARD | 同 `XnTemplate_Resolve`（diff 走同一上下文）：本批**新增覆盖** ⇒ 非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测） | W57 | W57
-STRUCTFLOAT | XnTemplate_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**策略登记入口** `XnStrategy_Register` 拒 | W57 | W57
-STRUCTFLOAT | XnTemplate_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**策略登记入口** `XnStrategy_Register` 拒 | W57 | W57
-STRUCTFLOAT | XnTemplate_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**策略登记入口** `XnStrategy_Register` 拒 | W57 | W57
 STRUCTFLOAT | XnCorner_Apply | XnCornerOpts.accelMax | NA | 该入口不读该字段（**圆角域**与**限速域**互不引用）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
 STRUCTFLOAT | XnCorner_Apply | XnCornerOpts.feedMinRatio | NA | 该入口不读该字段（**圆角域**与**限速域**互不引用）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
 STRUCTFLOAT | XnCorner_Apply | XnCornerOpts.jerkMax | NA | 该入口不读该字段（**圆角域**与**限速域**互不引用）⇒ 审计结论：不适用，不做跨域校验 | W59 | W59
@@ -501,30 +498,6 @@ STRUCTFLOAT | XnSchedule_ToolLife | XnTool.wearR | NA | 该入口不读该字段
 STRUCTFLOAT | XnSimTime_EffectiveFeed | XnTool.dia | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ **返回 NaN** 并发一条诊断（D-89 ③ 的既定口径：旧入口无错误码通道，NaN 是唯一能让『不知道』显式传出去的载体；不夹 1.0 / 不夹 0.0），失败时出参逐字节未改写（实测）；守卫在 `XnSimTime_EffectiveFeed`（src/Sim/Time.cpp:392，判 `!std::isfinite(tool->dia)`），置于任何计算之前 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnSimTime_EffectiveFeedEx | XnTool.dia | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫在 `XnSimTime_EffectiveFeedEx`（src/Sim/Time.cpp:441，判 `!std::isfinite(tool->dia)`），置于任何落笔之前（*out 与 *capped 一个字节都不动） | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnSimTime_Compute | XnSimTimeOpts.feedOverride | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ 记一条 XN_DIAG_ERROR 级诊断（XN_BAD_PARAM 级）且该段切削工时**显式传播为 NaN**（D-89 ③ 口径：不夹 0 / 不夹 1.0；实测总工时由『0 的静默低估』变『NaN 的显式失真』）；守卫在 `XnSimTime_Compute`（src/Sim/Time.cpp:562），判在**倍率归一之后**（归一会采纳机床的 `feedOverride`，那也是倍率 ⇒ 同样判） | W55 | W55 Sim/Time组
-STRUCTFLOAT | XnContour_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W60 | W60 Strategy前四族组
-STRUCTFLOAT | XnContour_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W60 | W60 Strategy前四族组
-STRUCTFLOAT | XnContour_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W60 | W60 Strategy前四族组
-STRUCTFLOAT | XnFlowline_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W60 | W60 Strategy前四族组
-STRUCTFLOAT | XnFlowline_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W60 | W60 Strategy前四族组
-STRUCTFLOAT | XnFlowline_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W60 | W60 Strategy前四族组
-STRUCTFLOAT | XnHsm_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W60 | W60 Strategy前四族组
-STRUCTFLOAT | XnHsm_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W60 | W60 Strategy前四族组
-STRUCTFLOAT | XnHsm_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W60 | W60 Strategy前四族组
-STRUCTFLOAT | XnParallelStrat_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W60 | W60 Strategy前四族组
-STRUCTFLOAT | XnParallelStrat_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W60 | W60 Strategy前四族组
-STRUCTFLOAT | XnParallelStrat_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W60 | W60 Strategy前四族组
-STRUCTFLOAT | XnMultiAxis_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W63 | W63 Strategy后四族组
-STRUCTFLOAT | XnMultiAxis_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W63 | W63 Strategy后四族组
-STRUCTFLOAT | XnMultiAxis_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W63 | W63 Strategy后四族组
-STRUCTFLOAT | XnPocket_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W63 | W63 Strategy后四族组
-STRUCTFLOAT | XnPocket_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W63 | W63 Strategy后四族组
-STRUCTFLOAT | XnPocket_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W63 | W63 Strategy后四族组
-STRUCTFLOAT | XnRest_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W63 | W63 Strategy后四族组
-STRUCTFLOAT | XnRest_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W63 | W63 Strategy后四族组
-STRUCTFLOAT | XnRest_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W63 | W63 Strategy后四族组
-STRUCTFLOAT | XnSpiral_AskParams | XnParamDesc.defVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W63 | W63 Strategy后四族组
-STRUCTFLOAT | XnSpiral_AskParams | XnParamDesc.maxVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W63 | W63 Strategy后四族组
-STRUCTFLOAT | XnSpiral_AskParams | XnParamDesc.minVal | NA | 该入口不读该字段（只交出参数表的**借用视图**：`s_params` 是编译期常量表，入口只交指针与项数）⇒ 审计结论：不适用，不做跨域校验；表里的非有限边界由**登记入口** `XnStrategy_Register` 拒（src/Strategy/Strategy.cpp:507） | W63 | W63 Strategy后四族组
 STRUCTFLOAT | XnSimTime_EffectiveFeed | XnMove.a | NA | 该入口不读该字段（`XnSimTime_EffectiveFeed` 只经 `sEffectiveFeed`（src/Sim/Time.cpp:280）读 `mv->kind` / `mv->feed` / `mv->speedMode` / `mv->rpmMax` / `mv->rpm`；段长域 pt / center / radius 由 `XnSimTime_Compute` 的段长路径读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnSimTime_EffectiveFeed | XnMove.b | NA | 该入口不读该字段（`XnSimTime_EffectiveFeed` 只经 `sEffectiveFeed`（src/Sim/Time.cpp:280）读 `mv->kind` / `mv->feed` / `mv->speedMode` / `mv->rpmMax` / `mv->rpm`；段长域 pt / center / radius 由 `XnSimTime_Compute` 的段长路径读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnSimTime_EffectiveFeed | XnMove.c | NA | 该入口不读该字段（`XnSimTime_EffectiveFeed` 只经 `sEffectiveFeed`（src/Sim/Time.cpp:280）读 `mv->kind` / `mv->feed` / `mv->speedMode` / `mv->rpmMax` / `mv->rpm`；段长域 pt / center / radius 由 `XnSimTime_Compute` 的段长路径读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
@@ -1309,12 +1282,8 @@ STRUCTFLOAT-FAMILY | XnSimHit@include/XN/Sim/Sim.h | 族级登记：浮点承载
 STRUCTFLOAT-FAMILY | XnSimIssue@include/XN/Sim/Report.h | 族级登记：浮点承载 `pt.x`/`pt.y`/`pt.z` 与 `magnitude` 经**指针**间接到达（`XnSimIssueList.issues`）⇒ 静态不可逐字段枚举 ⇒ 门禁**枚举不到**逐字段键 ⇒ 按结构体整体登记。本批已**完整审计**：问题记录由 `XnSimReport_Build` 产出，其量值与位置**继承**命中数组与空切记录数组 ⇒ 那两处的守卫（src/Sim/Report.cpp:651 / 676）**逐点建立**了本结构体的有限性不变式；`XnSimReport_Serialize` 的渲染侧（src/Sim/Report.cpp:535 起的 `sRenderIssuesSection`）**原样带过**（文本把非有限**显式**写成 `nan`，可见 ⇒ 不拒）。**不读 ⇒ 不判** | W94 | W94 Sim组
 STRUCTFLOAT-FAMILY | XnSimTimeIssue@include/XN/Sim/Time.h | 族级登记：浮点承载 `pt.x`/`pt.y`/`pt.z` 与 `magnitude` 经**数组**间接到达（`XnSimTimeBreakdown.topAirCut`）⇒ 静态不可逐字段枚举 ⇒ 门禁**枚举不到**逐字段键 ⇒ 按结构体整体登记。本批已**完整审计**并补守卫：`XnSimReport_Build`（src/Sim/Report.cpp:676，判 `!sFinite(ti.magnitude)` 与 `!sVecFinite(ti.pt)`）⇒ 非有限 ⇒ `XN_BAD_PARAM`，出参**逐字节未改写**（实测）；理由：报告的**可定位性**是本层的硬要求（文件头"报告必须可定位，否则使用者无法据此改参数"）⇒ NaN 量值 / 位置 ⇒ 不可定位。**不读 ⇒ 不判** | W94 | W94 Sim组
 STRUCTFLOAT-FAMILY | XnSimHeadEnv@include/XN/Sim/Clash.h | 族级登记：浮点承载 `radius`/`height`/`standoff` 经**指针**间接到达（`XnSimClashOpts.head`）⇒ 静态不可逐字段枚举 ⇒ 门禁**枚举不到**逐字段键 ⇒ 按结构体整体登记。本批已**完整审计**并补守卫：`XnSimClash_Check`（src/Sim/Clash.cpp:384，判三个分量）⇒ 非有限 ⇒ `XN_BAD_PARAM`，`res` **逐字节未改写**（实测）；理由：非有限半径 ⇒ 求交请求的 `compRadius` 是 NaN ⇒ 后端多半回"不相交" ⇒ **主轴头碰撞被静默漏检**（本层头注：主轴头碰撞是**安全事故**）。**不读不判**：`head->valid == 0`（外形未建模）⇒ 三个字段**不被读** ⇒ 此时**不判**（不误拒） | W94 | W94 Sim组
-STRUCTFLOAT | XnDialect_Builtin | XnDialectTable.feedMax | NA | 该入口只交出内置静态表的借用视图（src/Post/Dialect.cpp:698），不读该字段；该字段在全树只被初始化（七张内置表恒为 0.0，见 src/Post/Dialect.cpp:192 等七处）⇒ 不适用，不做跨域校验 | W95 | W95 Post组
-STRUCTFLOAT | XnDialect_Builtin | XnDialectTable.rapidMax | NA | 该入口只交出内置静态表的借用视图（src/Post/Dialect.cpp:698），不读该字段；该字段在全树只被初始化（七张内置表恒为 0.0，见 src/Post/Dialect.cpp:193 等七处）⇒ 不适用，不做跨域校验 | W95 | W95 Post组
 STRUCTFLOAT | XnDialect_Capable | XnDialectTable.feedMax | NA | 该入口只读 table->caps 并做纯按位与（src/Post/Dialect.cpp:718-730），不读该字段 ⇒ 不适用，不做跨域校验 | W95 | W95 Post组
 STRUCTFLOAT | XnDialect_Capable | XnDialectTable.rapidMax | NA | 该入口只读 table->caps 并做纯按位与（src/Post/Dialect.cpp:718-730），不读该字段 ⇒ 不适用，不做跨域校验 | W95 | W95 Post组
-STRUCTFLOAT | XnDialect_Find | XnDialectTable.feedMax | NA | 该入口只按名字返回已注册表的借用视图（src/Post/Dialect.cpp:670-696），不读该字段 ⇒ 不适用；实测：上限为 NaN 的表注册后查回仍为 NaN（位模式原样保留），见 Unit.PostDialectCapability | W95 | W95 Post组
-STRUCTFLOAT | XnDialect_Find | XnDialectTable.rapidMax | NA | 该入口只按名字返回已注册表的借用视图（src/Post/Dialect.cpp:670-696），不读该字段 ⇒ 不适用；实测：上限为 +Inf 的表查回仍为 +Inf，见 Unit.PostDialectCapability | W95 | W95 Post组
 STRUCTFLOAT | XnDialect_Register | XnDialectTable.feedMax | NA | 该入口把表整体转交 XnDialect_Validate（src/Post/Dialect.cpp:650）并登记，自身不读该字段 ⇒ 不适用；实测：上限为 NaN 的表注册照常成功（不误拒合法调用方） | W95 | W95 Post组
 STRUCTFLOAT | XnDialect_Register | XnDialectTable.rapidMax | NA | 该入口把表整体转交 XnDialect_Validate（src/Post/Dialect.cpp:650）并登记，自身不读该字段 ⇒ 不适用；实测：上限为 +Inf 的表注册照常成功（不误拒合法调用方） | W95 | W95 Post组
 STRUCTFLOAT | XnDialect_Validate | XnDialectTable.feedMax | NA | 该入口只校验表的整型字段与能力位自洽性（src/Post/Dialect.cpp:548-640），不读该字段 ⇒ 不适用；实测：上限为 NaN 的表仍判合法（W88 的同一裁决：对不读的字段做非有限校验属过度校验 ⇒ 会误拒合法调用方） | W95 | W95 Post组

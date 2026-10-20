@@ -30,6 +30,12 @@
  *        - 形参为 `Xxx*`（**非 const**）⇒ **出参方向**（结构性出参，调用方可写）
  *          ⇒ **不计入**（`XnEntry_Default(XnEntryOpts*)` 属此类；把出参当入参去
  *          校验就是**过度校验**）。
+ *        - **rev3（D-136）**：形参为 `const Xxx**`（**双指针**）⇒ 也是**出参方向**
+ *          （调用方交出一个"待填的指针槽"，被调方写 `*out = …`，**不读** `Xxx` 的
+ *          任何字段）⇒ **不计入**。旧判据只看类型名前缀 ⇒ 把 `const XnMove** mv`
+ *          这类**出参**误判成入参 ⇒ 清单凭空多出 **59 条**假键（`XnMove` 16 /
+ *          `XnParamDesc` 39 / `XnDialectTable` 4）⇒ 组员会被要求"审计"一个**根本
+ *          不读浮点的入口"，甚至可能给**出参**加守卫（**改写出参方向** ⇒ 违约）。
  *        - **嵌套展开**：结构体里**值类型**的子结构体字段继续展开（深度上限 2），
  *          字段路径用点号记（`pos.tolChord` / `entryDir.x`）；**指针/数组**字段
  *          不展开（那是"间接承载"⇒ 归盲区，见下）。
@@ -117,6 +123,21 @@
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  **出参方向判据修复 + 陈旧判定改双键**（D-136）：① **入参
+ *                   方向要求指针深度恰为 1**——`const Xxx**` 是**出参方向**（被调方
+ *                   写 `*out = …`，不读 `Xxx` 的字段）⇒ 旧判据（只看类型名前缀）
+ *                   把出参误判成入参 ⇒ 清单凭空多出 **59 条**假键（`XnMove` 16 /
+ *                   `XnParamDesc` 39 / `XnDialectTable` 4）⇒ 实测清单 1112 → **1053**
+ *                   （入口 162 → **146**），未审计 113 → **97**；`XnParamDesc` 的
+ *                   浮点因此**只经指针间接到达** ⇒ 归入**盲区 B**（盲区 7 → **8**，
+ *                   **可见**，D-103）。② **陈旧判定按「入口 + 键」双键**——台账条目
+ *                   的身份就是双键；旧判据只看「结构体.字段」⇒ 同一结构体的**另一个**
+ *                   入口还在枚举就掩盖了陈旧 ⇒ 已登记的**出参方向假键**永远清不掉。
+ *                   ⇒ 依双键判定撤除 **43 条**陈旧登记（39 条 `XnParamDesc` +
+ *                   4 条 `XnDialect_Find`/`_Builtin`）。③ **擦除路径**同样收紧
+ *                   （`const void*` 不匹配 `const void**`）。④ **自测补 2 项**
+ *                   （双指针出参不产生浮点键 + 同入口单指针入参仍展开）⇒
+ *                   `--selftest` 12 项全绿（RC=0）。
  *      2026-10-20  rev2  **类型别名盲区修复**（D-103「盲区必须可见」）：枚举器
  *                   补**类型别名**解析（`typedef XnVec3 XnAxis;` 这类**无花括号**
  *                   的 typedef）⇒ 别名字段**不再不可见**。实测：清单 989 → 1112
@@ -165,7 +186,12 @@ RE_FIELD = re.compile(
 # 公共入口声明：`XnName(params);`（声明式；`{` 开头的定义不进本扫描面）
 RE_DECL = re.compile(r"\b(Xn[A-Za-z0-9_]*)\s*\(([^;{()]*(?:\([^()]*\)[^;{()]*)*)\)\s*;")
 # 形参里的结构体指针：`[const] Type* name`
-RE_PARAM_PTR = re.compile(r"(?:^|,)\s*(const\s+)?([A-Za-z_]\w*)\s*\*\s*(\w+)?")
+# **rev2（D-136）：指针深度必须恰为 1**——`const T**` 是**出参方向**（调用方交出
+# 一个"待填的指针槽"，被调方写 `*out = …`）⇒ 被调方**不读** `T` 的任何字段 ⇒
+# **不是入参方向** ⇒ 不得枚举其浮点承载。旧判据（只看类型名前缀）把
+# `const XnMove** mv` 这类**出参**误判成入参 ⇒ 清单凭空多出 **72 条**假键
+# （XnMove 16 / XnParamDesc 39 / XnIkStation 13 / XnDialectTable 4）。
+RE_PARAM_PTR = re.compile(r"(?:^|,)\s*(const\s+)?([A-Za-z_]\w*)\s*(\*+)\s*(\w+)?")
 # 类型别名：`typedef <已有类型> <新名>;`（**无花括号** ⇒ 该 typedef **不是**结构体定义）
 RE_ALIAS = re.compile(r"^\s*typedef\s+([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*;", re.M)
 # C/C++ 关键字：出现在 typedef 的**类型位**时**不是别名**——`typedef struct X Y;` 是
@@ -396,7 +422,11 @@ def collect(root: Path) -> Dict[str, object]:
     for fn, params, rel in decls:
         in_params: Set[str] = set()
         for pm in RE_PARAM_PTR.finditer(params):
-            constness, typ = pm.group(1), pm.group(2)
+            constness, typ, stars = pm.group(1), pm.group(2), pm.group(3)
+            # **rev2（D-136）：指针深度 > 1 ⇒ 出参方向**（`const T**` 的被调方写
+            # `*out = …`，**不读** `T` 的字段）⇒ 不是入参方向 ⇒ 不枚举。
+            if len(stars) != 1:
+                continue
             # **别名形参也要算数**（`const XnAxis*` ⇒ 解析得到 `XnVec3`）⇒ 用
             # `resolve` 判"能否解析到一个结构体"，而不是"名字是否在 by_name 里"
             # （基础类型别名 `const XnStatus*` 解析不到结构体 ⇒ 不计入）。
@@ -452,8 +482,9 @@ def collect(root: Path) -> Dict[str, object]:
     #     归属 ⇒ 不可逐字段枚举。
     erased: List[str] = []
     for fn, params, rel in decls:
-        # 只认**入参方向**的擦除（`const void*`）；`void**` 是出参（不算擦除路径）。
-        if re.search(r"\bconst\s+void\s*\*", params):
+        # 只认**入参方向**的擦除（`const void*`）；`void**` / `const void**` 是出参
+        # （**rev2 / D-136**：负向先行 ⇒ `const void**` 不被当成擦除路径）。
+        if re.search(r"\bconst\s+void\s*\*(?!\*)", params):
             erased.append(fn)
     erased.sort()
     ambiguous_types: Set[str] = set()
@@ -630,11 +661,15 @@ def analyze(root: Path, ledger_path: Path) -> Dict[str, object]:
     items = got["items"]
     stats = got["stats"]
     ledger, family, bad = load_ledger(ledger_path)
-    keys = {it["key"] for it in items}
+    # **rev3（D-136）：陈旧判定按「入口 + 键」双键**——台账条目的身份就是双键
+    # （`table[f"{entry}|{key}"]`）⇒ 只有当**这一对**不再被枚举时，该条目才陈旧。
+    # 旧判据只看「结构体.字段」⇒ 同一结构体的**另一个**入口还在枚举 ⇒ 陈旧被
+    # 掩盖 ⇒ 已登记的**出参方向假键**（`const T**`）永远清不掉。
+    item_pairs = {f"{it['entry']}|{it['key']}" for it in items}
     unaudited = [it for it in items
                   if f"{it['entry']}|{it['key']}" not in ledger
                   and not family_covers(family, it["struct"], it["path"])]
-    stale = sorted(k for k in ledger if k.split("|", 1)[1] not in keys)
+    stale = sorted(k for k in ledger if k not in item_pairs)
     # 盲区：族级登记覆盖的盲区结构体**移出**盲区清单（已审计 ⇒ 不再是盲区）。
     blind_open = [b for b in got["blind"]
                   if not family_covers(family, b["struct"], b["path"])]
@@ -797,6 +832,21 @@ typedef struct XnOwnHolder {
 XnStatus XnT5_Take(const XnOwnHolder* h);
 """
 
+# **rev2（D-136）夹具**：**双指针形参是出参方向** ⇒ 其结构体的浮点承载
+# **不得**进清单（被调方写 `*out = …`，不读任何字段）；同入口的**单指针**
+# 入参仍须照常展开（不得误伤）。
+FIX_DP = """typedef struct XnDpThing {
+    double x;
+    double y;
+} XnDpThing;
+
+typedef struct XnDpHolder {
+    double z;
+} XnDpHolder;
+
+XnStatus XnT6_Take(const XnDpHolder* h, const XnDpThing** out);
+"""
+
 
 def selftest() -> int:
     """用合成正反例钉住「类型别名」枚举判据的两侧行为。
@@ -820,7 +870,7 @@ def selftest() -> int:
             bad += 1
 
     fixtures = {"T1.h": FIX_ALIAS, "T2.h": FIX_CHAIN, "T3.h": FIX_CYCLE,
-                "T4.h": FIX_BASE, "T5.h": FIX_OWN}
+                "T4.h": FIX_BASE, "T5.h": FIX_OWN, "T6.h": FIX_DP}
     with tempfile.TemporaryDirectory(prefix="xn_sf_selftest_") as td:
         root = Path(td)
         inc = root / "include" / "XN"
@@ -863,6 +913,15 @@ def selftest() -> int:
     chk("⑤ 有结构体定义的 typedef 仍按结构体展开（反例）",
         {"XnT5_Take|XnOwnHolder.o.a", "XnT5_Take|XnOwnHolder.o.b"} <= keys,
         "带结构体定义的 typedef 被误判成别名")
+
+    # **rev2（D-136）**：双指针形参是**出参方向** ⇒ 其浮点承载**不得**进清单；
+    # 同入口的**单指针**入参**仍须**展开（不得误伤）。
+    chk("⑥ 双指针形参（出参方向）不产生浮点键（反例）",
+        not any(k.startswith("XnT6_Take|XnDpThing.") for k in keys),
+        "出参方向的双指针被当入参枚举")
+    chk("⑥ 同入口的单指针入参仍展开（正例·未回归）",
+        "XnT6_Take|XnDpHolder.z" in keys,
+        "单指针入参被误伤（连带丢了真实审计面）")
 
     # 别名解析的**单元级**判据：成环 / 自环 / 链超长 ⇒ 不可解析（不得抛错）
     amap = {"A": ("B", "h.h"), "B": ("A", "h.h")}
