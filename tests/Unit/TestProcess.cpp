@@ -45,6 +45,20 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev12 W141：并入 **派生壁**（W141：06 篇 §4.2"边界曲线"那半边的
+ *                    **可实现子集**——从**相邻列台阶**导出的**轴对齐阶梯壁**）的断言
+ *                    （**并入既有用例** `Unit.ProcessStockModelRuntime`，**未新增用例
+ *                    名字**）：① `XnStockQuery_Boundary` 在**有台阶**的残料上返回
+ *                    **非空**壁集（7 张壁 × 4 角点 = 28 点）且**首张壁的四个角点
+ *                    逐个钉住**（平面 x = 0、带 y ∈ [0,0.25]、高度 [20,30]）；
+ *                    ② `XnStockQuery_WallDist`：**贴在壁上**的点 ⇒ 距离 ≈ 0、
+ *                    **远离壁**的点 ⇒ **正**距离（1.5mm）、**方向上无壁** ⇒ 0；
+ *                    ③ **确定性**（两次取壁集**逐字节相同**——借用视图指向同一块
+ *                    暂存区 ⇒ **必须先深拷贝**再重取）；④ **"没有壁"是正常结果**
+ *                    （未推进的模型 ⇒ 空壁集 + `XN_OK`，不是失败）。**既有断言一条
+ *                    未改**（3 个坏值用例与 2 处写死 `XN_NOT_IMPLEMENTED` 的 P6
+ *                    断言原样保留）。⚠️ 点访问经**哨兵数组兜底** ⇒ 实现缺失时断言
+ *                    **转红**而非让测试进程**崩掉**（判别性实验的硬要求）。
  *      2026-10-21  rev11 W125：并入 **L11 工位程序装配**（`XnWorkflow_AssembleStations`）
  *                    的断言（**并入既有用例**，**未新增用例名**）：`Unit.ProcessTreeRoundTrip`
  *                    放**语义**——两装夹各**恰好一个** `XN_LINK_STATION` 标记（工位 0
@@ -2443,6 +2457,137 @@ XN_TEST(Unit, ProcessStockModelRuntime)
     XN_CHECK_NEAR(legAfter.topZ, 30.0, 1e-12, "未加工列的柱顶仍 = 毛坯顶面");
     XN_CHECK_NEAR(thkAfter, 5.0, 1e-12, "自 z=25 向上量测仍 = 5mm");
     XN_CHECK_NEAR(topZAfter, 30.0, 1e-12, "柱顶高度仍 = 毛坯顶面");
+
+    /* ── ⑯ 派生壁（W141）：P5 取壁集 / P4 沿方向量壁距 ───────────────────────
+     *
+     * 背景（06 篇 §4.2）：残料模型是**单顶高度场**（每列只有 `topZ`/`floorZ`），
+     * 表达不了"已加工面之上的余料"⇒ 纯高度场被否决（侧铣会把立柱当斜坡、切出
+     * 带锥度的"假侧壁"）。本段落地**双表示**里"边界曲线"那半边的**可实现子集**：
+     * **派生壁**——从**相邻列的台阶**导出的**轴对齐阶梯壁**（零新增存储、不依赖
+     * XK、零维护：每次调用现算 ⇒ 模型更新路径一个字节不动）。
+     *
+     * 本用例的模型状态（由 ⑤ 的两次推进决定，其余列均未加工）：
+     *   毛坯 10×20×30（`bbMin` = (−5,−10,0)、`bbMax` = (5,10,30)），`cellXY` = 0.25
+     *   ⇒ nx = 40、ny = 80；列 (i,j) 覆盖 x ∈ [−5+0.25i, −5+0.25(i+1))、
+     *     y ∈ [−10+0.25j, −10+0.25(j+1))。
+     *   列 (20,40)（x ∈ [0,0.25)、y ∈ [0,0.25)）⇒ 推进到 20mm ⇒ 顶面 20；
+     *   列 (21,40)（x ∈ [0.25,0.5)）⇒ 推进到 0mm ⇒ 顶面 0；
+     *   其余 3198 列 ⇒ 顶面 30（未加工）。
+     * ⇒ 派生壁 = 两个被推进列各自的 4 个邻列台阶 ⇒ **7 张壁**（每张 4 个角点）。
+     */
+    XnStockBoundary bnd;
+    memset(&bnd, 0, sizeof(bnd));
+    XN_CHECK_STATUS(XnStockQuery_Boundary(model, &bnd));
+    XN_CHECK_TRUE(bnd.nContour > 0);            // 有台阶 ⇒ 壁集**非空**
+    XN_CHECK_EQ(bnd.nContour, 7);                // 两个被推进列的邻列台阶共 7 张
+    XN_CHECK_EQ(bnd.nPt, 28);                    // 每张壁 4 个角点
+    XN_CHECK_TRUE(bnd.pt != nullptr);
+    XN_CHECK_TRUE(bnd.start != nullptr);
+    /* ⚠ **实现缺失时（视图为空）下面的点/下标访问不得解空指针** ⇒ 用哨兵数组兜底，
+     *   让断言**转红**而不是让整个测试进程**崩掉**（判别性实验的硬要求：
+     *   "撤掉实现 ⇒ 新断言转红"必须**看得见**，不能被段错误截断）。 */
+    static const XnVec3 kNoWallPt[4] = { { 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0 },
+                                         { 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0 } };
+    static const int32_t kNoWallStart[2] = { -1, -1 };
+    const XnVec3* ptRead = (bnd.pt != nullptr) ? bnd.pt : kNoWallPt;
+    const int32_t* startRead = (bnd.start != nullptr) ? bnd.start : kNoWallStart;
+    XN_CHECK_EQ(startRead[0], 0);                   // 首条壁的起点下标
+    XN_CHECK_EQ(startRead[1], 4);                   // 次条壁的起点下标（每条 4 点）
+    /* 第一张壁（索引升序 ⇒ 先遇 (i=20,j=40) 与 (19,40) 之间的 **X 法向壁**）：
+     * 平面 x = −5 + 20×0.25 = 0，带在 y ∈ [0, 0.25]，高度区间 [20, 30]
+     * （邻列顶面 20 vs 30）⇒ 四个角点按下沿两点 + 上沿两点排列。 */
+    XN_CHECK_NEAR(ptRead[0].x, 0.0, 1e-12, "第一张壁的平面 x = 0");
+    XN_CHECK_NEAR(ptRead[0].y, 0.0, 1e-12, "第一张壁的下沿起点 y = 0");
+    XN_CHECK_NEAR(ptRead[0].z, 20.0, 1e-12, "第一张壁的下沿高度 = 20mm");
+    XN_CHECK_NEAR(ptRead[1].y, 0.25, 1e-12, "第一张壁的下沿终点 y = 0.25");
+    XN_CHECK_NEAR(ptRead[1].z, 20.0, 1e-12, "第一张壁的下沿终点同高");
+    XN_CHECK_NEAR(ptRead[2].z, 30.0, 1e-12, "第一张壁的上沿高度 = 30mm");
+    XN_CHECK_NEAR(ptRead[3].y, 0.0, 1e-12, "第一张壁的上沿回到起点 y");
+
+    /* **P4：壁距**——① 贴在壁上的点 ⇒ ≈0；② 远离壁的点 ⇒ **正**距离；
+     * ③ 方向上无壁 ⇒ 0（公共头契约明写）。 */
+    const XnVec3 dirPosX = { 1.0, 0.0, 0.0 };
+    const XnVec3 dirNegX = { -1.0, 0.0, 0.0 };
+    double wallDist = -1.0;
+    /* 壁面 x = 0.25（列 (20,40) 顶 20 ↔ 列 (21,40) 顶 0 ⇒ 高度区间 [0,20]），
+     * 带在 y ∈ [0, 0.25] ⇒ 点 (0.25, 0.125, 10) **正贴在壁面上**。 */
+    const XnVec3 onWall = { 0.25, 0.125, 10.0 };
+    XN_CHECK_STATUS(XnStockQuery_WallDist(model, &onWall, &dirPosX, &wallDist));
+    XN_CHECK_NEAR(wallDist, 0.0, 1e-12, "起点贴在壁面上 ⇒ 壁距 = 0");
+    /* 远离壁的点 x = 2.0（列 (28,40)，顶 30）⇒ 沿 −X 方向的**第一个**壁在
+     * x = 0.5（列 (21,40) 顶 0 ↔ 列 (22,40) 顶 30 ⇒ 高度区间 [0,30] 覆盖 z=10）
+     * ⇒ 距离 = 2.0 − 0.5 = 1.5mm（**正**）。 */
+    const XnVec3 farFromWall = { 2.0, 0.125, 10.0 };
+    XN_CHECK_STATUS(XnStockQuery_WallDist(model, &farFromWall, &dirNegX, &wallDist));
+    XN_CHECK_TRUE(wallDist > 0.0);              // 远离壁 ⇒ 正距离
+    XN_CHECK_NEAR(wallDist, 1.5, 1e-12, "沿 −X 到第一张壁的距离 = 1.5mm");
+    /* 同一地点、**反方向**：该方向上没有任何壁 ⇒ 0（契约明写"方向上无壁面时为 0"）。 */
+    XN_CHECK_STATUS(XnStockQuery_WallDist(model, &farFromWall, &dirPosX, &wallDist));
+    XN_CHECK_NEAR(wallDist, 0.0, 0.0, "方向上无壁面 ⇒ 壁距 = 0（不是失败）");
+
+    /* **确定性**：同一模型两次取壁集**逐字节相同**。
+     * ⚠️ 借用视图指向**同一块暂存区** ⇒ **必须先深拷贝**再重取，否则比的是自己。
+     * ⚠️ 拷贝长度取自视图自身的计数 ⇒ 实现缺失（计数为 0）时**不拷**（不得把
+     *   空指针交给 `memcpy`）。 */
+    const std::size_t nPtBytes = sizeof(XnVec3) * static_cast<std::size_t>(bnd.nPt);
+    const std::size_t nStartBytes = sizeof(int32_t) * static_cast<std::size_t>(bnd.nContour);
+    XnVec3 ptSnap[32];
+    int32_t startSnap[32];
+    memset(ptSnap, 0, sizeof(ptSnap));
+    memset(startSnap, 0, sizeof(startSnap));
+    if (bnd.pt != nullptr && bnd.nPt > 0) {
+        memcpy(ptSnap, bnd.pt, nPtBytes);
+    }
+    if (bnd.start != nullptr && bnd.nContour > 0) {
+        memcpy(startSnap, bnd.start, nStartBytes);
+    }
+    XnStockBoundary bnd2;
+    memset(&bnd2, 0, sizeof(bnd2));
+    XN_CHECK_STATUS(XnStockQuery_Boundary(model, &bnd2));
+    XN_CHECK_EQ(bnd2.nContour, bnd.nContour);
+    XN_CHECK_EQ(bnd2.nPt, bnd.nPt);
+    if (bnd2.pt != nullptr && bnd.nPt > 0) {
+        XN_CHECK_EQ(memcmp(bnd2.pt, ptSnap, nPtBytes), 0);
+    }
+    if (bnd2.start != nullptr && bnd.nContour > 0) {
+        XN_CHECK_EQ(memcmp(bnd2.start, startSnap, nStartBytes), 0);
+    }
+
+    /* **"没有壁"是正常结果**：未推进过的模型（`modelLegal`，全列等高）⇒ 空壁集，
+     * 返回 `XN_OK`（不是失败、不是"缺实现"）。 */
+    XnStockBoundary bndEmpty;
+    memset(&bndEmpty, 0, sizeof(bndEmpty));
+    XN_CHECK_STATUS(XnStockQuery_Boundary(modelLegal, &bndEmpty));
+    XN_CHECK_EQ(bndEmpty.nContour, 0);           // 无台阶 ⇒ 无壁（正常结果）
+    XN_CHECK_EQ(bndEmpty.nPt, 0);
+
+    /* **包围盒守卫**：`model->bbMin` 是**公共头里的可写字段** ⇒ 调用方**能**在
+     * 模型建出后把它改成 `NaN`/`±Inf`；本波的两个入口用它的 X/Y 做**网格线坐标**
+     * 换算 ⇒ 非有限 ⇒ 派生壁几何恒为 `NaN` ⇒ 壁距恒为 `NaN`（**静默错数** ⇒
+     * 下游按"无壁"处理 ⇒ 过切）⇒ 必须**只报错、绝不修正**，且失败时**出参逐字节
+     * 未改写**（与 `Probe`/`TopZ`/`Thickness` 同一纪律，D-94 / 说明 ⑩）。 */
+    {
+        const XnVec3 saveBb = model->bbMin;
+        model->bbMin.x = std::numeric_limits<double>::quiet_NaN();
+        const double kDistSentinel = -7.5;
+        double dBad = kDistSentinel;
+        XN_CHECK_STATUS_EQ(XnStockQuery_WallDist(model, &onWall, &dirPosX, &dBad),
+                            XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&dBad, &kDistSentinel, sizeof(dBad)), 0);
+        XnStockBoundary bndBad;
+        memset(&bndBad, 0x5A, sizeof(bndBad));
+        XnStockBoundary bndBadSnap;
+        memset(&bndBadSnap, 0x5A, sizeof(bndBadSnap));
+        XN_CHECK_STATUS_EQ(XnStockQuery_Boundary(model, &bndBad), XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&bndBad, &bndBadSnap, sizeof(bndBad)), 0);
+        model->bbMin = saveBb;
+        /* 复原后**合法调用仍成功**（守卫不得把模型永久拒掉）。 */
+        XN_CHECK_STATUS(XnStockQuery_WallDist(model, &onWall, &dirPosX, &wallDist));
+        XN_CHECK_NEAR(wallDist, 0.0, 1e-12, "复原包围盒后贴壁点仍得 0");
+    }
+    XN_NOTE("派生壁（W141）：壁集与壁距由**相邻列的台阶**导出（零新增存储、"
+            "不依赖 XK、零维护）⇒ 精度 **O(cellXY)**（0.25mm），**不是**精确曲面；"
+            "⚠️ **零消费者**（仓内无生产调用方 ⇒ 为未来铺路，非已交付）。");
 
     /* ── ⑨ D-94：**第三类浮点入参**（浮点字段藏在**结构体指针**里）──────────────
      *

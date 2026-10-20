@@ -24,10 +24,16 @@
  *           包围盒查询**（盒与棒已真实实现）；② `XnStockQuery_Corner`：
  *           "最小口袋半径"与"前一刀未到"属**边界曲线**那半边表示（06 篇 §4.2）；
  *           ③ `XnStockQuery_Reach`：须"面 → 列"的几何映射（XK 侧）；④
- *           `XnStockQuery_WallDist`：壁面距离走边界曲线那半边表示；⑤
- *           `XnStockQuery_Boundary`：壁面曲线集合本身；⑥
  *           `XnStockQuery_LayerContour`：分层体素 + RLE（内部结构未冻结）。
  *      **不受降级影响**：其余全部入口（清单见下方"导出"）均**真实实现**。
+ *
+ *      **派生壁（rev8 / W141）**：`XnStockQuery_WallDist` / `XnStockQuery_Boundary`
+ *      **已真实实现**——壁是**从相邻列的台阶导出**的**轴对齐阶梯壁**（06 篇 §4.2
+ *      的"边界曲线"那半边的**可实现子集**）⇒ **零新增存储**（不挂模型）、
+ *      **不依赖 XK**、**零维护**（每次调用现算）⇒ 模型更新路径一个字节不动。
+ *      ⚠️ **精度 O(cellXY)**（0.25mm）：阶梯壁**不是**精确曲面距离 ⇒ **不得**用它
+ *      分辨小于 `cellXY` 的特征。⚠️ **零消费者**：仓内**无生产调用方**（清根族本身
+ *      是几何桩）⇒ **本波的实现是"为未来铺路"**，**不是"功能已交付"**。
  *
  *      **契约缺口登记（现象 → 依据 → 处置 → 待裁）**：
  *
@@ -137,6 +143,24 @@
  *         **待裁**——公共头 `XN/Setup/Setup.h:422-424` 的 `XnStockModel_Stats`
  *         `@note` 仍写"体量字段**维持如实透传**……该项**待裁**（D-131）" ⇒ 该
  *         **纯注释**已与本实现**不一致**，须由负责人**订正文字**（本组不改公共头）。
+ *
+ *      ⑫ **"借用视图随残料模型存活"与"派生壁不挂模型"相冲突**（rev8，W141）：
+ *         现象——公共头 `XN/Setup/StockQuery.h` 的 `XnStockBoundary` 契约写"点数组
+ *         与起点数组均随**残料模型**存活"，而**派生壁是现算的**、**不挂模型**
+ *         （挂上去就等于给模型**新增存储** ⇒ 违反本波"零新增存储"的硬要求）
+ *         ⇒ 二者**不可兼得**。
+ *         依据——D-175 ④："按**既有**契约实现（返回**借用视图**，寿命随模型）⇒
+ *         **不得**缓存到别处 ⇒ 若发现该语义在实际使用中会出问题 ⇒ **如实报出**、
+ *         **不**自行改契约。"
+ *         处置——**按既有契约实现**（返回**借用视图**），并取**三条**最紧的保证：
+ *         ① 视图**内容每次调用整体刷新** ⇒ **永不陈旧**（模型是**就地变更**的
+ *         ⇒ 缓存派生结果会给出**过期几何** ⇒ 漏料 ⇒ 过切）；② 暂存区**线程局部**
+ *         ⇒ **分区间互不干扰**（"分区即锁域"，`Core/Thread.cpp`）；③ 公共头**已
+ *         要求**调用方"需跨生命周期持有请深拷贝" ⇒ 别名风险有既有出路。
+ *         **存储寿命 = 线程级**（不是"随残料模型存活"）——该偏差**如实登记**。
+ *         **待裁**——若将来要求"视图严格随模型"，须在 20 篇立项时给残料模型**内部
+ *         私有布局**加一个派生壁缓存区（**不动公共头** ⇒ 不触发 D-153 ③），或把
+ *         `XnStockQuery_Boundary` 改成**两段式**（调用方提供缓冲）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、math/pos、geomprep/stock（毛坯自洽性
  *          校验）、setup/setup（`XnStockModel` 摘要类型）、setup/stockquery（本层头）
@@ -151,10 +175,29 @@
  *          **逐列"还有没有料"与体量账同口径**（列顶相对毛坯底面，见说明 ⑥）；
  *          **读出面（`Info`/`Stats`）向外给出的 double 必有限**——被转发的模型
  *          可写字段（包围盒 / 体量）非有限 ⇒ `XN_BAD_PARAM` 且出参未改写
- *          （说明 ⑩ / ⑪；只报错、绝不修正）
- *  线程:   partition-confined（残料模型是 Arena 借用视图，随调用方 Arena 存活）
+ *          （说明 ⑩ / ⑪；只报错、绝不修正）；
+ *          **派生壁是现算的**：壁集与壁距**只由当前列高度场决定** ⇒ 同一模型
+ *          必给出同一份壁集（索引升序遍历）；模型**就地变更**后**必**重算
+ *          （视图**永不陈旧**）
+ *  线程:   partition-confined（残料模型是 Arena 借用视图，随调用方 Arena 存活）；
+ *          派生壁暂存区**线程局部**（分区间互不干扰）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev8  W141：**派生壁**（06 篇 §4.2"边界曲线"那半边的**可实现
+ *                    子集**）——`XnStockQuery_WallDist`（P4）与
+ *                    `XnStockQuery_Boundary`（P5）由**诚实桩**改为**真实实现**。
+ *                    壁是**从相邻列的台阶导出**的**轴对齐阶梯壁** ⇒ **零新增存储**
+ *                    （不挂模型 ⇒ 残料模型的既有布局与**更新路径一个字节不动**）、
+ *                    **不引入 XK 依赖**、**零维护**（每次调用现算 ⇒ 不陈旧）。
+ *                    ⚠️ **精度 O(cellXY)**（0.25mm）——阶梯壁**不是**精确曲面距离。
+ *                    ⚠️ **零消费者**——仓内无生产调用方 ⇒ **为未来铺路**，非"已交付"。
+ *                    既有守卫的**校验次序一字未动**（坏值先拒，D-102 ①）；模型魔数
+ *                    校验**置于既有守卫之后**（本入口要读内部数据 ⇒ 必须先确认模型
+ *                    合法性）；另补 `model->bbMin`（**公共头里的可写字段**）的 X/Y
+ *                    **有限性守卫**（非有限 ⇒ 派生壁几何恒为 `NaN` ⇒ 静默错数 ⇒
+ *                    过切风险）⇒ `XN_BAD_PARAM` + 出参逐字节未改写（与 `Probe`/
+ *                    `TopZ`/`Thickness` 同一纪律，D-94 / 说明 ⑩）。公共头**只改注记**
+ *                    （零 ABI、零布局变化）。
  *      2026-10-20  rev7  W102：残料模型**体量字段**（`residualVol`/`removedVol`，
  *                    **公共头里的可写字段**）的**读出面**补有限性守卫——
  *                    `XnStockModel_Stats` 原样转发整个结构 ⇒ 非有限体量会**原样落进**
@@ -228,6 +271,33 @@ constexpr int32_t kModelMagic = 0x584E4D31;
 
 /// 自由空间半径的射线步进上限（步；超出即以步长下界收口）
 constexpr int32_t kMaxRaySteps = 64;
+
+/// **派生壁**折线的固定容量（条；实现私有暂存区，超出报 `XN_OVERFLOW`）
+constexpr int32_t kMaxWallContour = 4096;
+
+/// 每条**派生壁**的角点数（壁面的边界折线：下沿两点 + 上沿两点）
+constexpr int32_t kWallPtPerContour = 4;
+
+/// **派生壁**的点数上限（点；＝ `kMaxWallContour * kWallPtPerContour`）
+constexpr int32_t kMaxWallPt = kMaxWallContour * kWallPtPerContour;
+
+// ── 派生壁的**输出暂存区**（**实现私有**；**不挂模型** ⇒ 残料模型零新增存储）──
+//
+// **派生壁 = 从列高度场的相邻列台阶导出的轴对齐阶梯壁**（06 篇 §4.2 的"边界曲线"
+// 那半边的**可实现子集**）：相邻两列的**顶面不等** ⇒ 该列边界上有一张**竖直
+// 壁面**。壁是**每次调用现算**的 ⇒ 模型更新路径**一个字节不动**、派生结果
+// **零维护**（D-175 裁①）。
+//
+// @note **线程局部**（`thread_local`）——"分区即锁域"（`Core/Thread.cpp` 的绑定
+//       语义：宿主开 N 个工作线程、各自绑定一个分区）⇒ 各分区各线程各一份
+//       暂存区 ⇒ **分区间互不干扰**。
+// @note **内容每次调用整体刷新** ⇒ 视图**永不陈旧**——模型是**就地变更**的
+//       （06 篇 §4.6），缓存派生结果会给出**过期几何** ⇒ 漏料 ⇒ 过切。
+// @note **存储寿命 = 线程级**（不是"随残料模型存活"）——公共头的"随残料模型存活"
+//       是**已登记的未决语义**（见文件头缺口 ⑫）⇒ 本波**按既有契约实现**、
+//       **不改契约**；调用方**须**在需要跨调用持有时深拷贝（公共头已如此要求）。
+thread_local XnVec3  s_wallPt[kMaxWallPt];               ///< 派生壁点（借用视图的存储）
+thread_local int32_t s_wallStart[kMaxWallContour + 1];   ///< 每条壁在 `s_wallPt` 中的起点下标
 
 /// 坐标系单位性与正交性的判定容差（无量纲）
 constexpr double kFrameTol = 1.0e-3;
@@ -578,6 +648,130 @@ XnStockColumn* columnAt(const XnStockModelInternal* m, int32_t i, int32_t j)
 {
     return &m->col[static_cast<int64_t>(j) * static_cast<int64_t>(m->nx) +
                    static_cast<int64_t>(i)];
+}
+
+// ── 派生壁（**从相邻列的台阶导出**；零新增存储、不依赖 XK）────────────────
+//
+// **壁的定义**（P4 与 P5 共用同一套判据 ⇒ 两个入口对"壁在哪"**必然一致**）：
+//   ① **X 法向壁**：列 `(i−1, j)` 与列 `(i, j)` 的**顶面不等** ⇒ 两列之间有一张
+//      竖直壁面，平面 `x = bbMin.x + i·cellXY`，跨 Y 方向**一列**的带宽，
+//      高度区间 `[min(顶面), max(顶面)]`；
+//   ② **Y 法向壁**：列 `(i, j−1)` 与列 `(i, j)` 的**顶面不等** ⇒ 竖直壁面，
+//      平面 `y = bbMin.y + j·cellXY`，跨 X 方向一列的带宽，高度区间同上。
+// **只导出内部台阶壁**：毛坯**外侧面**由包围盒表达（`bbMin`/`bbMax`）⇒ 不重复导出。
+//
+// @note **这是阶梯壁，不是精确曲面**（06 篇 §4.2 要求的"边界曲线"那半边的**可实现
+//       子集**）⇒ 位置/距离精度 **O(cellXY)**（0.25mm）⇒ **不得**用它分辨小于
+//       `cellXY` 的特征。
+
+/// 取列的**材料顶面**高度（mm；**列下标须在界内**）
+double columnTop(const XnStockModelInternal* m, int32_t i, int32_t j)
+{
+    return m->col[static_cast<int64_t>(j) * static_cast<int64_t>(m->nx) +
+                   static_cast<int64_t>(i)].topZ;
+}
+
+/// X 方向第 `k` 条**网格线**的 X 坐标（mm；`k ∈ [0, nx]`）
+double gridLineX(const XnStockModelInternal* m, int32_t k)
+{
+    return m->head.bbMin.x + static_cast<double>(k) * m->cellXY;
+}
+
+/// Y 方向第 `k` 条**网格线**的 Y 坐标（mm；`k ∈ [0, ny]`）
+double gridLineY(const XnStockModelInternal* m, int32_t k)
+{
+    return m->head.bbMin.y + static_cast<double>(k) * m->cellXY;
+}
+
+/// 平面坐标 → **带内列下标**（不在带内 ⇒ -1）
+///
+/// @note 边界判定在 double 空间完成 ⇒ 下标转 `int32_t` 时值必落在 `[0, n)` 内
+///       ⇒ **不越界转换**（与 `locateColumn` 同纪律）。
+int32_t bandIndex(double origin, double cell, int32_t n, double v)
+{
+    const double f = std::floor((v - origin) / cell);
+    if (!(f >= 0.0) || !(f < static_cast<double>(n))) {
+        return -1;                                  // 带外（含上边界）
+    }
+    return static_cast<int32_t>(f);
+}
+
+/// 写入**一条派生壁**的角点（4 点：下沿两点 + 上沿两点 ⇒ 壁面的边界折线）
+///
+/// @param[in]  m    内部表示。
+/// @param[in]  axis 0 = 法向为 X（平面 `x` 为常数，带在 Y 方向）；
+///                1 = 法向为 Y（平面 `y` 为常数，带在 X 方向）。
+/// @param[in]  k    网格线序号（法向 X ⇒ X 方向线号；法向 Y ⇒ Y 方向线号）。
+/// @param[in]  b    带内列下标（法向 X ⇒ Y 方向列下标；法向 Y ⇒ X 方向列下标）。
+/// @param[in]  zLo  壁面下沿高度（mm）。
+/// @param[in]  zHi  壁面上沿高度（mm）。
+/// @param[out] pt   点缓冲（**须能容下 4 点**）。
+/// @param[out] start 起点下标缓冲（**须能容下 1 项**）。
+/// @param[in]  nWall 本条壁的序号（0 起）。
+void emitWall(const XnStockModelInternal* m, int32_t axis, int32_t k, int32_t b,
+              double zLo, double zHi, XnVec3* pt, int32_t* start, int32_t nWall)
+{
+    const int32_t base = nWall * kWallPtPerContour;
+    if (axis == 0) {
+        const double x = gridLineX(m, k);
+        const double y0 = gridLineY(m, b);
+        const double y1 = gridLineY(m, b + 1);
+        pt[base + 0].x = x; pt[base + 0].y = y0; pt[base + 0].z = zLo;
+        pt[base + 1].x = x; pt[base + 1].y = y1; pt[base + 1].z = zLo;
+        pt[base + 2].x = x; pt[base + 2].y = y1; pt[base + 2].z = zHi;
+        pt[base + 3].x = x; pt[base + 3].y = y0; pt[base + 3].z = zHi;
+    } else {
+        const double y = gridLineY(m, k);
+        const double x0 = gridLineX(m, b);
+        const double x1 = gridLineX(m, b + 1);
+        pt[base + 0].x = x0; pt[base + 0].y = y; pt[base + 0].z = zLo;
+        pt[base + 1].x = x1; pt[base + 1].y = y; pt[base + 1].z = zLo;
+        pt[base + 2].x = x1; pt[base + 2].y = y; pt[base + 2].z = zHi;
+        pt[base + 3].x = x0; pt[base + 3].y = y; pt[base + 3].z = zHi;
+    }
+    start[nWall] = base;
+}
+
+/// 枚举模型的**全部派生壁**（**索引升序**遍历 ⇒ 与哈希表迭代序无关）
+///
+/// @param[in]  m     内部表示。
+/// @param[out] pt    点缓冲（**可为空** ⇒ 只计数，不写）。
+/// @param[out] start 起点下标缓冲（**可为空** ⇒ 只计数，不写）。
+/// @return 派生壁条数。
+/// @note **两段式用法**：先以 `pt == nullptr` 计数（得需求数）⇒ 再以真缓冲填充。
+/// @note 遍历次序：`j` 外层、`i` 内层（**与列数组布局一致**）；同一列先 X 法向壁
+///       后 Y 法向壁 ⇒ **同一模型必给出同一份壁集**（P6 确定性纪律）。
+int32_t enumerateDerivedWalls(const XnStockModelInternal* m, XnVec3* pt, int32_t* start)
+{
+    int32_t nWall = 0;
+    for (int32_t j = 0; j < m->ny; ++j) {
+        for (int32_t i = 0; i < m->nx; ++i) {
+            const double topHere = columnTop(m, i, j);
+            if (i >= 1) {                            // X 法向壁：列 (i−1, j) ↔ (i, j)
+                const double topLeft = columnTop(m, i - 1, j);
+                if (topLeft != topHere) {
+                    const double zLo = (topLeft < topHere) ? topLeft : topHere;
+                    const double zHi = (topLeft < topHere) ? topHere : topLeft;
+                    if (pt != nullptr) {
+                        emitWall(m, 0, i, j, zLo, zHi, pt, start, nWall);
+                    }
+                    ++nWall;
+                }
+            }
+            if (j >= 1) {                            // Y 法向壁：列 (i, j−1) ↔ (i, j)
+                const double topBelow = columnTop(m, i, j - 1);
+                if (topBelow != topHere) {
+                    const double zLo = (topBelow < topHere) ? topBelow : topHere;
+                    const double zHi = (topBelow < topHere) ? topHere : topBelow;
+                    if (pt != nullptr) {
+                        emitWall(m, 1, j, i, zLo, zHi, pt, start, nWall);
+                    }
+                    ++nWall;
+                }
+            }
+        }
+    }
+    return nWall;
 }
 
 /// 模型的初始材料体积（mm³；高度场盒近似）
@@ -1257,8 +1451,21 @@ XnStatus XnStockQuery_Reach(const XnStockModel* model,
 
 // ── 查残料壁面到某点的距离（沿给定方向）────────────────────────────────────
 //
-// **降级点**：壁面距离走**边界曲线**那半边表示（06 篇 §4.2），逐列高度场
-// 只知道"每列的顶面在哪"，不知道"壁面在哪" ⇒ 降级。
+// **实现（rev8 / W141）：派生壁射线求交**——壁是**从列高度场的相邻列台阶导出**的
+// **轴对齐阶梯壁**（见上方"派生壁"定义）⇒ **零新增存储**、**不依赖 XK**。
+//
+// **返回值语义**：从 `p` 沿 `dir` 出发，射线遇到的**第一个派生壁**的距离（mm）。
+//   ① 射线**起点本身**落在壁面上 ⇒ 距离为 **0**（起点即命中，`t = 0`）；
+//   ② 射线上**没有任何壁面** ⇒ **0**（公共头契约明写"方向上无壁面时为 0"）；
+//   ③ 射线从壁面的**上方或下方掠过**（交点高度不在壁面高度区间内）⇒ 该壁**不
+//      构成命中**（擦过不算撞上）。
+//
+// **⚠ 精度（必须写进契约）**：派生壁是**阶梯壁** ⇒ 距离与位置的误差 **O(cellXY)**
+// （`cellXY` = 0.25mm）⇒ **不是**精确曲面距离 ⇒ **不得**用它分辨小于 `cellXY`
+// 的特征。
+//
+// **⚠ 零消费者（2026-10-21，W141 登记）**：本入口在仓内**无生产调用方**
+// （清根族本身仍是几何桩）⇒ **本波的实现是"为未来铺路"**，**不是"功能已交付"**。
 XnStatus XnStockQuery_WallDist(const XnStockModel* model, const XnVec3* p,
                                 const XnVec3* dir, double* out)
 {
@@ -1272,13 +1479,88 @@ XnStatus XnStockQuery_WallDist(const XnStockModel* model, const XnVec3* p,
     if (std::fabs(len - 1.0) > kFrameTol) {
         return XN_BAD_PARAM;                      // 方向必须为单位向量
     }
-    return XN_NOT_IMPLEMENTED;                   // 缺边界曲线那半边表示
+    // ↓ 本入口要读**内部数据**（列高度场）⇒ 必须先确认"这是本实现创建的模型"
+    // （首成员 + 魔数），否则会把调用方自造的摘要当模型解读。
+    // ⚠ 置于**既有守卫之后** ⇒ "坏值先拒"的校验次序**一字未动**（D-102 ①）：
+    // 空指针 → 非有限分量 → 方向非单位向量，**依次**判。
+    const XnStockModelInternal* internal = nullptr;
+    const XnStatus stModel = checkModel(model, &internal);
+    if (stModel != XN_OK) {
+        return stModel;                           // 不是本实现创建的模型
+    }
+    if (!modelBoxMinXYFinite(model)) {
+        // `bbMin` 是**公共头里的可写字段** ⇒ 调用方**能**在模型建出后把它改成
+        // `NaN`/`±Inf`；本入口用它的 X/Y 做**网格线坐标**换算 ⇒ 非有限 ⇒ 派生壁
+        // 几何恒为 `NaN` ⇒ 壁距恒为 `NaN`（**静默错数** ⇒ 下游按"无壁"处理 ⇒
+        // 过切）。**只报错、绝不修正**（不夹值、不换缺省）；置于**任何落笔之前**
+        // ⇒ 失败时 `*out` **逐字节未改写**（与 `Probe`/`TopZ`/`Thickness` 同一
+        // 纪律，见文件头说明 ⑩ / D-94）。
+        return XN_BAD_PARAM;
+    }
+
+    // ── 沿射线逐网格线求交（轴对齐 ⇒ 射线与每张壁面的交点可解析求出）──
+    const double cell = internal->cellXY;
+    const double x0 = internal->head.bbMin.x;
+    const double y0 = internal->head.bbMin.y;
+    const int32_t nx = internal->nx;
+    const int32_t ny = internal->ny;
+    double best = -1.0;                          // 最近命中距离（< 0 = 未命中）
+
+    if (dir->x != 0.0) {
+        for (int32_t k = 1; k < nx; ++k) {        // k = 0 / k = nx 是毛坯外边界
+            const double t = (gridLineX(internal, k) - p->x) / dir->x;
+            if (t < 0.0) { continue; }            // 该网格线在射线身后
+            const double yw = p->y + t * dir->y;
+            const double zw = p->z + t * dir->z;
+            const int32_t j = bandIndex(y0, cell, ny, yw);
+            if (j < 0) { continue; }              // 交点不在模型带内
+            const double a = columnTop(internal, k - 1, j);
+            const double b = columnTop(internal, k, j);
+            if (a == b) { continue; }             // 两列等高 ⇒ 该处无台阶 ⇒ 无壁
+            const double zLo = (a < b) ? a : b;
+            const double zHi = (a < b) ? b : a;
+            if (zw < zLo || zw > zHi) { continue; }   // 从壁面上/下方掠过
+            if (best < 0.0 || t < best) { best = t; }
+        }
+    }
+    if (dir->y != 0.0) {
+        for (int32_t k = 1; k < ny; ++k) {
+            const double t = (gridLineY(internal, k) - p->y) / dir->y;
+            if (t < 0.0) { continue; }
+            const double xw = p->x + t * dir->x;
+            const double zw = p->z + t * dir->z;
+            const int32_t i = bandIndex(x0, cell, nx, xw);
+            if (i < 0) { continue; }
+            const double a = columnTop(internal, i, k - 1);
+            const double b = columnTop(internal, i, k);
+            if (a == b) { continue; }
+            const double zLo = (a < b) ? a : b;
+            const double zHi = (a < b) ? b : a;
+            if (zw < zLo || zw > zHi) { continue; }
+            if (best < 0.0 || t < best) { best = t; }
+        }
+    }
+    *out = (best < 0.0) ? 0.0 : best;            // 方向上无壁面 ⇒ 0（契约明写）
+    return XN_OK;
 }
 
 // ── 取残料的壁面曲线集合（借用视图）─────────────────────────────────────────
 //
-// **降级点**：壁面曲线是**边界曲线**那半边表示的产物，本实现只有高度场那
-// 半边 ⇒ 降级（不返回空集合冒充"没有壁面"——那会让侧铣余量核算失去依据）。
+// **实现（rev8 / W141）：派生壁**——壁是**从列高度场的相邻列台阶导出**的
+// **轴对齐阶梯壁**（见上方"派生壁"定义）⇒ **零新增存储**、**不依赖 XK**、
+// **零维护**（每次调用现算 ⇒ 模型更新路径一个字节不动）。
+//
+// **每条折线 = 一张派生壁面的边界**（4 个角点：下沿两点 + 上沿两点）。
+// **契约缺口（W140 已查实）**：`XnStockBoundary` 的 `pt` 是 `XnVec3` ⇒ 竖直
+// **面片**无法直接表达 ⇒ 本实现以**壁面的边界折线**近似承载；"壁 + 棱边 +
+// per-polyline 标签"**装不进**既有 `XnStockBoundary` ⇒ **棱边**与**per-polyline
+// 标签**本波**不做**（如实登记，不擅自扩结构体）。
+//
+// **⚠ 精度（必须写进契约）**：阶梯壁 ⇒ 位置/距离精度 **O(cellXY)**（0.25mm）⇒
+// **不是**精确曲面 ⇒ **不得**用它分辨小于 `cellXY` 的特征。
+//
+// **⚠ 零消费者（2026-10-21，W141 登记）**：本入口在仓内**无生产调用方**
+// （清根族本身仍是几何桩）⇒ **本波的实现是"为未来铺路"**，**不是"功能已交付"**。
 //
 // **契约缺口**：`XN/Setup/StockQuery.h:420` 要求"`out->structSize` 须为
 // `sizeof(XnStockBoundary)`"，但 `XnStockBoundary`（同头 183-190 行）**并无
@@ -1289,7 +1571,34 @@ XnStatus XnStockQuery_Boundary(const XnStockModel* model, XnStockBoundary* out)
     if (model == nullptr || out == nullptr) {
         return XN_BAD_PARAM;
     }
-    return XN_NOT_IMPLEMENTED;                   // 缺边界曲线那半边表示
+    // 本入口要读**内部数据**（列高度场）⇒ 必须先确认"这是本实现创建的模型"
+    const XnStockModelInternal* internal = nullptr;
+    const XnStatus stModel = checkModel(model, &internal);
+    if (stModel != XN_OK) {
+        return stModel;                           // 不是本实现创建的模型
+    }
+    if (!modelBoxMinXYFinite(model)) {
+        // 同 `XnStockQuery_WallDist`：`bbMin` 是**公共头里的可写字段** ⇒ 非有限 ⇒
+        // 网格线坐标恒为 `NaN` ⇒ 派生壁点恒为 `NaN`（**静默错数**）⇒ **只报错、
+        // 绝不修正**；置于**任何落笔之前** ⇒ 失败时 `*out` **逐字节未改写**。
+        return XN_BAD_PARAM;
+    }
+    // ── 两段式：先数（需求数）⇒ 再填 ──
+    const int32_t nWall = enumerateDerivedWalls(internal, nullptr, nullptr);
+    if (nWall > kMaxWallContour) {
+        out->nContour = nWall;                   // 需求数（XN_OVERFLOW 必须写出需求数）
+        out->nPt = nWall * kWallPtPerContour;
+        return XN_OVERFLOW;                      // 固定容量暂存区已满（不静默丢弃）
+    }
+    const int32_t nFilled = enumerateDerivedWalls(internal, s_wallPt, s_wallStart);
+    // 两次枚举之间模型**未被改写**（本入口是只读查询、同一线程内无并发写）
+    // ⇒ `nFilled == nWall`（不变量；不一致即说明实现有缺陷，故此处如实取值）
+    out->nContour = nFilled;
+    out->nPt = nFilled * kWallPtPerContour;
+    out->pt = s_wallPt;                          // 借用视图（**线程局部暂存区**）
+    out->start = s_wallStart;
+    s_wallStart[nFilled] = out->nPt;             // 末尾哨兵（便利；契约未要求）
+    return XN_OK;
 }
 
 // ── 取某一层的待加工轮廓（借用视图）─────────────────────────────────────────
