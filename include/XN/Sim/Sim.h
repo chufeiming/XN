@@ -28,12 +28,24 @@
  *  依赖:   core/status、core/handle、core/mem、math/pos、tool/tool、
  *           machine/machine、motion/toolpath、setup/setup
  *  导出:   XnSimFault、XnSimTarget、XnSimHitKind、XnSimHit、XnSimReport、
- *          XnSimOpts、XnSim_Run、XnSim_CheckGouge、XnSim_CheckClash
+ *          XnSimOpts、XnSim_Run、XnSim_CheckGouge、XnSim_CheckGougeEx、
+ *          XnSim_CheckClash
  *  不变量: 每个 hit 的 moveIndex 在 `[0, XnToolpath_Count)` 内；
  *          检出碰撞时绝不修改刀路（只报告）
  *  线程:   ctx-confined；内部可并行只读阶段（结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  **追加** `XnSim_CheckGougeEx`（D-145）：**过切校核**此前
+ *                    **恒为诚实桩**（`XnSim_CheckGouge` 的签名里没有残料模型 ⇒
+ *                    无从判定 ⇒ 对一个 CAM 引擎来说"能不能证明没切坏"是**核心
+ *                    安全能力**，不能一直缺位）。新入口**显式**收残料模型与刀具
+ *                    ⇒ 可判"**高度场可判**"的两类：① 刀刃包络**越出毛坯 XY
+ *                    包络**（切空/撞夹具侧）；② 刀尖 Z **穿出毛坯底面**。
+ *                    "刀刃是否越出**工件成品面**"（真正的过切）仍需工件的 B-Rep
+ *                    **包含**判定（XK 注入点未接通）⇒ 该类**覆盖位不置位**⇒
+ *                    "已检且干净"与"这一类根本没检"**可区分**（D-18）。
+ *                    **旧入口 `XnSim_CheckGouge` 一个字节未改**（零破坏、零布局
+ *                    变化 ⇒ 既有调用方不受影响）。
  *      2026-10-12  rev1  初版（阶段一：L9 仿真契约冻结）
  *      2026-10-20  rev2  `voxel` 的**单位由 mm 改为 µm**（D-63 补落地 / D-91）：
  *                     `int32_t` 不变 ⇒ **零 ABI**；头注释同步订正取值域
@@ -179,6 +191,37 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
  */
 XnStatus XnSim_CheckGouge(int32_t part, const XnToolpath* tp,
                           const XnSimOpts* opts, XnSimHit* hits, XnSimReport* rep);
+
+/**
+ * @brief 过切检测（**高度场可判类别**：刀刃包络**越出毛坯边界** / 穿出毛坯底面）。[EVOLVING]
+ * @param[in]  part  所属分区号。
+ * @param[in]  tp    刀路（只读）。
+ * @param[in]  stock 残料模型（只读；提供**剩余材料**的高度场与毛坯包络）。
+ * @param[in]  tool  刀具句柄（提供**刃径** ⇒ 刀刃包络半径；必填）。
+ * @param[in]  opts  仿真选项（`hits`/`capHits` 生效；其余字段忽略）。
+ * @param[out] hits  接收命中记录数组（借用视图，指向 `opts->hits`；可空）。
+ * @param[out] rep   接收报告（可空）。
+ * @return XnStatus 返回 `XN_OK` 或 `XN_SIM_GOUGE_FOUND`。
+ * @retval XN_BAD_PARAM 参数非法、`structSize` 不符，或 `stock`/`tool` 为空。
+ * @note **为什么是"追加式"的新入口**（D-145）：`XnSim_CheckGouge` 的签名里**没有
+ *       残料模型**，而"刀刃是否越出毛坯"**必须**拿毛坯包络与刃径才能判 ⇒ 旧入口
+ *       **保持诚实桩**（`XN_NOT_IMPLEMENTED`，不产出任何"零命中即无过切"的结论）；
+ *       本入口**显式**收残料模型与刀具 ⇒ 可判 ⇒ **旧入口一个字节未改**（零破坏）。
+ * @note **本入口只判"高度场可判"的类别**（D-145 的裁决）：
+ *       ① 刀刃包络（以刀尖为中心、以刃径/2 为半径的圆盘）**越出毛坯的 XY 包络**
+ *       ⇒ **切空 / 撞夹具侧**（刀在毛坯外走）；② 刀尖 **Z 低于毛坯底面**
+ *       ⇒ **穿出毛坯底面**（下扎过深/顶到夹具底座侧）。
+ * @note **不判**"刀刃是否越出**工件成品面**"——那需要工件的 B-Rep **包含**判定，
+ *       属 XK 的几何能力（**注入点**未接通）⇒ 该类**覆盖位不置位**
+ *       （`XN_CLASHCOV_GOUGE_STOCK` 只表示上面**两类**已检）⇒ 调用方能区分
+ *       "**已检且干净**"与"**这一类根本没检**"（D-18：覆盖位被置位 ⟺ 该检查确实
+ *       执行过）。
+ * @note **保守方向**（D-98）：判据取"**越出即命中**"，宁可多报不可漏报 ⇒ 命中数
+ *       上界与 `opts->capHits` 一致（超出即截断并置 `rep->fault = XN_SIM_MEMORY`）。
+ */
+XnStatus XnSim_CheckGougeEx(int32_t part, const XnToolpath* tp,
+                            const XnStockModel* stock, XnHandle tool,
+                            const XnSimOpts* opts, XnSimHit* hits, XnSimReport* rep);
 
 /**
  * @brief 仅做碰撞检测（刀柄 / 主轴头 / 夹具）。[STABLE]

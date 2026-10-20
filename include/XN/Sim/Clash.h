@@ -118,6 +118,8 @@ extern "C" {
 #define XN_CLASHCOV_HOLDER_NONCUT 0x0020u  ///< 存在"切削段刀柄未检"的漏检边界
 /** 刀柄检测覆盖**全部** Move 段（无漏检边界）。 [STABLE] */
 #define XN_CLASHCOV_HOLDER_ALLSEG 0x0040u  ///< 全程检测（代价 5–10 倍时间）
+/** **过切**的"高度场可判类别"参与了本次检查（刀刃包络**越出毛坯边界** / 穿出底面）。 [EVOLVING] */
+#define XN_CLASHCOV_GOUGE_STOCK   0x0080u  ///< 过切（刀刃越出毛坯边界一类）已检
 
 /// 碰撞处置等级（**三件不同的事**；不合并成一个布尔值）[STABLE]
 typedef enum XnSimDisposition {
