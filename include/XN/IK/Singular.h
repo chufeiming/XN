@@ -27,6 +27,20 @@
  *      锁死时调用方无法区分是哪几根轴，只能"全部固定"，那会把没锁的轴也
  *      钉死。故本头定义位掩码并由 `Inverse.h` 的明细结果承载；是否把字段
  *      追加进 `XnIkResult` 属上层裁决事项（本层不私改已冻结的头）。
+ *
+ *      **非有限浮点入参一律拒**（D-94 结构体承载浮点审计；D-123 ⑦ 补记）：
+ *      ① `XnSingular_Detect` 读**刀轴**三分量 ⇒ 非有限 ⇒ `XN_BAD_PARAM`，
+ *      失败时 `cause` / `lockedMask` / `lockedAxis` / `singDist` **逐字节
+ *      未改写**；它读的链取自**机床句柄**（建机期已逐字段校验）⇒ 本入口
+ *      **不重复校验**；
+ *      ② `XnSingular_Distance` 读**刀轴**三分量与**调用方给的链**里旋转关节
+ *      的零位轴 `dir` 三分量 ⇒ 非有限 ⇒ `XN_BAD_PARAM`，失败时 `*outDeg`
+ *      **逐字节未改写**。⚠️ 链是**调用方**给的 ⇒ "建机期已校验"这条推理
+ *      **对它不成立** ⇒ 必须由本入口自己守；
+ *      ③ `XnSingular_Resolve` 读 `prevJoints[]` 的**前 `nPrev` 个元素** ⇒
+ *      逐元素非有限 ⇒ `XN_BAD_PARAM`，失败时 `joints[]` **逐字节未改写**。
+ *      **只报错、绝不修正**（不夹 0、不换缺省）；`XN_IK_SINGULAR_DIST_NA`
+ *      （−1.0）与 90.0 都是**合法返回值**，不与非有限判据冲突。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、ik/ik
  *  导出:   XnIkLockedMask、XN_IK_LOCK_BIT、XN_IK_SINGULAR_SIN_TOL、
@@ -39,6 +53,9 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  D-123 ⑦：补**非有限浮点入参**的 `@note`（三个入口各自
+ *                    读取的浮点字段与处置；字段清单与实现一致）——**只补注释**，
+ *                    零 ABI 变化（未动任何字段 / 类型 / 签名）。
  *      2026-10-19  rev1  初版（阶段一：L8 奇异性子契约冻结）
  *============================================================================*/
 #ifndef XN_IK_SINGULAR_H
@@ -104,6 +121,11 @@ typedef struct XnSingularReport {
  *       `PostXf.h` 的坐标变换。
  * @warning 本函数**不修改任何关节角**——它只报告"哪根轴该保持"。
  *          本层自行赋值会造成角速度瞬时跳变，且该跳变在 NC 上不可见。
+ * @note **非有限浮点入参一律拒**（D-94）：`axis` 的三分量出现 NaN 或 ±Inf ⇒
+ *       `XN_BAD_PARAM`，且**失败路径不改写 `rep`**（`cause` / `lockedMask` /
+ *       `lockedAxis` / `singDist` 四者逐字节未改写）。**为什么**——NaN 刀轴让
+ *       共线判据恒假 ⇒ 奇异位形被**静默漏报**（D-98：**漏报 = 过切**）。
+ *       本入口读的链取自**机床句柄** ⇒ 建机期已逐字段校验，本层不重复校验。
  */
 XnStatus XnSingular_Detect(XnHandle mach, const XnAxis* axis, XnSingularReport* rep);
 
@@ -123,6 +145,14 @@ XnStatus XnSingular_Detect(XnHandle mach, const XnAxis* axis, XnSingularReport* 
  * @note 链中无旋转关节（如三轴构型）时返回 `XN_IK_SINGULAR_DIST_NA`——
  *       那是"不适用"，不是"距离为零"。
  * @note 本函数是**纯函数**：不读句柄、不写状态，故可用于离奇优化的内层循环。
+ * @note **非有限浮点入参一律拒**（D-94）：`axis` 的三分量与**调用方给的链**里
+ *       旋转关节零位轴 `dir` 的三分量出现 NaN 或 ±Inf ⇒ `XN_BAD_PARAM`，且
+ *       **失败路径不改写 `*outDeg`**（逐字节未改写）。**为什么**——NaN 的 `dir`
+ *       让 `acos(|dot|)` 得 NaN，而 **NaN 与任何值的比较恒为 false** ⇒ "最小
+ *       角距"**永不更新** ⇒ 报出 90.0（"离奇异最远"）的**假安全**信号
+ *       （D-98：**漏报 = 过切**）。⚠️ 链由**调用方**给出 ⇒ "建机期已校验"这条
+ *       推理**对本入口不成立** ⇒ 必须自己守。**不读 ⇒ 不判**：`minT` /
+ *       `maxT` / `origin`（过度校验）。
  */
 XnStatus XnSingular_Distance(const XnKinChain* chain, const XnAxis* axis,
                              double* outDeg);
@@ -140,6 +170,11 @@ XnStatus XnSingular_Distance(const XnKinChain* chain, const XnAxis* axis,
  *       值，该轴角速度因而连续；其余轴仍由本刀位解出。
  * @note `prevJoints` 与 `joints` 的下标是**链内关节号**（与掩码位一一对应），
  *       不是"第几根旋转轴"——这个区别在 T-T 构型上尤其要紧（旋转轴在链首）。
+ * @note **非有限浮点入参一律拒**（D-94）：`prevJoints` 的**前 `nPrev` 个元素**
+ *       逐元素非有限 ⇒ `XN_BAD_PARAM`，且**失败路径不改写 `joints`**（逐字节
+ *       未改写）。**为什么**——被锁轴的角**直接取自** `prevJoints[j]` ⇒ 非有限
+ *       值被**原样回填**进 `joints[]` ⇒ 该轴角速度出现 NaN 跳变（NC 只写角度
+ *       ⇒ 该跳变在程序里**不可见** ⇒ 现场表现为莫名抖动甚至撞刀）。
  */
 XnStatus XnSingular_Resolve(const XnSingularReport* rep, const double* prevJoints,
                              int32_t nPrev, double* joints, int32_t nJoints);

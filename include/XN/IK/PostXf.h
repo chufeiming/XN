@@ -30,6 +30,19 @@
  *      内嵌可避免两者失步）。而"哪些姿态是解出的、哪些是锁定保持的、是否
  *      发生过等效替换"这三件事**不能**靠 A/B/C 看出来——它们在状态与计数
  *      里。故本层额外给出逐刀位的机床系记录，供 L9 仿真与 L10 写 G54 用。
+ *
+ *      **非有限浮点入参一律拒**（D-94 结构体承载浮点审计；D-123 ⑦ 补记）：
+ *      ① `XnIkXf_Compose` 读 `chain->partFrame`（**十二个**分量）与 `wcs`
+ *      （`frame` 十二分量 + `shift[3]` + `rotary`）⇒ 非有限 ⇒ `XN_BAD_PARAM`，
+ *      失败时 `out` 未改写；⚠️ `chain->toolFrame` 本入口**不读** ⇒ **不拒**
+ *      （对不读的字段做非有限校验属**过度校验**）；
+ *      ② `XnIkXf_ApplyPoint` / `XnIkXf_ApplyAxis` 读 `xf`（`part` 十二 +
+ *      `wcs` 十六分量）与点 / 方向的三分量；
+ *      ③ `XnIkXf_SwappedWcs` 读 `base`（`XnWcs` 全部浮点）、`rotaryDeg`
+ *      与 `shift` 的三分量；
+ *      ④ `XnIkXf_SolveMove` / `XnIkXf_SolvePath` 读 `XnIkOpts`（`tolDeg`、
+ *      `work` 十二分量、`prev[]` 被读槽位）与刀位 / 刀轴的三分量。
+ *      **只报错、绝不修正**（不夹 0、不换缺省）；**全零与 `<= 0` 仍是合法值**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、ik/inverse
@@ -43,6 +56,9 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  D-123 ⑦：补**非有限浮点入参**的 `@note`（各入口读取的
+ *                    浮点字段与处置；字段清单与实现一致）——**只补注释**，零 ABI
+ *                    变化（未动任何字段 / 类型 / 签名）。
  *      2026-10-19  rev1  初版（阶段一：L8 坐标变换子契约冻结）
  *============================================================================*/
 #ifndef XN_IK_POSTXF_H
@@ -116,6 +132,11 @@ typedef struct XnIkPathReq {
  *       的原点与轴向定位。
  * @note `out->part` 恒取自 `chain.partFrame`——本层**不**另设工件安装系，
  *       否则"换机床只换 `partFrame`"的复用前提（ADR-5）就被破坏了。
+ * @note **非有限浮点入参一律拒**（D-94）：`chain->partFrame` 的**十二个**分量
+ *       与 `wcs` 的全部浮点（`frame` 十二分量 + `shift[3]` + `rotary`）出现
+ *       NaN 或 ±Inf ⇒ `XN_BAD_PARAM`，且**失败路径不改写 `out`**。⚠️
+ *       `chain->toolFrame` 本入口**不读** ⇒ **不拒**（对不读的字段做非有限
+ *       校验属**过度校验**）。**全零仍是合法值**（零偏置 / 零旋转角）。
  */
 XnStatus XnIkXf_Compose(const XnKinChain* chain, const XnWcs* wcs, XnIkXf* out);
 
@@ -127,6 +148,10 @@ XnStatus XnIkXf_Compose(const XnKinChain* chain, const XnWcs* wcs, XnIkXf* out);
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法。
  * @note 刚体变换：距离与角度在两系间保持不变，故本函数**不做**任何缩放。
+ * @note **非有限浮点入参一律拒**（D-94）：`xf` 的全部浮点（`part` 十二分量 +
+ *       `wcs` 十六分量）与 `pWork` 的三分量出现 NaN 或 ±Inf ⇒ `XN_BAD_PARAM`，
+ *       且**失败路径不改写 `pMachine`**。**为什么**——NaN 与任何值的比较恒为
+ *       false ⇒ 它能**穿过**任何范围判据直入坐标变换。
  */
 XnStatus XnIkXf_ApplyPoint(const XnIkXf* xf, const XnVec3* pWork, XnVec3* pMachine);
 
@@ -140,6 +165,11 @@ XnStatus XnIkXf_ApplyPoint(const XnIkXf* xf, const XnVec3* pWork, XnVec3* pMachi
  * @note **方向只受旋转影响**：`V_machine = R_part · R_wcs · V_work`，
  *       平移项对方向无贡献。实现时**不得**把点变换整套套到方向上再归一化
  *       ——那会让"零向量"变成"非零向量"，从而丢掉"此处无有效刀轴"的信息。
+ * @note **非有限浮点入参一律拒**（D-94）：`xf` 的全部浮点（`part` 十二分量 +
+ *       `wcs` 十六分量）与 `aWork` 的三分量出现 NaN 或 ±Inf ⇒ `XN_BAD_PARAM`，
+ *       且**失败路径不改写 `aMachine`**。**为什么**——出参是**机床系刀轴**，
+ *       非有限 ⇒ 归一化得 NaN ⇒ "此处无有效刀轴"的信息被 NaN 吞掉（下游一切
+ *       比较恒假 ⇒ 缺陷静默传播）。
  */
 XnStatus XnIkXf_ApplyAxis(const XnIkXf* xf, const XnAxis* aWork, XnAxis* aMachine);
 
@@ -156,6 +186,11 @@ XnStatus XnIkXf_ApplyAxis(const XnIkXf* xf, const XnAxis* aWork, XnAxis* aMachin
  *       必须用转后的轴向，否则程序里的工件坐标系与实际不符——表现是
  *       "工件转了但程序没转"，这类错误极难排查。
  * @note 预旋转**只改方向不改位置**：工件的安装原点在换解前后不变。
+ * @note **非有限浮点入参一律拒**（D-94）：`base` 的全部浮点（`frame` 十二
+ *       分量 + `shift[3]` + `rotary`）、`rotaryDeg` 与 `shift` 的三分量出现
+ *       NaN 或 ±Inf ⇒ `XN_BAD_PARAM`，且**失败路径不改写 `out`**。**为什么**
+ *       ——出参是**工件坐标系**，非有限值会一路走到后处理写出的 **G54 轴向**
+ *       ⇒ "工件转了但程序没转"。**全零仍是合法值**。
  */
 XnStatus XnIkXf_SwappedWcs(const XnWcs* base, double rotaryDeg, const XnVec3* shift,
                             XnWcs* out);
@@ -192,6 +227,9 @@ XnStatus XnIkXf_SelectStation(const XnIkStation* list, int32_t n, int32_t seq,
  *       复合变换，是后处理写 G54 / 写 IJK 的直接依据。
  * @note `out->status` 为 `XN_IK_SWAPPED` 时，调用方**必须**用
  *       `XnIkXf_SwappedWcs` 把预旋转落到工件系上，否则 G54 轴向会写错。
+ * @note **非有限浮点入参一律拒**（D-94）：`opts` 的 `tolDeg` 与 `work` 帧的
+ *       **十二个**分量、`prev[]` 的**被读槽位**、`mv->pt` 与 `mv->axis` 的
+ *       三分量出现 NaN 或 ±Inf ⇒ `XN_BAD_PARAM`，且**失败路径不改写 `out`**。
  */
 XnStatus XnIkXf_SolveMove(XnHandle mach, const XnMove* mv, const XnIkOpts* opts,
                            XnIkMoveSolve* out);
@@ -213,6 +251,13 @@ XnStatus XnIkXf_SolveMove(XnHandle mach, const XnMove* mv, const XnIkOpts* opts,
  * @note 逐点明细数组的**长度等于刀路 Move 数**（不是只含解出的点），
  *       使调用方可以用下标直接对应；未解出的点其 `status` 为
  *       `XN_IK_NO_SOLUTION` 或 `XN_IK_OUT_LIMIT`。
+ * @note **非有限浮点入参一律拒**（D-94）：`opts` 的 `tolDeg` 与 `work` 帧的
+ *       **十二个**分量、`prev[]` 的**被读槽位**出现 NaN 或 ±Inf ⇒
+ *       `XN_BAD_PARAM`；校验在**就地回填之前** ⇒ 失败时**刀路不被回填**
+ *       （任何 Move 的 `jointValid` 仍为 0）且 `req->nOut` 未被改写。
+ * @note **逐 Move 的 `pt` / `axis` 本入口不判**：它们在层内经 `XnIk_LinSolve`
+ *       的非有限守卫被拦（目标刀尖 NaN ⇒ 拒；解出的旋转角 NaN ⇒ 拒）⇒ 该刀位
+ *       候选作废 ⇒ `jointValid` 仍为 0（**不回填 NaN**）。
  */
 XnStatus XnIkXf_SolvePath(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
                            XnIkPathReq* req);

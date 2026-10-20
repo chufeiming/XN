@@ -42,6 +42,19 @@
  *      `XnIkXf_SwappedWcs` 的预旋转角与附加平移无校验 ⇒ NaN 写进工件坐标系 ⇒
  *      后处理写出的 G54 轴向是 NaN ⇒ "工件转了但程序没转"。
  *
+ *      **W86 P0：两条"门禁看不见"的路径**——① `XnIk_LinSolve` 的形参是**非
+ *      const** 指针 ⇒ 门禁按"出参方向"把它**排除** ⇒ `XnKinChain` / `XnJoint`
+ *      的浮点在这条路径上**从未被审计**（改前实测：`chain.toolFrame.origin.x =
+ *      NaN` ⇒ `XN_OK` 且 `ctx->value[0]` = NaN（0x7ff8000000000000）⇒ **NaN
+ *      进刀路 ⇒ NaN 进 NC**；`chain.joints[0].origin.x = NaN` ⇒ 同）；②
+ *      `XnSingular_Distance` 的链由**调用方**给出 ⇒ "建机期已逐字段校验"这条
+ *      推理**对它不成立**（改前实测：`joints[0].dir.x = NaN` ⇒ `XN_OK` 且
+ *      `*outDeg` = **90.0**——NaN 参与 `d < best` 比较恒假 ⇒ "最小角距"永不
+ *      更新 ⇒ 报出"离奇异最远"的**假安全**信号；D-98：**漏报 = 过切**）。
+ *      处置：非有限 ⇒ `XN_BAD_PARAM`，**置于任何落笔之前** ⇒ 出参逐字节未改写；
+ *      合法路径**逐位不变**（精确可表示量用**位模式**硬判据）；**不读 ⇒ 不判**
+ *      （`minT` / `maxT` / 平移关节的 `dir` 等）⇒ 不误拒。
+ *
  *      **判据是加强不是放松**：除"非有限被拒"外，本组还断言 **① 失败时出参
  *      逐字节未改写**（哨兵）、**② 合法入参的返回值与出参逐位等于修复前实测
  *      基线**（位模式常量，见文件末尾 `RunNonFiniteInputRejected` 内的登记）——
@@ -66,6 +79,10 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W86 P0：并入 `XnIk_LinSolve`（`ctx` + 链侧浮点）与
+ *                    `XnSingular_Distance`（链侧 `dir`）的非有限守卫断言——坏值
+ *                    ⇒ `XN_BAD_PARAM` + 出参哨兵逐字节未改写；合法路径**逐位不变**
+ *                    （精确可表示量用位模式硬判据）+ **反向判据**（不读 ⇒ 不判）。
  *      2026-10-20  rev1  初版（W27 测试组：L8 运动学的 FK/IK 往返数值断言）
  *      2026-10-20  rev4  D-94：补 `XnIkOpts` / `XnIkXf` 的非有限浮点入参矩阵
  *                    （`XnIk_Solve` / `XnIk_SolveDetail` / `XnIk_SolveIncremental`
@@ -1535,10 +1552,184 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
         }
     }
 
+    // ═══ ⑬ W86 P0：`XnIk_LinSolve` 与 `XnSingular_Distance` 的链侧守卫 ═════
+    //
+    // **为什么这两条要单独钉**——① `XnIk_LinSolve` 的形参是**非 const** 指针 ⇒
+    // 门禁按"出参方向"把它**排除** ⇒ `XnKinChain` / `XnJoint` 的浮点在这条
+    // 路径上**从未被审计过**（改前实测 W84：`chain.toolFrame.origin.x = NaN`
+    // ⇒ `XN_OK` 且 `ctx->value[0]` = NaN（0x7ff8000000000000）⇒ **NaN 进刀路
+    // ⇒ NaN 进 NC**）；② `XnSingular_Distance` 的链由**调用方**给出 ⇒ "建机期
+    // 已逐字段校验"这条推理**对它不成立**（改前实测 W84：`joints[0].dir.x =
+    // NaN` ⇒ `XN_OK` 且 `*outDeg` = **90.0**——NaN 参与 `d < best` 比较恒假 ⇒
+    // "最小角距"永不更新 ⇒ **假安全**信号；D-98：**漏报 = 过切**）。
+    {
+        // ⑬a `XnIk_LinSolve`：**合法路径逐位不变**（D-93：精确可表示量用位模式
+        // 硬判据）——三轴机无旋转关节 ⇒ FK 退化为恒等映射 ⇒ 平移解**不经 libm**
+        // ⇒ 精确等于目标刀尖（改前 / 改后位模式相同）。
+        XnMachineOpts m3 = ThreeAxisOpts();
+        XnHandle mach3 = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &m3, &mach3));
+        XnMachine mi3;
+        memset(&mi3, 0, sizeof(mi3));
+        XN_CHECK_STATUS(XnMachine_Ask(mach3, &mi3));
+
+        XnIkLinCtx lc;
+        memset(&lc, 0, sizeof(lc));
+        lc.structSize = static_cast<int32_t>(sizeof(XnIkLinCtx));
+        lc.nLin = 3;
+        lc.nRot = 0;
+        lc.pad0 = 0;
+        lc.chain = &mi3.chain;
+        lc.rotAngle[0] = 0.0;
+        lc.rotAngle[1] = 0.0;
+        lc.rotAngle[2] = 0.0;
+        lc.target = XnVec3{ 10.0, 20.0, 30.0 };
+        FillSentinel(lc.value, sizeof(lc.value));
+        XN_CHECK_STATUS(XnIk_LinSolve(&lc));
+        XN_CHECK_EQ(BitsOf(lc.value[0]), static_cast<long long>(0x4024000000000000ULL));
+        XN_CHECK_EQ(BitsOf(lc.value[1]), static_cast<long long>(0x4034000000000000ULL));
+        XN_CHECK_EQ(BitsOf(lc.value[2]), static_cast<long long>(0x403e000000000000ULL));
+
+        // ⑬a′ **FK 派生量用容差**（D-93：派生量不硬编码位模式——换 glibc 可能
+        // 差 1 ULP ⇒ 跨工具链硬编码位模式是"假红发生器"）：T-T 五轴机，关节角
+        // {10, 15, 100, 200, −50} ⇒ 由 FK 生成目标刀尖 ⇒ 平移解应还原
+        // {100, 200, −50}。基线取**离屏探针实测**（改前 / 改后**逐位相同**：
+        // 0x4059000000000000 / 0x4069000000000000 / 0xc049000000000000）。
+        {
+            const double q[5] = { 10.0, 15.0, 100.0, 200.0, -50.0 };
+            XnVec3 tipTT;
+            XnAxis axisTT;
+            XN_CHECK_STATUS(XnIk_Forward(mach, &q[0], 5, &tipTT, &axisTT));
+            XnIkLinCtx lcTT = lc;
+            lcTT.chain = &machInfo.chain;
+            lcTT.nLin = 3;
+            lcTT.nRot = 2;
+            lcTT.rotAngle[0] = 10.0;
+            lcTT.rotAngle[1] = 15.0;
+            lcTT.rotAngle[2] = 0.0;
+            lcTT.target = tipTT;
+            FillSentinel(lcTT.value, sizeof(lcTT.value));
+            XN_CHECK_STATUS(XnIk_LinSolve(&lcTT));
+            XN_CHECK_NEAR(lcTT.value[0], 100.0, 1e-9, "TT 平移解 x：与离屏探针基线一致");
+            XN_CHECK_NEAR(lcTT.value[1], 200.0, 1e-9, "TT 平移解 y：与离屏探针基线一致");
+            XN_CHECK_NEAR(lcTT.value[2], -50.0, 1e-9, "TT 平移解 z：与离屏探针基线一致");
+        }
+
+        // ⑬b `XnIk_LinSolve`：**逐个**被读浮点喂非有限 ⇒ `XN_BAD_PARAM` +
+        // `ctx->value[]` **逐字节未改写**（哨兵）。被读字段清单：`ctx->rotAngle[0..2]`
+        // （数组整体判）、`ctx->target` 三分量、链的 `joints[].dir` 与
+        // `joints[].origin` 各三分量、`toolFrame.origin` 三分量。
+        for (int slot = 0; slot < 3; ++slot) {              // ctx.rotAngle[slot]
+            for (int bi = 0; bi < 3; ++bi) {
+                XnIkLinCtx lcBad = lc;
+                lcBad.rotAngle[slot] = bad[bi].value;
+                FillSentinel(lcBad.value, sizeof(lcBad.value));
+                XN_CHECK_STATUS_EQ(XnIk_LinSolve(&lcBad), XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinel(lcBad.value, sizeof(lcBad.value)));
+            }
+        }
+        for (int comp = 0; comp < 3; ++comp) {             // ctx.target 分量
+            for (int bi = 0; bi < 3; ++bi) {
+                XnIkLinCtx lcBad = lc;
+                if (comp == 0) { lcBad.target.x = bad[bi].value; }
+                if (comp == 1) { lcBad.target.y = bad[bi].value; }
+                if (comp == 2) { lcBad.target.z = bad[bi].value; }
+                FillSentinel(lcBad.value, sizeof(lcBad.value));
+                XN_CHECK_STATUS_EQ(XnIk_LinSolve(&lcBad), XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinel(lcBad.value, sizeof(lcBad.value)));
+            }
+        }
+        for (int j = 0; j < 3; ++j) {                      // 链的 joints[j]
+            for (int comp = 0; comp < 3; ++comp) {
+                for (int bi = 0; bi < 3; ++bi) {
+                    XnKinChain ch = mi3.chain;             // **调用方自带的链**
+                    if (comp == 0) { ch.joints[j].dir.x = bad[bi].value; }
+                    if (comp == 1) { ch.joints[j].dir.y = bad[bi].value; }
+                    if (comp == 2) { ch.joints[j].dir.z = bad[bi].value; }
+                    XnIkLinCtx lcBad = lc;
+                    lcBad.chain = &ch;
+                    FillSentinel(lcBad.value, sizeof(lcBad.value));
+                    XN_CHECK_STATUS_EQ(XnIk_LinSolve(&lcBad), XN_BAD_PARAM);
+                    XN_CHECK_TRUE(AllSentinel(lcBad.value, sizeof(lcBad.value)));
+
+                    XnKinChain ch2 = mi3.chain;            // 同槽位的 origin
+                    if (comp == 0) { ch2.joints[j].origin.x = bad[bi].value; }
+                    if (comp == 1) { ch2.joints[j].origin.y = bad[bi].value; }
+                    if (comp == 2) { ch2.joints[j].origin.z = bad[bi].value; }
+                    XnIkLinCtx lcBad2 = lc;
+                    lcBad2.chain = &ch2;
+                    FillSentinel(lcBad2.value, sizeof(lcBad2.value));
+                    XN_CHECK_STATUS_EQ(XnIk_LinSolve(&lcBad2), XN_BAD_PARAM);
+                    XN_CHECK_TRUE(AllSentinel(lcBad2.value, sizeof(lcBad2.value)));
+                }
+            }
+        }
+        for (int comp = 0; comp < 3; ++comp) {             // toolFrame.origin
+            for (int bi = 0; bi < 3; ++bi) {
+                XnKinChain ch = mi3.chain;
+                if (comp == 0) { ch.toolFrame.origin.x = bad[bi].value; }
+                if (comp == 1) { ch.toolFrame.origin.y = bad[bi].value; }
+                if (comp == 2) { ch.toolFrame.origin.z = bad[bi].value; }
+                XnIkLinCtx lcBad = lc;
+                lcBad.chain = &ch;
+                FillSentinel(lcBad.value, sizeof(lcBad.value));
+                XN_CHECK_STATUS_EQ(XnIk_LinSolve(&lcBad), XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinel(lcBad.value, sizeof(lcBad.value)));
+            }
+        }
+        // ⑬b′ **反向判据（不误拒）**：`minT` / `maxT`（行程）本入口**不读**
+        // ⇒ 非有限值**不判**（对不读的字段做非有限校验属**过度校验**）。
+        for (int bi = 0; bi < 3; ++bi) {
+            XnKinChain ch = mi3.chain;
+            ch.joints[1].minT = bad[bi].value;
+            XnIkLinCtx lcOk = lc;
+            lcOk.chain = &ch;
+            XN_CHECK_STATUS(XnIk_LinSolve(&lcOk));
+            XN_CHECK_EQ(BitsOf(lcOk.value[0]), static_cast<long long>(0x4024000000000000ULL));
+        }
+
+        // ⑬c `XnSingular_Distance`：**合法路径**（T-T 链首关节零位轴 = (0,1,0)
+        // ⇒ 刀轴 (0,0,1) 与之**垂直** ⇒ 90°，精确可表示 ⇒ 位模式硬判据）。
+        {
+            const XnAxis ax = XnVec3{ 0.0, 0.0, 1.0 };
+            double deg = 0.0;
+            XN_CHECK_STATUS(XnSingular_Distance(&machInfo.chain, &ax, &deg));
+            XN_CHECK_EQ(BitsOf(deg), static_cast<long long>(0x4056800000000000ULL));
+
+            // 链侧**旋转关节**零位轴 `dir` 非有限 ⇒ 拒 + `*outDeg` 逐字节未改写。
+            for (int j = 0; j < 2; ++j) {                   // 链内关节 0 / 1 = 旋转轴
+                for (int comp = 0; comp < 3; ++comp) {
+                    for (int bi = 0; bi < 3; ++bi) {
+                        XnKinChain ch = machInfo.chain;
+                        if (comp == 0) { ch.joints[j].dir.x = bad[bi].value; }
+                        if (comp == 1) { ch.joints[j].dir.y = bad[bi].value; }
+                        if (comp == 2) { ch.joints[j].dir.z = bad[bi].value; }
+                        double d2 = 0.0;
+                        FillSentinel(&d2, sizeof(d2));
+                        XN_CHECK_STATUS_EQ(XnSingular_Distance(&ch, &ax, &d2),
+                                           XN_BAD_PARAM);
+                        XN_CHECK_TRUE(AllSentinel(&d2, sizeof(d2)));
+                    }
+                }
+            }
+            // ⑬c′ **反向判据（不误拒）**：**平移关节**的 `dir`（链内关节 2..4）
+            // 本入口**不读**（只取旋转关节的零位轴）⇒ 非有限值**不判**。
+            for (int bi = 0; bi < 3; ++bi) {
+                XnKinChain ch = machInfo.chain;
+                ch.joints[2].dir.x = bad[bi].value;
+                double d3 = 0.0;
+                XN_CHECK_STATUS(XnSingular_Distance(&ch, &ax, &d3));
+                XN_CHECK_EQ(BitsOf(d3), static_cast<long long>(0x4056800000000000ULL));
+            }
+        }
+    }
+
     /* 覆盖矩阵如实披露（非有限样例 = %s / %s / %s；11 入口 × 各浮点槽位）。 */
     XN_NOTE("D-88/D-94 非有限入参矩阵：%s / %s / %s", bad[0].name, bad[1].name, bad[2].name);
     XN_NOTE("W81 P0：刀尖/刀轴三分量守卫（XnSingular_Detect / XnIk_Solve / "
             "XnIk_SolveDetail / XnIk_SolveIncremental）已补，12 键");
+    XN_NOTE("W86 P0：XnIk_LinSolve（ctx + 链）与 XnSingular_Distance（链侧 dir）"
+            "的非有限守卫已补，出参哨兵未改写");
 }
 
 }  // namespace

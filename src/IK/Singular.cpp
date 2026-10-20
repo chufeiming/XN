@@ -53,10 +53,24 @@
  *      且出参被改写。**处置**——只补校验、只报错，**绝不修正**（不夹 0、不换缺
  *      省：那属"自动修正"，`00 篇` §3.3 禁）；校验在落笔之前 ⇒ **失败路径不
  *      改写调用方出参**（哨兵 0x5A5A5A5A 实测未被改写）；**合法入参逐位不变**。
- *      **校验口径**：只管**本入口读取的浮点入参**——`XnKinChain` 内部（关节零位
- *      轴等）属**机床自有数据**，由机床层在创建时校验（`XnMachine_Create`），
- *      不在本层重复校验；`XnSingularReport.singDist` 不被本层读取（它由
- *      `XnSingular_Detect` 产出、只随报告携带），故不纳入。
+ *      **校验口径**：只管**本入口读取的浮点入参**。`XnSingular_Detect` 的链取自
+ *      **机床句柄**（机床自有数据，由机床层在创建时校验 ⇒ 本层不重复校验）；
+ *      ⚠️ **但 `XnSingular_Distance` 的链由**调用方**给出**（`const XnKinChain*`
+ *      入参）⇒ "建机期已校验"这条推理**对它不成立** ⇒ 它读到的关节零位轴
+ *      **必须由本入口自己拒**（rev4，见下）。`XnSingularReport.singDist` 不被
+ *      本层读取（它由 `XnSingular_Detect` 产出、只随报告携带），故不纳入。
+ *
+ *      **rev4：`XnSingular_Distance` 的链侧守卫（W86 P0）**——本入口读旋转关节
+ *      的零位轴 `dir`（三分量）⇒ 非有限 ⇒ `XN_BAD_PARAM`，**失败不改写
+ *      `*outDeg`**。**为什么**——改前实测（W84 离屏探针）：`joints[0].dir.x = NaN`
+ *      ⇒ `AxisAngleDegAbs` 得 NaN ⇒ **`NaN < best` 恒为 false**（NaN 与任何值
+ *      的比较恒假）⇒ "最小角距"**永不更新** ⇒ `*outDeg` 停在初值 **90.0** ⇒
+ *      报出"**离奇异最远**"的**假安全**信号（D-98：**漏报 = 过切**）。**处置**——
+ *      只报错、**绝不修正**；校验在**任何落笔之前** ⇒ 失败路径不改写出参；合法
+ *      入参逐位不变。**口径**：只判本入口**实际读取**的字段（旋转关节 `dir` 的
+ *      三分量）；`minT` / `maxT` / `origin` 本入口不读 ⇒ 不判（过度校验）。
+ *      另补**链关节数越界**守卫（`nJoints` 由调用方给出 ⇒ 越界会越界读
+ *      `joints[6]`）——判在**任何遍历之前**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、ik/ik、
  *           ik/singular
@@ -72,6 +86,10 @@
  *          是纯函数，可用于离奇优化的内层循环）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W86 P0（D-94 / D-123）：`XnSingular_Distance` 补**链侧**
+ *                    关节零位轴 `dir` 的非有限守卫——非有限 ⇒ `XN_BAD_PARAM`；
+ *                    失败时 `*outDeg` 逐字节未改写（哨兵实测）；合法入参逐位不变。
+ *                    另补**链关节数越界**守卫（`nJoints > 6` ⇒ 越界读 `joints[6]`）。
  *      2026-10-19  rev1  初版（L8 运动学实现组：奇异判别 / 奇异距离 / 锁轴回填）
  *      2026-10-20  rev3  D-88（W81 组）：补 `XnSingular_Detect` 的**刀轴三分量**
  *                    非有限守卫——NaN / ±Inf ⇒ `XN_BAD_PARAM`；失败时出参
@@ -204,11 +222,40 @@ extern "C" XnStatus XnSingular_Distance(const XnKinChain* chain, const XnAxis* a
     if (!std::isfinite(axis->x) || !std::isfinite(axis->y) || !std::isfinite(axis->z)) {
         return XN_BAD_PARAM;
     }
+    // **链关节数越界**（`joints[6]` 的容量）：本入口的链由**调用方**给出 ⇒
+    // `nJoints` 越界会让 `RotJointIdx` 与下面的遍历**越界读** `chain.joints[]`
+    // （UB）⇒ 判在**任何遍历之前**。
+    if (chain->nJoints < 0 || chain->nJoints > 6) {
+        return XN_BAD_PARAM;
+    }
     int32_t idx[3] = { -1, -1, -1 };
     const int32_t nRot = xn_ik::RotJointIdx(*chain, idx);
     if (nRot == 0) {
         *outDeg = XN_IK_SINGULAR_DIST_NA;              // "不适用"，不是"距离为零"
         return XN_OK;
+    }
+    // **D-94 / D-123：链侧关节零位轴 `dir` 须有限**（NaN / ±Inf ⇒ `XN_BAD_PARAM`）。
+    //
+    // **为什么必须判**（改前实测，W84 离屏探针）：`chain.joints[0].dir.x = NaN`
+    // ⇒ `AxisAngleDegAbs` 得 NaN ⇒ **`NaN < best` 恒为 false**（NaN 与任何值的
+    // 比较恒假）⇒ "最小角距"**永远不更新** ⇒ `*outDeg` 停在初值 **90.0** ⇒
+    // 报出的是"**离奇异最远**"的**假安全**信号（D-98：**漏报 = 过切**——本该
+    // 锁死的轴被判成可动轴 ⇒ 角速度跳变）。
+    //
+    // **口径**：只判本入口**实际读取**的字段——旋转关节的 `dir` 三分量
+    // （`minT` / `maxT` / `origin` 本入口不读 ⇒ 不判，属过度校验）。
+    // **处置**——只报错、**绝不修正**（不夹 0、不换缺省）；校验在**任何落笔之前**
+    // （本入口的唯一落笔是末尾的 `*outDeg = best`）⇒ 失败路径**不改写调用方
+    // 出参**（`*outDeg` 逐字节未改写，哨兵实测）；合法入参逐位不变。
+    for (int32_t i = 0; i < nRot; ++i) {
+        const int32_t j = idx[i];
+        if (j < 0 || j >= chain->nJoints) {
+            continue;
+        }
+        const XnVec3& d = chain->joints[j].dir;
+        if (!std::isfinite(d.x) || !std::isfinite(d.y) || !std::isfinite(d.z)) {
+            return XN_BAD_PARAM;
+        }
     }
     double best = 90.0;
     for (int32_t i = 0; i < nRot; ++i) {

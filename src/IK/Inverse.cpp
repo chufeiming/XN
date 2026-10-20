@@ -101,6 +101,20 @@
  *      ⇒ 该跳变在程序里不可见 ⇒ 现场表现为莫名抖动甚至撞刀）；`+Inf` 让同一
  *      比较恒真 ⇒ 校核同样被架空。**处置**——只报错、**绝不修正**（不夹 0、
  *      不换缺省）；校验在**任何落笔之前** ⇒ 失败不改写出参。
+ *
+ *      **rev6：`XnIk_LinSolve` 的非有限守卫（W86 P0，D-94 / D-123）**——本入口
+ *      读取 `ctx` 的 `rotAngle[0..2]` 与 `target` 三分量、链的 `joints[].dir` 与
+ *      `joints[].origin` 各三分量、`toolFrame.origin` 三分量 ⇒ 非有限 ⇒
+ *      `XN_BAD_PARAM`，**失败路径不改写 `ctx->value[]`**（校验在**任何落笔之前**，
+ *      `nLin == 0` 的 `value[] = 0` 早退分支也在其后）。**为什么必须自己守**——
+ *      它是本层**唯一直接消费调用方 `ctx` 与链**的入口（形参是**非 const** 指针
+ *      ⇒ 门禁按"出参方向"把它排除 ⇒ 这条路径上的浮点**从未被审计**）：改前实测
+ *      （W84 离屏探针）`chain.toolFrame.origin.x = NaN` ⇒ 返回 `XN_OK` 且
+ *      `ctx->value[0]` = NaN（位模式 0x7ff8000000000000）⇒ **NaN 进刀路 ⇒
+ *      NaN 进 NC**；`chain.joints[0].origin.x = NaN` ⇒ 同。**口径**：**不读 ⇒
+ *      不判**（`joints[].minT/maxT`、`toolFrame.z/x/y`、`partFrame.*` 本入口不读
+ *      ⇒ 判它们属**过度校验**）。另补**链关节数越界**守卫（`nJoints` 由调用方
+ *      给出 ⇒ 越界会越界读 `joints[6]`）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、ik/singular、ik/inverse
@@ -117,6 +131,12 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W86 P0（D-94 / D-123）：`XnIk_LinSolve` 补**非有限浮点
+ *                    入参**守卫（`ctx->rotAngle[0..2]` / `ctx->target` 三分量 /
+ *                    链 `joints[].dir` / `joints[].origin` 各三分量 /
+ *                    `toolFrame.origin` 三分量）——非有限 ⇒ `XN_BAD_PARAM`；失败时
+ *                    `ctx->value[]` 逐字节未改写（哨兵实测）；合法入参逐位不变。
+ *                    另补**链关节数越界**守卫（`nJoints > 6` ⇒ 越界读 `joints[6]`）。
  *      2026-10-20  rev5  D-88 / D-94（W81 组）：补**刀尖 / 刀轴三分量**的非有限
  *                    守卫（`XnIk_Solve` / `XnIk_SolveDetail` /
  *                    `XnIk_SolveIncremental`）——非有限 ⇒ `XN_BAD_PARAM`；失败时
@@ -1821,6 +1841,61 @@ extern "C" XnStatus XnIk_LinSolve(XnIkLinCtx* ctx)
         return XN_BAD_PARAM;
     }
     const XnKinChain& chain = *ctx->chain;
+    // **链关节数越界**（`joints[6]` 的容量）：`nJoints` 由**调用方**给定 ⇒ 越界
+    // 会让下面的遍历**越界读** `chain.joints[]`（UB）⇒ 判在**任何遍历之前**。
+    // （层内两个调用点的链都来自机床句柄 ⇒ 建机期已校；此处守的是**直调路径**。）
+    if (chain.nJoints < 0 || chain.nJoints > 6) {
+        return XN_BAD_PARAM;
+    }
+    // **D-94 / D-123：非有限浮点入参一律拒**（NaN / ±Inf ⇒ `XN_BAD_PARAM`）。
+    //
+    // **为什么本入口必须自己守**——它是本层**唯一直接消费调用方 `ctx` 与链**的
+    // 入口（形参是**非 const** 指针 ⇒ 门禁按"出参方向"把它排除 ⇒ 链与 `ctx`
+    // 的浮点在这条路径上**从未被审计**）。改前实测（W84 离屏探针）：
+    // `chain.toolFrame.origin.x = NaN` ⇒ 返回 `XN_OK` 且 `ctx->value[0]` = NaN
+    // （位模式 0x7ff8000000000000）⇒ **NaN 进刀路 ⇒ NaN 进 NC**；
+    // `chain.joints[0].origin.x = NaN` ⇒ 同。
+    //
+    // **本入口读取的浮点字段清单**（逐个判；**不读 ⇒ 不判**——对不读的字段做
+    // 非有限校验属**过度校验**）：
+    //   ① `ctx->rotAngle[0..2]`：已解出的旋转角（度）⇒ 进 FK 的旋转矩阵；
+    //   ② `ctx->target.x/y/z`：目标刀尖（机床系；mm）⇒ 进 3×3 右端项；
+    //   ③ `chain.joints[j].dir.x/y/z`：平移轴方向 / 旋转轴零位轴向 ⇒ 进旋转
+    //      矩阵与系数列；
+    //   ④ `chain.joints[j].origin.x/y/z`：关节相对前一关节的偏置 ⇒ 进基点 FK；
+    //   ⑤ `chain.toolFrame.origin.x/y/z`：刀尖参考系原点 ⇒ 进基点 FK。
+    // **不读 ⇒ 不判**：`joints[].minT/maxT`（行程，本入口不校核）、
+    // `toolFrame.z/x/y`（刀轴向，本入口只取原点）、`partFrame.*`（工件安装系）。
+    //
+    // **处置**——只报错、**绝不修正**（不夹 0、不换缺省：`00 篇` §3.3 禁"自动
+    // 修正"）；校验在**任何落笔之前**（`nLin == 0` 的 `value[] = 0` 早退分支也在
+    // 其后）⇒ 失败路径**不改写调用方出参**（`ctx->value[]` 逐字节未改写，哨兵
+    // 实测）；合法入参的返回值与出参**逐位不变**。
+    for (int32_t i = 0; i < 3; ++i) {
+        if (!std::isfinite(ctx->rotAngle[i])) {
+            return XN_BAD_PARAM;
+        }
+    }
+    if (!std::isfinite(ctx->target.x) || !std::isfinite(ctx->target.y) ||
+        !std::isfinite(ctx->target.z)) {
+        return XN_BAD_PARAM;
+    }
+    for (int32_t j = 0; j < chain.nJoints; ++j) {
+        const XnJoint& jt = chain.joints[j];
+        if (!std::isfinite(jt.dir.x) || !std::isfinite(jt.dir.y) ||
+            !std::isfinite(jt.dir.z)) {
+            return XN_BAD_PARAM;
+        }
+        if (!std::isfinite(jt.origin.x) || !std::isfinite(jt.origin.y) ||
+            !std::isfinite(jt.origin.z)) {
+            return XN_BAD_PARAM;
+        }
+    }
+    if (!std::isfinite(chain.toolFrame.origin.x) ||
+        !std::isfinite(chain.toolFrame.origin.y) ||
+        !std::isfinite(chain.toolFrame.origin.z)) {
+        return XN_BAD_PARAM;
+    }
     if (ctx->nLin == 0) {
         for (int32_t i = 0; i < 3; ++i) {
             ctx->value[i] = 0.0;
