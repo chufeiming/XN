@@ -41,6 +41,13 @@
  *  线程:   单线程（编译期常量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  **W113' / D-149**：两族各**追加一项**（既有项的值与顺序
+ *                   一个未动 ⇒ 零布局变化）：`XN_EV_POST_EVENT` 族追加
+ *                   `XN_EV_STATION = 12`；`XN_EV_NC_BLOCK_FLAG` 族追加
+ *                   `XN_NC_BLOCK_STATION = 512`。**当前全量值清单 = 104 个枚举 /
+ *                   625 项**（rev1 的"616 项"是当时的数，已被其后的波次追加过时；
+ *                   本条订正为当前值）。**分族方式不变**（仍按既有的
+ *                   `XN_EV_*` 值清单族，无新造分族）。
  *      2026-10-19  rev1  初版（契约冻结期：全部公共头 104 个枚举 / 616 项的全量值清单；
  *                   既有 25 个枚举保持原下标，新枚举表尾追加）
  *============================================================================*/
@@ -207,7 +214,8 @@
     X(XN_EV_DWELL, 8) \
     X(XN_EV_SUB_BEGIN, 9) \
     X(XN_EV_SUB_END, 10) \
-    X(XN_EV_COMMENT, 11)
+    X(XN_EV_COMMENT, 11) \
+    X(XN_EV_STATION, 12)
 #define XN_EV_PREP_FAULT(X) \
     X(XN_PREPFAULT_OK, 0) \
     X(XN_PREPFAULT_NO_BODY, 1) \
@@ -717,7 +725,8 @@
     X(XN_NC_BLOCK_COMMENT, 32) \
     X(XN_NC_BLOCK_JOINED, 64) \
     X(XN_NC_BLOCK_MACRO, 128) \
-    X(XN_NC_BLOCK_PROGRAM, 256)
+    X(XN_NC_BLOCK_PROGRAM, 256) \
+    X(XN_NC_BLOCK_STATION, 512)
 #define XN_EV_NC_CHECK_CODE(X) \
     X(XN_NC_CHECK_CODE_OK, 0) \
     X(XN_NC_CHECK_CODE_BAD_CHAR, 1) \

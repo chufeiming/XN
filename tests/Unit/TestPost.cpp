@@ -37,6 +37,18 @@
  *
  *      **确定性优先于速度**（P6）：同一 IR + 同一方言 + 同一选项 ⇒ 逐字节相同的 NC。
  *
+ *      **工位切换行的事件与块标志**（rev10，D-149 的契约补齐，W113'）：公共头此前
+ *      **无工位事件 / 无工位块标志** ⇒ 工位切换行**沿用程序头基准行的标签** ⇒
+ *      **下游无法把"工位切换行"与"基准坐标系声明行"区分**（诊断/统计口径混同）。
+ *      本波**只追加**两项契约（`XN_EV_STATION = 12` / `XN_NC_BLOCK_STATION = 1 << 9`，
+ *      既有值一个未动 ⇒ 零布局变化）并让写出器改用它们。本用例钉住四条判据：
+ *      ① **既有单工位程序的 NC 文本逐字节不变**（硬判据：字节数 + FNV-1a 指纹 ≡
+ *      **改动前**实测的常量，零容差位模式判据）；② **新标签是纯元数据** ⇒ 同一块
+ *      文本在旧标签与新标签下**渲染结果逐字节相同**（写出器直证）；③ **两行可区分**
+ *      （契约层：两个事件不等、两个标志位互斥）；④ **既有枚举取值一个未变**。
+ *      **已知缺口（如实登记）**：块的 `event` / `flags` **没有公共可观测面** ⇒
+ *      **运行期**的逐块元数据断言不可写（须动本组路权外的文件）⇒ 见交付报告待裁项。
+ *
  *      **契约缺口（现象 → 依据 → 处置 → 待裁）**：
  *      ① 现象——`XnModal_Join` 在冻结签名内**永远判不可合并**：共线判据需要"段起点"，
  *         而 `XnMove` 只带终点，起点在签名内不可得 ⇒ 共线不可证明 ⇒ 拒绝合并。
@@ -67,8 +79,10 @@
  *         处置——本用例钉住**现行实测**并在断言处注明；不改判据求绿。
  *         待裁——词法层区分"数值格式非法"与"非法字符"（或改头的示例）。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Diag,Mem,Status}.h、
- *           XN/Math/Pos.h、XN/Motion/Toolpath.h、XN/Post/{Dialect,Emitter,Modal,NcWriter,Post}.h
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、
+ *           XN/Core/{Diag,Handle,Mem,Status,Store,Thread}.h、XN/Math/Pos.h、
+ *           XN/Machine/Machine.h、XN/Motion/Toolpath.h、
+ *           XN/Post/{Dialect,Emitter,Modal,NcWriter,Post}.h
  *  导出:   用例 Unit.PostModalDecide、Unit.PostModalJoin、Unit.PostDialectCapability、
  *          Unit.PostNcOutput
  *  不变量: 压缩开关不改变程序语义；坐标字格式合法；模态闭合；
@@ -76,6 +90,28 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev11 W113' / D-157：**工件坐标系偏置的"二选一"守卫**——并入既有
+ *                    用例 `Unit.PostNcOutput`（**未新增用例名**），补 ⑭ 段四组判据：
+ *                    ① **两路都零** ⇒ 放行（挂机床与不挂机床**逐字节相同**）；
+ *                    ② **只有**门面 `wcsShift` 非零 ⇒ 放行（且坐标**确实**被平移
+ *                    ⇒ 该通道是活的）；③ **只有**机床侧 `XnWcs.shift` 非零 ⇒ 放行
+ *                    （且**机床侧偏置不进 NC** ⇒ 文本逐字节不变）；④ **两路都非零**
+ *                    ⇒ `XN_BAD_PARAM` 且 `res` **逐字节未改写**（失败路径不改写
+ *                    调用方出参）。**机床侧偏置的读法**：既有公共入口
+ *                    `XnMachine_Ask`（`Machine.h:218`）⇒ `XnMachine.wcs.shift[3]`。
+ *                    ④ 走 `opts->machine` 通道、③ 走 `mach` 形参 ⇒ 两条读法都被覆盖。
+ *      2026-10-21  rev10 W113'：**工位切换行的事件与块标志**（D-149 的契约补齐）
+ *                    ——并入既有用例 `Unit.PostNcOutput`（**未新增用例名**；用例声明
+ *                    清单在 `tests/Framework/TestMain.cpp`），补 ⑬ 段四条判据：
+ *                    ① **既有单工位程序（带 `XN_LINK_STATION`）的 NC 文本逐字节不变**
+ *                    （硬判据：154 字节 + 指纹 `0x76e8a6297d7f661f` ≡ **改动前**实测
+ *                    的常量，零容差位模式判据，证据 `build/wave/w113p_baseline.txt`）；
+ *                    ② **新标签是纯元数据** ⇒ 同一块文本在旧标签与新标签下渲染结果
+ *                    **逐字节相同**（写出器直证）；③ **两行可区分**（契约层：事件不等、
+ *                    标志位互斥）；④ **既有枚举取值一个未变**（公共头**只追加**）。
+ *                    **已知缺口（如实登记）**：块的 `event` / `flags` **无公共可观测面**
+ *                    ⇒ **运行期**的逐块元数据断言**不可写**（补它须动本组路权外的
+ *                    `include/XN/Post/Emitter.h` 与 `src/Post/NcWriter.cpp`）。
  *      2026-10-21  rev9  W110：**多工位经门面的运行期收窄**（D-149 的门面侧）——并入既有用例
  *                    `Unit.PostNcOutput`（**未新增用例名**；用例声明清单在
  *                    `tests/Framework/TestMain.cpp`），补 ⑫ 段六条判据：
@@ -225,9 +261,13 @@
  *                    合法性判定入口 ⇒ 不重复校验）。
  *============================================================================*/
 #include "XN/Core/Diag.h"
+#include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
+#include "XN/Core/Store.h"
+#include "XN/Core/Thread.h"
 #include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
 #include "XN/Motion/Toolpath.h"
 #include "XN/Post/Dialect.h"
 #include "XN/Post/Emitter.h"
@@ -417,6 +457,58 @@ XnPostOpts MakePostOpts()
     opts.modal = 1;
     opts.metric = 1;
     return opts;
+}
+
+/// 构造一个关节（机床夹具用）。
+XnJoint MakeJoint(XnJointType type, double dx, double dy, double dz, double lo, double hi)
+{
+    XnJoint j;
+    j.type = type;
+    j.dir = XnVec3{ dx, dy, dz };
+    j.origin = XnVec3{ 0.0, 0.0, 0.0 };
+    j.minT = lo;
+    j.maxT = hi;
+    return j;
+}
+
+/// 构造标准刀尖参考系（z = +Z，x = +X；机床夹具用）。
+XnFrame BaseFrame()
+{
+    XnFrame f;
+    f.origin = XnVec3{ 0.0, 0.0, 0.0 };
+    f.z = XnVec3{ 0.0, 0.0, 1.0 };
+    f.x = XnVec3{ 1.0, 0.0, 0.0 };
+    f.y = XnVec3{ 0.0, 1.0, 0.0 };
+    return f;
+}
+
+/// 构造合法的**三轴机**（**工件坐标系偏置为零**；偏置由调用方逐项设置）。
+///
+/// @note 三轴机**无旋转关节** ⇒ 刀路刀轴竖直时**不产生 A/B/C 字** ⇒ 挂上机床
+///       **不改变** NC 文本（"挂机床只改元数据、不改程序"这条对比才有判别力）。
+/// @note `XnWcs.frame` 零初始化 ⇒ 创建期被**归一为机床系**（`Machine.cpp` 的
+///       `sNormalizeWcs`：z 为零向量 ⇒ 视为"未设置"）⇒ 不会创建失败。
+XnMachineOpts MakeThreeAxisMachineOpts()
+{
+    XnMachineOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnMachineOpts));
+    o.name = "W113P_3AXIS";
+    o.chain.nJoints = 3;
+    o.chain.joints[0] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+    o.chain.joints[1] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+    o.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+    o.chain.kin = XN_KIN_3AXIS;
+    o.chain.toolFrame = BaseFrame();
+    o.chain.partFrame = BaseFrame();
+    o.spindle.rpmMin = 100;
+    o.spindle.rpmMax = 10000;
+    o.spindle.powerKw = 15.0;
+    o.spindle.torqueNm = 50.0;
+    o.atc.capacity = 20;
+    o.atc.nStations = 10;
+    o.atc.initSta = 1;
+    return o;
 }
 
 /// 判定 NC 的一行是否**逐字节等于**给定文本（不含行尾换行）。
@@ -3296,6 +3388,265 @@ XN_TEST(Unit, PostNcOutput)
                 XN_CHECK_TRUE(rB.text == nullptr);         // 不产出
             }
         }
+    }
+
+    /* ── ⑬ **工位切换行的事件与块标志**（D-149 的契约补齐，W113'）────────────
+     *
+     * **背景**：公共头 `XnPostEvent`（`Post.h`）与 `XnNcBlockFlag`（`NcWriter.h`）
+     * 此前**无工位事件 / 无工位块标志** ⇒ 工位切换行**沿用程序头 WCS 行的标签**
+     * （`XN_EV_PROGRAM_BEGIN` + `XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL`）
+     * ⇒ **下游无法把"工位切换行"与"基准坐标系声明行"区分**（诊断/统计口径混同）。
+     * 本波**只追加**两项契约（既有值一个未动 ⇒ 零布局变化），并让写出器改用它们。
+     *
+     * **判据**：① **既有单工位程序的 NC 文本逐字节不变**（硬判据：指纹 ≡ **改动前**
+     *   实测的常量，零容差位模式判据，D-93）；② **新标签是纯元数据** ⇒ 同一块文本在
+     *   旧标签与新标签下**渲染结果逐字节相同**（写出器直证：写出器**不读** `event` /
+     *   `flags`）；③ **两行可区分**（契约层：两个事件不等、两个标志位**互斥**）；
+     *   ④ **既有枚举取值一个未变**（公共头的枚举**只追加**）。
+     */
+    {
+        /* ── ⑬.1 **既有单工位程序 NC 文本逐字节不变**（硬判据）────────────────
+         * 刀路：工位 0（快移）→ 直线 → 直线（**带 `XN_LINK_STATION` 标记**），
+         * 门面 `XnPost_Run`（`wcsIndex = 1` ⇒ 解析为 slot 0）⇒ 产出**含工位切换行**。
+         * 指纹 ≡ **改动前**实测的常量（零容差位模式判据，D-93）。 */
+        XnToolpath* tpS = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tpS));
+        XN_REQUIRE_TRUE(tpS != nullptr);
+        XnMove s0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+        s0.link = XN_LINK_STATION;                    // 工位 0 ⇒ 第 0 档（G54）
+        XnMove s1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+        XnMove s2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+        XN_CHECK_STATUS(XnToolpath_Push(tpS, &s0));
+        XN_CHECK_STATUS(XnToolpath_Push(tpS, &s1));
+        XN_CHECK_STATUS(XnToolpath_Push(tpS, &s2));
+
+        XnPostOpts oS = MakePostOpts();
+        oS.wcsIndex = 1;
+        XnPostResult rS;
+        memset(&rS, 0, sizeof(rS));
+        rS.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+        XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tpS, &oS, arena, &rS));
+        XN_REQUIRE_TRUE(rS.text != nullptr);
+        XN_NOTE("W113p station-fp=%016llx bytes=%d text=[%s]",
+                static_cast<unsigned long long>(
+                    Fnv1a64(rS.text, static_cast<size_t>(rS.bytes))),
+                static_cast<int>(rS.bytes), rS.text);
+        /* **改动前**实测的常量（零容差位模式判据，D-93）：证据
+         * `build/wave/w113p_baseline.txt`（**改前**的构建实测，154 字节 /
+         * `0x76e8a6297d7f661f`）⇒ 本波"只换标签"⇒ **文本逐字节不变**。 */
+        XN_CHECK_EQ(rS.bytes, 154);
+        XN_CHECK_TRUE(Fnv1a64(rS.text, static_cast<size_t>(rS.bytes)) ==
+                       0x76e8a6297d7f661fULL);
+        /* 工位切换行**在**该工位的第一个刀位之前（否则这一刀跑在旧坐标系里）。 */
+        const int32_t g54S = FindNcLine(rS.text, "G54");
+        const int32_t cutS = FindNcLineContaining(rS.text, "X10");
+        XN_REQUIRE_TRUE(g54S > 0);
+        XN_REQUIRE_TRUE(cutS > 0);
+        XN_CHECK_TRUE(g54S < cutS);
+    }
+
+    /* ── ⑬.2 **新标签是纯元数据** ⇒ 文本逐字节不变（**写出器直证**）────────
+     * 写出器（`XnNcWriter_Append`）**只读** `structSize` / `blockNo` / `words` /
+     * `text`，**不读** `event` / `flags` ⇒ 同一块文本在**旧标签**（程序头基准行的
+     * 标签）与**新标签**（工位切换行的标签）下渲染结果**逐字节相同**。
+     * ⇒ 本波"把工位切换行改用新标签"对 NC **文本零行为变化**（P6 的确定性前提）。 */
+    {
+        XnNcBlock blkOld;
+        memset(&blkOld, 0, sizeof(blkOld));
+        blkOld.structSize = static_cast<int32_t>(sizeof(XnNcBlock));
+        blkOld.moveIndex = -1;
+        blkOld.event = XN_EV_PROGRAM_BEGIN;          // 旧标签（程序头基准行）
+        blkOld.flags = XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL;
+        blkOld.text = "G54";
+        blkOld.textLen = 3;
+
+        XnNcBlock blkNew = blkOld;
+        blkNew.event = XN_EV_STATION;                // 新标签（工位切换行）
+        blkNew.flags = XN_NC_BLOCK_STATION | XN_NC_BLOCK_MODAL_FULL;
+
+        XnNcText tOld;
+        XnNcText tNew;
+        {
+            XnNcWriter* wOld = nullptr;
+            XN_CHECK_STATUS(XnNcWriter_Create(arena, &wOld));
+            XN_REQUIRE_TRUE(wOld != nullptr);
+            XN_CHECK_STATUS(XnNcWriter_Begin(wOld, fanuc, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wOld, &blkOld, nullptr));
+            memset(&tOld, 0, sizeof(tOld));
+            tOld.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnNcWriter_Finish(wOld, &tOld));
+        }
+        {
+            XnNcWriter* wNew = nullptr;
+            XN_CHECK_STATUS(XnNcWriter_Create(arena, &wNew));
+            XN_REQUIRE_TRUE(wNew != nullptr);
+            XN_CHECK_STATUS(XnNcWriter_Begin(wNew, fanuc, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wNew, &blkNew, nullptr));
+            memset(&tNew, 0, sizeof(tNew));
+            tNew.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnNcWriter_Finish(wNew, &tNew));
+        }
+        XN_REQUIRE_TRUE(tOld.text != nullptr);
+        XN_REQUIRE_TRUE(tNew.text != nullptr);
+        XN_CHECK_EQ(tOld.bytes, tNew.bytes);
+        XN_CHECK_EQ(memcmp(tOld.text, tNew.text, static_cast<size_t>(tOld.bytes)), 0);
+        XN_CHECK_TRUE(tOld.bytes > 0);
+    }
+
+    /* ── ⑬.3 **两行可区分**（契约层）────────────────────────────────────────
+     * 工位切换行 = `XN_EV_STATION` + `XN_NC_BLOCK_STATION`；
+     * 程序头基准 WCS 行 = `XN_EV_PROGRAM_BEGIN` + `XN_NC_BLOCK_PROGRAM |
+     * XN_NC_BLOCK_MODAL_FULL`。
+     * ⇒ 两个事件**不等**；两个标志位**互斥**（按位与为 0）⇒ 任一行的标志都足以判定
+     * "这是工位切换行"还是"这是基准坐标系声明行"（本波的目的）。
+     * **已知缺口（如实登记，不掩盖）**：块的 `event` / `flags` **没有公共可观测面**
+     * （写出器消费后即丢弃；公共头无"块流"入口）⇒ 本条只能在**契约层**断言，
+     * **运行期**的逐块元数据断言**待裁**（补它须动 `include/XN/Post/Emitter.h`
+     * 与 `src/Post/NcWriter.cpp` —— **不在本组路权内**）。 */
+    XN_CHECK_TRUE(XN_EV_STATION != XN_EV_PROGRAM_BEGIN);
+    XN_CHECK_TRUE(XN_EV_STATION != XN_EV_COMMENT);
+    XN_CHECK_EQ(static_cast<int32_t>(XN_NC_BLOCK_STATION & XN_NC_BLOCK_PROGRAM), 0);
+    XN_CHECK_EQ(static_cast<int32_t>(XN_NC_BLOCK_STATION & XN_NC_BLOCK_MODAL_FULL), 0);
+    XN_CHECK_TRUE(XN_NC_BLOCK_STATION != XN_NC_BLOCK_PROGRAM);
+
+    /* ── ⑬.4 **既有枚举取值一个未变**（公共头的枚举**只追加**）────────────────
+     * `XnPostEvent`：`XN_EV_PROGRAM_BEGIN = 0` … `XN_EV_COMMENT = 11` 一个未动，
+     * 新项 `XN_EV_STATION = 12`；`XnNcBlockFlag`：`XN_NC_BLOCK_PROGRAM = 1 << 8`
+     * 一个未动，新项 `XN_NC_BLOCK_STATION = 1 << 9` ⇒ 零布局变化。 */
+    XN_CHECK_EQ(static_cast<int32_t>(XN_EV_PROGRAM_BEGIN), 0);
+    XN_CHECK_EQ(static_cast<int32_t>(XN_EV_COMMENT), 11);
+    XN_CHECK_EQ(static_cast<int32_t>(XN_EV_STATION), 12);
+    XN_CHECK_EQ(static_cast<int32_t>(XN_NC_BLOCK_MODAL_FULL), 1);
+    XN_CHECK_EQ(static_cast<int32_t>(XN_NC_BLOCK_PROGRAM), 1 << 8);
+    XN_CHECK_EQ(static_cast<int32_t>(XN_NC_BLOCK_STATION), 1 << 9);
+    XN_CHECK_EQ(static_cast<int32_t>(XN_NC_BLOCK_STATION), 512);
+
+    /* ── ⑭ **工件坐标系偏置的"二选一"守卫**（W113' / D-157）──────────────────
+     *
+     * **危害**：门面把 `opts->wcsShift` **平移进写进 NC 的坐标**（`TransformPos`），
+     * 而同一份程序**还写着 `G54`** ⇒ 控制器按 `G54` **再偏一次** ⇒ **偏两遍 ⇒
+     * 实际过切**（成立条件：控制器侧 G54 偏置非零；W121 取证坐实，证据
+     * `build/wave/w121_repro.md` + `w121_nc.txt`）。机床侧的 `XnWcs.shift`
+     * **不进 NC**（W121 的 7 组对照**逐字节相同**）⇒ 偏置值**由机床上的人工设定
+     * 提供**。
+     *
+     * **裁决**：两者是**同一个语义量**（工件坐标系偏置）⇒ **谁提供都行，但不能两个
+     * 都提供** ⇒ 门面上加一条"二选一"守卫，**只报错、绝不修正**（不裁剪、不投影、
+     * 不静默钳位）。
+     *
+     * **四组判据**：① **两路都零** ⇒ 放行；② **只有**门面 `wcsShift` 非零 ⇒ 放行
+     *   （且坐标**确实**被平移 ⇒ 该通道是活的）；③ **只有**机床侧非零 ⇒ 放行
+     *   （且**机床侧偏置不进 NC** ⇒ 文本与 ① **逐字节相同**）；④ **两路都非零** ⇒
+     *   `XN_BAD_PARAM` 且 `res` **逐字节未改写**（失败路径不改写调用方出参）。
+     *
+     * **读法**：机床侧偏置经**既有的公共读取入口** `XnMachine_Ask`
+     * （`include/XN/Machine/Machine.h:218`）取 `XnMachine.wcs.shift[3]`
+     * （`XnMachine` 是**公开结构体** ⇒ 直接读字段）。
+     */
+    {
+        /* 机床实体是**分区实体**：创建要求调用线程已绑定分区。 */
+        XnContext* ctx = nullptr;
+        XN_CHECK_STATUS(XnContext_Create(nullptr, &ctx));
+        XN_REQUIRE_TRUE(ctx != nullptr);
+        XnPartition* part = nullptr;
+        XN_CHECK_STATUS(XnStore_CreatePartition(ctx, &part));
+        XN_REQUIRE_TRUE(part != nullptr);
+        int32_t partId = 0;
+        XN_CHECK_STATUS(XnThread_PartitionId(part, &partId));
+        XN_CHECK_STATUS(XnThread_Bind(part));
+
+        /* 两台机床：**零偏置** 与 **非零偏置**（其余字段逐字相同）。 */
+        XnMachineOpts mZero = MakeThreeAxisMachineOpts();
+        XnMachineOpts mShift = MakeThreeAxisMachineOpts();
+        mShift.wcs.shift[0] = 12.5;                  // 机床侧 G54 偏置（mm）
+        XnHandle hZero = XN_HANDLE_NULL;
+        XnHandle hShift = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnMachine_Create(partId, &mZero, &hZero));
+        XN_CHECK_STATUS(XnMachine_Create(partId, &mShift, &hShift));
+        XN_REQUIRE_TRUE(hZero != XN_HANDLE_NULL);
+        XN_REQUIRE_TRUE(hShift != XN_HANDLE_NULL);
+
+        /* ── ⑭.1 **两路都零** ⇒ 放行（基准：无机床、零偏置）────────────────── */
+        XnPostOpts o1 = MakePostOpts();
+        XnPostResult r1;
+        memset(&r1, 0, sizeof(r1));
+        r1.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+        XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o1, arena, &r1));
+        XN_REQUIRE_TRUE(r1.text != nullptr);
+        const int64_t baseBytes = r1.bytes;
+        XN_CHECK_TRUE(baseBytes > 0);
+
+        /* ①-b **两路都零、但挂了机床** ⇒ 同样放行，且**文本逐字节不变**
+         * （三轴机无旋转关节 ⇒ 刀路不产生 A/B/C 字 ⇒ 挂机床不改程序）。 */
+        {
+            XnPostOpts o1b = MakePostOpts();
+            XnPostResult r1b;
+            memset(&r1b, 0, sizeof(r1b));
+            r1b.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(hZero, tp, &o1b, arena, &r1b));
+            XN_REQUIRE_TRUE(r1b.text != nullptr);
+            XN_CHECK_EQ(r1b.bytes, baseBytes);
+            XN_CHECK_EQ(memcmp(r1b.text, r1.text, static_cast<size_t>(baseBytes)), 0);
+        }
+
+        /* ── ⑭.2 **只有门面 `wcsShift` 非零** ⇒ 放行（且坐标**确实**被平移）── */
+        {
+            XnPostOpts o2 = MakePostOpts();
+            o2.wcsShift[0] = 12.5;
+            XnPostResult r2;
+            memset(&r2, 0, sizeof(r2));
+            r2.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o2, arena, &r2));
+            XN_REQUIRE_TRUE(r2.text != nullptr);
+            /* 该通道是**活的**（不是死选项）：X10 ⇒ X22.500；原坐标**不再出现**。 */
+            XN_CHECK_TRUE(FindNcLineContaining(r2.text, "X22.500") > 0);
+            XN_CHECK_TRUE(FindNcLineContaining(r2.text, "X10.000") < 0);
+            XN_CHECK_TRUE(r2.bytes != baseBytes);
+        }
+
+        /* ── ⑭.3 **只有机床侧非零** ⇒ 放行（且**机床侧偏置不进 NC**）──────── */
+        {
+            XnPostOpts o3 = MakePostOpts();
+            XnPostResult r3;
+            memset(&r3, 0, sizeof(r3));
+            r3.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(hShift, tp, &o3, arena, &r3));   // 走 `mach` 形参
+            XN_REQUIRE_TRUE(r3.text != nullptr);
+            XN_CHECK_EQ(r3.bytes, baseBytes);
+            XN_CHECK_EQ(memcmp(r3.text, r1.text, static_cast<size_t>(baseBytes)), 0);
+            XN_CHECK_TRUE(FindNcLineContaining(r3.text, "X10.000") > 0);  // 未被平移
+        }
+
+        /* ── ⑭.4 **两路都非零** ⇒ `XN_BAD_PARAM` 且**出参逐字节未改写**──────
+         * 走 `opts->machine` 通道（D-12：opts 优先）⇒ 两条机床句柄读法都被覆盖。
+         * **只报错、绝不修正**：不裁剪、不投影、不静默钳位 ⇒ 失败路径**不改写**
+         * 调用方出参 ⇒ 整个结果结构与调用前**逐字节相同**。 */
+        {
+            static const char kSentinelText[] = "XN_TEST_SENTINEL";
+            XnPostOpts o4 = MakePostOpts();
+            o4.wcsShift[0] = 12.5;
+            o4.machine = hShift;
+            XnPostResult r4;
+            memset(&r4, 0, sizeof(r4));
+            r4.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            r4.fault = static_cast<XnPostFault>(0x5A);
+            r4.nBlocks = 0x5A5A5A5A;
+            r4.nLines = 0x5A5A5A5A;
+            r4.nModalSaved = 0x5A5A5A5A;
+            r4.bytes = 0x5A5A5A5A;
+            r4.text = kSentinelText;
+            const XnPostResult snap = r4;          // 快照：调用前
+            XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tp, &o4, arena, &r4),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(memcmp(&r4, &snap, sizeof(r4)), 0);   // 逐字节未改写
+            XN_CHECK_TRUE(r4.text == kSentinelText);
+            XN_CHECK_EQ(r4.nBlocks, 0x5A5A5A5A);
+            XN_CHECK_EQ(r4.bytes, 0x5A5A5A5A);
+        }
+
+        XnThread_Unbind();
+        XnStore_DestroyPartition(part);
+        XnContext_Destroy(ctx);
     }
 
     XnArena_Destroy(arena);

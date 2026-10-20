@@ -150,11 +150,21 @@
  *         **0..最大工位号**；注意程序头 WCS 行的判据是"**恰好一个**非空槽"
  *         ⇒ 多工位副本下程序头不写基准 WCS 行，基准坐标系由**第一个工位标记**
  *         确定）。
- *      ⑬ **公共头没有工位事件与工位块标志**（rev9）：`XnPostEvent`（`Post.h`）**无
- *         工位事件**、`XnNcBlockFlag`（`NcWriter.h`）**无工位块标志** ⇒ 工位切换行
- *         **沿用程序头 WCS 行的标签**（`XN_EV_PROGRAM_BEGIN` +
- *         `XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL`；同一类行：工件坐标系
- *         选择命令）⇒ **待裁**：公共头解冻时补"一项工位事件 + 一项工位块标志"。
+ *      ⑬ **工位事件与工位块标志已补**（rev11，W113' / D-149）：`XnPostEvent`（`Post.h`）
+ *         追加 `XN_EV_STATION = 12`、`XnNcBlockFlag`（`NcWriter.h`）追加
+ *         `XN_NC_BLOCK_STATION = 1 << 9`（**既有值一个未动** ⇒ 零布局变化）⇒
+ *         工位切换行**改用新标签**（事件 `XN_EV_STATION`、标志
+ *         `XN_NC_BLOCK_STATION | XN_NC_BLOCK_MODAL_FULL`，**不含**
+ *         `XN_NC_BLOCK_PROGRAM`）⇒ **下游可把"工位切换行"与"程序头基准坐标系声明行"
+ *         区分**（此前二者**标签完全相同** ⇒ 诊断/统计口径混同）。
+ *         **零行为变化**：事件与块标志是**元数据**（写出器只读 `structSize` /
+ *         `blockNo` / `words` / `text`，**不读** `event` / `flags`）⇒ NC **文本
+ *         逐字节不变**（实测：单工位程序 154 字节 / 指纹 `0x76e8a6297d7f661f`
+ *         改动前后**逐位相同**，证据 `build/wave/w113p_baseline.txt`）。
+ *         **残余缺口（如实登记）**：块的 `event` / `flags` **没有公共可观测面**
+ *         （写出器消费后即丢弃；公共头无"块流"入口）⇒ **运行期**的逐块元数据
+ *         断言**不可写**（补它须动 `include/XN/Post/Emitter.h` 与
+ *         `src/Post/NcWriter.cpp`——**不在本组路权内**）⇒ 登记待裁。
  *      ⑭ **IR 写入门与 CL 导入器的 `link` 值域清单未含新值**（rev9）：
  *         `src/Motion/Toolpath.cpp` 的 `sMoveEnumsInDomain` 与 `src/IO/CL.cpp`
  *         的 `ValidateMove` 各有一份 `link` 值域清单 ⇒ **本波未改**（**他组路权**
@@ -174,6 +184,12 @@
  *  线程:   ctx-confined（状态机实例由调用方独占；方言表与机床句柄只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev11 **工位切换行改用新标签**（W113' / D-149；0.2.0 清单第 8 项
+ *                    的契约侧配套）——公共头**追加** `XN_EV_STATION = 12`（`Post.h`）
+ *                    与 `XN_NC_BLOCK_STATION = 1 << 9`（`NcWriter.h`）⇒ 工位切换行
+ *                    的事件/标志**不再沿用程序头基准行** ⇒ 两行**可区分**。
+ *                    **只换标签**：既有守卫的判据与错误码**一字不动**（D-102 ①）、
+ *                    行为**零变化**（元数据不参与渲染 ⇒ NC 文本逐字节不变）。
  *      2026-10-20  rev1  初版（W23a 实现组：事件状态机 + 模态推进 + 块产出）
  *      2026-10-20  rev2  `XnEmitter_DefaultOpts` 改为**写入** `structSize`（D-53）：
  *                     与同层其余四个 `*_DefaultOpts` 的出参口径统一
@@ -1775,8 +1791,12 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
     // **程序与刀路不一致 ⇒ 实际过切**（D-149 的要害）。
     // **字面量取自方言表 `wcsWords[工位序号]`**（**不臆造 G/M 码**）；缺能力位 /
     // 缺字面量 / 工位号超档 ⇒ **报错**且**该块不产出**（判据见本函数入口的检查）。
-    // **事件与标志**：沿用**程序头 WCS 行**的标签（同一类行：工件坐标系选择命令）——
-    // 公共头**没有**"工位事件 / 工位块标志"⇒ 登记待裁（公共头解冻时补）。
+    // **事件与标志**：**工位切换行有自己的标签**（W113' / D-149）：事件
+    // `XN_EV_STATION`、块标志 `XN_NC_BLOCK_STATION`（**不含** `XN_NC_BLOCK_PROGRAM`
+    // ——它**不是**程序头块）⇒ **下游可把"工位切换行"与"程序头基准坐标系声明行"
+    // 区分**（诊断/统计口径不再混同）。`XN_NC_BLOCK_MODAL_FULL` 保留：工位切换是
+    // **硬边界**（该行之后模态态的坐标系解释变了）⇒ 仍标为全量输出块。
+    // **既有守卫的判据与错误码一字不动**（D-102 ①）；本波**只换标签**，不改行为。
     if (linkRaw == XN_LINK_STATION) {
         const char* lit = nullptr;
         st = StationLiteral(d, em->nStation, &lit);
@@ -1784,8 +1804,8 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
             em->fault = XN_POST_DIALECT;
             return st;                           // 不可表达 ⇒ 报错（该块不产出）
         }
-        st = EmitText(em, lit, XN_EV_PROGRAM_BEGIN,
-                      XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL, index);
+        st = EmitText(em, lit, XN_EV_STATION,
+                      XN_NC_BLOCK_STATION | XN_NC_BLOCK_MODAL_FULL, index);
         if (!XN_SUCCEEDED(st)) {
             return st;
         }

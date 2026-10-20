@@ -47,6 +47,11 @@
  *  线程:   ctx-confined（写出器实例由调用方独占）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev4  **枚举追加**（W113' / D-149）：`XnNcBlockFlag` 末尾追加
+ *                    `XN_NC_BLOCK_STATION = 1 << 9`（工位/换面切换块）——**既有 10 项
+ *                    的值与顺序一个未动** ⇒ 零布局变化、对既有调用方零破坏；本项是
+ *                    **0.2.0 待做清单第 8 项**（刀路 IR 的换面标记）的**契约侧配套**：
+ *                    工位切换行此前**沿用程序头基准行的标签** ⇒ 下游无法区分二者。
  *      2026-10-20  rev3  **只改注释**（W100 的产出端守卫，D-139 ⑤① 负责人统一补）：
  *                    `XnNcNormalize` 补"文本含**不可表示的数值** ⇒ `XN_BAD_PARAM`"的
  *                    `@retval`（原 `@retval` 只列"形参为 NULL 或 `structSize` 不符"，
@@ -86,7 +91,8 @@ typedef enum XnNcBlockFlag {
     XN_NC_BLOCK_COMMENT     = 1 << 5, ///< 注释块
     XN_NC_BLOCK_JOINED      = 1 << 6, ///< 由块合并产生的块
     XN_NC_BLOCK_MACRO       = 1 << 7, ///< 由用户宏追加的块
-    XN_NC_BLOCK_PROGRAM     = 1 << 8  ///< 程序头 / 程序尾块
+    XN_NC_BLOCK_PROGRAM     = 1 << 8, ///< 程序头 / 程序尾块
+    XN_NC_BLOCK_STATION     = 1 << 9  ///< 工位/换面切换块（工件坐标系切换行）
 } XnNcBlockFlag;
 
 /// 输出字（写出器的渲染输入单位）[EVOLVING]

@@ -19,7 +19,7 @@
  *      实现到位时测试不需要改一行。
  *
  *      **覆盖面**：本文件覆盖 include/XN 下**全部**公共头的**全部**枚举——
- *      104 个枚举 / 616 个枚举项（规模锚见 `Enums.Completeness`）。头文件常量
+ *      104 个枚举 / 625 个枚举项（规模锚见 `Enums.Completeness`）。头文件常量
  *      （`XN_MOVE_VERSION` / `XN_DIAG_MAX_RECORDS` / 错误码 / 句柄掩码）分别在
  *      TestMacros.cpp 与 TestSegMap.cpp 断言。**枚举项的数值清单**在
  *      `Contract/EnumRegistry.h`（人手抄的冻结转写），本文件是它的消费者。
@@ -71,6 +71,12 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev4  **W113' / D-149**：两族各**追加一项**（既有项的值与顺序
+ *                    一个未动）：`XnPostEvent` 追加 `XN_EV_STATION = 12`、
+ *                    `XnNcBlockFlag` 追加 `XN_NC_BLOCK_STATION = 512` ⇒ 规模锚
+ *                    623 → **625**（+2）；锚表两行同步（末值锚 `XN_EV_STATION` /
+ *                    `XN_NC_BLOCK_STATION`，项数 +1）；末值锚断言
+ *                    （`kSpans[23]`）同步为 `XN_EV_STATION`。
  *      2026-10-13  rev1  初版（骨架期：13 头 24 枚举 135 项逐值断言）
  *      2026-10-13  rev2  补 `XnPrepFault`（Status.h rev2 于本会话期间追加）：
  *                    规模锚 24/135 → 25/143，kSpans 表尾追加以保持既有下标锚
@@ -246,7 +252,7 @@ bool StrEq(const char* a, const char* b)
 /// 口径：枚举个数 = 公共头中 `typedef enum` 的**类型**数；
 ///       枚举项数 = 这些类型的**枚举项**总数（位标志型的每一位各计 1）。
 constexpr long long kExpectedEnumCount       = 104;
-constexpr long long kExpectedEnumValueCount  = 623;
+constexpr long long kExpectedEnumValueCount  = 625;
 
 } // namespace
 
@@ -390,7 +396,7 @@ XN_TEST(Enums, Completeness)
     {"XnSimFault", "XN_SIM_OTHER", 4, 5},
     {"XnDialect", "XN_DIALECT_CUSTOM", 7, 8},
     {"XnPostFault", "XN_POST_OTHER", 6, 7},
-    {"XnPostEvent", "XN_EV_COMMENT", 11, 12},
+    {"XnPostEvent", "XN_EV_STATION", 12, 13},
     {"XnPrepFault", "XN_PREPFAULT_NONFINITE", 8, 9},
     {"XnHostLogLevel", "XN_HOST_LOG_ERROR", 3, 4},
     {"XnStoreClass", "XN_STORE_OPERATION", 8, 9},
@@ -464,7 +470,7 @@ XN_TEST(Enums, Completeness)
     {"XnMacroCap", "XN_MACRO_CAP_REFLECT", 64, 8},
     {"XnModalFull", "XN_MODAL_FULL_CYCLE_POST", 1024, 12},
     {"XnModalReason", "XN_MODAL_REASON_DISABLED", 9, 10},
-    {"XnNcBlockFlag", "XN_NC_BLOCK_PROGRAM", 256, 10},
+    {"XnNcBlockFlag", "XN_NC_BLOCK_STATION", 512, 11},
     {"XnNcCheckCode", "XN_NC_CHECK_CODE_BAD_PROGRAM_NO", 15, 16},
     {"XnNcCheckLevel", "XN_NC_CHECK_SEMANTIC", 3, 4},
     {"XnNcDiffKind", "XN_NC_DIFF_STRUCTURE", 6, 7},
@@ -541,7 +547,7 @@ XN_TEST(Enums, Completeness)
     XN_CHECK_EQ(static_cast<long long>(XN_SIM_OTHER), kSpans[20].last);
     XN_CHECK_EQ(static_cast<long long>(XN_DIALECT_CUSTOM), kSpans[21].last);
     XN_CHECK_EQ(static_cast<long long>(XN_POST_OTHER), kSpans[22].last);
-    XN_CHECK_EQ(static_cast<long long>(XN_EV_COMMENT), kSpans[23].last);
+    XN_CHECK_EQ(static_cast<long long>(XN_EV_STATION), kSpans[23].last);
     XN_CHECK_EQ(static_cast<long long>(XN_PREPFAULT_NONFINITE), kSpans[24].last);
 
     /* 形状判据：稠密 or 纯位标志（并入本用例——本组不拥有用例声明清单，
