@@ -154,8 +154,10 @@
  *      `XN_POST_DIALECT_UNKNOWN`。
  *==============================================================================
  *  依赖:   core/diag、core/handle、core/mem、core/status、math/pos、machine/machine、
- *           motion/toolpath、post/post、post/dialect、post/emitter、post/macro
- *  导出:   XnPost_Run、XnPost_RegisterDialect、XnPost_LoadMacro
+ *           motion/toolpath、post/post、post/dialect、post/emitter、post/macro、
+ *           post/ncwriter
+ *  导出:   XnPost_Run、XnPost_RunWithBlockInfo、XnPost_RegisterDialect、
+ *          XnPost_LoadMacro
  *  不变量: 输出块数 >= Move 数；模态压缩后程序与未压缩程序语义等价；所有已声明
  *          方言均须产出可被目标控制器解析的代码；失败路径除 `res->fault`（失败
  *          分类的指定通道）外不改写调用方出参；`macroPath` 非空 ⇒ 必经过
@@ -163,6 +165,20 @@
  *  线程:   ctx-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev10 **门面层的逐块元数据可观测面**（W138 / D-158 ②）——
+ *                    **追加** `XnPost_RunWithBlockInfo`：**同一份产出**（既有
+ *                    `XnPost_Run` **一个字节未改**）+ **逐块元数据**（事件 / 标志 /
+ *                    输出字数）⇒ **经门面产出的程序**的逐块元数据**可被调用方取到**
+ *                    （此前写出器消费后即丢弃 ⇒ 门面层**拿不到** ⇒ D-158 ② 的
+ *                    后半段未闭合）。**实现**：把 `XnPost_Run` 的函数体**原样搬进**
+ *                    内部核心 `RunPostCore`（**判据、变换、收窄、收尾逐字未改**
+ *                    ⇒ 既有产出**逐字节不变**），两个公开入口都调它 ⇒ **不复制第二套
+ *                    流水线**；摘要的提取**置于 `*res` 的提交之前** ⇒ 容量不足 ⇒
+ *                    `XN_OVERFLOW` + **写出需求数**，而 `*res` **逐字节未改写**
+ *                    （失败路径不改写调用方出参）。摘要口径**转交**
+ *                    `XnEmitter_BlockInfo` → `XnNcWriter_BlockInfo`
+ *                    ⇒ **不另写一套摘要逻辑**。**既有结构体一个字节未改**
+ *                    （`XnPostResult` **不加字段**）；**零新枚举值**。
  *      2026-10-20  rev6  W83：清掉"读枚举判越界"这一类 UB 的**残余读点**（D-109 ③）
  *                    ——门面把 IR 的 Move 拷成局部副本 `t` 后，原先 `t.kind` 是
  *                    **直读枚举**（`t.kind == XN_MOVE_ARC`）⇒ 越界值**一读即 UB**
@@ -250,6 +266,7 @@
 #include "XN/Post/Dialect.h"
 #include "XN/Post/Emitter.h"
 #include "XN/Post/Macro.h"
+#include "XN/Post/NcWriter.h"
 #include "XN/Post/Post.h"
 
 #include <math.h>
@@ -396,11 +413,25 @@ bool sShiftNonZero(const double* s)
     return (s[0] != 0.0) || (s[1] != 0.0) || (s[2] != 0.0);
 }
 
-} // namespace
-
-extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
-                                const XnPostOpts* opts, XnArena* arena,
-                                XnPostResult* res) {
+/// 内部核心：跑一次完整的后处理流水线。
+///
+/// **为什么要有它**（W138）：`XnPost_Run`（既有）与 `XnPost_RunWithBlockInfo`
+/// （新增）**必须是同一份产出** ⇒ 判据、变换、收窄、收尾**逐字同一份代码** ⇒
+/// 抽成本函数，**两个公开入口都调它** ⇒ **不复制第二套流水线**。
+///
+/// @param[in,out] res  接收结果（**`XnPost_Run` 的出参口径一字不改**）。
+/// @param[out]    out  摘要数组（**调用方预分配**；`cap` 个 `XnNcBlockInfo`）。
+/// @param[in]     cap  `out` 的元素个数（>= 0；0 = 只要需求数）。
+/// @param[out]    nOut 接收摘要条数（容量不足时接收**需求数**）。
+/// @return XnStatus 同 `XnPost_Run`；另加 `XN_OVERFLOW`（摘要容量不足）。
+/// @note **摘要的提取置于 `*res` 的提交之前**（W138）⇒ 容量不足 ⇒
+///       `XN_OVERFLOW` + **写出需求数**，而 `*res` **逐字节未改写**
+///       （失败路径不改写调用方出参；两段式失败契约只允许写需求数这一个出参）。
+/// @note `nOut == nullptr`（= 不取摘要）⇒ 本函数**不碰**摘要 ⇒ `XnPost_Run`
+///       的**既有产出逐字节不变**。
+XnStatus RunPostCore(XnHandle mach, const XnToolpath* tp, const XnPostOpts* opts,
+                     XnArena* arena, XnPostResult* res,
+                     struct XnNcBlockInfo* out, int32_t cap, int32_t* nOut) {
     if ((tp == nullptr) || (opts == nullptr) || (arena == nullptr) ||
         (res == nullptr)) {
         return XN_BAD_PARAM;
@@ -784,6 +815,24 @@ extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
         res->fault = f;
         return st;
     }
+    /* ── **逐块元数据**（W138 / D-158 ②）────────────────────────────────────
+     *
+     * **在 `*res` 的提交之前**提取 ⇒ 容量不足 ⇒ `XN_OVERFLOW` + **写出需求数**
+     * （两段式失败契约），而 `*res` **逐字节未改写**（失败路径不改写调用方出参：
+     * 两段式契约只允许写需求数这一个出参）。
+     *
+     * **摘要口径转交** `XnEmitter_BlockInfo` → `XnNcWriter_BlockInfo`
+     * ⇒ **不另写一套摘要逻辑**；**只读出、不改产出**（不改写任何块的 `event` /
+     * `flags`，NC 文本**逐字节不变**）。
+     *
+     * `nOut == nullptr`（= 不取摘要；`XnPost_Run` 路径）⇒ 本段**不执行**
+     * ⇒ **既有产出逐字节不变**。 */
+    if (nOut != nullptr) {
+        const XnStatus bs = XnEmitter_BlockInfo(em, out, cap, nOut);
+        if (!XN_SUCCEEDED(bs)) {
+            return bs;                        // XN_OVERFLOW（需求数已写出）
+        }
+    }
     res->fault = XN_POST_OK;
     res->nBlocks = stats.nBlocks;
     res->nLines = stats.nLines;
@@ -791,6 +840,35 @@ extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
     res->text = text.text;
     res->bytes = text.bytes;
     return XN_OK;
+}
+
+} // namespace
+
+extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
+                                const XnPostOpts* opts, XnArena* arena,
+                                XnPostResult* res) {
+    /* **既有入口**：判据、产出、出参口径**一字未改**（W138 只把函数体搬进
+     * `RunPostCore`）⇒ **零布局变化、零破坏**。 */
+    return RunPostCore(mach, tp, opts, arena, res, nullptr, 0, nullptr);
+}
+
+extern "C" XnStatus XnPost_RunWithBlockInfo(XnHandle mach, const XnToolpath* tp,
+                                            const XnPostOpts* opts, XnArena* arena,
+                                            XnPostResult* res, struct XnNcBlockInfo* out,
+                                            int32_t cap, int32_t* nOut) {
+    /* **预检**（置于任何落笔之前 ⇒ 失败时 `*res` 与摘要数组**逐字节未改写**）：
+     * 口径与写出器层**同款**（`XnNcWriter_BlockInfo`）：`nOut` 必填、`cap` 非负、
+     * `out` 为 NULL 时 `cap` 必为 0（否则**不知道要写哪儿**）。 */
+    if (nOut == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (cap < 0) {
+        return XN_BAD_PARAM;
+    }
+    if ((out == nullptr) && (cap > 0)) {
+        return XN_BAD_PARAM;
+    }
+    return RunPostCore(mach, tp, opts, arena, res, out, cap, nOut);
 }
 
 extern "C" XnStatus XnPost_RegisterDialect(const char* name, const void* table) {

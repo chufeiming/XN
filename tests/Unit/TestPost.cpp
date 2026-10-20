@@ -76,6 +76,33 @@
  *      不挂机床**逐字节相同**，且多工位产出 ≡ **改动前**实测常量）；⑦ **确定性**
  *      （同一输入连跑两次 ⇒ 逐字节相同）。
  *
+ *      **门面层的逐块元数据**（rev14，W138 / D-158 ②）：W137 补了**写出器层**的
+ *      可观测面（`XnNcWriter_BlockInfo`），但**经门面 `XnPost_Run` 产出的程序**，
+ *      其写出器由 `Post.cpp` **内部持有** ⇒ 调用方**拿不到写出器** ⇒ **门面层仍拿
+ *      不到**逐块元数据 ⇒ D-158 ② 的后半段**未闭合**。本波补 `XnPost_RunWithBlockInfo`
+ *      （门面）+ `XnEmitter_BlockInfo`（状态机层）⇒ **同一份产出** + **逐块元数据**。
+ *      本用例补 ⑱ 段六条判据：① **两行可区分**（`XN_EV_STATION` 与
+ *      `XN_EV_PROGRAM_BEGIN` **同时**出现、事件**不同**、标志**互斥**
+ *      （`XN_NC_BLOCK_STATION & XN_NC_BLOCK_PROGRAM == 0`））；② **块数与顺序**
+ *      （摘要条数 == 产出块数、序号 0 起连续、**门面交出的摘要 ≡ 状态机层的那一份**
+ *      ⇒ 证明**没有**另写一套摘要逻辑、wordCount 与实际写出的词条数一致）；
+ *      ③ **容量不足** ⇒ `XN_OVERFLOW` + **写出需求数** + 摘要数组**逐字节未改写**
+ *      （且 `res` **逐字节未改写**）；④ **零块** ⇒ 成功、需求数 0、数组未改写；
+ *      ⑤ **既有产出逐字节不变**（取摘要 vs 不取摘要 ⇒ NC 文本**逐字节相同**；
+ *      既有**指纹硬判据**仍绿）；⑥ **确定性**（同一输入两次 ⇒ 摘要**逐字节相同**）。
+ *
+ *      **块的字数组缺失 ⇒ 响亮失败**（rev14，W138）：`XnNcWriter_Append` 此前
+ *      **只查**形参为 NULL 与 `structSize` 不符 ⇒ 块的 `nWords > 0` 而
+ *      `words == nullptr` 时，渲染层（`RenderBlockTo` 的 `&b->words[i]`）
+ *      **解引用空指针** ⇒ **宿主可构造 ⇒ 可崩**（实测：`build/wave/w138_probe.sh`
+ *      的独立探针 ⇒ **SIGSEGV**，exit=139）。本波补一条**新增覆盖**：该形态 ⇒
+ *      `XN_BAD_PARAM`（**与写出器既有的非法输入口径同款**：形参为 NULL /
+ *      `structSize` 不符一律 `XN_BAD_PARAM`；**不新造码**、**不改既有码的语义**）
+ *      ⇒ **不崩、不静默当作零词**。本用例补 ⑲ 段两条判据：① **响亮失败**
+ *      （**不崩**）+ 错误码**同款** + **不改写其它出参**（`*fault` 保持
+ *      `XN_POST_OK`）；② **不留下半截输出**（块数**不增**、文本**逐字节不变**、
+ *      **摘要里没有**那个坏块）。
+ *
  *      **契约缺口（现象 → 依据 → 处置 → 待裁）**：
  *      ① 现象——`XnModal_Join` 在冻结签名内**永远判不可合并**：共线判据需要"段起点"，
  *         而 `XnMove` 只带终点，起点在签名内不可得 ⇒ 共线不可证明 ⇒ 拒绝合并。
@@ -117,6 +144,22 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev14 W138：**门面层的逐块元数据**（D-158 ② 的后半段）+ **块的
+ *                    字数组缺失 ⇒ 响亮失败**——并入既有用例 `Unit.PostNcOutput`
+ *                    （**未新增用例名**；用例声明清单在 `tests/Framework/TestMain.cpp`），
+ *                    补 ⑱⑲ 两段：⑱ **门面层能取到逐块元数据**（多工位刀路经
+ *                    `XnPost_RunWithBlockInfo` ⇒ 摘要里**同时**出现 `XN_EV_STATION`
+ *                    与 `XN_EV_PROGRAM_BEGIN` 的块、事件**不同**、标志**互斥**；
+ *                    摘要条数 == 产出块数、序号 0 起连续、**门面交出的摘要 ≡ 状态机
+ *                    层的那一份**（逐字节）⇒ wordCount 与实际写出的词条数一致；
+ *                    容量不足 ⇒ `XN_OVERFLOW` + **需求数** + 摘要数组与 `res`
+ *                    **逐字节未改写**；零块 ⇒ 成功、需求数 0；取摘要 vs 不取摘要 ⇒
+ *                    NC 文本**逐字节相同**；两次 ⇒ 摘要**逐字节相同**）；
+ *                    ⑲ **块的字数组缺失**（`nWords > 0` 而 `words == nullptr`）⇒
+ *                    **响亮失败**（`XN_BAD_PARAM`，与写出器既有的非法输入口径**同款**、
+ *                    `*fault` 保持 `XN_POST_OK`）⇒ **不崩**（改前实测 **SIGSEGV**，
+ *                    证据 `build/wave/w138_probe.sh`）、**块数不增**、**文本逐字节
+ *                    不变**。**既有入口与既有结构体一个字节未改**；**零新枚举值**。
  *      2026-10-21  rev13 W135：**工件坐标系旋转角的"二选一"守卫**——并入既有用例
  *                    `Unit.PostNcOutput`（**未新增用例名**），补 ⑯ 段：① **两路都非零**
  *                    （门面 `preRotDeg` + 机床侧 `wcs.rotary`）⇒ `XN_BAD_PARAM` 且 `res`
@@ -4242,6 +4285,276 @@ XN_TEST(Unit, PostNcOutput)
                 static_cast<unsigned long long>(Fnv1a64(id1, sizeof(id1))),
                 static_cast<int>(id1[0].event), static_cast<int>(id1[1].event),
                 static_cast<int>(id1[0].flags), static_cast<int>(id1[1].flags));
+    }
+
+    /* ── ⑱ **门面层的逐块元数据**（W138 / D-158 ②）─────────────────────────────
+     *
+     * **背景**：W137 补了**写出器层**的可观测面（`XnNcWriter_BlockInfo`），但**经
+     * 门面 `XnPost_Run` 产出的程序**，其写出器由 `Post.cpp` **内部持有**
+     * ⇒ 调用方**拿不到写出器** ⇒ **门面层仍拿不到**逐块元数据 ⇒ D-158 ② 的
+     * 后半段**未闭合**。本波补 `XnPost_RunWithBlockInfo`（门面）+
+     * `XnEmitter_BlockInfo`（状态机层）⇒ **同一份产出** + **逐块元数据**。
+     *
+     * **判据**：⑱.1 **两行可区分**（`XN_EV_STATION` 与 `XN_EV_PROGRAM_BEGIN`
+     * **同时**出现、事件**不同**、标志**互斥**）；⑱.2 **块数与顺序**（条数 ==
+     * 产出块数、序号 0 起连续、**摘要 ≡ 写出器层的那一份** ⇒ wordCount 与实际
+     * 写出的词条数一致）；⑱.3 **容量不足** ⇒ `XN_OVERFLOW` + **写出需求数** +
+     * 摘要数组**逐字节未改写**（且 `res` 逐字节未改写）；⑱.4 **零块** ⇒ 成功、
+     * 需求数 0、数组未改写；⑱.5 **既有产出逐字节不变**（取摘要 vs 不取摘要 ⇒ NC
+     * 文本**逐字节相同**）；⑱.6 **确定性**（同一输入两次 ⇒ 摘要数组**逐字节相同**）。
+     */
+    {
+        /* ── 多工位刀路（两工位）——与 ⑫.2 同一构造 ────────────────────────── */
+        XnToolpath* tpM = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tpM));
+        XN_REQUIRE_TRUE(tpM != nullptr);
+        XnMove q0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+        q0.link = XN_LINK_STATION;                     // 工位 0 ⇒ 第 0 档（G54）
+        XnMove q1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+        XnMove q2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+        q2.link = XN_LINK_STATION;                     // 工位 1 ⇒ 第 1 档（G55）
+        XnMove q3 = MakeMove(XN_MOVE_FEED, 30.0, 0.0, 0.0, 800.0, 1);
+        XN_CHECK_STATUS(XnToolpath_Push(tpM, &q0));
+        XN_CHECK_STATUS(XnToolpath_Push(tpM, &q1));
+        XN_CHECK_STATUS(XnToolpath_Push(tpM, &q2));
+        XN_CHECK_STATUS(XnToolpath_Push(tpM, &q3));
+
+        XnPostOpts oM = MakePostOpts();
+        oM.wcsIndex = 1;                                // 多工位 ⇒ 必须解析为 slot 0
+
+        /* ── ⑱.1 **门面层能取到逐块元数据**（多工位 ⇒ 两类块同时出现）───────── */
+        XnPostResult rF;
+        memset(&rF, 0, sizeof(rF));
+        rF.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+        XnNcBlockInfo fInfo[64];
+        memset(fInfo, 0, sizeof(fInfo));
+        int32_t nF = -1;
+        XN_CHECK_STATUS(XnPost_RunWithBlockInfo(XN_HANDLE_NULL, tpM, &oM, arena, &rF,
+                                                fInfo, 64, &nF));
+        XN_REQUIRE_TRUE(nF > 0);
+        XN_REQUIRE_TRUE(rF.text != nullptr);
+
+        int32_t iStation = -1;
+        int32_t iProgram = -1;
+        for (int32_t i = 0; i < nF; ++i) {
+            if ((fInfo[i].event == static_cast<int32_t>(XN_EV_STATION)) && (iStation < 0)) {
+                iStation = i;
+            }
+            if ((fInfo[i].event == static_cast<int32_t>(XN_EV_PROGRAM_BEGIN)) &&
+                (iProgram < 0)) {
+                iProgram = i;
+            }
+        }
+        XN_REQUIRE_TRUE(iStation >= 0);                // 工位切换行在摘要里
+        XN_REQUIRE_TRUE(iProgram >= 0);                // 程序头行在摘要里
+        XN_CHECK_TRUE(iStation != iProgram);           // 事件**不同**
+        /* **标志互斥**（位级）：工位切换行与程序头基准行**不可能**同时成立。 */
+        XN_CHECK_EQ(static_cast<int32_t>(XN_NC_BLOCK_STATION &
+                                          XN_NC_BLOCK_PROGRAM), 0);
+        XN_CHECK_TRUE((fInfo[iStation].flags & XN_NC_BLOCK_STATION) != 0);
+        XN_CHECK_EQ(fInfo[iStation].flags & XN_NC_BLOCK_PROGRAM, 0);
+        XN_CHECK_TRUE((fInfo[iProgram].flags & XN_NC_BLOCK_PROGRAM) != 0);
+        XN_CHECK_EQ(fInfo[iProgram].flags & XN_NC_BLOCK_STATION, 0);
+        /* 工位切换行是**整块文本**写出 ⇒ 输出字数 = 0（与写出器层同口径）。 */
+        XN_CHECK_EQ(fInfo[iStation].wordCount, 0);
+
+        /* ── ⑱.2 **块数与顺序**（条数 == 产出块数；序号 0 起连续）────────────── */
+        XN_CHECK_EQ(nF, rF.nBlocks);                    // 摘要条数 == 产出块数
+        XN_CHECK_EQ(rF.nLines, rF.nBlocks);             // 一块一行
+        for (int32_t i = 0; i < nF; ++i) {
+            XN_CHECK_EQ(fInfo[i].blockNo, i);           // 0 起连续
+        }
+        /* **门面交出的摘要 ≡ 写出器层的那一份**（逐字节相同）⇒ 证明门面**没有**
+         *   另写一套摘要逻辑，且 wordCount 与实际写出的词条数一致。 */
+        {
+            XnDialectTable multiSlot = *fanuc;         // 复刻门面的**运行期收窄**
+            for (int32_t k = 2; k < 6; ++k) {          // 多工位 ⇒ 只留 slot 0..1
+                multiSlot.wcsWords[k] = nullptr;
+            }
+            multiSlot.caps |= static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
+
+            XnEmitter* emM = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &emM));
+            XN_REQUIRE_TRUE(emM != nullptr);
+            XnEmitterOpts eoM;
+            memset(&eoM, 0, sizeof(eoM));
+            eoM.structSize = static_cast<int32_t>(sizeof(XnEmitterOpts));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoM));
+            eoM.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(emM, &multiSlot, &eoM));
+            for (int32_t i = 0; i < XnToolpath_Count(tpM); ++i) {
+                const XnMove* mv = nullptr;
+                XN_CHECK_STATUS(XnToolpath_At(tpM, i, &mv));
+                XN_REQUIRE_TRUE(mv != nullptr);
+                XN_CHECK_STATUS(XnEmitter_Move(emM, mv, i));
+            }
+            XnNcText tEm;
+            memset(&tEm, 0, sizeof(tEm));
+            tEm.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnEmitter_End(emM, nullptr, &tEm));
+            XnNcBlockInfo emInfo[64];
+            memset(emInfo, 0, sizeof(emInfo));
+            int32_t nEm = -1;
+            XN_CHECK_STATUS(XnEmitter_BlockInfo(emM, emInfo, 64, &nEm));
+            XN_CHECK_EQ(nEm, nF);
+            XN_CHECK_EQ(memcmp(emInfo, fInfo, sizeof(fInfo)), 0);
+            XN_REQUIRE_TRUE(tEm.text != nullptr);
+            XN_CHECK_EQ(tEm.bytes, rF.bytes);           // 同一份程序
+            XN_CHECK_EQ(memcmp(tEm.text, rF.text, static_cast<size_t>(rF.bytes)), 0);
+        }
+
+        /* ── ⑱.3 **容量不足** ⇒ `XN_OVERFLOW` + **需求数** + 数组逐字节未改写 ── */
+        XnNcBlockInfo small[2];
+        XnNcBlockInfo smallSnap[2];
+        memset(small, 0x5A, sizeof(small));
+        memcpy(smallSnap, small, sizeof(small));
+        XnPostResult rOver;
+        memset(&rOver, 0, sizeof(rOver));
+        rOver.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+        XnPostResult rOverSnap = rOver;
+        int32_t need = -1;
+        XN_CHECK_STATUS_EQ(XnPost_RunWithBlockInfo(XN_HANDLE_NULL, tpM, &oM, arena, &rOver,
+                                                   small, 2, &need), XN_OVERFLOW);
+        XN_CHECK_EQ(need, nF);                         // **需求数可查**
+        XN_CHECK_EQ(memcmp(small, smallSnap, sizeof(small)), 0);   // 逐字节未改写
+        XN_CHECK_EQ(memcmp(&rOver, &rOverSnap, sizeof(rOver)), 0); // res 逐字节未改写
+        /* **只要需求数**（`out` 为 NULL、`cap = 0`）⇒ 同样报 `XN_OVERFLOW` + 需求数。 */
+        int32_t needOnly = -1;
+        XnPostResult rNeed;
+        memset(&rNeed, 0, sizeof(rNeed));
+        rNeed.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+        XN_CHECK_STATUS_EQ(XnPost_RunWithBlockInfo(XN_HANDLE_NULL, tpM, &oM, arena, &rNeed,
+                                                   nullptr, 0, &needOnly), XN_OVERFLOW);
+        XN_CHECK_EQ(needOnly, nF);
+
+        /* ── ⑱.4 **零块**（空刀路 ⇒ 零块）⇒ 成功、需求数 0、数组未改写 ────── */
+        XnToolpath* tpEmpty = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tpEmpty));
+        XN_REQUIRE_TRUE(tpEmpty != nullptr);
+        XnPostOpts oE = MakePostOpts();
+        XnPostResult rE;
+        memset(&rE, 0, sizeof(rE));
+        rE.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+        XnNcBlockInfo eInfo[4];
+        XnNcBlockInfo eSnap[4];
+        memset(eInfo, 0x5A, sizeof(eInfo));
+        memcpy(eSnap, eInfo, sizeof(eInfo));
+        int32_t nE = -1;
+        XN_CHECK_STATUS(XnPost_RunWithBlockInfo(XN_HANDLE_NULL, tpEmpty, &oE, arena, &rE,
+                                                eInfo, 4, &nE));
+        XN_CHECK_EQ(nE, 0);
+        XN_CHECK_EQ(rE.nBlocks, 0);
+        XN_CHECK_EQ(memcmp(eInfo, eSnap, sizeof(eInfo)), 0);
+
+        /* ── ⑱.5 **既有产出逐字节不变**（取摘要 vs 不取摘要）────────────────── */
+        XnPostResult rPlain2;
+        memset(&rPlain2, 0, sizeof(rPlain2));
+        rPlain2.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+        XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tpM, &oM, arena, &rPlain2));
+        XN_REQUIRE_TRUE(rPlain2.text != nullptr);
+        XN_CHECK_EQ(rPlain2.bytes, rF.bytes);
+        XN_CHECK_EQ(rPlain2.nBlocks, rF.nBlocks);
+        XN_CHECK_EQ(memcmp(rPlain2.text, rF.text, static_cast<size_t>(rF.bytes)), 0);
+
+        /* ── ⑱.6 **确定性**（P6）：同一输入两次 ⇒ 摘要数组**逐字节相同** ────── */
+        XnNcBlockInfo det1[64];
+        XnNcBlockInfo det2[64];
+        memset(det1, 0, sizeof(det1));
+        memset(det2, 0, sizeof(det2));
+        int32_t nd1 = -1;
+        int32_t nd2 = -1;
+        {
+            XnPostResult d1;
+            memset(&d1, 0, sizeof(d1));
+            d1.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_RunWithBlockInfo(XN_HANDLE_NULL, tpM, &oM, arena, &d1,
+                                                    det1, 64, &nd1));
+        }
+        {
+            XnPostResult d2;
+            memset(&d2, 0, sizeof(d2));
+            d2.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_RunWithBlockInfo(XN_HANDLE_NULL, tpM, &oM, arena, &d2,
+                                                    det2, 64, &nd2));
+        }
+        XN_CHECK_EQ(nd1, nd2);
+        XN_CHECK_EQ(memcmp(det1, det2, sizeof(det1)), 0);
+        XN_NOTE("W138 facade-block-info：n=%d 指纹=%016llx（工位块 %d / 程序头块 %d）",
+                static_cast<int>(nF),
+                static_cast<unsigned long long>(Fnv1a64(fInfo, sizeof(fInfo))),
+                static_cast<int>(iStation), static_cast<int>(iProgram));
+    }
+
+    /* ── ⑲ **块的字数组缺失 ⇒ 响亮失败**（W138）────────────────────────────────
+     *
+     * **缺陷（宿主可构造 ⇒ 可崩）**：`XnNcWriter_Append` 此前**只查**形参为 NULL
+     * 与 `structSize` 不符 ⇒ 块的 `nWords > 0` 而 `words == nullptr` 时，渲染层
+     * （`RenderBlockTo` 的 `&b->words[i]`）**解引用空指针** ⇒ **段错误**。
+     *
+     * **判据**：⑲.1 **响亮失败**（**不崩**）且错误码**与写出器既有的非法输入口径
+     * 同款**（`XN_BAD_PARAM`；`*fault` 保持 `XN_POST_OK`）；⑲.2 **不留下半截输出**
+     * （块数**不增**、文本**逐字节不变**、**摘要里没有**那个坏块）。
+     */
+    {
+        XnNcWord goodWords[1];
+        memset(goodWords, 0, sizeof(goodWords));
+        goodWords[0].kind = XN_DIALECT_WORD_X;
+        goodWords[0].value = 10.0;
+
+        XnNcBlock okBlk;
+        memset(&okBlk, 0, sizeof(okBlk));
+        okBlk.structSize = static_cast<int32_t>(sizeof(XnNcBlock));
+        okBlk.event = XN_EV_CUT_BEGIN;
+        okBlk.nWords = 1;
+        okBlk.words = goodWords;
+
+        /* 参照：一个正常块写出的文本。 */
+        XnNcText refText;
+        memset(&refText, 0, sizeof(refText));
+        refText.structSize = static_cast<int32_t>(sizeof(XnNcText));
+        {
+            XnNcWriter* wr = nullptr;
+            XN_CHECK_STATUS(XnNcWriter_Create(arena, &wr));
+            XN_REQUIRE_TRUE(wr != nullptr);
+            XN_CHECK_STATUS(XnNcWriter_Begin(wr, fanuc, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wr, &okBlk, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Finish(wr, &refText));
+        }
+
+        /* 被测：声明有两个字却不给字数组 ⇒ **响亮失败**（改前：空指针解引用 ⇒ 崩）。 */
+        XnNcBlock badBlk;
+        memset(&badBlk, 0, sizeof(badBlk));
+        badBlk.structSize = static_cast<int32_t>(sizeof(XnNcBlock));
+        badBlk.event = XN_EV_CUT_BEGIN;
+        badBlk.nWords = 2;                             // 声称有两个字
+        badBlk.words = nullptr;                        // 却不提供字数组
+
+        XnNcText gotText;
+        memset(&gotText, 0, sizeof(gotText));
+        gotText.structSize = static_cast<int32_t>(sizeof(XnNcText));
+        XnPostFault fBad = XN_POST_OTHER;
+        {
+            XnNcWriter* wb = nullptr;
+            XN_CHECK_STATUS(XnNcWriter_Create(arena, &wb));
+            XN_REQUIRE_TRUE(wb != nullptr);
+            XN_CHECK_STATUS(XnNcWriter_Begin(wb, fanuc, nullptr));
+            /* ── ⑲.1 **响亮失败**（不崩）+ 错误码同款 + 不改写其它出参 ───────── */
+            XN_CHECK_STATUS_EQ(XnNcWriter_Append(wb, &badBlk, &fBad), XN_BAD_PARAM);
+            XN_CHECK_EQ(fBad, XN_POST_OK);              // 失败分类**不被改写**（同款口径）
+            /* ── ⑲.2 **不留下半截输出**：块数不增、文本逐字节不变 ───────────── */
+            XN_CHECK_STATUS(XnNcWriter_Append(wb, &okBlk, nullptr));
+            XnNcBlockInfo bi[4];
+            memset(bi, 0, sizeof(bi));
+            int32_t nb = -1;
+            XN_CHECK_STATUS(XnNcWriter_BlockInfo(wb, bi, 4, &nb));
+            XN_CHECK_EQ(nb, 1);                         // 坏块**没进块流**
+            XN_CHECK_STATUS(XnNcWriter_Finish(wb, &gotText));
+        }
+        XN_REQUIRE_TRUE(refText.text != nullptr);
+        XN_REQUIRE_TRUE(gotText.text != nullptr);
+        XN_CHECK_EQ(gotText.bytes, refText.bytes);
+        XN_CHECK_EQ(memcmp(gotText.text, refText.text,
+                           static_cast<size_t>(refText.bytes)), 0);
     }
 
     XnArena_Destroy(arena);

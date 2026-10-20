@@ -60,18 +60,37 @@
  *
  *      **确定性（P6）**：同一 IR + 同一方言 + 同一选项 ⇒ **逐字节相同**的 NC。
  *      状态机的推进只依赖 IR 顺序与方言表，不含时间戳、随机数与哈希序迭代。
+ *
+ *      **块元数据的运行期可观测面**（rev3，W138 / D-158 ②）：块的 `event` / `flags`
+ *      由本层打标，但写出器**消费后即丢弃** ⇒ **经门面产出的程序**此前**无法在
+ *      运行期**区分"工位切换行"（`XN_EV_STATION` / `XN_NC_BLOCK_STATION`）与"程序头
+ *      基准坐标系声明行"（`XN_EV_PROGRAM_BEGIN` / `XN_NC_BLOCK_PROGRAM`）⇒ 那两个
+ *      标签此前**只在契约层成立**。本层据此**追加**入口 `XnEmitter_BlockInfo`：
+ *      **只读出**已产出块流的摘要（序号 / 事件 / 标志 / 输出字数）⇒ **不改产出**
+ *      （NC 文本**逐字节不变**）、**不改写**任何块。摘要口径**转交**写出器层
+ *      （`XnNcWriter_BlockInfo`）⇒ **不另写一套摘要逻辑**。**既有入口与既有结构体
+ *      一个字节未改**（零布局变化、零破坏）；**零新枚举值**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、math/pos、motion/toolpath、
  *           ik/ik、post/post、post/dialect、post/modal、post/ncwriter、post/macro
  *  导出:   XnEmitterOpts、XnEmitterStats、XnEmitter、XnEmitter_Create、
  *          XnEmitter_DefaultOpts、XnEmitter_SetMacro、XnEmitter_Begin、
- *          XnEmitter_Move、XnEmitter_End、XnEmitter_Fault
+ *          XnEmitter_Move、XnEmitter_End、XnEmitter_Fault、XnEmitter_BlockInfo
  *  不变量: 输出块数 >= Move 数（每个 Move 至少产出一个块）；被判定为"可省"的
  *          模态字其当前值与状态机持有的值**逐位相同**；落在强制全量边界上的块
  *          **必为全量输出**；同一输入重复执行产出**逐字节相同**的文本
  *  线程:   ctx-confined（状态机实例由调用方独占；方言表与机床句柄只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev3  **块元数据的运行期可观测面**（W138 / D-158 ②）：**追加**
+ *                    `XnEmitter_BlockInfo`（取已产出块流的逐块摘要：序号 / 事件 /
+ *                    标志 / 输出字数）⇒ **经门面产出的程序**的逐块元数据**可被调用方
+ *                    取到**（此前写出器消费后即丢弃 ⇒ 门面层**拿不到**）。**只读出、
+ *                    不改产出**（NC 文本**逐字节不变**）；摘要口径**转交**
+ *                    `XnNcWriter_BlockInfo`（**不另写一套摘要逻辑**）；容量不足 ⇒
+ *                    `XN_OVERFLOW` + **写出需求数**、摘要数组**逐字节未改写**。
+ *                    **既有入口与既有结构体一个字节未改**（零布局变化、零破坏）；
+ *                    **零新枚举值**（未动契约登记表）。
  *      2026-10-20  rev2  **只改注释**（W103 / D-143 ④③）：`XnEmitter_Move` 补
  *                    "`mv` 的浮点字段（`pt`/`center`/`axis`/`a`/`b`/`c`）非有限 ⇒
  *                    `XN_BAD_PARAM`"的 `@retval` 与危害说明（`center` 非有限 ⇒ 圆弧
@@ -217,6 +236,27 @@ XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv, int32_t index);
  * @note 失败时**不写** `*stats` / `*text`（17 篇 §3.1 的失败契约）。
  */
 XnStatus XnEmitter_End(XnEmitter* em, XnEmitterStats* stats, XnNcText* text);
+
+/**
+ * @brief 取状态机已产出块流的**逐块元数据摘要**（事件 / 标志 / 输出字数）。[STABLE]
+ * @param[in]  em   状态机（只读；须已 Begin）。
+ * @param[out] out  摘要数组（**调用方预分配**；`cap` 个 `XnNcBlockInfo`）。
+ * @param[in]  cap  `out` 的元素个数（>= 0；0 = 只要需求数）。
+ * @param[out] nOut 接收摘要条数（容量不足时接收**需求数**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `em`/`nOut` 为 NULL、`cap < 0`、`out` 为 NULL 而 `cap > 0`，
+ *         或尚未 Begin。
+ * @retval XN_OVERFLOW `cap` 不足 ⇒ `*nOut` 写出**需求数**（两段式失败契约），
+ *         摘要数组**逐字节未改写**（**不截断**——截断会让调用方误以为"块少了几块"）。
+ * @note **只读出，不改产出**：本入口**不改写**任何块的 `event` / `flags`，也**不影响**
+ *       NC 文本（有/无本次调用 ⇒ 文本**逐字节相同**）。
+ * @note **摘要口径与写出器层同源**：本入口**只是转交** `XnNcWriter_BlockInfo`
+ *       （`NcWriter.h`）⇒ **不另写一套摘要逻辑** ⇒ 事件 / 标志 / 输出字数 / 两段式
+ *       失败契约**逐字同一**。
+ * @note **确定性（P6）**：块按序号升序输出；同一输入两次 ⇒ 摘要数组**逐字节相同**。
+ */
+XnStatus XnEmitter_BlockInfo(const XnEmitter* em, XnNcBlockInfo* out, int32_t cap,
+                             int32_t* nOut);
 
 /**
  * @brief 查最近一次失败的分类。[EVOLVING]

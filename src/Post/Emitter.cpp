@@ -165,6 +165,10 @@
  *         （写出器消费后即丢弃；公共头无"块流"入口）⇒ **运行期**的逐块元数据
  *         断言**不可写**（补它须动 `include/XN/Post/Emitter.h` 与
  *         `src/Post/NcWriter.cpp`——**不在本组路权内**）⇒ 登记待裁。
+ *         ⚠️ **rev12 / W138 已把该缺口闭合到本层**（本文件在本组路权内）：本层
+ *         **追加** `XnEmitter_BlockInfo`（**只读出**已产出块流的摘要）⇒ 状态机
+ *         侧**可观测**；**门面侧**的交出由 `Post.h` / `Post.cpp`（同组路权）承担
+ *         ⇒ **D-158 ② 的后半段已闭合**（**既有入口与既有结构体一个字节未改**）。
  *      ⑭ **IR 写入门与 CL 导入器的 `link` 值域清单未含新值**（rev9）：
  *         `src/Motion/Toolpath.cpp` 的 `sMoveEnumsInDomain` 与 `src/IO/CL.cpp`
  *         的 `ValidateMove` 各有一份 `link` 值域清单 ⇒ **本波未改**（**他组路权**
@@ -176,7 +180,8 @@
  *           motion/toolpath、ik/ik、post/post、post/dialect、post/modal、
  *           post/ncwriter、post/macro
  *  导出:   XnEmitter_Create、XnEmitter_DefaultOpts、XnEmitter_SetMacro、
- *          XnEmitter_Begin、XnEmitter_Move、XnEmitter_End、XnEmitter_Fault
+ *          XnEmitter_Begin、XnEmitter_Move、XnEmitter_End、XnEmitter_Fault、
+ *          XnEmitter_BlockInfo
  *  不变量: 输出块数 >= Move 数（每个 Move 至少产出一个块）；判定为"可省"的模态
  *          字其当前值与状态机持有的值逐位相同；落在强制全量边界上的块必为全量
  *          输出；同一输入重复执行产出逐字节相同的文本；子程序嵌套深度 = 模态组栈
@@ -184,6 +189,15 @@
  *  线程:   ctx-confined（状态机实例由调用方独占；方言表与机床句柄只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev12 **块元数据的运行期可观测面**（W138 / D-158 ②）：**追加**
+ *                    `XnEmitter_BlockInfo`——**只读出**本层已产出块流的逐块摘要
+ *                    （序号 / 事件 / 标志 / 输出字数）⇒ 此前"写出器消费后即丢弃"
+ *                    ⇒ **状态机侧与门面侧都拿不到**的缺口，在**本层**闭合。
+ *                    摘要口径**转交** `XnNcWriter_BlockInfo` ⇒ **不另写一套摘要
+ *                    逻辑**；**不改产出**（NC 文本**逐字节不变**）、**不改写**任何块；
+ *                    容量不足 ⇒ `XN_OVERFLOW` + **写出需求数**、摘要数组**逐字节
+ *                    未改写**。**既有入口与既有结构体一个字节未改**（零布局变化、
+ *                    零破坏）；**零新枚举值**。
  *      2026-10-21  rev11 **工位切换行改用新标签**（W113' / D-149；0.2.0 清单第 8 项
  *                    的契约侧配套）——公共头**追加** `XN_EV_STATION = 12`（`Post.h`）
  *                    与 `XN_NC_BLOCK_STATION = 1 << 9`（`NcWriter.h`）⇒ 工位切换行
@@ -2010,6 +2024,18 @@ extern "C" XnStatus XnEmitter_End(XnEmitter* em, XnEmitterStats* stats,
     *text = t;
     em->ended = 1;
     return XN_OK;
+}
+
+extern "C" XnStatus XnEmitter_BlockInfo(const XnEmitter* em, XnNcBlockInfo* out,
+                                        int32_t cap, int32_t* nOut) {
+    if (em == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    /* **只读出，不改产出**（W138 / D-158 ②）：摘要口径**转交**写出器层
+     * （`XnNcWriter_BlockInfo`）⇒ **不另写一套摘要逻辑** ⇒ 事件 / 标志 / 输出
+     * 字数 / 两段式失败契约**逐字同一**。本层**不改写**任何块的 `event` / `flags`，
+     * 也**不影响** NC 文本（有/无本次调用 ⇒ 文本**逐字节相同**）。 */
+    return XnNcWriter_BlockInfo(em->writer, out, cap, nOut);
 }
 
 extern "C" XnStatus XnEmitter_Fault(const XnEmitter* em, XnPostFault* out) {

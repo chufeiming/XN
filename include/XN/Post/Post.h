@@ -34,16 +34,40 @@
  *      确认当前控制器确实处于该模态下，且不在子程序边界/换刀点之后。本层保守
  *      策略：**任何状态可能被外部改变的位置（子程序入口、换刀、G28/M30）强制
  *      全量输出**。宁可多几行，不可让程序行为依赖隐含状态。
+ *
+ *      **逐块元数据在门面层的可观测面**（rev5，W138 / D-158 ②）：块的 `event` /
+ *      `flags` 由状态机打标，但写出器**消费后即丢弃** ⇒ **经本门面产出的程序**，
+ *      调用方此前**拿不到**逐块元数据 ⇒ "工位切换行"与"程序头基准坐标系声明行"
+ *      在**运行期**无法区分（那两个标签此前**只在契约层成立**）。本门面据此
+ *      **追加**入口 `XnPost_RunWithBlockInfo`：**同一份产出**（既有 `XnPost_Run`
+ *      **一个字节未改**）+ **逐块元数据**（摘要口径**转交** `XnNcWriter_BlockInfo`
+ *      ⇒ **不另写一套摘要逻辑**）。**只读出、不改产出**（NC 文本**逐字节不变**）；
+ *      容量不足 ⇒ `XN_OVERFLOW` + **写出需求数**、摘要数组**逐字节未改写**。
+ *      **零新枚举值**；**既有结构体一个字节未改**（`XnPostResult` **不加字段**）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、math/pos、machine/machine、
  *           motion/toolpath
  *  导出:   XnDialect、XnPostFault、XnPostEvent、XnPostOpts、XnPostResult、
- *          XnPost_Run、XnPost_RegisterDialect、XnPost_LoadMacro
+ *          XnPost_Run、XnPost_RunWithBlockInfo、XnPost_RegisterDialect、
+ *          XnPost_LoadMacro
  *  不变量: 输出块数 >= Move 数；模态压缩后程序与未压缩程序语义等价；
  *          所有已声明方言均须产出可被目标控制器解析的代码
  *  线程:   ctx-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev5  **门面层的逐块元数据可观测面**（W138 / D-158 ②）：**追加**
+ *                    `XnPost_RunWithBlockInfo`——**同一份产出**（既有 `XnPost_Run`
+ *                    **一个字节未改**）+ **逐块元数据**（事件 / 标志 / 输出字数）
+ *                    ⇒ **经门面产出的程序**的逐块元数据**可被调用方取到**（此前
+ *                    写出器消费后即丢弃 ⇒ 门面层**拿不到**）。摘要口径**转交**
+ *                    `XnNcWriter_BlockInfo`（**不另写一套摘要逻辑**）；**只读出、
+ *                    不改产出**（NC 文本**逐字节不变**）；容量不足 ⇒ `XN_OVERFLOW`
+ *                    + **写出需求数**、摘要数组**逐字节未改写**，且 `*res` **逐字节
+ *                    未改写**（提取置于 `*res` 的提交之前）。**既有结构体一个字节
+ *                    未改**（`XnPostResult` **不加字段**）；**零新枚举值**。
+ *                    **跨头引用的方式**：本头只**前置声明** `struct XnNcBlockInfo`
+ *                    （**不带 typedef** ⇒ 不污染 ABI 快照；`NcWriter.h` 依赖本头
+ *                    ⇒ 反向包含会成环）⇒ 调用方须自行包含 `XN/Post/NcWriter.h`。
  *      2026-10-21  rev4  **只改注释**（W135）：`XnPostOpts.preRotDeg` 补**"工件坐标系
  *                    旋转角二选一"**的约束——**不得**与机床侧 `XnMachine.wcs.rotary`
  *                    **同时非零**（两者是**同一个物理量**——工件系相对机床系绕 Z 的旋转
@@ -82,6 +106,17 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* NC 块元数据摘要（**完整定义见 `XN/Post/NcWriter.h`**）——
+ *
+ * 本头只作**前置声明**（**不带 typedef**）：`NcWriter.h` 依赖本头（`XnPostEvent` /
+ * `XnPostFault`）⇒ 本头反向包含它会**成环** ⇒ 门面入口只能以**指针**跨头引用该
+ * 类型。**刻意不用 `typedef`**：`typedef struct X X;` 在 ABI 快照工具（`tools/abi.py`）
+ * 眼里是"**不透明类型**"⇒ 会与 `NcWriter.h` 里的**完整定义**并存成两条**互相矛盾**
+ * 的记录 ⇒ 快照**自相矛盾** ⇒ 不可接受。调用方须自行包含 `XN/Post/NcWriter.h`
+ * 取完整定义（**门面入口只交指针，不碰其内容**）。
+ */
+struct XnNcBlockInfo;
 
 /// 控制器方言标识 [STABLE]
 typedef enum XnDialect {
@@ -214,6 +249,44 @@ typedef struct XnPostResult {
  */
 XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp, const XnPostOpts* opts,
                     XnArena* arena, XnPostResult* res);
+
+/**
+ * @brief 把刀路翻译为目标控制器的 NC 代码，**并同时取回逐块元数据**。[STABLE]
+ *
+ * **与 `XnPost_Run` 的关系**：本入口是 `XnPost_Run` 的**摘要伴随版**——**同一份
+ * 产出**（同一刀路 + 同一方言 + 同一选项 ⇒ **逐字节相同的 NC**），**外加**该程序
+ * 的**逐块元数据**（事件 / 标志 / 输出字数）。既有入口 `XnPost_Run` **一个字节未改**
+ * （零布局变化、零破坏）。
+ *
+ * @param[in]  mach 机床句柄（可空 = 不做 IK 与限位；此时 `opts.machine` 也应为空）。
+ * @param[in]  tp   刀路（只读）。
+ * @param[in]  opts 后处理选项（`opts->structSize` 必须为 `sizeof(XnPostOpts)`）。
+ * @param[in]  arena Arena（NC 文本在其中分配）。
+ * @param[out] res   接收结果（`res->structSize` 必须为 `sizeof(XnPostResult)`）。
+ * @param[out] out   摘要数组（**调用方预分配**；`cap` 个 `XnNcBlockInfo`；**完整
+ *                    定义见 `XN/Post/NcWriter.h`**；可空 = 只取需求数）。
+ * @param[in]  cap   `out` 的元素个数（>= 0；0 = 只要需求数）。
+ * @param[out] nOut  接收摘要条数（容量不足时接收**需求数**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或 `nOut` 为 NULL**、
+ *         `cap < 0`、`out` 为 NULL 而 `cap > 0`。
+ * @retval XN_POST_DIALECT_UNKNOWN 方言未登记或不支持所需五轴能力。
+ * @retval XN_POST_UNREPRESENTABLE 控制器无法表达某段运动（详见 `res->fault`）。
+ * @retval XN_POST_MACRO_ERROR 用户宏运行期错误（详见 `res->fault`）。
+ * @retval XN_OVERFLOW `cap` 不足 ⇒ `*nOut` 写出**需求数**（两段式失败契约），
+ *         摘要数组**逐字节未改写**（**不截断**）。
+ * @note **只读出，不改产出**：本入口**不改写**任何块的 `event` / `flags`，也**不影响**
+ *       NC 文本（有/无取摘要 ⇒ 文本**逐字节相同**）。
+ * @note **摘要口径与写出器层同源**：门面 → `XnEmitter_BlockInfo` →
+ *       `XnNcWriter_BlockInfo` ⇒ **不另写一套摘要逻辑**。
+ * @note **容量不足 ⇒ 整入口失败**：摘要的提取置于 `*res` 的**提交之前** ⇒ 容量不足
+ *       ⇒ `XN_OVERFLOW` + **需求数**，而 `*res` **逐字节未改写**（失败路径不改写
+ *       调用方出参；两段式失败契约只允许写需求数这一个出参）。
+ * @note **确定性（P6）**：块按序号升序输出；同一输入两次 ⇒ 摘要数组**逐字节相同**。
+ */
+XnStatus XnPost_RunWithBlockInfo(XnHandle mach, const XnToolpath* tp, const XnPostOpts* opts,
+                                 XnArena* arena, XnPostResult* res,
+                                 struct XnNcBlockInfo* out, int32_t cap, int32_t* nOut);
 
 /**
  * @brief 注册自定义控制器方言。[STABLE]
