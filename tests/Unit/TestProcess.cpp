@@ -45,6 +45,20 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev11 W125：并入 **L11 工位程序装配**（`XnWorkflow_AssembleStations`）
+ *                    的断言（**并入既有用例**，**未新增用例名**）：`Unit.ProcessTreeRoundTrip`
+ *                    放**语义**——两装夹各**恰好一个** `XN_LINK_STATION` 标记（工位 0
+ *                    **也**带标记：标记序号 = 出现序号 0 起 ⇒ 必须等于工位号）、
+ *                    **反序输入**产出与正序**逐字节相同**（硬判据）、同一装夹两道
+ *                    工序⇒**中间无标记**、**标记覆盖优先级**（`STATION` 胜出）与
+ *                    **别的 Move 的 `link` 一个未改**、**坐标原样搬运**（除 `link` 外
+ *                    整块 `memcmp` 为 0）、**空刀路工序**（`path == NULL` 与
+ *                    `Count == 0`）**跳过**且标记**顺延**到本工位的第一条**实际**
+ *                    Move、整工位为空⇒**该工位无标记**、**确定性**（两次装配逐字节
+ *                    相同）、**跨入口不变量**（标记数 == 计划的工位数 + 1）；
+ *                    `Unit.ProcessFailureContract` 放**失败契约**——非法入参 ⇒
+ *                    `XN_BAD_PARAM`、跨分区 ⇒ `XN_WRONG_PARTITION`、**出参逐字节
+ *                    未改写**（Move 数仍为 0）、空输入 ⇒ `XN_OK`、失败后再装配仍成功。
  *      2026-10-21  rev10 W122：并入 **L11 工位分段计划**（`XnWorkflow_PlanStations`）
  *                    的断言（**并入既有用例**：`Unit.ProcessTreeRoundTrip` 放**语义**
  *                    ——两装夹工位号 0/1、**反序输入仍按装夹序**、同装夹同号、
@@ -393,6 +407,66 @@ bool BuildSetupWithSeq(int32_t part, XnHandle machine, int32_t seq, const char* 
     return XnGroup_Create(part, *setupOut, XN_HANDLE_NULL, groupOut) == XN_OK;
 }
 
+/// 构造一条**直线切削** Move（IR 写入门能收的合法形态）。
+///
+/// @note `axis` 必须是**单位向量**（`XnToolpath_Push` 强制，**不**替调用方归一化）；
+///       `kind` 取 `XN_MOVE_FEED` ⇒ 不带圆弧字段（`radius = 0` 合法）⇒ 装配用例里
+///       **坐标 / 刀轴 / 进给 / 转速逐位可比**（位型硬判据，0 容差）。
+XnMove BaseMove(double x, double y, double z, double feed)
+{
+    XnMove m;
+    memset(&m, 0, sizeof(m));
+    m.structSize = static_cast<int32_t>(sizeof(XnMove));
+    m.kind = XN_MOVE_FEED;
+    m.tool = 1;
+    m.pt = XnVec3{ x, y, z };
+    m.axis = XnAxis{ 0.0, 0.0, 1.0 };
+    m.feed = feed;
+    m.speedMode = XN_SPEED_RPM;
+    m.rpm = 800.0;
+    m.rpmMax = 0.0;
+    m.arcPlane = XN_ARC_NONE;
+    m.arcSense = XN_ARC_CCW;
+    m.comp = XN_COMP_OFF;
+    m.link = XN_LINK_NONE;
+    return m;
+}
+
+/// 判"装配结果与源 Move **除 `link` 外逐位相同**"（`memcmp` 硬判据）。
+///
+/// @note 做法：把装配结果那条的 `link` **还原**成源值 ⇒ 整块 `memcmp` 必须为 0
+///       ⇒ 坐标 / 刀轴 / 进给 / 转速 / 补偿 / 关节角……**一个字节都没动**。
+bool SameExceptLink(const XnMove& got, const XnMove& want)
+{
+    XnMove g = got;
+    g.link = want.link;
+    return memcmp(&g, &want, sizeof(XnMove)) == 0;
+}
+
+/// 取刀路的第 i 条（**借用视图**；越界 ⇒ NULL）。
+const XnMove* MoveAt(const XnToolpath* tp, int32_t i)
+{
+    const XnMove* mv = nullptr;
+    if (XnToolpath_At(tp, i, &mv) != XN_OK) {
+        return nullptr;
+    }
+    return mv;
+}
+
+/// 数刀路里 `XN_LINK_STATION` 标记的条数（= **工位数**；标记序号 = 出现序号，0 起）。
+int32_t CountStationMarks(const XnToolpath* tp)
+{
+    int32_t n = 0;
+    const int32_t cnt = XnToolpath_Count(tp);
+    for (int32_t i = 0; i < cnt; ++i) {
+        const XnMove* mv = MoveAt(tp, i);
+        if (mv != nullptr && mv->link == XN_LINK_STATION) {
+            ++n;
+        }
+    }
+    return n;
+}
+
 /// 构造一条用于"同名重复登记"探针的参数表（以 name == NULL 结尾）。
 const XnParamDesc* DummyParams()
 {
@@ -712,6 +786,263 @@ XN_TEST(Unit, ProcessTreeRoundTrip)
         XN_CHECK_STATUS(XnWorkflow_PlanStations(fx.id, ops3, 3, plan6, 3, &nOut6));
         XN_CHECK_EQ(nOut5, nOut6);
         XN_CHECK_EQ(memcmp(plan5, plan6, sizeof(plan5)), 0);
+    }
+
+    /* ── W125：工位程序装配（**"多工序 → 一条 IR"的拼接层**） ──────────────────
+     *
+     * 危害实例（W118 §2.5）：装夹#1 原点 (0,0,0)、装夹#2 原点 (120,0,0)；宿主若
+     * 按**刀具号**排序 ⇒ 标记序 = [#2,#1] 而工位表序 = [#1,#2] ⇒ 写出器在 Move 0
+     * 切 G54（应是 G55）⇒ **NC 坐标系与实际装夹反过来** ⇒ 偏 120.0 mm ⇒ 过切 /
+     * 撞夹具。⇒ 本段的**核心**断言：**调用方把工序数组反序传入，装配结果仍按
+     * 装夹序**（宿主无法把工位编号反）。
+     *
+     * **标记落点口径**（W125 组员拍板；理由见 `src/Plan/Workflow.cpp` 说明段）：
+     * 标记落在**该工位在装配结果里的第一条 Move** 上，**含工位 0**——因为
+     * `XN_LINK_STATION` 的语义是"工位序号 = 该标记在刀路中的**出现序号**，0 起"
+     * ⇒ 标记的出现序必须**等于**工位号；否则写出器会在错误的坐标系上切 G54 族。*/
+    {
+        XnHandle setupA = XN_HANDLE_NULL;   // 装夹序 0
+        XnHandle groupA = XN_HANDLE_NULL;
+        XnHandle setupB = XN_HANDLE_NULL;   // 装夹序 1
+        XnHandle groupB = XN_HANDLE_NULL;
+        XN_REQUIRE_TRUE(BuildSetupWithSeq(fx.id, chain.machine, 0, "W125_SETUP_A",
+                                          &setupA, &groupA));
+        XN_REQUIRE_TRUE(BuildSetupWithSeq(fx.id, chain.machine, 1, "W125_SETUP_B",
+                                          &setupB, &groupB));
+        XnHandle ophA = XN_HANDLE_NULL;
+        XnHandle ophA2 = XN_HANDLE_NULL;
+        XnHandle ophB = XN_HANDLE_NULL;
+        {
+            XnOperation o1 = BaseOperation(strat, chain.tool);
+            XN_CHECK_STATUS(XnOperation_Create(fx.id, groupA, &o1, &ophA));
+            XnOperation o2 = BaseOperation(strat, chain.tool);
+            XN_CHECK_STATUS(XnOperation_Create(fx.id, groupA, &o2, &ophA2));
+            XnOperation o3 = BaseOperation(strat, chain.tool);
+            XN_CHECK_STATUS(XnOperation_Create(fx.id, groupB, &o3, &ophB));
+        }
+
+        /* 源刀路：装夹 A 的两道工序（2 条 + 1 条）、装夹 B 的一道工序（3 条）。
+         * A 的首条带 `XN_LINK_CUT`、B 的首条带 `XN_LINK_RETRACT` ⇒ 用来测
+         * **标记覆盖优先级**（`STATION` 胜出，D-153 ⑥）。*/
+        XnArena* arena = nullptr;
+        XN_REQUIRE_TRUE(XnArena_Create(&arena, nullptr) == XN_OK);
+        XnToolpath* pathA = nullptr;
+        XnToolpath* pathA2 = nullptr;
+        XnToolpath* pathB = nullptr;
+        XnToolpath* pathEmpty = nullptr;
+        XnToolpath* out = nullptr;
+        XnToolpath* outRev = nullptr;
+        XnToolpath* outDet = nullptr;
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &pathA) == XN_OK);
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &pathA2) == XN_OK);
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &pathB) == XN_OK);
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &pathEmpty) == XN_OK);
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &out) == XN_OK);
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &outRev) == XN_OK);
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &outDet) == XN_OK);
+        XnMove srcA0 = BaseMove(1.0, 0.0, 0.0, 100.0);
+        srcA0.link = XN_LINK_CUT;
+        XnMove srcA1 = BaseMove(2.0, 0.0, 0.0, 110.0);
+        XnMove srcA2 = BaseMove(3.0, 0.0, 0.0, 120.0);
+        XnMove srcB0 = BaseMove(101.0, 0.0, 0.0, 130.0);
+        srcB0.link = XN_LINK_RETRACT;
+        XnMove srcB1 = BaseMove(102.0, 0.0, 0.0, 140.0);
+        srcB1.link = XN_LINK_CUT;
+        XnMove srcB2 = BaseMove(103.0, 0.0, 0.0, 150.0);
+        XN_CHECK_STATUS(XnToolpath_Push(pathA, &srcA0));
+        XN_CHECK_STATUS(XnToolpath_Push(pathA, &srcA1));
+        XN_CHECK_STATUS(XnToolpath_Push(pathA2, &srcA2));
+        XN_CHECK_STATUS(XnToolpath_Push(pathB, &srcB0));
+        XN_CHECK_STATUS(XnToolpath_Push(pathB, &srcB1));
+        XN_CHECK_STATUS(XnToolpath_Push(pathB, &srcB2));
+        XN_CHECK_EQ(XnToolpath_Count(pathEmpty), 0);   // 空刀路（Count == 0）
+
+        XnOpPathPair items[3];
+        memset(items, 0, sizeof(items));
+        for (int32_t i = 0; i < 3; ++i) {
+            items[i].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+        }
+        items[0].op = ophA;
+        items[0].path = pathA;
+        items[1].op = ophA2;
+        items[1].path = pathA2;
+        items[2].op = ophB;
+        items[2].path = pathB;
+
+        /* ① **两装夹**（A 两道工序 + B 一道）⇒ Move 数 = 2 + 1 + 3 = 6；
+         *    **每个工位恰好一个**标记：A 的第一条（Move 0）与 B 的第一条（Move 3）
+         *    ⇒ 工位数 = 2。*/
+        XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, items, 3, out, arena));
+        XN_CHECK_EQ(XnToolpath_Count(out), 6);
+        XN_CHECK_EQ(CountStationMarks(out), 2);
+        {
+            const XnMove* m0 = MoveAt(out, 0);
+            const XnMove* m1 = MoveAt(out, 1);
+            const XnMove* m2 = MoveAt(out, 2);
+            const XnMove* m3 = MoveAt(out, 3);
+            const XnMove* m4 = MoveAt(out, 4);
+            const XnMove* m5 = MoveAt(out, 5);
+            XN_REQUIRE_TRUE(m0 != nullptr && m1 != nullptr && m2 != nullptr);
+            XN_REQUIRE_TRUE(m3 != nullptr && m4 != nullptr && m5 != nullptr);
+            /* 标记落点 = 该工位的**第一条 Move**（工位 0 也带标记）。 */
+            XN_CHECK_EQ(static_cast<long long>(m0->link),
+                        static_cast<long long>(XN_LINK_STATION));
+            XN_CHECK_EQ(static_cast<long long>(m3->link),
+                        static_cast<long long>(XN_LINK_STATION));
+            /* **标记覆盖优先级**：`STATION` 胜出（源分别是 CUT / RETRACT）。 */
+            XN_CHECK_EQ(static_cast<long long>(srcA0.link), static_cast<long long>(XN_LINK_CUT));
+            XN_CHECK_EQ(static_cast<long long>(srcB0.link),
+                        static_cast<long long>(XN_LINK_RETRACT));
+            /* **别的 Move 的 `link` 一个未改**（含同工位的第二道工序）。 */
+            XN_CHECK_EQ(static_cast<long long>(m1->link), static_cast<long long>(XN_LINK_NONE));
+            XN_CHECK_EQ(static_cast<long long>(m2->link), static_cast<long long>(XN_LINK_NONE));
+            XN_CHECK_EQ(static_cast<long long>(m4->link), static_cast<long long>(XN_LINK_CUT));
+            XN_CHECK_EQ(static_cast<long long>(m5->link), static_cast<long long>(XN_LINK_NONE));
+            /* **坐标原样搬运**：除 `link` 外**逐位相同**（坐标 / 刀轴 / 进给 / 转速）。 */
+            XN_CHECK_TRUE(SameExceptLink(*m0, srcA0));
+            XN_CHECK_TRUE(SameExceptLink(*m1, srcA1));
+            XN_CHECK_TRUE(SameExceptLink(*m2, srcA2));
+            XN_CHECK_TRUE(SameExceptLink(*m3, srcB0));
+            XN_CHECK_TRUE(SameExceptLink(*m4, srcB1));
+            XN_CHECK_TRUE(SameExceptLink(*m5, srcB2));
+            XN_CHECK_NEAR(m0->pt.x, 1.0, 0.0, "坐标原样搬运（0 容差 = 位型硬判据）");
+            XN_CHECK_NEAR(m3->pt.x, 101.0, 0.0, "坐标原样搬运（0 容差 = 位型硬判据）");
+            XN_CHECK_NEAR(m4->feed, srcB1.feed, 0.0, "进给原样搬运");
+            XN_CHECK_NEAR(m4->rpm, srcB1.rpm, 0.0, "转速原样搬运");
+        }
+
+        /* ② **反序输入（硬判据）**：调用方把数组**反序**传入 ⇒ 装配结果**逐字节
+         *    相同**（顺序仍按装夹序 ⇒ 宿主无法把工位编号反）。*/
+        XnOpPathPair itemsRev[3];
+        memset(itemsRev, 0, sizeof(itemsRev));
+        for (int32_t i = 0; i < 3; ++i) {
+            itemsRev[i].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+        }
+        itemsRev[0].op = ophB;
+        itemsRev[0].path = pathB;
+        itemsRev[1].op = ophA2;
+        itemsRev[1].path = pathA2;
+        itemsRev[2].op = ophA;
+        itemsRev[2].path = pathA;
+        XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, itemsRev, 3, outRev, arena));
+        XN_CHECK_EQ(XnToolpath_Count(outRev), 6);
+        XN_CHECK_EQ(CountStationMarks(outRev), 2);
+        {
+            /* 逐条比对：反序输入与正序输入的产出**完全一致**。 */
+            bool same = true;
+            for (int32_t i = 0; i < 6; ++i) {
+                const XnMove* a = MoveAt(out, i);
+                const XnMove* b = MoveAt(outRev, i);
+                if (a == nullptr || b == nullptr || memcmp(a, b, sizeof(XnMove)) != 0) {
+                    same = false;
+                }
+            }
+            XN_CHECK_TRUE(same);
+            const XnMove* r0 = MoveAt(outRev, 0);
+            const XnMove* r3 = MoveAt(outRev, 3);
+            XN_REQUIRE_TRUE(r0 != nullptr && r3 != nullptr);
+            XN_CHECK_EQ(static_cast<long long>(r0->link),
+                        static_cast<long long>(XN_LINK_STATION));
+            XN_CHECK_EQ(static_cast<long long>(r3->link),
+                        static_cast<long long>(XN_LINK_STATION));
+            XN_CHECK_NEAR(r0->pt.x, 1.0, 0.0, "反序输入后**装夹 A 仍在前**");
+        }
+
+        /* ③ **确定性**（P6）：同一输入装配两次 ⇒ 产出**逐字节相同**。 */
+        XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, items, 3, outDet, arena));
+        {
+            bool same = true;
+            for (int32_t i = 0; i < 6; ++i) {
+                const XnMove* a = MoveAt(out, i);
+                const XnMove* b = MoveAt(outDet, i);
+                if (a == nullptr || b == nullptr || memcmp(a, b, sizeof(XnMove)) != 0) {
+                    same = false;
+                }
+            }
+            XN_CHECK_TRUE(same);
+        }
+
+        /* ④ **空刀路的工序**：① `path == NULL` ② `Count == 0` ⇒ **跳过**（不产
+         *    Move），但**仍参与装夹分组**。
+         *    ④-a 首道工序刀路为空、同一装夹还有第二道 ⇒ 标记**顺延**到该装夹的
+         *         **第一条实际 Move**（否则该工位在 IR 里就没有标记 ⇒ 写出器不会
+         *         切坐标系 ⇒ 过切侧）。
+         *    ④-b 整个工位**一条 Move 都不产** ⇒ 该工位**无标记**（如实登记）⇒
+         *         标记**不会**打到别工位的刀位上。*/
+        {
+            XnToolpath* outEmpty = nullptr;
+            XN_REQUIRE_TRUE(XnToolpath_Create(arena, &outEmpty) == XN_OK);
+            XnOpPathPair itemsNull[3];
+            memset(itemsNull, 0, sizeof(itemsNull));
+            for (int32_t i = 0; i < 3; ++i) {
+                itemsNull[i].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+            }
+            itemsNull[0].op = ophA;
+            itemsNull[0].path = nullptr;          // ① 空指针
+            itemsNull[1].op = ophA2;
+            itemsNull[1].path = pathA2;
+            itemsNull[2].op = ophB;
+            itemsNull[2].path = pathB;
+            XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, itemsNull, 3, outEmpty, arena));
+            XN_CHECK_EQ(XnToolpath_Count(outEmpty), 4);      // 0 + 1 + 3
+            XN_CHECK_EQ(CountStationMarks(outEmpty), 2);
+            {
+                const XnMove* e0 = MoveAt(outEmpty, 0);
+                const XnMove* e1 = MoveAt(outEmpty, 1);
+                XN_REQUIRE_TRUE(e0 != nullptr && e1 != nullptr);
+                /* ④-a 标记顺延到装夹 A 的第一条**实际** Move。 */
+                XN_CHECK_EQ(static_cast<long long>(e0->link),
+                            static_cast<long long>(XN_LINK_STATION));
+                XN_CHECK_TRUE(SameExceptLink(*e0, srcA2));
+                XN_CHECK_EQ(static_cast<long long>(e1->link),
+                            static_cast<long long>(XN_LINK_STATION));
+            }
+
+            /* ④-b：装夹 A 的**两道工序都空** ⇒ 该工位**无标记**；装夹 B 的
+             *     首条仍带标记（**没有**把 A 的标记打在 B 的刀位上）。*/
+            XnToolpath* outEmpty2 = nullptr;
+            XN_REQUIRE_TRUE(XnToolpath_Create(arena, &outEmpty2) == XN_OK);
+            XnOpPathPair itemsEmpty[3];
+            memset(itemsEmpty, 0, sizeof(itemsEmpty));
+            for (int32_t i = 0; i < 3; ++i) {
+                itemsEmpty[i].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+            }
+            itemsEmpty[0].op = ophA;
+            itemsEmpty[0].path = pathEmpty;        // ② Count == 0
+            itemsEmpty[1].op = ophA2;
+            itemsEmpty[1].path = nullptr;          // ① 空指针
+            itemsEmpty[2].op = ophB;
+            itemsEmpty[2].path = pathB;
+            XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, itemsEmpty, 3, outEmpty2, arena));
+            XN_CHECK_EQ(XnToolpath_Count(outEmpty2), 3);      // 0 + 0 + 3
+            XN_CHECK_EQ(CountStationMarks(outEmpty2), 1);     // **该工位无标记**
+            {
+                const XnMove* f0 = MoveAt(outEmpty2, 0);
+                XN_REQUIRE_TRUE(f0 != nullptr);
+                XN_CHECK_EQ(static_cast<long long>(f0->link),
+                            static_cast<long long>(XN_LINK_STATION));
+                XN_CHECK_TRUE(SameExceptLink(*f0, srcB0));
+            }
+        }
+
+        /* ⑤ **跨入口不变量**：装配出的标记序号（出现序号，0 起）== `XnWorkflow_
+         *    PlanStations` 给出的**工位号** ⇒ "标记序 == 工位表序"这条 W118 §2.4
+         *    的不变量**由构造保证**（每个工位都产 Move 时）。*/
+        {
+            XnHandle ops[3] = { ophA, ophA2, ophB };
+            XnStationPlanEntry plan[3];
+            memset(plan, 0, sizeof(plan));
+            int32_t nOutPlan = kCountSentinel;
+            XN_CHECK_STATUS(XnWorkflow_PlanStations(fx.id, ops, 3, plan, 3, &nOutPlan));
+            XN_CHECK_EQ(nOutPlan, 3);
+            XN_CHECK_EQ(plan[0].station, 0);
+            XN_CHECK_EQ(plan[1].station, 0);
+            XN_CHECK_EQ(plan[2].station, 1);
+            /* 计划里 2 个工位（0 / 1）⇒ 装配结果里 2 个标记，出现序号 0 / 1。 */
+            XN_CHECK_EQ(CountStationMarks(out), plan[2].station + 1);
+        }
+
+        XnArena_Destroy(arena);
     }
 
     TeardownPartition(&fx);
@@ -1568,6 +1899,104 @@ XN_TEST(Unit, ProcessFailureContract)
                            XN_BAD_PARAM);
         XN_CHECK_EQ(nBad, kCountSentinel);
         XN_CHECK_EQ(memcmp(plan, planSentinel, sizeof(plan)), 0);
+    }
+
+    /* ── W125：工位程序装配的**失败契约**（错误码 + **不改写调用方出参**） ────
+     *
+     * 失败契约是本文件的主轴 ⇒ 装配入口的失败路径也钉在这里：
+     * ⑲-a **非法入参**（`part < 0` / `nItems < 0` / `items == NULL` /
+     *      `out == NULL` / 句柄**悬空** / `structSize` 错配）⇒ `XN_BAD_PARAM`，
+     *      且 `out` **逐字节未改写**（Move 数仍为 0 ⇒ 一条都没落）。
+     * ⑲-b **空输入**（`nItems == 0`）⇒ `XN_OK`（空程序是**合法状态**，不是失败）。
+     * ⑲-c **跨分区句柄** ⇒ `XN_WRONG_PARTITION`（与"悬空"是**两种病因**）。
+     * ⑲-d 失败之后**再装配一次**仍成功 ⇒ 失败**没有**污染 `out`。*/
+    {
+        XnHandle setupB = XN_HANDLE_NULL;
+        XnHandle groupB = XN_HANDLE_NULL;
+        XN_REQUIRE_TRUE(BuildSetupWithSeq(fx.id, chain.machine, 1, "W125_FAIL_SETUP_B",
+                                          &setupB, &groupB));
+        XnHandle ophB = XN_HANDLE_NULL;
+        {
+            XnOperation opB = BaseOperation(strat, chain.tool);
+            XN_CHECK_STATUS(XnOperation_Create(fx.id, groupB, &opB, &ophB));
+        }
+        XnArena* arena = nullptr;
+        XN_REQUIRE_TRUE(XnArena_Create(&arena, nullptr) == XN_OK);
+        XnToolpath* src = nullptr;
+        XnToolpath* out = nullptr;
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &src) == XN_OK);
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &out) == XN_OK);
+        XnMove mv = BaseMove(1.0, 0.0, 0.0, 100.0);
+        XN_CHECK_STATUS(XnToolpath_Push(src, &mv));
+
+        XnOpPathPair items[2];
+        memset(items, 0, sizeof(items));
+        for (int32_t i = 0; i < 2; ++i) {
+            items[i].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+        }
+        items[0].op = oph;
+        items[0].path = src;
+        items[1].op = ophB;
+        items[1].path = src;
+
+        /* ⑲-a 非法入参 ⇒ `XN_BAD_PARAM`，`out` **逐字节未改写**（Move 数 = 0）。 */
+        XN_CHECK_STATUS_EQ(XnWorkflow_AssembleStations(-1, items, 2, out, arena),
+                           XN_BAD_PARAM);                 // `part < 0`
+        XN_CHECK_EQ(XnToolpath_Count(out), 0);
+
+        XN_CHECK_STATUS_EQ(XnWorkflow_AssembleStations(fx.id, items, -1, out, arena),
+                           XN_BAD_PARAM);                 // `nItems < 0`
+        XN_CHECK_EQ(XnToolpath_Count(out), 0);
+
+        XN_CHECK_STATUS_EQ(XnWorkflow_AssembleStations(fx.id, nullptr, 2, out, arena),
+                           XN_BAD_PARAM);                 // `items == NULL`
+        XN_CHECK_EQ(XnToolpath_Count(out), 0);
+
+        XN_CHECK_STATUS_EQ(XnWorkflow_AssembleStations(fx.id, items, 2, nullptr, arena),
+                           XN_BAD_PARAM);                 // `out == NULL`
+        XN_CHECK_EQ(XnToolpath_Count(out), 0);
+
+        /* 句柄悬空 ⇒ `XN_BAD_PARAM`（"句柄悬空"是**参数非法**，不是"没查"）。 */
+        XnOpPathPair staleItems[1];
+        memset(staleItems, 0, sizeof(staleItems));
+        staleItems[0].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+        staleItems[0].op = oph ^ static_cast<XnHandle>(0x1000000);
+        staleItems[0].path = src;
+        XN_CHECK_STATUS_EQ(XnWorkflow_AssembleStations(fx.id, staleItems, 1, out, arena),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(XnToolpath_Count(out), 0);
+
+        /* ⑲-c **跨分区句柄** ⇒ `XN_WRONG_PARTITION`（**另一种病因**：分区位在
+         *      bit 0..15 ⇒ 翻 bit 1 即得"别分区"的句柄）。*/
+        XnOpPathPair crossItems[1];
+        memset(crossItems, 0, sizeof(crossItems));
+        crossItems[0].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+        crossItems[0].op = oph ^ static_cast<XnHandle>(0x2);
+        crossItems[0].path = src;
+        XN_CHECK_STATUS_EQ(XnWorkflow_AssembleStations(fx.id, crossItems, 1, out, arena),
+                           XN_WRONG_PARTITION);
+        XN_CHECK_EQ(XnToolpath_Count(out), 0);
+
+        /* `structSize` 错配 ⇒ `XN_BAD_PARAM`（**绝不**静默按旧布局解释）。 */
+        XnOpPathPair badSize[1];
+        memset(badSize, 0, sizeof(badSize));
+        badSize[0].structSize = static_cast<int32_t>(sizeof(XnOpPathPair)) + 4;
+        badSize[0].op = oph;
+        badSize[0].path = src;
+        XN_CHECK_STATUS_EQ(XnWorkflow_AssembleStations(fx.id, badSize, 1, out, arena),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(XnToolpath_Count(out), 0);
+
+        /* ⑲-b 空输入 ⇒ `XN_OK`（空程序是**合法状态**，不报错）。 */
+        XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, items, 0, out, arena));
+        XN_CHECK_EQ(XnToolpath_Count(out), 0);
+
+        /* ⑲-d 失败之后**再装配一次**仍成功 ⇒ 失败**没有**污染 `out`。 */
+        XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, items, 2, out, arena));
+        XN_CHECK_EQ(XnToolpath_Count(out), 2);
+        XN_CHECK_EQ(CountStationMarks(out), 2);
+
+        XnArena_Destroy(arena);
     }
 
     TeardownPartition(&fx);

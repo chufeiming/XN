@@ -34,12 +34,13 @@
  *      是本仓明令禁止的假绿（01 篇 §2.3 纪律三）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、tool/tool、machine/machine、
+ *           motion/toolpath（**IR 数据契约面**，00 篇 §3.0 例外）、
  *           setup/setup、plan/template
  *  导出:   XnWfConstraint、XnWfSeverity、XnOpCondition、
  *          XnOpSkip、XnSkipSet、XnOpRequirement、XnOpOrderItem、XnOpOrder、
- *          XnWfViolation、XnWfReport、XnStationPlanEntry、
+ *          XnWfViolation、XnWfReport、XnStationPlanEntry、XnOpPathPair、
  *          XnWorkflow_Order / _Check / _SetEnabled /
- *          _SetSkip / _Evaluate / _PlanStations
+ *          _SetSkip / _Evaluate / _PlanStations / _AssembleStations
  *          （`XnSkipReason` **自本头迁至 `setup/setup`**：见下方 rev2 注记）
  *  不变量: 排序结果中**同一装夹的工序连续**（不同装夹不混排）；
  *          抑制/跳过**不改变任何工艺参数**（只改标志与跳过原因）；
@@ -47,9 +48,22 @@
  *          不计入"无违反"；
  *          **工位计划**：工位号按**装夹顺序**连续编号（0 起），同一装夹的工序
  *          **同号**；计划**只出元数据**（不改 IR、不替调用方打标）
+ *          **工位装配**：拼接顺序**由本层定**（与工位计划**同一排序口径**）⇒
+ *          调用方不能自行决定工序先后；**每个产出的工位恰好一个** `XN_LINK_STATION`
+ *          **标记**（标记的出现序 == 工位号，0 起），且**只改那一条 `link`**、
+ *          其余 Move 字段**逐位原样搬运**
  *  线程:   ctx-confined（纯数据头；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev5  W125：追加**工位程序装配**契约（`XnOpPathPair` +
+ *                       `XnWorkflow_AssembleStations`）——**"多工序 → 一条 IR"的拼接层
+ *                       落地**：把多道工序的刀路按**装夹顺序**拼成一条 IR，并在每个
+ *                       **工位的第一条 Move** 上打 `XN_LINK_STATION`。
+ *                       **只追加**：既有类型与入口逐字未动 ⇒ 零布局变化。
+ *                       **新增 include**：`XN/Motion/Toolpath.h`（**IR 数据契约面**，
+ *                       00 篇 §3.0 的 L5..L12 例外）——新结构含 `XnToolpath*` 字段、
+ *                       新入口含 `XnToolpath*` 出参 ⇒ **必须**可见；按 L015 的层升序
+ *                       放在 `machine/machine`（L3）与 `setup/setup`（L5）之间。
  *      2026-10-21  rev4  **订正 rev3 的三处遗漏**（**零 ABI、零行为变化**——布局与
  *                       语义一个未动，只补注释与 `@retval`）：① **`@retval` 未列
  *                       `XN_OVERFLOW`**——实现按**两段式失败契约**在 `cap` 不足时必报
@@ -85,6 +99,7 @@
 #include "XN/Core/Status.h"
 #include "XN/Tool/Tool.h"
 #include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
 #include "XN/Setup/Setup.h"
 #include "XN/Plan/Template.h"
 
@@ -307,6 +322,54 @@ typedef struct XnStationPlanEntry {
  */
 XnStatus XnWorkflow_PlanStations(int32_t part, const XnHandle* ops, int32_t nOps,
                                  XnStationPlanEntry* out, int32_t cap, int32_t* nOut);
+
+/// 工序 ↔ 刀路的**一一对应**项（装配工位程序用）[STABLE]
+typedef struct XnOpPathPair {
+    int32_t      structSize; ///< 必须为 `sizeof(XnOpPathPair)`
+    XnHandle     op;         ///< 工序句柄
+    XnToolpath*  path;       ///< 该工序的刀路（**借用视图**；**可空** = 该工序不产 Move）
+} XnOpPathPair;
+
+/**
+ * @brief 装配**工位程序**：把多道工序的刀路按**装夹顺序**拼成**一条** IR，
+ *        并在每个**新工位的第一条 Move** 上打 `XN_LINK_STATION` 标记。[STABLE]
+ * @param[in]  part  分区号（>= 0）。
+ * @param[in]  items 工序 ↔ 刀路的一一对应数组（**长度 = 工序数**）。
+ * @param[in]  nItems 数组长度（>= 0）。
+ * @param[out] out   接收装配结果（**调用方预建的空刀路**；本入口往里 append）。
+ * @param[in]  arena Arena（用于装配过程中的临时分配；**可空**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @note **拼接顺序由本层定**（装夹序 → 组序 → 工序序 → 工序号 → 调用方下标）
+ *       ⇒ 调用方**不能**自己决定工序先后 ⇒ 也就**不能**把工位编号搞反。
+ * @note **只改那一条 `link`**：除"每个新工位的第一条 Move"的 `link` 被置为
+ *       `XN_LINK_STATION` 外，**不改动任何 Move 的任何其它字段**（坐标、刀轴、进给、
+ *       转速、补偿……一律**原样搬运**）。
+ * @note **本入口不改 IR 的既有语义**：它只做"拼接 + 打标"，不做连刀、不做平滑、
+ *       不做坐标变换。
+ *
+ * @note **追加说明（W125 组员补；上文派工原文一字未动）**：
+ *       ① **标记落点 = 该工位在装配结果里的**第一条 Move**（不限于该工位的**第一道
+ *          工序**）——若该工位的首道工序刀路为空（`path == NULL` / `Count == 0`），
+ *          标记顺延到该工位的**下一条**实际 Move；只有当**整个工位不产任何 Move**
+ *          时该工位才**无标记**（此时也**不会**把标记打到别工位的刀位上）。
+ *          **理由**：`XN_LINK_STATION` 的语义是"工位序号 = 该标记的出现序号，0 起"
+ *          ⇒ 标记的出现序必须**等于**工位号 ⇒ 工位 0 也**必须**带标记，否则写出器
+ *          会在错误的坐标系上切 G54 族（过切侧）。
+ *       ② **`items[i].structSize`**：接受 `0`（**未设置**，视同当前版本）或
+ *          `sizeof(XnOpPathPair)`；**其它值** ⇒ `XN_BAD_PARAM`（真正的版本错配）。
+ *       ③ **落笔遍只可能因 Arena 配额不足而中止** ⇒ 此时 `out` **可能已含部分 Move**
+ *          （**半写**）——这是 IR 层 `XnToolpath_Push` 的**既有语义**，本入口**不**
+ *          新增回滚机制（不越权改 IR 层口径）。
+ * @retval XN_BAD_PARAM 参数非法（`part < 0` / `nItems < 0` / `items == NULL` /
+ *         `out == NULL` / 句柄**悬空**或为空 / `structSize` 错配 / 工序数超本层
+ *         固定上限且未提供 `arena`）。
+ * @retval XN_WRONG_PARTITION 句柄**属于别的分区**（与"悬空"是**两种病因**，D-58 / D-69）。
+ * @retval XN_OOM Arena 配额不足（`arena` 为空时**不**出现）。
+ * @note **订正**：`XnWorkflow_PlanStations` 的 `@note` 里"拼接层尚不存在"一句
+ *       **已被本入口取代**——拼接与打标现由本层完成，调用方**不再**需要自己拼 IR。
+ */
+XnStatus XnWorkflow_AssembleStations(int32_t part, const XnOpPathPair* items, int32_t nItems,
+                                     XnToolpath* out, XnArena* arena);
 
 #ifdef __cplusplus
 } /* extern "C" */
