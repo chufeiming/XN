@@ -327,7 +327,9 @@ XnStatus XnBatch_Substitute(XnHandle h, XnHandle tmpl, const XnResolveCtx* ctx,
  * @param[in] set  待校核的参数集（通常来自 `XnBatch_Substitute`）。
  * @param[in] tool 刀具句柄（提供 `maxVc` / `maxFz` / `maxAe` / `maxAp`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针或刀具句柄非法。
+ * @retval XN_BAD_PARAM 空指针或刀具句柄非法；参数集的**长度与数组不一致**
+ *         （`n < 0`，或 `items` 为空而 `n > 0`）；被校核项的 `v` 为 `NaN` 或
+ *         `-Inf`（**非有限**）。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_PLAN_FAULT 超出刀具额定上限（XN_PLANFAULT_LIMIT）。
  * @note **报错而非钳位**（12 篇 §4 第 3 条）：超限时**不做**任何"合理化"，
@@ -335,6 +337,13 @@ XnStatus XnBatch_Substitute(XnHandle h, XnHandle tmpl, const XnResolveCtx* ctx,
  *       却被悄悄改成 1.5 mm"在工件上表现为无法复现的差异。
  * @note **替换后必须调本入口**（12 篇 §4 第 2 条）：材料变了，切深可能超
  *       刀具额定——材料不换而参数照抄的批处理，恰恰是这类事故的温床。
+ * @note **非有限 ⇒ `XN_BAD_PARAM`**（rev3，2026-10-20，W93；承接 W91/W92 的 Plan 层残余）：本入口读的
+ *       `set->items[i].v` 经**指针数组**到达 ⇒ 门禁**枚举不到**（`XnParamSet`
+ *       自身无 `double` 字段）⇒ 本入口**自守**。危害：`v = NaN` 让
+ *       `v > limit` **恒假** ⇒ **超额定校核被静默跳过**（漏报 ⇒ 过切侧）⇒
+ *       参数集带着 NaN 通过额定闸门。**只判非有限**：`v <= 0` 是合法值 ⇒
+ *       不判 0 / 负值；**不夹值、不换缺省**。超限的既有判据与错误码
+ *       （`XN_PLAN_FAULT`）**原样保留**（`+Inf` 走既有判据）。
  */
 XnStatus XnBatch_CheckLimits(XnHandle h, const XnParamSet* set, XnHandle tool);
 

@@ -49,6 +49,46 @@
  *         "调用方应产出接近快移"的责任登记在此。
  *      ⑤ **收缩预算的"写出需求数"无处落地**：工程纪律要求 `XN_OVERFLOW` 必须
  *         写出需求数，但本入口无承载该数的出参。待裁同 `Smooth.cpp` 缺口 ⑤。
+ *      ⑥ **第三类浮点入参（结构体指针承载）**（D-94 / D-102 ①）——四段：
+ *         **现象**——`XnLinkOpts` 的 5 个 `double` 与**块计划** `XnLinkBlock` 的
+ *         10 个 `double`（经 `plan->blocks` **指针**间接承载 ⇒ 门禁枚举不到 ⇒
+ *         台账按**族级**登记）**全部无有限性校验**；非有限时比较判据恒为假 ⇒
+ *         判据**静默失效**（D-88），实测（pristine 树，`src/Motion/Link.cpp`
+ *         未改前）：① `clearance = NaN` ⇒ 全局安全高度 `maxTop + clearance`
+ *         变 `NaN` ⇒ `cur.z < zSafe` 恒假 ⇒ **抬到安全高度的那条快移被静默
+ *         省略**（产出 7 条而非 8 条）⇒ 快移**在切削高度横穿**；② `zLocalRise
+ *         = NaN` ⇒ 局部安全高度变 `NaN` ⇒ 同上且**横穿快移的 Z = 0.0**（切削
+ *         高度）⇒ 撞刀方向（D-98：漏报 ⇒ 过切）；③ `zSafeGlobal = NaN` ⇒ 被
+ *         `!(zSafeGlobal > 0.0)` 静默当成"<= 0 ⇒ 由块计划推得"⇒ **非有限入参
+ *         被静默换缺省**（违反 AGENTS.md §3.3「不自动修正」）；④ `zSafeGlobal =
+ *         +Inf` ⇒ **落笔 7 条之后**才被 IR 写入门拒（`XN_BAD_PARAM`）⇒ 失败时
+ *         **输出流已被污染**；⑤ `maxGrowFactor = NaN` ⇒ 预算上限退化为 `NaN` ⇒
+ *         预算判据恒判超限 ⇒ **误报 `XN_OVERFLOW`**（且该码本应"写出需求数"，
+ *         本入口无处落地，见缺口 ⑤）；⑥ 块 `zTop = NaN` ⇒ 全局安全高度变 `NaN`
+ *         ⇒ 抬刀段被静默省略；⑦ 块 `wallNormal.x = NaN` ⇒ 法向长度 `NaN` ⇒
+ *         `wn > kTinyEps` 恒假 ⇒ **贴壁爬升被静默跳过** ⇒ 快移**不避壁**。
+ *         **依据**——《23 篇》**D-94**（按入口签名枚举 ⇒ 必然漏掉这一类）、
+ *         **D-88**（`NaN` 让比较判据恒为 false ⇒ 判据静默失效）、**D-98**
+ *         （方向判据：超报 = 保守 / 漏报 = 过切）、**D-102 ①**（既有守卫的判据
+ *         与错误码**一字不动**；新增拒绝统一 `XN_BAD_PARAM`）。
+ *         **处置**——逐字段 `isfinite` 守卫，置于**任何落笔之前**（失败时输出
+ *         流仍为空流、输入流未被改写；`fault` 按本层契约"总是写入"故为
+ *         `XN_LINK_FAULT_NONE`）；**只判有限性**——`zSafeGlobal <= 0`（由块计
+ *         划推得）与 `maxGrowFactor <= 0`（不限预算）都是**合法语义**，不夹值、
+ *         不换缺省、不静默忽略。**判据分域**：选项域 5 项**恒判**（入口级读
+ *         域、与数据无关；同层 `Corner.cpp` 的 `sApplyOptsFinite`、
+ *         `Smooth.cpp` 的 `sSmoothFieldsFinite` 同此约定）；块域按**读取条件
+ *         的镜像**判——`zTop` **恒判**（安全高度的唯一来源）；`wallNormal`
+ *         **仅当** `wallRamp != 0` 且该块 `hasWall != 0` 且该块会被当作
+ *         `prev` 读（`i < nBlocks - 1`）时判；`zBottom` / `bbMin` / `bbMax`
+ *         本入口**不读** ⇒ 不判（不误拒）。
+ *         **待裁**——① 选项域**恒判**与**数据条件判**的取舍：`wallClearance`
+ *         在 `wallRamp == 0` 时本入口不读，本实现按同层既有约定**恒判** ⇒ 与
+ *         探针初判（"未读 ⇒ 不拒"）**相反**（改前实测为 `XN_OK`），属**超报**
+ *         （D-98：超报 = 保守）⇒ 登记待裁；② 块 `wallNormal` 依公共头注记
+ *         "**`hasWall` 时有效**"**按块判**（无壁不判），末块没有"下一块"⇒
+ *         其 `hasWall` 无意义 ⇒ 不判；③ `zBottom` / `bbMin` / `bbMax` 不读
+ *         不判。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、motion/toolpath、motion/link
  *  导出:   XnLink_Default / _Connect
@@ -58,6 +98,12 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  **第三类浮点入参（D-94）守卫**：`XnLinkOpts` 的 5 个
+ *                     `double` 与**块计划** `XnLinkBlock` 的 `zTop` / `wallNormal`
+ *                     补 `isfinite` 守卫（`sLinkFieldsFinite`），置于**任何落笔
+ *                     之前** ⇒ 失败时输出流仍为空流、输入流未被改写；新增拒绝
+ *                     统一 `XN_BAD_PARAM`（D-102 ①）；**判据与错误码一字不动**
+ *                     （既有守卫与全部有限值路径的行为逐位不变，见文件头缺口 ⑥）
  *      2026-10-20  rev2  **清掉「读枚举判越界」UB（IR 载荷侧）**：本文件读 `XnMove`
  *                     的枚举字段（`kind` / `link`）一律改**按位取值**（`sEnumRaw`）
  *                     + **按整数值**判。**判据与错误码一字不动**（越界取值走既有
@@ -175,6 +221,47 @@ bool sPlanCoversStream(const XnLinkPlan* plan, int32_t nMoves)
     return expect == nMoves;
 }
 
+/// 连刀入口（`XnLink_Connect`）的浮点入参守卫
+///
+/// @note **选项域恒判**（5 个 `double`）：`zSafeGlobal` / `clearance` /
+///       `zLocalRise` / `wallClearance` / `maxGrowFactor`——本入口的**读域**即
+///       选项全部 5 项；守卫置于**入口层**、**与数据无关**（同层 `Corner.cpp`
+///       的 `sApplyOptsFinite`、`Smooth.cpp` 的 `sSmoothFieldsFinite` 同此约定：
+///       字段属不属本入口的读域是**入口级**判定，不随分支条件放宽）。
+///       **只判有限性**：`zSafeGlobal <= 0`（由块计划推得）与
+///       `maxGrowFactor <= 0`（不限预算）都是**合法语义** ⇒ 不夹值、不换缺省、
+///       不静默忽略。
+/// @note **块域按"读取条件的镜像"判**：`zTop` **恒判**（全局安全高度与局部
+///       安全高度的唯一来源，契约未给条件有效注记）；`wallNormal` **仅当
+///       `wallRamp != 0` 且该块 `hasWall != 0` 且该块会被当作 `prev` 读
+///       （`i < nBlocks - 1`）时才判**——公共头注记"`hasWall` 时有效"⇒ 无壁
+///       时该字段本无意义（不拒）；末块没有"下一块"⇒ 其 `hasWall` 无意义。
+/// @note `zBottom` / `bbMin` / `bbMax` 本入口**不读** ⇒ 不判（不误拒）。
+/// @note 现象 / 依据 / 处置 / 待裁的**四段全文**见文件头缺口 ⑥。
+bool sLinkFieldsFinite(const XnLinkOpts* o, const XnLinkPlan* plan)
+{
+    if (!isfinite(o->zSafeGlobal) || !isfinite(o->clearance) ||
+        !isfinite(o->zLocalRise) || !isfinite(o->wallClearance) ||
+        !isfinite(o->maxGrowFactor)) {
+        return false;
+    }
+    for (int32_t b = 0; b < plan->nBlocks; ++b) {
+        const XnLinkBlock& blk = plan->blocks[b];
+        if (!isfinite(blk.zTop)) {
+            return false;                          // 安全高度的唯一来源
+        }
+        if (b + 1 >= plan->nBlocks) {
+            continue;                               // 末块不会被当作 prev 读
+        }
+        if (o->wallRamp != 0 && blk.hasWall != 0 &&
+            (!isfinite(blk.wallNormal.x) || !isfinite(blk.wallNormal.y) ||
+             !isfinite(blk.wallNormal.z))) {
+            return false;                           // 贴壁爬升的法向
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 // ── 填入连刀选项的默认值 ─────────────────────────────────────────────────
@@ -209,6 +296,13 @@ extern "C" XnStatus XnLink_Connect(const XnLinkOpts* opts, const XnLinkPlan* pla
     XnStatus st = sValidateCommon(opts, plan, in, out);
     if (st != XN_OK) {
         return st;
+    }
+    /* **第三类浮点入参（D-94）**：校验置于**任何落笔之前**（本入口会往输出流里
+       推 Move）⇒ 失败时输出流仍为空流、输入流未被改写；`fault` 按本层契约
+       "总是写入它" ⇒ 失败时仍为 `XN_LINK_FAULT_NONE`（本层无"入参非有限"的
+       失败分类；新增拒绝统一 `XN_BAD_PARAM`，见 D-102 ①）。 */
+    if (!sLinkFieldsFinite(opts, plan)) {
+        return XN_BAD_PARAM;
     }
     const XnLinkOpts* o = opts;
     const int32_t n = XnToolpath_Count(in);

@@ -15,11 +15,11 @@
 #   **只登记真正审计并处理完的条目**；不得把全树一次性登记为已审计（那是假绿）
 #   ⇒ 未登记的条目让门禁**如实红着**，作为下一批清零的驱动。
 #
-# ── 当前状态（W101 批次后，2026-10-20；**唯一**的实时统计段）────────────────
+# ── 当前状态（W93 + W102 批次后，2026-10-20；**唯一**的实时统计段）────────────────
 #   全树清单 1066 条（64 个公共头 / 117 个含 double 的结构体 / 147 个入参方向入口）
-#   本台账已登记 948 条（逐条）+ 30 条（族级 / 不可枚举）
-#   ⇒ 未审计 76 条（**另 42 条被族级登记覆盖** ⇒ 1066 − 948 − 42 = 76）
-#     + 盲区 5 个 ⇒ 待处理 81 条 ⇒ 门禁**故意红**（未审计即红）
+#   本台账已登记 969 条（逐条）+ 32 条（族级 / 不可枚举）
+#   ⇒ 未审计 55 条（**另 42 条被族级登记覆盖** ⇒ 1066 − 969 − 42 = 55）
+#     + 盲区 3 个 ⇒ 待处理 58 条 ⇒ 门禁**故意红**（未审计即红）
 #   台账陈旧 0 条 / 坏条目 0 条。
 #   （下方各批次的"未审计 N 条"是该批次的**历史快照**，不是当前值。）
 #
@@ -137,6 +137,36 @@
 #   责任）；该承载经**出参缓冲**到达 ⇒ **不在本门禁的入参范围内**（D-139 ③1）⇒
 #   **无台账行**，其可见性由文件头与 D-140 承担。
 #   （详见 `txt/XN/23_项目决策记录.md` 的 D-140。）
+#
+#   **W93 批次（Motion 层连刀族 37 键 + 1 族级）实测**：21 条逐条 + 1 条族级登记
+#   （GUARD 5 / PRE-EXISTING 16）⇒ 未审计 76 → **55**（**-21**），盲区 5 → **4**
+#   （`XnLinkBlock` 闭合），台账 948 → **969** 条逐条、族级 30 → **31**，
+#   陈旧 0 / 坏条目 0。
+#   本批的**真发现（撞刀方向）**：`XnLink_Connect` 的连刀选项非有限 ⇒ ①
+#   `clearance = NaN` ⇒ 全局安全高度变 NaN ⇒ **抬到安全高度的快移被静默省略**
+#   （改前产出 7 条 ⇒ **快移在切削高度横穿**）；② `zLocalRise = NaN` ⇒ 横穿快移
+#   **Z 落到 0.0**（切削高度）；③ `zSafeGlobal = NaN/-Inf` ⇒ **被静默换成缺省**
+#   （静默钳制，违反 §3.3）；④ `maxGrowFactor = NaN` ⇒ **误报 `XN_OVERFLOW`**
+#   （`+Inf` ⇒ 恒判不超限）；⑤ 块 `wallNormal.x = NaN` ⇒ 贴壁爬升**静默跳过**
+#   ⇒ **快移不避壁**。⇒ 本批补 `sLinkFieldsFinite`（src/Motion/Link.cpp:241），
+#   置于**任何落笔之前** ⇒ 非有限 ⇒ `XN_BAD_PARAM`。
+#   **判别性**：同一测试文件对 pristine 实现 ⇒ **49 条断言判红**（failed 1→50），
+#   改后 0；**合法路径逐位不变**（IR 指纹 sha256 相同、cmp RC=0）。
+#   另订正 **22 处行号漂移**（`src/Motion/Entry.cpp:398` → `:405` 共 20 行、
+#   `:408` → `:415` 共 2 行；负责人**独立核实**属实：`sToolRadiusFinite` 在 :405、
+#   `sToolRampFinite` 在 :415）。
+#   （详见 `txt/XN/23_项目决策记录.md` 的 D-141。）
+#
+#   **W102 批次（`XnParamDesc` 盲区 B 收口）实测**：1 条**族级登记** ⇒ 盲区 4 → **3**，
+#   族级 31 → **32**，未审计 **55 不变**，陈旧 0 / 坏条目 0。
+#   本批的**根因发现（可推广）**：**登记期的非有限拒绝不支配读点**——`XnStrategyDesc.params`
+#   是**宿主自有的借用视图**，契约只要求它"活得比注册表久"、**不要求"不被改写"** ⇒
+#   登记后宿主改写即可注入非有限 ⇒ **读点必须自守**。实测：① `defVal = NaN` ⇒
+#   `XnTemplate_Resolve` 仍 `XN_OK` 且解析结果落地 `nan`；② `minVal`/`maxVal = NaN` ⇒
+#   `minVal <= maxVal` **恒假** ⇒ **整个越界判据被架空** ⇒ 越界值 **999.0** 被静默
+#   接受并写进参数集（同一路径边界有限时返回 `XN_PLAN_FAULT`）⇒ 判据方向 =
+#   **漏报 ⇒ 过切侧**（D-98）。
+#   （详见 `txt/XN/23_项目决策记录.md` 的 D-142。）
 #
 #   **W85 批次（L4 几何准备层 GeomPrep 子层第三类浮点入参审计）实测**：把
 #   GeomPrep 层的**全部**浮点入参键（8 个入口 / **75 条**，比 W82 快照的 46 条
@@ -475,8 +505,8 @@ STRUCTFLOAT-FAMILY | XnToolLibEntry@include/XN/Tool/Tool.h | 族级登记：浮�
 #   ⚠️ **未登记的项仍让门禁红着**（登记纪律：只登记真正审计并处理完的条目）——
 #   见文件尾『未登记与待裁清单』一节。
 STRUCTFLOAT | XnEntry_Build | XnTool.balance | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_Build | XnTool.cornerR | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:398，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_Build | XnTool.dia | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:398，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_Build | XnTool.cornerR | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:405，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_Build | XnTool.dia | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:405，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_Build | XnTool.fluteHelix | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_Build | XnTool.fluteLen | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_Build | XnTool.fluteRake | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
@@ -484,27 +514,27 @@ STRUCTFLOAT | XnEntry_Build | XnTool.fluteToHolder | NA | 该入口不读该字�
 STRUCTFLOAT | XnEntry_Build | XnTool.fluteZ | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_Build | XnTool.maxAe | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_Build | XnTool.maxAp | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_Build | XnTool.maxFz | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRampFinite`（src/Motion/Entry.cpp:408，判 `!isfinite(t->maxFz)`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_Build | XnTool.maxFz | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRampFinite`（src/Motion/Entry.cpp:415，判 `!isfinite(t->maxFz)`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_Build | XnTool.maxVc | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_Build | XnTool.shankDia | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_Build | XnTool.wearR | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:398，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.balance | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:398）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.cornerR | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:398，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.dia | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:398，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.fluteHelix | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:398）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.fluteLen | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:398）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.fluteRake | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:398）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.fluteToHolder | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:398）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.fluteZ | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:398）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.maxAe | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:398）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.maxAp | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:398）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.maxFz | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:398）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.maxVc | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:398）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.shankDia | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:398）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.wearR | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:398，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_Build | XnTool.wearR | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:405，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.balance | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:405）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.cornerR | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:405，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.dia | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:405，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.fluteHelix | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:405）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.fluteLen | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:405）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.fluteRake | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:405）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.fluteToHolder | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:405）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.fluteZ | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:405）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.maxAe | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:405）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.maxAp | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:405）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.maxFz | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:405）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.maxVc | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:405）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.shankDia | NA | 该入口不读该字段（`XnEntry_DeriveDepth` 只走半径域守卫 `sToolRadiusFinite`（src/Motion/Entry.cpp:405）；maxFz 只在 RAMP 分支被读，本入口不读）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_DeriveDepth | XnTool.wearR | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:405，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_LeadLength | XnTool.balance | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_LeadLength | XnTool.cornerR | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:398，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_LeadLength | XnTool.dia | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:398，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_LeadLength | XnTool.cornerR | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:405，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_LeadLength | XnTool.dia | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:405，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_LeadLength | XnTool.fluteHelix | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_LeadLength | XnTool.fluteLen | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_LeadLength | XnTool.fluteRake | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
@@ -512,10 +542,10 @@ STRUCTFLOAT | XnEntry_LeadLength | XnTool.fluteToHolder | NA | 该入口不读�
 STRUCTFLOAT | XnEntry_LeadLength | XnTool.fluteZ | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_LeadLength | XnTool.maxAe | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_LeadLength | XnTool.maxAp | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_LeadLength | XnTool.maxFz | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRampFinite`（src/Motion/Entry.cpp:408，判 `!isfinite(t->maxFz)`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_LeadLength | XnTool.maxFz | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRampFinite`（src/Motion/Entry.cpp:415，判 `!isfinite(t->maxFz)`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_LeadLength | XnTool.maxVc | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnEntry_LeadLength | XnTool.shankDia | NA | 该入口不读该字段（`XnTool` 的 14 个 double 中本层只取半径域 dia / cornerR / wearR 与斜坡域 maxFz，其余 10 个一个都不读，见 src/Motion/Entry.cpp 的 `sToolRadiusFinite` / `sToolRampFinite` 口径与文件头『刀具侧守卫』注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnEntry_LeadLength | XnTool.wearR | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:398，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnEntry_LeadLength | XnTool.wearR | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sToolRadiusFinite`（src/Motion/Entry.cpp:405，判 `!isfinite(t->dia)` / `t->cornerR` / `t->wearR`），置于任何落笔之前 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnSchedule_PlanToolChange | XnChangeCost.moveSecPerMm | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sChangeCostFinite`（src/Plan/Schedule.cpp:156，判 `!isfinite(c->timeSec)` / `c->moveSecPerMm` / `c->pitchMm`），置于任何分配与落笔之前 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnSchedule_PlanToolChange | XnChangeCost.pitchMm | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sChangeCostFinite`（src/Plan/Schedule.cpp:156，判 `!isfinite(c->timeSec)` / `c->moveSecPerMm` / `c->pitchMm`），置于任何分配与落笔之前 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnSchedule_PlanToolChange | XnChangeCost.timeSec | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sChangeCostFinite`（src/Plan/Schedule.cpp:156，判 `!isfinite(c->timeSec)` / `c->moveSecPerMm` / `c->pitchMm`），置于任何分配与落笔之前 | W62 | W62 Motion/Plan/Sim组
@@ -1406,3 +1436,28 @@ STRUCTFLOAT | XnIkXf_ComposeStation | XnIkStation.wcs.rotary | GUARD | 本批（
 STRUCTFLOAT-FAMILY | XnNcOp@include/XN/Post/NcWriter.h | 族级登记：XnNcOp 的九个 double（end.x/end.y/end.z/center.x/center.y/center.z/radius/feed/rpm）经 XnNcNorm.ops 的指针数组间接到达 ⇒ 门禁的清单枚举不到（B 类盲区）⇒ 按结构体整体登记。W98 逐点查实：读点只有 OpFinite（src/Post/NcWriter.cpp：九个 isfinite）与 XnNcCompare 的逐字段比较；消费端守卫已就位（非有限 ⇒ XN_BAD_PARAM，置于 *out = r 之前 ⇒ 出参哨兵逐字节未改写，实测）；产出端本批补守卫（XnNcNormalize 的数块遍 sNormWordsFinite ⇒ 非有限 ⇒ XN_BAD_PARAM，置于任何分配与任何落笔之前 ⇒ 失败时 *out 逐字节未改写，实测）。改前实测（撤守卫判别性验证）：NC 文本里的 400 位数字 ⇒ 归一返回 XN_OK 且算子 end.x = +Inf ⇒ 垃圾从产出端就交给了调用方。既有守卫的判据与错误码一律未动（D-102 ①）。只判非有限，不判值域。附订正：W88 的 rev4 注释把九个 double 写作「八个」（漏计一个），其消费端守卫本身一直是九个。 | W100 | W100 盲区组
 STRUCTFLOAT-FAMILY | XnNcWord@include/XN/Post/NcWriter.h | 族级登记：XnNcWord 的唯一浮点承载是 value，经 XnNcBlock.words 的指针数组间接到达 ⇒ 门禁的清单枚举不到（B 类盲区）⇒ 按结构体整体登记。W98 逐点查实：全树读点只有渲染层的一句取值（src/Post/NcWriter.cpp 的 RenderBlockTo）⇒ 既有守卫 FormatValue 的 isfinite 就位 ⇒ 返回 0 ⇒ 渲染层报 XN_POST_UNREPRESENTABLE ⇒ 非有限值写不进 NC 文本（实测：追加失败、写出器既有输出逐字节不变、产出文本无 nan 字面量）。既有守卫的判据与错误码原样保留（D-102 ①，不改成 XN_BAD_PARAM）。生产侧只写不读（src/Post/Emitter.cpp 的三处赋值）⇒ 不构成读点 ⇒ 按不读不判口径不另加校验。 | W100 | W100 盲区组
 STRUCTFLOAT-FAMILY | XnUnreach@include/XN/GeomPrep/GeomSet.h | 族级登记：XnUnreach 的六个 double（size/reqREff/at.x/at.y/at.z/tolEff）经 XnStockReachQuery.unreach 的指针间接到达 ⇒ 门禁的清单枚举不到（B 类盲区）⇒ 按结构体整体登记。W98 逐点查实：全树无活读点 —— 本层两处读点都是整体拷贝（sBuildViews 与 XnGeomSet_AskUnreach），但创建路径恒以空报告建集（缺口 ④ ⇒ payload->unreach 为空且 nUnreach 为 0）⇒ 拷贝循环永不执行；另一宿主 XnStockQuery_Reach 是诚实桩（XN_NOT_IMPLEMENTED）且从不读 query->unreach（只读 toolR/tMin/tMax，已由既有守卫 reachQueryFinite 覆盖）⇒ 按 D-94 的不读不判口径不设守卫（不为让盲区消失而加无谓的跨域校验）。判据方向（交 Defeature 层）：真正的不可达判据在孪生结构体 XnDefeatRec 上（src/GeomPrep/Defeature.cpp 的 sJudgeRec）⇒ 非有限的 size 让比较恒假 ⇒ 判成可达 ⇒ 不可达特征被静默漏报 ⇒ 漏报 = 过切侧（D-98）⇒ 守卫须落在判据侧（Defeature 层），不是本层拷贝侧。附门禁待修：XnDefeatRec（六个 double）与 XnDefeatLogEntry（三个 double）既不在门禁清单也不在盲区清单（工具的可达性闭包只认 const T 指针入参，而这两者只经出参方向的缓冲到达）⇒ 违反 D-103 盲区必须可见 ⇒ 交负责人修门禁。 | W100 | W100 盲区组
+
+STRUCTFLOAT | XnLink_Connect | XnLinkOpts.zSafeGlobal | GUARD | 非有限被 !(x>0.0) 静默当"由块计划推得"⇒ 静默换缺省（改前 st=0、产出 8 条）；本批守卫 src/Motion/Link.cpp:241 ⇒ 非有限 XN_BAD_PARAM，置于任何落笔之前 | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnLink_Connect | XnLinkOpts.clearance | GUARD | 非有限使全局安全高度变 NaN ⇒ 抬到安全高度的快移被静默省略（改前产出 7 条 ⇒ 快移在切削高度横穿）；守卫 src/Motion/Link.cpp:241 ⇒ XN_BAD_PARAM | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnLink_Connect | XnLinkOpts.zLocalRise | GUARD | 非有限使局部安全高度变 NaN ⇒ 横穿快移 Z 落到 0.0（切削高度，撞刀方向）；守卫 src/Motion/Link.cpp:241 ⇒ XN_BAD_PARAM | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnLink_Connect | XnLinkOpts.wallClearance | GUARD | 选项域恒判（同层 Corner/Smooth 约定）；非有限时贴壁偏置变 NaN ⇒ 快移不避壁；守卫 src/Motion/Link.cpp:241 ⇒ XN_BAD_PARAM | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnLink_Connect | XnLinkOpts.maxGrowFactor | GUARD | 非有限使预算上限退化（NaN ⇒ 误报 XN_OVERFLOW；+Inf ⇒ 恒判不超限）；守卫 src/Motion/Link.cpp:241 ⇒ XN_BAD_PARAM | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.a | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:253）覆盖：jointValid != 0 时要求有限 ⇒ XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.axis.x | PRE-EXISTING | 既有守卫覆盖：axis 三分量由轴长判据 !isfinite(lenSq)（src/Motion/Toolpath.cpp:553）⇒ XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.axis.y | PRE-EXISTING | 既有守卫覆盖：axis 三分量由轴长判据 !isfinite(lenSq)（src/Motion/Toolpath.cpp:553）⇒ XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.axis.z | PRE-EXISTING | 既有守卫覆盖：axis 三分量由轴长判据 !isfinite(lenSq)（src/Motion/Toolpath.cpp:553）⇒ XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.b | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:253）覆盖：jointValid != 0 时要求有限 ⇒ XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.c | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:253）覆盖：jointValid != 0 时要求有限 ⇒ XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.center.x | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:241）已覆盖 ⇒ 非有限 XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.center.y | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:241）已覆盖 ⇒ 非有限 XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.center.z | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:241）已覆盖 ⇒ 非有限 XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.feed | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:241）已覆盖 ⇒ 非有限 XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.pt.x | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:241）已覆盖 ⇒ 非有限 XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.pt.y | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:241）已覆盖 ⇒ 非有限 XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.pt.z | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:241）已覆盖 ⇒ 非有限 XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.radius | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:241）已覆盖 ⇒ 非有限 XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.rpm | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:241）已覆盖 ⇒ 非有限 XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT | XnToolpath_Push | XnMove.rpmMax | PRE-EXISTING | 既有守卫 sMoveFinite（src/Motion/Toolpath.cpp:241）已覆盖 ⇒ 非有限 XN_BAD_PARAM（判据与错误码未改写） | W93 | W93 Motion连刀组
+STRUCTFLOAT-FAMILY | XnLinkBlock@include/XN/Motion/Link.h | 族级登记：10 个 double（zTop / zBottom / bbMin 三分量 / bbMax 三分量 / wallNormal 三分量）经 plan->blocks 指针间接承载 ⇒ 门禁枚举不到；本批逐字段判：zTop 恒判（安全高度唯一来源）、wallNormal 仅当 wallRamp!=0 且 hasWall!=0 且该块作 prev 读时判（契约"hasWall 时有效"）、zBottom/bbMin/bbMax 本入口不读 ⇒ 不判；非有限 ⇒ XN_BAD_PARAM（src/Motion/Link.cpp:241） | W93 | W93 Motion连刀组
+
+STRUCTFLOAT-FAMILY | XnParamDesc@include/XN/Strategy/Strategy.h | 族级登记：3 个 double（defVal / minVal / maxVal）已全部查实读点并补守卫（W102 实测，非读码推断）——读点① defVal 在 src/Plan/Template.cpp:1054（XnTemplate_Resolve 把引擎默认值物化进工艺参数集）⇒ 补**只判 defVal** 的非有限守卫 ⇒ XN_BAD_PARAM，置于任何分配与任何落笔之前，失败时出参逐字节未改写；读点② minVal / maxVal 是 src/Plan/Batch.cpp:819 的越界判据两端（NaN 让 minVal <= maxVal 恒假 ⇒ 整个越界判据被架空 ⇒ 越界值 999.0 被静默接受并写进参数集）⇒ 在 Plan 层唯一的参数表外借点 XnTemplate_AskParams 补**只判 minVal / maxVal** 的上游守卫（精确判据点 Batch.cpp:819 属他组在途改动，本组不碰，已登记交负责人处置）；**登记期的非有限拒绝（src/Strategy/Strategy.cpp:507）不足以支配读点**——XnStrategyDesc.params 是宿主自有的借用视图（契约只要求活得比注册表久，不要求不被改写）⇒ 登记后宿主改写即可注入非有限；判据方向为**漏报即过切侧**（D-98）；合法路径逐位不变（D-93）；反向判据已钉住（本读点不读的字段带 NaN 不拒，D-94 不读即不判）；浮点经指针间接到达，静态不可逐字段枚举 ⇒ 按结构体整体登记 | W102 | W102 Strategy组

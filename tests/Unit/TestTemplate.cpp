@@ -24,18 +24,49 @@
  *      逐层累积而来），不是声明的属性。故本用例断言"调用方即使在声明里塞进
  *      非零的 cLo/cHi，存下来也必须是零"：否则调用方就能绕过累积与取交集，
  *      凭空给一条参数加上一条谁也没声明过的约束。
+ *
+ *      **`XnParamDesc` 盲区 B 的读点（W102）**：该结构体的三个 double
+ *      （`defVal` / `minVal` / `maxVal`）**只经指针间接到达** ⇒ 门禁枚举不到
+ *      逐字段键 ⇒ 必须**族级登记**。本用例把两条读点的行为钉住：
+ *      ① `defVal`（引擎默认值）在 `XnTemplate_Resolve` 被物化进工艺参数集；
+ *      ② `minVal` / `maxVal`（取值域）是 `src/Plan/Batch.cpp` 越界判据的两端。
+ *      **要害**：`XnStrategyDesc.params` 是**宿主自有的借用视图**（契约只要求
+ *      "活得比注册表久"，**不要求"不被改写"**）⇒ 登记后宿主改写该表 ⇒ **登记时**
+ *      的非有限拒绝（`src/Strategy/Strategy.cpp:507`）**不再支配**读点 ⇒ 读点
+ *      必须自守（否则 NaN 默认值进工艺参数集、越界判据整个被架空 ⇒ **漏报 ⇒
+ *      过切侧**，D-98）。断言含**反向判据**：本读点不读的字段带 NaN ⇒ **不拒**
+ *      （"不读 ⇒ 不判"，D-94）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Handle.h、
  *           XN/Core/Mem.h、XN/Core/Store.h、XN/Core/Thread.h、XN/Math/Pos.h、
  *           XN/Plan/Batch.h、XN/Plan/Probe.h、XN/Plan/Template.h、
  *           XN/Setup/Setup.h、XN/Setup/StockQuery.h、XN/Strategy/Strategy.h、
- *           XN/Strategy/ZLevel.h
+ *           XN/Strategy/ZLevel.h、XN/Tool/Tool.h
  *  导出:   用例 Unit.TemplateConstraintSemantics
  *  不变量: 值覆盖不产生约束；区间覆盖逐层取交集；越界报错不钳位；
- *          声明层不携带约束；结构体入参的浮点字段非有限 ⇒ 拒绝
+ *          声明层不携带约束；结构体入参的浮点字段非有限 ⇒ 拒绝；
+ *          参数表的 `defVal` / `minVal` / `maxVal` 非有限 ⇒ 拒绝（读点自守）
  *  线程:   单线程（测试工具；模板注册表为引擎级共享，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W102：并入**`XnParamDesc` 盲区 B**的读点断言（D-94 第三类 /
+ *                    D-136，**并入既有用例**，不新增用例名）：宿主自有参数表在**登记
+ *                    后**被改写 ⇒ 登记时的非有限拒绝不再支配读点。断言：`defVal`
+ *                    非有限 ⇒ `XnTemplate_Resolve` 报 `XN_BAD_PARAM`（改前 `XN_OK`
+ *                    ⇒ NaN 默认值进了工艺参数集）；`minVal`/`maxVal` 非有限 ⇒
+ *                    `XnBatch_Substitute` 报 `XN_BAD_PARAM`（改前 `XN_OK` ⇒ 越界值
+ *                    999.0 被静默接受）；两者**出参哨兵逐字节未改写**；**越界仍是
+ *                    `XN_PLAN_FAULT`**（既有判据与错误码不动，D-102 ①）；合法路径
+ *                    **逐位不变**（D-93）；**反向判据**：本读点不读的字段带 NaN ⇒
+ *                    **不拒**（"不读 ⇒ 不判"）。
+ *      2026-10-20  rev5  W91：并入**额定校核的门禁盲区**读点断言（D-94，**并入
+ *                    既有用例**，不新增用例名）：`XnBatch_CheckLimits` 读的
+ *                    `set->items[i].v` 经**指针数组**到达 ⇒ 门禁**枚举不到**
+ *                    ⇒ 该入口自守。断言：非有限（NaN / ±Inf）⇒ `XN_BAD_PARAM`
+ *                    （改前返回 `XN_OK` ⇒ **超额定校核被静默跳过**）；**超限仍是
+ *                    `XN_PLAN_FAULT`**（既有判据与错误码不动，D-102 ①）；`v <= 0`
+ *                    **合法** ⇒ 不拒（D-107 只判非有限）；`items` 空而 `n > 0`
+ *                    ⇒ `XN_BAD_PARAM`（改前实测 SIGSEGV）。
  *      2026-10-20  rev4  W92：并入**第三类浮点入参**（D-94）断言（**并入既有用例**，
  *                    不新增用例名 —— L016 硬阈 12 已满，且用例清单在
  *                    `tests/Framework/TestMain.cpp`（不在本组路权））：探测采样
@@ -71,6 +102,7 @@
 #include "XN/Setup/StockQuery.h"
 #include "XN/Strategy/Strategy.h"
 #include "XN/Strategy/ZLevel.h"
+#include "XN/Tool/Tool.h"
 
 #include <limits>
 #include <string.h>
@@ -708,6 +740,310 @@ XN_TEST(Unit, TemplateConstraintSemantics)
         XN_REQUIRE_TRUE(subRec != nullptr);
         const double kExpectV = 1.5;
         XN_CHECK_EQ(memcmp(&subRec->v, &kExpectV, sizeof(kExpectV)), 0);
+    }
+
+    /* ── W91（D-94 第三类浮点入参）：额定校核的**门禁盲区**读点 ──────────────
+     *
+     * **并入既有用例的理由**：L016 硬阈 12（`tests/Unit/` 下的测试文件已满）
+     * ⇒ 不得新增测试文件；用例清单在 `tests/Framework/TestMain.cpp`（不在本组路权）
+     * ⇒ 不得新增 `XN_TEST` 名 ⇒ 本段并入 `Unit.TemplateConstraintSemantics`。
+     *
+     * **被测读点**：`XnBatch_CheckLimits` 读的 `set->items[i].v`（`XnOverride.v`）
+     * 经**指针数组**到达 ⇒ 门禁**枚举不到**（`XnParamSet` 自身无 `double` 字段
+     * ⇒ 它不是"浮点结构体" ⇒ 连盲区清单都不进）⇒ 该入口**自守**。
+     *
+     * **危害（实测）**：`v = NaN` ⇒ `v > limit` **恒假**（NaN 与任何值比较恒为
+     * false）⇒ **超额定校核被静默跳过** ⇒ 参数集带着 NaN 通过额定闸门
+     * （漏报 ⇒ 过切侧）。改前：返回 `XN_OK`；改后：`XN_BAD_PARAM`。
+     * **既有判据与错误码不动**（D-102 ①）：超限仍是 `XN_PLAN_FAULT`。
+     */
+    {
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+        const double kInf = std::numeric_limits<double>::infinity();
+
+        /* 角色登记：参数键 ⇒ 切削用量，额定对应 = 切削速度（`maxVc`）。 */
+        XnParamRoleEntry role;
+        memset(&role, 0, sizeof(role));
+        role.stratKey = nullptr;               // 跨策略通用登记
+        role.paramKey = "w91_vc_param";
+        role.role = XN_PROLE_CUTCOND;
+        role.limit = XN_LIMIT_VC;
+        XN_CHECK_STATUS(XnBatch_DeclareRole(&role));
+
+        /* 批处理句柄（提供角色表里的额定对应关系）。 */
+        XnBatchOpts bo91;
+        memset(&bo91, 0, sizeof(bo91));
+        bo91.structSize = static_cast<int32_t>(sizeof(XnBatchOpts));
+        bo91.key = "w91_limits_batch";
+        bo91.parentKey = nullptr;
+        XnHandle bh91 = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnBatch_Create(fx.id, &bo91, &bh91));
+
+        /* 刀具：`maxVc = 100`（额定上限；`maxFz = 0` ⇒ 该刀无单齿进给额定）。 */
+        XnToolOpts tops;
+        memset(&tops, 0, sizeof(tops));
+        tops.structSize = static_cast<int32_t>(sizeof(XnToolOpts));
+        tops.number = 91;
+        tops.kind = XN_TOOL_MILL;
+        tops.geom = XN_GEOM_FLAT;
+        tops.dia = 10.0;
+        tops.cornerR = 0.0;
+        tops.fluteLen = 20;
+        tops.fluteZ = 3;
+        tops.shankDia = 10.0;
+        tops.fluteToHolder = 20;
+        tops.maxVc = 100.0;
+        tops.maxFz = 0.0;
+        tops.name = "w91_tool";
+        XnHandle toolH = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnTool_Create(fx.id, &tops, &toolH));
+
+        /* 一条被校核的声明项：`paramKey` 命中上面的登记。 */
+        XnOverride ov;
+        memset(&ov, 0, sizeof(ov));
+        ov.structSize = static_cast<int32_t>(sizeof(XnOverride));
+        ov.kind = XN_OVR_VALUE;
+        ov.paramKey = "w91_vc_param";
+        ov.unit = nullptr;
+        ov.v = 50.0;                            // 合法值（在额定内）
+        ov.hi = 0.0;
+        ov.src = XN_PSRC_TEMPLATE;
+        ov.origin = nullptr;
+        ov.varName = nullptr;
+        ov.cond.dim = XN_COND_NONE;
+        ov.cond.cmp = XN_CONDOP_EQ;
+        ov.cond.key = nullptr;
+        ov.cond.num = 0.0;
+        ov.constrained = 0;
+        ov.cLo = 0.0;
+        ov.cHi = 0.0;
+
+        XnParamSet set;
+        memset(&set, 0, sizeof(set));
+        set.structSize = static_cast<int32_t>(sizeof(XnParamSet));
+        set.n = 1;
+        set.items = &ov;
+
+        /* ① **合法路径**：有限且在额定内 ⇒ 放行（`v = 50 < 100`）。 */
+        XN_CHECK_STATUS(XnBatch_CheckLimits(bh91, &set, toolH));
+
+        /* ② **超额定**：有限但 `v = 300 > 100` ⇒ **既有**判据 `XN_PLAN_FAULT`
+         *    **原样保留**（D-102 ①）⇒ 证明本批**未改**既有判据与错误码。 */
+        ov.v = 300.0;
+        XN_CHECK_STATUS_EQ(XnBatch_CheckLimits(bh91, &set, toolH), XN_PLAN_FAULT);
+
+        /* ③ **非有限** ⇒ `XN_BAD_PARAM`（本批新增覆盖）⇒ 额定校核不再被静默跳过。
+         *    注意 `-Inf`：`+Inf > limit` 为真 ⇒ 走**既有**超限判据 ⇒ 报既有的
+         *    `XN_PLAN_FAULT`（D-102 ①：既有错误码一字不动）⇒ 这里只断言 NaN 与
+         *    `-Inf`（`+Inf` 归 ② 的既有判据，见下）。 */
+        ov.v = kNan;
+        XN_CHECK_STATUS_EQ(XnBatch_CheckLimits(bh91, &set, toolH), XN_BAD_PARAM);
+        ov.v = -kInf;
+        XN_CHECK_STATUS_EQ(XnBatch_CheckLimits(bh91, &set, toolH), XN_BAD_PARAM);
+
+        /* ③b **`+Inf`**：`+Inf > limit` 为真 ⇒ **既有**超限判据先拦 ⇒ 报既有的
+         *     `XN_PLAN_FAULT`（既有错误码**原样保留**，D-102 ①）⇒ 本批未改它。 */
+        ov.v = kInf;
+        XN_CHECK_STATUS_EQ(XnBatch_CheckLimits(bh91, &set, toolH), XN_PLAN_FAULT);
+
+        /* ④ **只判非有限**：`v <= 0` 是**合法值**（零/负切削用量）⇒ **不拒**
+         *    （D-107 判据文本统一：只判非有限，不判 0 / 负值）。 */
+        ov.v = 0.0;
+        XN_CHECK_STATUS(XnBatch_CheckLimits(bh91, &set, toolH));
+        ov.v = -1.0;
+        XN_CHECK_STATUS(XnBatch_CheckLimits(bh91, &set, toolH));
+
+        /* ⑤ **数组与长度不一致**：`items` 为空而 `n > 0` ⇒ 改前**野指针读**
+         *    （实测 SIGSEGV）⇒ 改后 `XN_BAD_PARAM`（不崩）。 */
+        XnParamSet badSet;
+        memset(&badSet, 0, sizeof(badSet));
+        badSet.structSize = static_cast<int32_t>(sizeof(XnParamSet));
+        badSet.n = 1;
+        badSet.items = nullptr;
+        XN_CHECK_STATUS_EQ(XnBatch_CheckLimits(bh91, &badSet, toolH), XN_BAD_PARAM);
+
+        /* ⑥ **长度非负**：`n < 0` ⇒ `XN_BAD_PARAM`（不越界遍历）。 */
+        badSet.n = -1;
+        badSet.items = &ov;
+        XN_CHECK_STATUS_EQ(XnBatch_CheckLimits(bh91, &badSet, toolH), XN_BAD_PARAM);
+    }
+
+    /* ── W102（D-94 第三类浮点入参 · `XnParamDesc` 盲区 B）：参数表的三个 double ──
+     *
+     * **被测对象**：`XnParamDesc` 的 `defVal` / `minVal` / `maxVal`（门禁**盲区 B**
+     * ——浮点只经**指针**间接到达 ⇒ 门禁枚举不到逐字段键 ⇒ 必须**族级登记**）。
+     *
+     * **为何要测**：`XnStrategy_Register` 已在**登记时**拒非有限参数表
+     * （`src/Strategy/Strategy.cpp:507`），但 `XnStrategyDesc.params` 是**宿主
+     * 自有的借用视图**——`Strategy.h` 的 rev2 注记只要求它"活得比注册表久"，
+     * **不要求"不被改写"** ⇒ 登记后宿主改写该表 ⇒ 登记期守卫**不再支配**读点。
+     * 实测（改前）：登记后把 `defVal` 改成 NaN ⇒ `XnTemplate_Resolve` 仍返回
+     * `XN_OK` 且解析结果里落地的是 NaN；把 `minVal`/`maxVal` 改成 NaN ⇒
+     * `src/Plan/Batch.cpp:819` 的越界判据整个被架空（NaN 让 `minVal <= maxVal`
+     * **恒假**）⇒ 越界值 999.0 被**静默接受**并写进参数集。
+     * ⇒ 方向：**漏报 ⇒ 过切侧**（D-98）。
+     *
+     * **并入既有用例的理由**：L016 硬阈 12（`tests/Unit/` 已满）⇒ 不得新增测试
+     * 文件；用例清单在 `tests/Framework/TestMain.cpp`（不在本组路权）⇒ 不得新增
+     * `XN_TEST` 名 ⇒ 本段并入 `Unit.TemplateConstraintSemantics`。
+     */
+    {
+        /* 宿主自有的**可变**参数表（借用视图：登记后宿主可改写 ⇒ 读点必须自守）。 */
+        static XnParamDesc sW102Params[3] = {
+            { "w102_p", XN_PARAM_DOUBLE, 0, 0.0, 10.0, 1.0, 0, "mm", "W102 参数(被变量覆盖)" },
+            { "w102_q", XN_PARAM_DOUBLE, 0, 0.0, 20.0, 2.0, 0, "mm", "W102 参数(不被覆盖⇒默认值读点)" },
+            { nullptr, XN_PARAM_DOUBLE, 0, 0.0, 0.0, 0.0, 0, nullptr, nullptr }
+        };
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+
+        XnStrategyDesc desc;
+        memset(&desc, 0, sizeof(desc));
+        desc.key = "w102_probe";
+        desc.name = "W102 探针策略";
+        desc.family = XN_FAM_ROUGH;
+        desc.version = 1u;
+        desc.optsSize = 64;
+        desc.params = sW102Params;
+        desc.nParams = 2;
+        desc.prereq = nullptr;
+        XnHandle strat102 = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnStrategy_Register(fx.id, &desc, &strat102));
+
+        XnTemplateOpts tops102;
+        memset(&tops102, 0, sizeof(tops102));
+        tops102.structSize = static_cast<int32_t>(sizeof(XnTemplateOpts));
+        tops102.key = "w102_tmpl";
+        tops102.version.major = 1;
+        tops102.version.minor = 0;
+        tops102.version.patch = 0;
+        tops102.parentKey = nullptr;
+        tops102.stratKey = "w102_probe";
+        tops102.stratVersion = 1u;
+        XnHandle tmpl102 = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnTemplate_Create(fx.id, &tops102, &tmpl102));
+
+        /* 一条**变量引用**覆盖（批处理替换路径的入口）。 */
+        XnOverride ov102;
+        memset(&ov102, 0, sizeof(ov102));
+        ov102.structSize = static_cast<int32_t>(sizeof(XnOverride));
+        ov102.kind = XN_OVR_VALUE;
+        ov102.paramKey = "w102_p";
+        ov102.unit = nullptr;
+        ov102.v = 0.0;
+        ov102.hi = 0.0;
+        ov102.src = XN_PSRC_TEMPLATE;
+        ov102.origin = nullptr;
+        ov102.varName = "w102_v";
+        ov102.cond.dim = XN_COND_NONE;
+        ov102.cond.cmp = XN_CONDOP_EQ;
+        ov102.cond.key = nullptr;
+        ov102.cond.num = 0.0;
+        ov102.constrained = 0;
+        ov102.cLo = 0.0;
+        ov102.cHi = 0.0;
+        XN_CHECK_STATUS(XnTemplate_SetOverride(tmpl102, &ov102));
+
+        /* 角色登记（变量替换的前提；`stratKey` 空 ⇒ 跨策略通用登记）。 */
+        XnParamRoleEntry role102;
+        memset(&role102, 0, sizeof(role102));
+        role102.stratKey = nullptr;
+        role102.paramKey = "w102_p";
+        role102.role = XN_PROLE_CUTCOND;
+        role102.limit = XN_LIMIT_VC;
+        XN_CHECK_STATUS(XnBatch_DeclareRole(&role102));
+
+        XnBatchOpts bopts102;
+        memset(&bopts102, 0, sizeof(bopts102));
+        bopts102.structSize = static_cast<int32_t>(sizeof(XnBatchOpts));
+        bopts102.key = "w102_batch";
+        bopts102.parentKey = nullptr;
+        XnHandle batch102 = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnBatch_Create(fx.id, &bopts102, &batch102));
+
+        XnBatchVar var102;
+        memset(&var102, 0, sizeof(var102));
+        var102.name = "w102_v";
+        var102.value = 5.0;                       /* 合法值（域 [0, 10]） */
+        var102.unit = nullptr;
+        XN_CHECK_STATUS(XnBatch_SetVar(batch102, &var102));
+
+        /* ① **合法路径（对照组）**：全有限 ⇒ 解析出**引擎默认值** `2.0`（逐位），
+         *    批处理替换出变量值 `5.0`（逐位）⇒ 证明合法路径**逐位不变**（D-93）。 */
+        {
+            XnParamSet* set = nullptr;
+            XN_CHECK_STATUS(XnTemplate_Resolve(tmpl102, nullptr, arena, &set));
+            XN_CHECK_EQ(set->n, 2);
+            const XnOverride* q = FindItem(set, "w102_q");
+            XN_REQUIRE_TRUE(q != nullptr);
+            const double kExpectQ = 2.0;
+            XN_CHECK_EQ(memcmp(&q->v, &kExpectQ, sizeof(kExpectQ)), 0);
+
+            XnParamSet* sub = nullptr;
+            XN_CHECK_STATUS(XnBatch_Substitute(batch102, tmpl102, nullptr, arena, &sub));
+            const XnOverride* p = FindItem(sub, "w102_p");
+            XN_REQUIRE_TRUE(p != nullptr);
+            const double kExpectP = 5.0;
+            XN_CHECK_EQ(memcmp(&p->v, &kExpectP, sizeof(kExpectP)), 0);
+        }
+
+        /* ② **越界仍报既有判据**（D-102 ①：既有守卫的判据与错误码**一律不动**）：
+         *    变量 999.0 超出参数表合法域 [0, 10] ⇒ `XN_PLAN_FAULT`（**原样保留**）。 */
+        {
+            var102.value = 999.0;
+            XN_CHECK_STATUS(XnBatch_SetVar(batch102, &var102));
+            XnParamSet* sub = nullptr;
+            XN_CHECK_STATUS_EQ(XnBatch_Substitute(batch102, tmpl102, nullptr, arena, &sub),
+                               XN_PLAN_FAULT);
+        }
+
+        /* ③ **坏值 ⇒ 拒**：`defVal` 非有限 ⇒ `XnTemplate_Resolve` 报
+         *    `XN_BAD_PARAM`（改前返回 `XN_OK` ⇒ NaN 默认值进了工艺参数集）；
+         *    **出参哨兵逐字节未改写**（`out` 指针与被指内存两处都查）。 */
+        {
+            sW102Params[1].defVal = kNan;
+            XnParamSet kSentinel;
+            memset(&kSentinel, 0x5A, sizeof(kSentinel));
+            unsigned char kExpectBytes[sizeof(XnParamSet)];
+            memset(kExpectBytes, 0x5A, sizeof(kExpectBytes));
+            XnParamSet* outSet = &kSentinel;
+            XN_CHECK_STATUS_EQ(XnTemplate_Resolve(tmpl102, nullptr, arena, &outSet),
+                               XN_BAD_PARAM);
+            XN_CHECK_TRUE(outSet == &kSentinel);
+            XN_CHECK_EQ(memcmp(&kSentinel, kExpectBytes, sizeof(kSentinel)), 0);
+            sW102Params[1].defVal = 2.0;
+        }
+
+        /* ④ **坏值 ⇒ 拒**：`minVal` / `maxVal` 非有限 ⇒ 越界判据被架空 ⇒
+         *    `XnBatch_Substitute` 报 `XN_BAD_PARAM`（改前返回 `XN_OK` ⇒ 越界值
+         *    999.0 被静默接受）；**出参哨兵逐字节未改写**。 */
+        {
+            sW102Params[0].minVal = kNan;
+            sW102Params[0].maxVal = kNan;
+            XnParamSet kSentinel;
+            memset(&kSentinel, 0x5A, sizeof(kSentinel));
+            unsigned char kExpectBytes[sizeof(XnParamSet)];
+            memset(kExpectBytes, 0x5A, sizeof(kExpectBytes));
+            XnParamSet* outSet = &kSentinel;
+            XN_CHECK_STATUS_EQ(XnBatch_Substitute(batch102, tmpl102, nullptr, arena, &outSet),
+                               XN_BAD_PARAM);
+            XN_CHECK_TRUE(outSet == &kSentinel);
+            XN_CHECK_EQ(memcmp(&kSentinel, kExpectBytes, sizeof(kSentinel)), 0);
+            sW102Params[0].minVal = 0.0;
+            sW102Params[0].maxVal = 10.0;
+        }
+
+        /* ⑤ **反向判据（不读 ⇒ 不判）**：`defVal` 有限而**边界**非有限 ⇒
+         *    `XnTemplate_Resolve` **不拒**（本函数不读 `minVal`/`maxVal`——
+         *    那两项的读点在 `src/Plan/Batch.cpp:819`）⇒ 证明新守卫**只判
+         *    各读点真正用到的字段**，不误拒合法调用方。 */
+        {
+            sW102Params[0].minVal = kNan;
+            sW102Params[0].maxVal = kNan;
+            XnParamSet* set = nullptr;
+            XN_CHECK_STATUS(XnTemplate_Resolve(tmpl102, nullptr, arena, &set));
+            sW102Params[0].minVal = 0.0;
+            sW102Params[0].maxVal = 10.0;
+        }
     }
 
     XnArena_Destroy(arena);

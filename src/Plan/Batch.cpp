@@ -60,6 +60,16 @@
  *      ⑤ **XK 几何未接入**：本层**不依赖**几何——零件条目只登记标识与路径，
  *         不读几何、不算刀路，故**无诚实桩**：本文件不返回 XN_NOT_IMPLEMENTED。
  *         真正需要几何的是"按零件算刀路"，那属 L5/L6。
+ *      ⑥ **额定校核的浮点入参是"门禁盲区"**（rev3，W93；承接 W91/W92 的 Plan 层残余）：`XnBatch_CheckLimits`
+ *         读的 `set->items[i].v`（`XnOverride.v`）经**指针数组**到达 ⇒ 门禁
+ *         **枚举不到**（`XnParamSet` 自身无 `double` 字段 ⇒ 它不是"浮点结构体"
+ *         ⇒ 连盲区清单都不进）⇒ 本层**自守**。危害（实测）：`v = NaN` ⇒
+ *         `v > limit` **恒假** ⇒ **超额定校核被静默跳过** ⇒ 参数集带着 NaN
+ *         通过额定闸门（漏报 ⇒ 过切侧）。rev3 已在该入口补逐字段 isfinite 守卫
+ *         ⇒ `NaN` / `-Inf` ⇒ `XN_BAD_PARAM`（**新增覆盖**）；**既有判据与错误码
+ *         一字不动**（D-102 ①）：超限仍 `XN_PLAN_FAULT`（`+Inf` 亦然 ⇒ 走既有
+ *         判据）。同批另补**数组与长度一致性**判据（`items` 为空而 `n > 0`
+ *         ⇒ **野指针读** ⇒ SIGSEGV；实测崩）。
  *------------------------------------------------------------------------------
  *  依赖:   core/handle、core/mem、core/status、tool/tool、machine/machine、
  *           strategy/strategy、plan/template、plan/batch
@@ -74,6 +84,14 @@
  *           引擎级共享，初始化期写、运行期只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W93（承接 W91/W92 的 Plan 层残余）：`XnBatch_CheckLimits` 补**第三类浮点入参**守卫（D-94）——
+ *                    本入口读的 `set->items[i].v` 经**指针数组**到达 ⇒ 门禁**枚举不到**
+ *                    ⇒ 本层自守：`NaN` / `-Inf` ⇒ `XN_BAD_PARAM`（**新增覆盖** ⇒
+ *                    既有判据与错误码不动：**超限仍 `XN_PLAN_FAULT`**，`+Inf` 走既有
+ *                    判据）；危害实测：改前 `v = NaN` ⇒ `v > limit` 恒假 ⇒
+ *                    **超额定校核被静默跳过**（漏报 ⇒ 过切侧）。**只判非有限**：
+ *                    `v <= 0` 合法 ⇒ 不判 0 / 负值。同批补**数组与长度一致性**判据
+ *                    （`items` 空而 `n > 0` ⇒ 野指针读 ⇒ SIGSEGV，改前实测崩）。
  *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
  *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（L11 工艺规划实现组：批处理实体 / 角色白名单 /
@@ -891,6 +909,11 @@ extern "C" XnStatus XnBatch_CheckLimits(XnHandle h, const XnParamSet* set, XnHan
     if (set == nullptr) {
         return XN_BAD_PARAM;
     }
+    /* 数组与长度不一致 ⇒ 不得解引用（`items` 为空指针而 `n > 0` ⇒ **野指针读**）。
+     * 与既有入口同款口径（`n < 0 || (items == nullptr && n > 0)`）。*/
+    if (set->n < 0 || (set->items == nullptr && set->n > 0)) {
+        return XN_BAD_PARAM;
+    }
     const int32_t bidx = sFindBatchByHandle(h);
     if (bidx < 0) {
         return XN_STALE_HANDLE;
@@ -931,6 +954,29 @@ extern "C" XnStatus XnBatch_CheckLimits(XnHandle h, const XnParamSet* set, XnHan
         }
         if (it.v > limit) {
             return XN_PLAN_FAULT;           // 超额定 ⇒ 报错，不钳位、不"合理化"
+        }
+        /* **第三类浮点入参（D-94）**：`it.v` 经 `set->items[]`（**指针数组**）
+         * 到达 ⇒ 门禁**枚举不到**（`XnParamSet` 自身无 `double` 字段 ⇒ 它不是
+         * "浮点结构体" ⇒ 连盲区清单都不进）⇒ 本层**自守**。
+         *
+         * **危害（实测）**：`it.v = NaN` ⇒ `it.v > limit` **恒假**（NaN 与任何
+         * 值比较恒为 false）⇒ **超额定校核被静默跳过** ⇒ 参数集**带着 NaN 通过
+         * 额定闸门**（下游拿 NaN 与任何值比较恒假 ⇒ 校核被架空）⇒ **漏报 ⇒
+         * 过切/超限侧**。`-Inf` 同理（`-Inf > limit` 恒假）。
+         *
+         * **只判非有限**（D-107）：`it.v <= 0`（负切削用量 / 零）是**合法值**
+         * ⇒ 不判 0 / 负值，只判 NaN / ±Inf；**不夹值、不换缺省**。
+         * **只判本入口真读的字段**：本入口只读 `it.v` ⇒ `hi` / `cLo` / `cHi` /
+         * `cond.num` 本入口**不读** ⇒ 不判（判它属**过度校验**）。`limit <= 0`
+         * ⇒ 本入口不比较 `it.v` ⇒ **不读不判**。
+         *
+         * **既有判据与错误码一字不动**（D-102 ① / D-108 ① 的既定做法：有限性
+         * 检查置于**既有守卫之后**）⇒ 超限仍是 `XN_PLAN_FAULT`（`+Inf` 亦然：
+         * `+Inf > limit` 为真 ⇒ 报"超额定"，**既有错误码原样保留**）；本批**新增
+         * 覆盖**的形态非法（NaN / `-Inf` ⇒ 既有守卫恒假而静默放行的那一类）⇒
+         * `XN_BAD_PARAM`。校验置于**任何落笔之前**（本入口无出参可改写 ⇒ 天然满足）。*/
+        if (!isfinite(it.v)) {
+            return XN_BAD_PARAM;            // 形态非法：NaN / -Inf
         }
     }
     return XN_OK;

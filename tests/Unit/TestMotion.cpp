@@ -81,10 +81,11 @@
  *         合法值与**失败不改写调用方出参**（哨兵）。
  *         待裁——无（D-92 已裁决；D-84 ②"取消 `depth` 入参"为下一版候选）。
  *      ⑥ **第三类浮点入参（结构体指针承载）**（D-94）——四段全文见用例内的断言段注释
- *         （`XnEntryOpts` / `XnSmoothOpts` / **`XnCornerOpts` + `XnTool`**）。
+ *         （`XnEntryOpts` / `XnSmoothOpts` / **`XnCornerOpts` + `XnTool`** /
+ *         **`XnLinkOpts` + `XnLinkBlock`**）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
- *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/{Entry,Toolpath}.h
+ *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/{Entry,Smooth,Corner,Link,Toolpath}.h
  *  导出:   用例 Unit.MotionIrKindInvariant、Unit.MotionIrStats、
  *          Unit.MotionEntryLeadLength、Unit.MotionEntryBuildDeterminism
  *  不变量: 无圆弧的 kind 不要求有效半径；校验失败不写入流；
@@ -93,6 +94,12 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev11 W93：并入 D-94 第三类浮点入参的**连刀族**矩阵
+ *                     （`XnLinkOpts` 选项域 5 字段**恒判** + `XnLinkBlock` 块域
+ *                     按"读取条件的镜像"判：`zTop` 恒判、`wallNormal` 按
+ *                     `wallRamp`/`hasWall`/作 `prev` 三条件判、`zBottom`/
+ *                     `bbMin`/`bbMax` **不读不拒**；含"任何落笔之前拒绝"
+ *                     （输出流仍为空流）与"合法语义不被误拒"两组断言）
  *      2026-10-20  rev10  W66：释放本用例自建的 Arena（ASan/LSan 泄漏判红掩盖真实判据）。
  *      2026-10-20  rev9  W61：并入 `XN_CORNER_ROUND` 的**几何回归断言**（度→弧度因子修好
  *                     前该模式产不出任何圆弧 ⇒ 几何从未被端到端验证过）：圆弧半径 / 切点 /
@@ -126,6 +133,7 @@
 #include "XN/Motion/Smooth.h"
 #include "XN/Motion/Corner.h"
 #include "XN/Motion/Toolpath.h"
+#include "XN/Motion/Link.h"
 
 #include <math.h>
 #include <string.h>
@@ -2029,6 +2037,274 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
         XN_CHECK_NEAR(MoveAt(fout2, 1).feed, 20.0, 1e-12, "feedMinRatio = 0.2 行为不变");
         XN_CHECK_NEAR(MoveAt(fout2, 2).feed, 20.0, 1e-12, "feedMinRatio = 0.2 行为不变");
         XnArena_Destroy(farena);
+    }
+
+    /* ── D-94 第三类浮点入参 · 连刀族（`XnLinkOpts` / `XnLinkBlock`）────────────
+     * `XnLink_Connect` 的浮点入参分两域：**选项域**（`XnLinkOpts` 的 5 个
+     * `double`）与**块域**（`XnLinkBlock` 的 10 个 `double`，经 `plan->blocks`
+     * **指针**间接承载 ⇒ 门禁枚举不到 ⇒ 台账走**族级**登记）。
+     * **判据**——选项域**恒判**（入口级读域、与数据无关；同层 `Corner.cpp` 的
+     * `sApplyOptsFinite`（`radius` 在 `XN_CORNER_NONE` 模式下亦拒）与
+     * `Smooth.cpp` 的 `sSmoothFieldsFinite` 同此约定）；块域按**"读取条件的
+     * 镜像"**判——`zTop` **恒判**（全局与局部安全高度的唯一来源，契约未给
+     * 条件有效注记）；`wallNormal` **仅当** `wallRamp != 0` 且该块
+     * `hasWall != 0` 且该块会被当作 `prev` 读（`i < nBlocks - 1`）时才判
+     * （公共头注记"`hasWall` 时有效"⇒ 无壁时该字段本无意义 ⇒ 不拒；末块没有
+     * "下一块"⇒ 其 `hasWall` 无意义）；`zBottom` / `bbMin` / `bbMax` 本入口
+     * **不读** ⇒ 不判（不误拒）。
+     * **改前实测**（pristine 树探针，`src/Motion/Link.cpp` 未改前）：①
+     * `clearance = NaN` ⇒ 全局安全高度变 `NaN` ⇒ 抬到安全高度的那条快移被
+     * **静默省略**（产出 7 条而非 8 条）⇒ 快移**在切削高度横穿**；②
+     * `zLocalRise = NaN` ⇒ 横穿快移的 Z = 0.0（切削高度）；③
+     * `zSafeGlobal = NaN` ⇒ 被 `!(x > 0.0)` 静默当成"由块计划推得"⇒ 非有限
+     * 入参被**静默换缺省**；④ `zSafeGlobal = +Inf` ⇒ **落笔 7 条之后**才被写
+     * 门拒 ⇒ 失败时**输出流已被污染**；⑤ `maxGrowFactor = NaN` ⇒ 预算判据恒
+     * 判超限 ⇒ **误报 `XN_OVERFLOW`**；⑥ 块 `zTop = NaN` ⇒ 抬刀段被静默省略；
+     * ⑦ 块 `wallNormal.x = NaN` ⇒ `wn > kTinyEps` 恒假 ⇒ **贴壁爬升被静默
+     * 跳过** ⇒ 快移**不避壁**。本段把上述全部"静默失效"改钉为
+     * **"任何落笔之前"拒绝**（输出流仍为空流、输入流未被改写）。 */
+    {
+        XnLinkOpts lo;
+        memset(&lo, 0, sizeof(lo));
+        XN_CHECK_STATUS(XnLink_Default(&lo));
+        lo.maxGrowFactor = 0.0;                       // 不限预算（隔离预算域）
+        lo.zSafeGlobal = 0.0;                          // <= 0 ⇒ 由块计划 zTop 推得
+        lo.clearance = 2.0;
+        lo.zLocalRise = 2.0;
+        lo.wallClearance = 1.0;
+
+        XnLinkBlock lblk[2];
+        memset(lblk, 0, sizeof(lblk));
+        lblk[0].first = 0; lblk[0].count = 2;
+        lblk[0].regionId = 1; lblk[0].tool = 1; lblk[0].hasWall = 0;
+        lblk[0].wallNormal = XnVec3{0.0, 0.0, 1.0};
+        lblk[0].zTop = 0.0; lblk[0].zBottom = -5.0;
+        lblk[0].bbMin = XnVec3{-1.0, -1.0, -5.0};
+        lblk[0].bbMax = XnVec3{1.0, 1.0, 0.0};
+        lblk[1].first = 2; lblk[1].count = 2;
+        lblk[1].regionId = 1; lblk[1].tool = 1; lblk[1].hasWall = 0;
+        lblk[1].wallNormal = XnVec3{0.0, 0.0, 1.0};
+        lblk[1].zTop = 0.0; lblk[1].zBottom = -5.0;
+        lblk[1].bbMin = XnVec3{9.0, -1.0, -5.0};
+        lblk[1].bbMax = XnVec3{11.0, 1.0, 0.0};
+        XnLinkPlan lplan;
+        lplan.blocks = lblk;
+        lplan.nBlocks = 2;
+
+        XnArena* larena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&larena, nullptr));
+        XN_REQUIRE_TRUE(larena != nullptr);
+        XnToolpath* lin = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(larena, &lin));
+        XN_REQUIRE_TRUE(lin != nullptr);
+        XnMove lm0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 100.0);
+        XnMove lm1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 0.0, 100.0);
+        XnMove lm2 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 100.0);
+        XnMove lm3 = MakeMove(XN_MOVE_FEED, 15.0, 0.0, 0.0, 100.0);
+        XN_CHECK_STATUS(XnToolpath_Push(lin, &lm0));
+        XN_CHECK_STATUS(XnToolpath_Push(lin, &lm1));
+        XN_CHECK_STATUS(XnToolpath_Push(lin, &lm2));
+        XN_CHECK_STATUS(XnToolpath_Push(lin, &lm3));
+        XN_CHECK_EQ(XnToolpath_Count(lin), 4);
+
+        /* 合法基线：8 条产出 = 块 0 的 2 条 + 三段式连接 3 条 + 块 1 的 2 条
+         * + 末块之后抬刀 1 条；逐条钉住 kind / link / 终点。 */
+        XnToolpath* lout = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(larena, &lout));
+        XN_REQUIRE_TRUE(lout != nullptr);
+        XnLinkFault lfault = XN_LINK_FAULT_BUDGET;     // 哨兵（须被覆盖）
+        XN_CHECK_STATUS_EQ(XnLink_Connect(&lo, &lplan, lin, lout, &lfault), XN_OK);
+        XN_CHECK_EQ(lfault, XN_LINK_FAULT_NONE);
+        XN_CHECK_EQ(XnToolpath_Count(lout), 8);
+        XN_CHECK_EQ(MoveAt(lout, 0).kind, XN_MOVE_FEED);
+        XN_CHECK_EQ(MoveAt(lout, 0).link, XN_LINK_CUT);     // 切块首条补打 CUT
+        XN_CHECK_NEAR(MoveAt(lout, 0).pt.x, 0.0, 0.0, "块 0 首条 x");
+        XN_CHECK_EQ(MoveAt(lout, 1).link, XN_LINK_NONE);
+        XN_CHECK_NEAR(MoveAt(lout, 1).pt.x, 5.0, 0.0, "块 0 次条 x");
+        XN_CHECK_EQ(MoveAt(lout, 2).kind, XN_MOVE_RAPID);
+        XN_CHECK_EQ(MoveAt(lout, 2).link, XN_LINK_RETRACT); // 抬刀组首条
+        XN_CHECK_NEAR(MoveAt(lout, 2).pt.z, 2.0, 0.0, "抬刀段终点 Z = 局部安全高度");
+        XN_CHECK_NEAR(MoveAt(lout, 2).feed, 0.0, 0.0, "快移不进给");
+        XN_CHECK_EQ(MoveAt(lout, 3).kind, XN_MOVE_RAPID);
+        XN_CHECK_EQ(MoveAt(lout, 3).link, XN_LINK_NONE);
+        XN_CHECK_NEAR(MoveAt(lout, 3).pt.x, 10.0, 0.0, "横移段终点 x = 接近点 x");
+        XN_CHECK_NEAR(MoveAt(lout, 3).pt.z, 2.0, 0.0, "横移段高度 = 安全高度");
+        XN_CHECK_EQ(MoveAt(lout, 4).kind, XN_MOVE_RAPID);
+        XN_CHECK_NEAR(MoveAt(lout, 4).pt.z, 0.0, 0.0, "下降段终点 Z = 接近点 Z");
+        XN_CHECK_EQ(MoveAt(lout, 5).kind, XN_MOVE_FEED);
+        XN_CHECK_EQ(MoveAt(lout, 5).link, XN_LINK_CUT);
+        XN_CHECK_NEAR(MoveAt(lout, 6).pt.x, 15.0, 0.0, "块 1 末条 x");
+        XN_CHECK_EQ(MoveAt(lout, 7).kind, XN_MOVE_RAPID);
+        XN_CHECK_EQ(MoveAt(lout, 7).link, XN_LINK_RETRACT);
+        XN_CHECK_NEAR(MoveAt(lout, 7).pt.z, 2.0, 0.0, "末块之后抬到全局安全高度");
+        /* 确定性：同一输入两次连刀 ⇒ 产出**逐字节**相同 */
+        XnToolpath* lout2 = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(larena, &lout2));
+        XN_REQUIRE_TRUE(lout2 != nullptr);
+        lfault = XN_LINK_FAULT_BUDGET;
+        XN_CHECK_STATUS_EQ(XnLink_Connect(&lo, &lplan, lin, lout2, &lfault), XN_OK);
+        XN_CHECK_TRUE(SameStream(lout, lout2));
+
+        /* 选项域 5 个 `double`：**恒判**（入口级读域、与数据无关）⇒ 非有限
+         * 一律 `XN_BAD_PARAM`，且**任何落笔之前**拒绝（输出流仍为空流）。 */
+        double XnLinkOpts::* kOptFields[] = {
+            &XnLinkOpts::zSafeGlobal, &XnLinkOpts::clearance,
+            &XnLinkOpts::zLocalRise, &XnLinkOpts::wallClearance,
+            &XnLinkOpts::maxGrowFactor,
+        };
+        const int kOptCount = static_cast<int>(sizeof(kOptFields) / sizeof(kOptFields[0]));
+        for (int f = 0; f < kOptCount; ++f) {
+            for (int b = 0; b < 3; ++b) {
+                XnLinkOpts bad = lo;
+                bad.*(kOptFields[f]) = kBadFloats[b].value;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(larena, &out));
+                XN_REQUIRE_TRUE(out != nullptr);
+                XnLinkFault fault = XN_LINK_FAULT_BUDGET;
+                XN_CHECK_STATUS_EQ(XnLink_Connect(&bad, &lplan, lin, out, &fault),
+                                   XN_BAD_PARAM);
+                XN_CHECK_EQ(XnToolpath_Count(out), 0);    // 任何落笔之前拒绝
+                XN_CHECK_EQ(fault, XN_LINK_FAULT_NONE);
+                XN_CHECK_EQ(XnToolpath_Count(lin), 4);    // 输入流未被改写
+            }
+        }
+
+        /* 块域 `zTop`：**恒判**（安全高度的唯一来源）⇒ 块 0 与末块都拒。 */
+        for (int b = 0; b < 3; ++b) {
+            for (int k = 0; k < 2; ++k) {
+                XnLinkBlock badBlk[2];
+                memcpy(badBlk, lblk, sizeof(badBlk));
+                badBlk[k].zTop = kBadFloats[b].value;
+                XnLinkPlan badPlan = lplan;
+                badPlan.blocks = badBlk;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(larena, &out));
+                XN_REQUIRE_TRUE(out != nullptr);
+                XnLinkFault fault = XN_LINK_FAULT_BUDGET;
+                XN_CHECK_STATUS_EQ(XnLink_Connect(&lo, &badPlan, lin, out, &fault),
+                                   XN_BAD_PARAM);
+                XN_CHECK_EQ(XnToolpath_Count(out), 0);
+                XN_CHECK_EQ(fault, XN_LINK_FAULT_NONE);
+            }
+        }
+
+        /* 块域 `wallNormal`：按"读取条件的镜像"判。 */
+        for (int b = 0; b < 3; ++b) {
+            /* ① 读得到（`wallRamp != 0` + 块 0 `hasWall != 0` + 块 0 作 `prev`）
+             *    ⇒ 拒；三个分量分别喂（NaN 的传播路径与 ±Inf 不同）。 */
+            for (int c = 0; c < 3; ++c) {
+                XnLinkBlock badBlk[2];
+                memcpy(badBlk, lblk, sizeof(badBlk));
+                badBlk[0].hasWall = 1;
+                if (c == 0) {
+                    badBlk[0].wallNormal.x = kBadFloats[b].value;
+                } else if (c == 1) {
+                    badBlk[0].wallNormal.y = kBadFloats[b].value;
+                } else {
+                    badBlk[0].wallNormal.z = kBadFloats[b].value;
+                }
+                XnLinkPlan badPlan = lplan;
+                badPlan.blocks = badBlk;
+                XnLinkOpts bad = lo;
+                bad.wallRamp = 1;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(larena, &out));
+                XN_REQUIRE_TRUE(out != nullptr);
+                XnLinkFault fault = XN_LINK_FAULT_BUDGET;
+                XN_CHECK_STATUS_EQ(XnLink_Connect(&bad, &badPlan, lin, out, &fault),
+                                   XN_BAD_PARAM);
+                XN_CHECK_EQ(XnToolpath_Count(out), 0);
+                XN_CHECK_EQ(fault, XN_LINK_FAULT_NONE);
+            }
+            /* ② 无壁（`hasWall == 0`）⇒ 该字段本无意义 ⇒ **不拒**（不误拒）。 */
+            {
+                XnLinkBlock badBlk[2];
+                memcpy(badBlk, lblk, sizeof(badBlk));
+                badBlk[0].wallNormal.x = kBadFloats[b].value;
+                XnLinkPlan badPlan = lplan;
+                badPlan.blocks = badBlk;
+                XnLinkOpts bad = lo;
+                bad.wallRamp = 1;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(larena, &out));
+                XN_REQUIRE_TRUE(out != nullptr);
+                XnLinkFault fault = XN_LINK_FAULT_BUDGET;
+                XN_CHECK_STATUS_EQ(XnLink_Connect(&bad, &badPlan, lin, out, &fault), XN_OK);
+                XN_CHECK_EQ(XnToolpath_Count(out), 8);
+                XN_CHECK_TRUE(SameStream(lout, out));
+            }
+            /* ③ 不走壁面爬升（`wallRamp == 0`）⇒ 本入口不读该字段 ⇒ **不拒**。 */
+            {
+                XnLinkBlock badBlk[2];
+                memcpy(badBlk, lblk, sizeof(badBlk));
+                badBlk[0].hasWall = 1;
+                badBlk[0].wallNormal.x = kBadFloats[b].value;
+                XnLinkPlan badPlan = lplan;
+                badPlan.blocks = badBlk;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(larena, &out));
+                XN_REQUIRE_TRUE(out != nullptr);
+                XnLinkFault fault = XN_LINK_FAULT_BUDGET;
+                XN_CHECK_STATUS_EQ(XnLink_Connect(&lo, &badPlan, lin, out, &fault), XN_OK);
+                XN_CHECK_EQ(XnToolpath_Count(out), 8);
+                XN_CHECK_TRUE(SameStream(lout, out));
+            }
+            /* ④ 末块没有"下一块"⇒ 其 `hasWall` 无意义、永不作 `prev` ⇒ **不判**。 */
+            {
+                XnLinkBlock badBlk[2];
+                memcpy(badBlk, lblk, sizeof(badBlk));
+                badBlk[1].hasWall = 1;
+                badBlk[1].wallNormal.x = kBadFloats[b].value;
+                XnLinkPlan badPlan = lplan;
+                badPlan.blocks = badBlk;
+                XnLinkOpts bad = lo;
+                bad.wallRamp = 1;
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(larena, &out));
+                XN_REQUIRE_TRUE(out != nullptr);
+                XnLinkFault fault = XN_LINK_FAULT_BUDGET;
+                XN_CHECK_STATUS_EQ(XnLink_Connect(&bad, &badPlan, lin, out, &fault), XN_OK);
+                XN_CHECK_EQ(XnToolpath_Count(out), 8);
+                XN_CHECK_TRUE(SameStream(lout, out));
+            }
+        }
+
+        /* 反向判据：块域**不读**的字段（`zBottom` / `bbMin` / `bbMax`）⇒ 非有限
+         * **不得**拒（不误拒），且产出与合法基线**逐字节相同**。 */
+        {
+            XnLinkBlock badBlk[2];
+            memcpy(badBlk, lblk, sizeof(badBlk));
+            badBlk[0].zBottom = kBadFloats[0].value;
+            badBlk[0].bbMin.x = kBadFloats[0].value;
+            badBlk[0].bbMax.y = kBadFloats[0].value;
+            badBlk[1].zBottom = kBadFloats[1].value;
+            badBlk[1].bbMin.z = kBadFloats[2].value;
+            XnLinkPlan badPlan = lplan;
+            badPlan.blocks = badBlk;
+            XnToolpath* out = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(larena, &out));
+            XN_REQUIRE_TRUE(out != nullptr);
+            XnLinkFault fault = XN_LINK_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnLink_Connect(&lo, &badPlan, lin, out, &fault), XN_OK);
+            XN_CHECK_EQ(XnToolpath_Count(out), 8);
+            XN_CHECK_TRUE(SameStream(lout, out));
+        }
+
+        /* 合法语义**不得**被误拒：`zSafeGlobal <= 0`（由块计划推得）与
+         * `maxGrowFactor <= 0`（不限预算）都是合法取值 ⇒ 不拒、产出不变。 */
+        {
+            XnLinkOpts neg = lo;
+            neg.zSafeGlobal = -3.0;                      // <= 0 ⇒ 由块计划推得
+            neg.maxGrowFactor = 0.0;                     // <= 0 ⇒ 不限预算
+            XnToolpath* out = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(larena, &out));
+            XN_REQUIRE_TRUE(out != nullptr);
+            XnLinkFault fault = XN_LINK_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnLink_Connect(&neg, &lplan, lin, out, &fault), XN_OK);
+            XN_CHECK_EQ(XnToolpath_Count(out), 8);
+            XN_CHECK_TRUE(SameStream(lout, out));
+        }
+        XnArena_Destroy(larena);
     }
 
     XnArena_Destroy(arena);

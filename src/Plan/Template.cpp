@@ -58,6 +58,27 @@
  *      `!isfinite(ctx->stockDim)` ⇒ `XN_BAD_PARAM`，置于任何落笔之前）⇒ 原
  *      "**非本组路权 ⇒ 本组管不到 ⇒ 待裁**"的登记**已关闭**（W57 已获授权扩路权）。
  *
+ *      **`XnParamDesc` 的三个 double（门禁盲区 B 类，D-136 / W102）**：该结构体的
+ *      浮点**只经指针间接到达**（宿主只暴露指针 ⇒ 门禁**枚举不到**逐字段键 ⇒ 归
+ *      **盲区 B**）⇒ 本文件是它**唯一**的读点面。两个字段各有一个活读点：
+ *      ① **`defVal`**（引擎默认值）在本文件的 `XnTemplate_Resolve` 被物化进
+ *         工艺参数集；② **`minVal` / `maxVal`**（取值域）是 `src/Plan/Batch.cpp`
+ *         的**越界判据**的两端（判据本身在 Batch 层，读表在本文件）。
+ *      ⚠️ **登记时的守卫不足以支配读点**：`XnStrategy_Register` 已拒非有限参数表
+ *      （`src/Strategy/Strategy.cpp:507`），但 `XnStrategyDesc.params` 是**宿主
+ *      自有的借用视图**（`Strategy.h` 的 rev2 注记只要求"活得比注册表久"，**不要求
+ *      "不被改写"**）⇒ 登记后宿主改写该表 ⇒ 登记期守卫**不再支配**读点（实测：
+ *      登记后把 `defVal` 改成 NaN ⇒ `XnTemplate_Resolve` 仍返回 `XN_OK` 且解析结果
+ *      里落地的是 NaN；把 `minVal`/`maxVal` 改成 NaN ⇒ 批处理越界判据整个被架空，
+ *      越界值 999.0 被**静默接受**）。
+ *      ⇒ 本批在**读点**补**新增覆盖**守卫（**只判非有限** ⇒ `XN_BAD_PARAM`，
+ *      **不夹值、不换缺省**，置于**任何分配与任何落笔之前** ⇒ 失败时出参逐字节
+ *      未改写）：`defVal` 守卫在 `XnTemplate_Resolve`（**只判 `defVal`**）；`minVal` /
+ *      `maxVal` 守卫在本文件**唯一的参数表外借点** `XnTemplate_AskParams`
+ *      （**只判 `minVal` / `maxVal`**）——判据就地判的**精确**位置是
+ *      `src/Plan/Batch.cpp:819`，该文件本波**有他组在途改动** ⇒ 本组**不碰**，
+ *      已**登记交负责人处置**（本文件的上游守卫作**纵深防御**）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **模板键的唯一性粒度**：冻结头 `Template.h` 的 Create 写"模板键已被
  *         占用"，而 Find 写"版本不匹配"与"取该键的最新版本"——两者只有在
@@ -97,6 +118,13 @@
  *      ⑥ **XK 几何未接入**：本层**不依赖**几何——模板的增删查、参数表读取与
  *         diff、变量引用标记全部是纯簿记，故**无诚实桩**：本文件不返回
  *         XN_NOT_IMPLEMENTED。真正需要几何的是"刀轨实体重算"，那属 L6/L7。
+ *      ⑦ **`XnTemplate_AskParams` 的 `@retval` 未列"参数表边界非有限"**（W102 新增）：
+ *         现象——冻结头 `Template.h:430` 写 `XN_BAD_PARAM` 只指"空指针"，而本实现
+ *         新增了另一条 `XN_BAD_PARAM` 触发条件（`minVal` / `maxVal` 非有限 ⇒ 坏表
+ *         不外借）。**错误码未新增**（仍是 `XN_BAD_PARAM`），**触发条件新增** ⇒
+ *         处置：在实现内**如实登记**并在本文件外借点之前拒掉坏表；冻结头**不可改**
+ *         ⇒ **待裁**：请负责人把 `Template.h` 的 `@retval` 细化为"空指针**或参数表
+ *         的 `minVal` / `maxVal` 非有限**"（纯注释，零 ABI）。
  *------------------------------------------------------------------------------
  *  依赖:   core/handle、core/mem、core/status、strategy/strategy、plan/template
  *  导出:   XnTemplate_Create、XnTemplate_Ask、XnTemplate_Delete、
@@ -111,6 +139,16 @@
  *  线程:   ctx-confined（注册表在引擎初始化期写、运行期只读；无锁）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev7  W102：**`XnParamDesc` 盲区 B 的读点守卫**（D-94 第三类 /
+ *                    D-136 / D-98）：`defVal` 的读点（`XnTemplate_Resolve` 物化引擎
+ *                    默认值）补**只判非有限**的守卫 ⇒ 非有限 `XN_BAD_PARAM`（不夹值、
+ *                    不换缺省），置于**任何分配与任何落笔之前** ⇒ 失败时出参逐字节
+ *                    未改写；`minVal` / `maxVal` 的读点（`src/Plan/Batch.cpp:819` 的
+ *                    越界判据）在本文件**唯一的外借点** `XnTemplate_AskParams` 补
+ *                    **上游守卫**（该 Batch 文件有他组在途改动 ⇒ **不碰**，精确
+ *                    位置已**登记交负责人**）。**只判各读点真正用到的字段** ⇒
+ *                    "不读 ⇒ 不判"（`defVal` 有限而边界 NaN ⇒ 模板解析**不拒**）。
+ *                    合法路径**逐位不变**；零 ABI（公共头只加注释）。
  *      2026-10-20  rev6  W92：订正文件头**已过期**的登记——"`XnWorkflow_Evaluate`
  *                    路径的 `stockDim` 有限性本组管不到 ⇒ 待裁"**已于 W57 关闭**
  *                    （该入口自身有守卫：`src/Plan/Workflow.cpp` rev3）⇒ 原
@@ -549,6 +587,51 @@ bool sResolveCtxFinite(const XnResolveCtx* c)
     return isfinite(c->stockDim);
 }
 
+// ── 参数表**引擎默认值**的有限性（`defVal` 的读点守卫，D-94）─────────────────
+//
+// **要害**：`defVal` 是**模板解析结果的"引擎默认值"**（`XnTemplate_Resolve` 的
+// `rec.v = params[i].defVal`）⇒ 非有限 ⇒ NaN 默认值直接落进**工艺参数集** ⇒
+// 下游任何 `> tol` 类判据对 NaN **恒假** ⇒ **判据静默失效**（不是"值不准"）。
+// ⇒ 方向：**漏报 ⇒ 过切侧**（D-98）。
+bool sParamDefFinite(const XnParamDesc* params, int32_t n)
+{
+    if (n <= 0) {
+        return true;
+    }
+    if (params == nullptr) {
+        return false;                     // 有参数却无表 ⇒ 非法（正常路径不可达）
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        if (!isfinite(params[i].defVal)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// ── 参数表**取值域**的有限性（`minVal` / `maxVal` 的判据守卫，D-94）──────────
+//
+// **要害**：`minVal` / `maxVal` 是**越界判据的两端**（`src/Plan/Batch.cpp:819` 的
+// `ranged && pd.minVal <= pd.maxVal && (value < pd.minVal || value > pd.maxVal)`）
+// ——NaN 让**第一项恒为 false**（NaN 与任何值比较恒假）⇒ **整个越界判据被架空**
+// ⇒ 越界值被**静默接受**并写进参数集 ⇒ 判据静默失效。
+// ⇒ 方向：**漏报 ⇒ 过切侧**（D-98）。
+bool sParamBoundsFinite(const XnParamDesc* params, int32_t n)
+{
+    if (n <= 0) {
+        return true;
+    }
+    if (params == nullptr) {
+        return false;                     // 有参数却无表 ⇒ 非法（正常路径不可达）
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        if (!isfinite(params[i].minVal) || !isfinite(params[i].maxVal)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // ── 参数表查找（线性扫描，索引升序）────────────────────────────────────────
 int32_t sFindParam(const XnParamDesc* params, int32_t n, const char* key)
 {
@@ -924,6 +1007,26 @@ extern "C" XnStatus XnTemplate_Resolve(XnHandle h, const XnResolveCtx* ctx,
     }
     if (nParams < 0 || (nParams > 0 && params == nullptr)) {
         return XN_PLAN_FAULT;
+    }
+    /* **第三类浮点入参（D-94）· `XnParamDesc` 的 `defVal` 读点**：本函数把参数表的
+     * 引擎默认值物化进解析结果（下方 `rec.v = params[i].defVal`）⇒ `defVal` 非有限
+     * ⇒ NaN 默认值直接落进**工艺参数集** ⇒ 下游任何 `> tol` 类判据对 NaN **恒假**
+     * ⇒ **判据静默失效** ⇒ 方向为**漏报 ⇒ 过切侧**（D-98）。
+     *
+     * **为何登记时的守卫不够**：`XnStrategy_Register` 已拒非有限参数表
+     * （`src/Strategy/Strategy.cpp:507`），但 `XnStrategyDesc.params` 是
+     * **宿主自有的借用视图**（`Strategy.h` 的 rev2 注记只要求"活得比注册表久"，
+     * **不要求"不被改写"**）⇒ 登记后宿主改写该表 ⇒ 登记期守卫**不再支配**本读点
+     * （实测：登记后把 `defVal` 改成 NaN ⇒ 本入口返回 `XN_OK`，且解析结果里
+     * 落地的是 NaN）。
+     *
+     * ⇒ 处置：**读点**补**新增覆盖**守卫（**只判非有限**）：非有限 ⇒
+     * `XN_BAD_PARAM`（形态非法），**不夹值、不换缺省**；置于**任何分配与任何
+     * 落笔之前** ⇒ 失败时 `*out` 逐字节未改写。**只判 `defVal`**——本函数不读
+     * `minVal` / `maxVal`（那两项是越界判据的两端，读点在 `src/Plan/Batch.cpp:819`）
+     * ⇒ 不做跨域校验（D-94 的"不读 ⇒ 不判"）。*/
+    if (!sParamDefFinite(params, nParams)) {
+        return XN_BAD_PARAM;
     }
 
     int32_t chain[kTmplChainMax];
@@ -1489,6 +1592,25 @@ extern "C" XnStatus XnTemplate_AskParams(XnHandle h, const XnParamDesc** params,
     int32_t optsSize = 0;
     if (XnStrategy_AskParams(strat, &table, &nParams, &optsSize) != XN_OK) {
         return XN_PLAN_FAULT;
+    }
+    /* **第三类浮点入参（D-94）· `XnParamDesc` 的 `minVal` / `maxVal` 读点的上游守卫**：
+     * 这两项是**越界判据的两端**——判据在 `src/Plan/Batch.cpp:819`
+     * （`ranged && pd.minVal <= pd.maxVal && (value < pd.minVal || value > pd.maxVal)`）
+     * ——NaN 让**第一项恒为 false**（NaN 与任何值比较恒假）⇒ **整个越界判据被架空**
+     * ⇒ 越界值被**静默接受**并写进参数集（实测：边界改成 NaN 后
+     * `XnBatch_Substitute` 返回 `XN_OK` 且越界值 999.0 进了参数集；边界有限时
+     * 同一路径返回 `XN_PLAN_FAULT`）⇒ 方向为**漏报 ⇒ 过切侧**（D-98）。
+     *
+     * ⚠️ **精确的守卫点**应是 `src/Plan/Batch.cpp:819`（判据就地判）——但该文件
+     * 本波**有他组在途改动** ⇒ 本组**不碰**；本入口是 Plan 层**唯一的参数表
+     * 外借点**（`src/Plan/Batch.cpp:777` 的唯一来源）⇒ 在**外借之前**拒掉坏表
+     * ⇒ 批处理路径的判据不再被架空（**纵深防御**：不改变任何既有判据与错误码；
+     * 合法表的行为**逐位不变**）。
+     *
+     * **只判 `minVal` / `maxVal`**——本入口不读 `defVal`（`defVal` 的读点在
+     * `XnTemplate_Resolve`）⇒ 不做跨域校验（D-94 的"不读 ⇒ 不判"）。*/
+    if (!sParamBoundsFinite(table, nParams)) {
+        return XN_BAD_PARAM;
     }
     for (int32_t i = 0; i < s.nOverrides; ++i) {
         if (sFindParam(table, nParams, s.ovs[i].paramKey) < 0) {

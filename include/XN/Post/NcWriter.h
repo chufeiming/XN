@@ -47,6 +47,12 @@
  *  线程:   ctx-confined（写出器实例由调用方独占）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  **只改注释**（W100 的产出端守卫，D-139 ⑤① 负责人统一补）：
+ *                    `XnNcNormalize` 补"文本含**不可表示的数值** ⇒ `XN_BAD_PARAM`"的
+ *                    `@retval`（原 `@retval` 只列"形参为 NULL 或 `structSize` 不符"，
+ *                    与实现**已兑现**的语义不符 ⇒ **注释必须真**，D-38）；
+ *                    `XnNcWriter_Append` 补"块的**数值不可表达**"进
+ *                    `XN_POST_UNREPRESENTABLE` 的说明。**零 ABI 变化**。
  *      2026-10-19  rev1  初版（L10 后处理契约冻结：门面 `Post.h` 的内部拆分之一）
  *      2026-10-20  rev2  **只改注释**（W88，D-94 第三类浮点入参审计）：`XnNcCompare`
  *                    增"算子含非有限浮点 ⇒ `XN_BAD_PARAM`"的 `@retval` 与判据说明
@@ -285,7 +291,9 @@ XnStatus XnNcWriter_Begin(XnNcWriter* w, const XnDialectTable* dialect,
  * @param[out]    fault 接收失败分类（可空；失败时写入 `XN_POST_LIMIT` 等）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM `w`/`block` 为 NULL、`structSize` 不符，或尚未 Begin。
- * @retval XN_POST_UNREPRESENTABLE 块渲染后超过单行长度上限（**不折行、不截断**）。
+ * @retval XN_POST_UNREPRESENTABLE 块渲染后超过单行长度上限（**不折行、不截断**），
+ *         **或**块中的**数值不可表达**（如坐标/进给为 `NaN`/`±Inf` ⇒ 无法渲染成
+ *         有限字面量）——此时**不写**该块，写出器既有输出**逐字节不变**。
  * @retval XN_OOM Arena 分配失败。
  * @note 块的 `text` 非空时**整块原样写出**；否则由 `words` 逐字渲染。
  * @note **模态抑制在本层不重做**：哪些字该省已由 `XnModal_Decide` 判定并体现在
@@ -331,9 +339,15 @@ XnStatus XnNcCheck_Parse(const char* text, int64_t bytes,
  * @param[in]  dialect 方言表（只读）。
  * @param[out] out     接收中间表示（`out->structSize` 须为 `sizeof(XnNcNorm)`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 形参为 NULL 或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 形参为 NULL 或 `structSize` 不符，**或**文本中的数值
+ *         **不可表达**（`NaN`/`±Inf` ⇒ 词法层可累出非有限数 ⇒ 算子不可渲染）——
+ *         失败时 `*out` **逐字节未改写**。
  * @retval XN_POST_FAULT 文本无法归一（解析失败；原因见 `XnNcCheck_Parse` 的码）。
  * @retval XN_OOM Arena 分配失败。
+ * @note **不可表示的数值必须拒，不得写进程序**（W100 补注）：归一产出的算子若带
+ *       `NaN`/`±Inf`，`XnNcCompare` 的等价判据 `fabs(a-b) > 1e-6` 对 `NaN`
+ *       **恒假** ⇒ 两份**不同**的程序被判"逐算子等价" ⇒ **G8 等价门禁被架空**
+ *       （漏报 = 过切侧，D-98）⇒ 非有限一律 `XN_BAD_PARAM`。
  * @note 归一是**模态无关**的：被省略的模态字在归一后被补回，因此"压缩后的
  *       程序"与"未压缩的程序"能被逐算子比较——这正是 G8 的等价性断言对象。
  */
