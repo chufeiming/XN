@@ -105,6 +105,10 @@
  *         在**任何落笔之前**判有限 ⇒ 非有限 ⇒ `XN_BAD_PARAM`，出参未改写；**只判
  *         该入口真用到的分量**（`locateColumn` 用 X/Y，判"还有没有料"用 Z）⇒
  *         不做过度校验（D-94 的 `NA` 口径）。
+ *         **rev6 补齐"读出面"**——`XnStockQuery_Info` 与 `XnStockModel_Stats`
+ *         把包围盒**原样转发**给调用方 ⇒ 非有限值会被转发成**被毒化的视图/统计**
+ *         （下游拿 `bbMin` 当被减数 ⇒ `(int32_t)NaN` ⇒ 野指针写）⇒ 本批在这
+ *         **两个转发面**补同一判据（只报错、绝不修正，置于任何落笔之前）。
  *         另——`Create` 的毛坯**原点**非有限此前只靠下游"包围盒退化"判据**偶然**
  *         兜住（`frameIsUnitOrtho` 只判三轴、不读原点）⇒ 本批把判据显式化
  *         （错误码与既有可观测行为**不变**，D-102 ①）。
@@ -123,6 +127,14 @@
  *  线程:   partition-confined（残料模型是 Arena 借用视图，随调用方 Arena 存活）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  负责人（W98）：残料模型包围盒（`bbMin`/`bbMax`，**公共头
+ *                    里的可写字段**）的**读出面**补有限性守卫——`XnStockQuery_Info`
+ *                    与 `XnStockModel_Stats` 原样转发包围盒 ⇒ 调用方能拿到**被毒化
+ *                    的视图/统计**；下游把 `bbMin` 当**被减数**做列下标换算 ⇒
+ *                    `(int32_t)NaN`（UB）⇒ 野指针写（W90 的 SIGSEGV 即此路径）。
+ *                    只报错、绝不修正（不夹值、不换缺省）；置于任何落笔之前 ⇒
+ *                    失败时出参逐字节未改写；既有守卫的判据与错误码**一字未动**
+ *                    （D-102 ①：新增覆盖的字段才用 `XN_BAD_PARAM`）。
  *      2026-10-20  rev5  W82：Setup 层第三类浮点入参审计（D-94）——残料模型包围盒
  *                    下界角（`bbMin`，**可写字段**）的非有限拒绝 + 毛坯原点的显式
  *                    有限性守卫（错误码与既有可观测行为不变，D-102 ①）
@@ -215,6 +227,18 @@ bool modelBoxMinXYFinite(const XnStockModel* m)
 bool modelBoxMinFinite(const XnStockModel* m)
 {
     return modelBoxMinXYFinite(m) && std::isfinite(m->bbMin.z);
+}
+
+/// 判定残料模型包围盒**上界角**（三分量）是否有限（**第三类浮点入参**，rev6）
+///
+/// @note 与 `modelBoxMinFinite` 同源：`bbMax` 同为**公共头里的可写字段** ⇒
+///       调用方能改写它。本入口（`XnStockQuery_Info` / `XnStockModel_Stats`）把
+///       包围盒**原样转发**给调用方 ⇒ 非有限值一旦转发出去，调用方拿到的就是
+///       一份**被毒化的视图**。
+bool modelBoxMaxFinite(const XnStockModel* m)
+{
+    return std::isfinite(m->bbMax.x) && std::isfinite(m->bbMax.y) &&
+           std::isfinite(m->bbMax.z);
 }
 
 /// 判定"角区查询"结构体的浮点字段是否全部有限（**第三类浮点入参**，D-94）
@@ -640,6 +664,14 @@ XnStatus XnStockModel_Stats(const XnStockModel* model, XnStockModel* stats)
     if (stats->structSize != static_cast<int32_t>(sizeof(XnStockModel))) {
         return XN_BAD_PARAM;
     }
+    if (!modelBoxMinFinite(model) || !modelBoxMaxFinite(model)) {
+        // 残料模型的包围盒非有限（**第三类浮点入参**，rev6 / D-94）：本入口是
+        // **整结构转发**（`*stats = *model`）⇒ 包围盒的非有限值会**原样落进**
+        // 调用方的统计出参 ⇒ 调用方拿到的是**被毒化的统计**。与
+        // `XnStockQuery_Info` 同判据、同错误码（只报错、绝不修正）；校验置于
+        // **任何落笔之前** ⇒ 失败时 `*stats` 逐字节未改写。
+        return XN_BAD_PARAM;
+    }
     *stats = *model;
     stats->structSize = static_cast<int32_t>(sizeof(XnStockModel));
     return XN_OK;
@@ -704,6 +736,20 @@ XnStatus XnStockQuery_Info(const XnStockModel* model, XnStockModelInfo* out)
     const XnStatus stModel = checkModel(model, &internal);
     if (stModel != XN_OK) {
         return stModel;
+    }
+    if (!modelBoxMinFinite(model) || !modelBoxMaxFinite(model)) {
+        // 残料模型的包围盒非有限（**第三类浮点入参**，rev6 / D-94）：`bbMin`/
+        // `bbMax` 是**公共头里的可写字段** ⇒ 调用方**能**在模型建出后把它们
+        // 改成 `NaN`/`±Inf`；本入口把包围盒**原样转发** ⇒ 转发出去的就是一份
+        // **被毒化的视图**：下游把 `bbMin` 当**被减数**做列下标换算
+        // `floor((x - bbMin.x) / cellXY)` ⇒ `(int32_t)NaN`（**UB**，不是"取 0"）
+        // ⇒ 野指针写 ⇒ SIGSEGV（W90 实测栈：`sProbeColumn` → `sSweepMove` →
+        // `sJudgeRun` → `sJudge` → `XnMaterial_Account`）。
+        // **只报错、绝不修正**（不夹值、不换缺省、不静默忽略，AGENTS.md §3.3）；
+        // 校验置于**任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。
+        // ⚠️ `Create` 产出的模型包围盒**必为有限**（毛坯经 `XnStock_Validate`
+        // 与原点守卫）⇒ 本判据**不会**误伤合法模型，只拦**被改写**的模型。
+        return XN_BAD_PARAM;
     }
     out->structSize = static_cast<int32_t>(sizeof(XnStockModelInfo));
     out->predicted = model->predicted;

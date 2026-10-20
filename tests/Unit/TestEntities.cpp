@@ -587,6 +587,26 @@ XN_TEST(Unit, ToolEntityRoundTrip)
      * ⇒ 下游把"查不到"读成"没残料" ⇒ **漏料 ⇒ 过切**。改后一律 `XN_BAD_PARAM`。 */
     model->bbMin.x = std::numeric_limits<double>::quiet_NaN();
 
+    /* **读出面**（rev6 / W98）：`XnStockQuery_Info` 与 `XnStockModel_Stats` 把包围盒
+     * **原样转发** ⇒ 转发出去的就是一份**被毒化的视图/统计**：下游把 `bbMin` 当
+     * 列下标换算的**被减数** ⇒ `(int32_t)NaN`（**UB**，不是"取 0"）⇒ 野指针写
+     * ⇒ SIGSEGV（W90 实测栈：`sProbeColumn` → `sSweepMove` → `sJudgeRun` →
+     * `sJudge` → `XnMaterial_Account`）。改后一律 `XN_BAD_PARAM`，**只报错不修正**
+     * （不夹值、不换缺省），且失败时出参**逐字节未改写**。 */
+    XnStockModelInfo infoBad;
+    memset(&infoBad, 0xA5, sizeof(infoBad));
+    infoBad.structSize = static_cast<int32_t>(sizeof(XnStockModelInfo));
+    XnStockModelInfo infoBadBefore = infoBad;
+    XN_CHECK_STATUS_EQ(XnStockQuery_Info(model, &infoBad), XN_BAD_PARAM);
+    XN_CHECK_TRUE(memcmp(&infoBad, &infoBadBefore, sizeof(infoBad)) == 0);
+
+    XnStockModel statBad;
+    memset(&statBad, 0xA5, sizeof(statBad));
+    statBad.structSize = static_cast<int32_t>(sizeof(XnStockModel));
+    XnStockModel statBadBefore = statBad;
+    XN_CHECK_STATUS_EQ(XnStockModel_Stats(model, &statBad), XN_BAD_PARAM);
+    XN_CHECK_TRUE(memcmp(&statBad, &statBadBefore, sizeof(statBad)) == 0);
+
     XnStockProbe probe;
     memset(&probe, 0xA5, sizeof(probe));
     probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));

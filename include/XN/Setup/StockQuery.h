@@ -272,6 +272,13 @@ XnStatus XnStockQuery_IsAuthoritative(const XnStockModel* model, int32_t* out);
  * @note **层厚是清根的分辨率下限**：残料厚度窗口下界若小于 `layerDZ`，
  *       残料模型本就分辨不出该厚度的残留——此时清根必须**拒绝生成**
  *       （离散公差无法满足），而不是给出一份分辨率不支持的结果。
+ * @note **包围盒非有限 ⇒ 拒收**：`XnStockModel.bbMin`/`bbMax` 是**公共头里的
+ *       可写字段** ⇒ 调用方**能**在模型建出后改写它们。本入口把包围盒**转发**
+ *       给调用方 ⇒ 非有限值一旦转发，调用方拿到的就是**被毒化的视图**（下游把
+ *       `bbMin` 当被减数做列下标换算 ⇒ `(int32_t)NaN`（UB）⇒ 野指针写）。
+ *       故非有限 ⇒ `XN_BAD_PARAM`，**只报错、绝不修正**（不夹值、不换缺省），
+ *       且失败时 `*out` **逐字节未改写**。`XnStockModel_Create` 产出的模型包围盒
+ *       **必为有限** ⇒ 本判据只拦**被改写**的模型，不拦合法模型。
  * @see XnStockQuery_Source
  */
 XnStatus XnStockQuery_Info(const XnStockModel* model, XnStockModelInfo* out);

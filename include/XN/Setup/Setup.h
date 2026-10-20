@@ -41,6 +41,12 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W98（负责人）：`XnStockModel_Stats` 的**包围盒**非有限改为
+ *                       拒收（`XN_BAD_PARAM`，只报错不修正，失败时出参逐字节未改写）
+ *                       ——rev4 的"如实透传"理由（"不参与算术"）对 `bbMin`/`bbMax`
+ *                       **不成立**（下游拿它当列下标换算的被减数 ⇒ `(int32_t)NaN`
+ *                       ⇒ 野指针写，W90 实测）；**体量字段维持 rev4 原样**并登记
+ *                       为待裁（D-131）——**纯注释，零 ABI**
  *      2026-10-20  rev4  W82：补"非有限入参拒绝"语义（`XnSetup_Create` 的毛坯
  *                       尺寸 `+Inf`、`XnStockModel_Create` 的毛坯原点 ⇒
  *                       `XN_BAD_PARAM`；`XnStockModel_Stats` 的浮点字段为**出参
@@ -407,6 +413,17 @@ XnStatus XnStockModel_Create(int32_t part, const XnStock* stock, XnArena* arena,
  * @note **rev4 补充（2026-10-20，W82）**：本入口是**逐字段原样回报**（统计值
  *       即模型自身的摘要字段）⇒ 浮点字段在本入口是**出参方向**、不参与任何
  *       算术或判据 ⇒ 非有限值**如实透传**（不静默改写、也不在此拒收）。
+ * @note **rev5 修订（2026-10-20，W98）——rev4 的前提对"包围盒"不成立**：rev4 的
+ *       理由是"不参与任何算术或判据"，但 `bbMin`/`bbMax` 是**下游算术的几何
+ *       基准**（`XnMaterial_Account` 把 `info.bbMin` 当列下标换算的**被减数**
+ *       ⇒ `(int32_t)NaN`（UB）⇒ 野指针写 ⇒ SIGSEGV，W90 实测）。故**包围盒
+ *       （`bbMin`/`bbMax` 六分量）非有限 ⇒ `XN_BAD_PARAM`**，且只报错、绝不修正
+ *       （不夹值、不换缺省），失败时 `*stats` **逐字节未改写**。
+ *       ⚠️ **体量字段（`residualVol`/`removedVol`）维持 rev4 的"如实透传"**——
+ *       它们是**结果**而非**基准**，本仓无"非有限体量被拿去做算术"的已证路径；
+ *       该项**待裁**（负责人 D-131 登记），不得在此默默声称已覆盖。
+ *       `XnStockModel_Create` 产出的模型包围盒**必为有限** ⇒ 本判据只拦**被调用方
+ *       改写**的模型，不拦合法模型。
  */
 XnStatus XnStockModel_Stats(const XnStockModel* model, XnStockModel* stats);
 
