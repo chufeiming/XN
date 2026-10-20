@@ -153,7 +153,7 @@ typedef enum XnSeverity {
 /* ───────────────────────────────────────────────────────────────────────────
  * 刀具段错误码（L2）—— 兼作**工艺安全告警**通道
  * ──────────────────────────────────────────────────────────────────────── */
-#define XN_TOOL_FAULT            XN_MAKE_STATUS(XN_SEG_TOOL, 1)   ///< 刀具定义非法（原因见 XnToolFault 出参）
+#define XN_TOOL_FAULT            XN_MAKE_STATUS(XN_SEG_TOOL, 1)   ///< 刀具定义非法（**本段暂无子分类枚举**——见 23 篇 D-169 ①）
 #define XN_TOOL_OVERLOAD         XN_MAKE_STATUS(XN_SEG_TOOL, 2)   ///< 过载：切削参数超出刀具额定（MILD）
 #define XN_TOOL_FRACTURE_RISK    XN_MAKE_STATUS(XN_SEG_TOOL, 3)   ///< 崩刀风险：切深/切宽/悬伸比超限（MILD）
 
