@@ -100,11 +100,34 @@
  *         在刀路中的**出现序号**（0 起）⇒ 标记个数一旦变化，工位序号**全体错位**。
  *         处置——**W119**（本波）：连刀层与进刀层执行**同一套不变量**（**数量守恒 /
  *         顺序守恒 / 不得后移 / 优先级 STATION > CUT > RETRACT > NONE**），且
- *         **输入无工位标记 ⇒ 产出逐字节不变**；本用例**并入**既有用例（**未新增
+ *         **输入无工位标记 ⇒ 产出逐字节不变**（**口径**：相对于**同一版本**的连刀
+ *         实现 ⇒ 本波 W142 修了连刀层"连接段起点"这一**独立缺陷**后，该"逐字节
+ *         不变"的**基准流**随之更新，见缺口 ⑧）；本用例**并入**既有用例（**未新增
  *         用例名**）断言两层的标记存活、数量、顺序、不后移与优先级。
  *         待裁——优先级已由负责人裁定（无）；连带登记：**CUT 让位后"顺延"与"丢弃"**
  *         的下游差异（`Smooth.cpp` 以 `XN_LINK_CUT` 划分切块 ⇒ 顺延时该切块的首条
  *         归入上一块）见两层文件头的缺口条。
+ *      ⑧ **连刀层的"连接段起点"取上一块的**首点**而非末点**（**W142 已关闭**）——
+ *         四段：
+ *         现象——`src/Motion/Link.cpp` 的块循环末尾 `cur = approach;`（`approach` =
+ *         **该块首条**的 `pt`）⇒ 下一块的连接段（抬刀 / 横移 / 下降）**从上一块的
+ *         首点**起算，而 IR 链上刀具此时在上一块的**末点** ⇒ 连接段首条快移（抬刀
+ *         组首条）的**起点**与实际刀位不符 ⇒ 抬刀段**退化为斜快移**（实测：
+ *         (5,0,0) → (0,0,2)，竖直抬刀应是 (5,0,0) → (5,0,2)）。
+ *         依据——《08 篇》§6.1（连接段应自**实际刀位**起算）+ 连刀层"**不允许一条
+ *         斜着的快移**"。
+ *         处置——**W142**：连刀层把 `cur` 改为**上一块末点的 `pt`**（＝IR 链上的
+ *         实际刀位）⇒ 抬刀组首条的起点 ≡ 实际刀位（**逐块可验**），抬刀段恒竖直。
+ *         **本用例侧的改动**——① 连刀族的黄金参考流**只有一处**变化：抬刀组首条
+ *         的**终点 X** 0.0 → 5.0（用例内已加"与修复前逐条比对"的断言把**作用域**
+ *         钉死：其余 7 条 memcmp 相同）；② 工位标记用例 ⑥ 的产出由 4 条变 5 条
+ *         （**横移段**按实际刀位产出 ⇒ 标记下标 2 → 3）、其余用例的断言**逐条
+ *         不变**；③ 新增一段 W142 断言（**并入**既有用例 `Unit.
+ *         MotionEntryBuildDeterminism`，**未新增用例名**）逐块钉住"起点 ≡ 上一块
+ *         末点 / 抬刀段竖直 / 横移段高度 ≡ 安全高度"。
+ *         待裁——见 `src/Motion/Link.cpp` 文件头缺口 ⑧ 待裁 ①（横移段与"切块首条
+ *         本身是接近快移"的让位关系 ⇒ 被保留的首条接近快移在 IR 链上成为**零长**
+ *         Move）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/{Entry,Smooth,Corner,Link,Toolpath}.h
@@ -112,10 +135,20 @@
  *          Unit.MotionEntryLeadLength、Unit.MotionEntryBuildDeterminism
  *  不变量: 无圆弧的 kind 不要求有效半径；校验失败不写入流；
  *          同一输入两次产出逐字节相同；弧长按**真实扫角**计（旋向参与补全）；
- *          平面圆弧的起点与终点必须落在以 `center` 为心、`radius` 为半径的圆上
+ *          平面圆弧的起点与终点必须落在以 `center` 为心、`radius` 为半径的圆上；
+ *          连刀层的抬刀组首条自**上一块末点**（实际刀位）起算且**竖直**（W142）
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev14 W142：并入**连接段起点**修正的断言（用例
+ *                     `Unit.MotionEntryBuildDeterminism` 内，**未新增用例名**）——
+ *                     连刀层 `XnLink_Connect` 的连接段改自**上一块的末点**（实际
+ *                     刀位）起算 ⇒ 抬刀组首条的**起点 ≡ 实际刀位**、抬刀段**恒
+ *                     竖直**（新断言段：逐块钉住起点 / 竖直 / 横移段高度）。
+ *                     **既有黄金断言同步更新**（逐条清单见交付报告）：连刀族黄金
+ *                     参考流的抬刀组首条**终点 X** 0.0 → 5.0（并新增"与修复前逐条
+ *                     比对"的**作用域**断言）；工位标记用例 ⑥ 的产出 4 条 → 5 条
+ *                     （横移段按实际刀位产出）、标记下标 2 → 3；其余断言逐条不变
  *      2026-10-21  rev13 W119：并入 **D-149 / W119** 的**工位标记**断言（用例
  *                     `Unit.MotionEntryBuildDeterminism` 内，**未新增用例名**）——
  *                     **连刀层**（`XnLink_Connect`）与**进刀层**（`XnEntry_Build`）
@@ -2306,6 +2339,12 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
         XN_CHECK_EQ(MoveAt(lout, 2).kind, XN_MOVE_RAPID);
         XN_CHECK_EQ(MoveAt(lout, 2).link, XN_LINK_RETRACT); // 抬刀组首条
         XN_CHECK_NEAR(MoveAt(lout, 2).pt.z, 2.0, 0.0, "抬刀段终点 Z = 局部安全高度");
+        /* **W142**：抬刀组首条的**起点 ≡ 上一块末点**（实际刀位 `m1` = (5,0,0)）⇒
+         * 抬刀段**竖直**（起点与终点同 XY）。**改前**：本条终点是 (0,0,2)（起点取
+         * **上一块的首点** x = 0.0）⇒ 抬刀段退化为**斜快移** (5,0,0) → (0,0,2)。 */
+        XN_CHECK_NEAR(MoveAt(lout, 2).pt.x, 5.0, 0.0, "抬刀段终点 X = 上一块末点的 X");
+        XN_CHECK_NEAR(MoveAt(lout, 2).pt.y, 0.0, 0.0, "抬刀段终点 Y = 上一块末点的 Y");
+        XN_CHECK_NEAR(MoveAt(lout, 1).pt.x, 5.0, 0.0, "抬刀段起点 = IR 链上的实际刀位");
         XN_CHECK_NEAR(MoveAt(lout, 2).feed, 0.0, 0.0, "快移不进给");
         XN_CHECK_EQ(MoveAt(lout, 3).kind, XN_MOVE_RAPID);
         XN_CHECK_EQ(MoveAt(lout, 3).link, XN_LINK_NONE);
@@ -2632,7 +2671,12 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
             XN_CHECK_TRUE(s1 <= FirstCutIndexFrom(lout, s1));
         }
 
-        /* ── ③ 无工位标记 ⇒ 产出**逐字节不变**（黄金参考流 memcmp）───────────── */
+        /* ── ③ 无工位标记 ⇒ 产出**逐字节不变**（黄金参考流 memcmp）─────────────
+         * **W142**：本参考流相对**修复前**只有**一处**不同——抬刀组首条（`r2`）的
+         * **终点 X**：0.0 → 5.0（连接段的起点由**上一块的首点**修正为**上一块的
+         * 末点** ＝ 实际刀位 `m1` 的 x）⇒ 抬刀段由**斜快移** (5,0,0) → (0,0,2)
+         * 变为**竖直** (5,0,0) → (5,0,2)；其余 7 条**逐字节不变**（下方逐条比对
+         * 把它**钉死**：与修复前的产出相比，**只有**下标 2 的 `pt.x` 不同）。 */
         {
             XnLinkBlock lblk[2];
             MakeLinkBlock(&lblk[0], 0, 2, 0.0);
@@ -2670,8 +2714,8 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
             XnMove r0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 100.0);
             r0.link = XN_LINK_CUT;                    // 块 0 首条补打 CUT
             XnMove r1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 0.0, 100.0);
-            XnMove r2 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 2.0, 0.0);
-            r2.link = XN_LINK_RETRACT;                // 抬刀组首条
+            XnMove r2 = MakeMove(XN_MOVE_RAPID, 5.0, 0.0, 2.0, 0.0);
+            r2.link = XN_LINK_RETRACT;                // 抬刀组首条（W142：自实际刀位起算）
             XnMove r3 = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 2.0, 0.0);
             XnMove r4 = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0);
             XnMove r5 = MakeMove(XN_MOVE_FEED, 15.0, 0.0, 0.0, 100.0);
@@ -2690,6 +2734,48 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
             XN_CHECK_EQ(XnToolpath_Count(ref), 8);
             /* **逐字节**比对（`SameStream` 逐条 memcmp 整条 Move，含填充字节） */
             XN_CHECK_TRUE(SameStream(ref, lout));
+
+            /* ── W142：**改动作用域**被钉死——与**修复前**的产出逐条比对 ────────
+             * **改前**的产出（`cur` 取上一块的**首点**）：唯一与现在不同的是**下标
+             * 2**（抬刀组首条）的**终点 X**：0.0（上一块**首点**的 x）→ 5.0（上一块
+             * **末点**的 x ＝ 实际刀位）⇒ 其余 **7 条逐字节相同**（整条 Move 的
+             * memcmp，含 kind / link / 刀号 / 补偿 / 转速 / 填充字节）⇒ 本次修复
+             * **只**改了"连接段起点"，**没有**顺手改其它行为。 */
+            XnToolpath* pre = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &pre));
+            XN_REQUIRE_TRUE(pre != nullptr);
+            XnMove p0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 100.0);
+            p0.link = XN_LINK_CUT;                    // 块 0 首条补打 CUT
+            XnMove p1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 0.0, 100.0);
+            XnMove p2 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 2.0, 0.0);   // **改前**的抬刀组首条
+            p2.link = XN_LINK_RETRACT;
+            XnMove p3 = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 2.0, 0.0);
+            XnMove p4 = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0);
+            XnMove p5 = MakeMove(XN_MOVE_FEED, 15.0, 0.0, 0.0, 100.0);
+            p5.link = XN_LINK_CUT;                    // 块 1 的 CUT（首条被改写 ⇒ 落在块内第 2 条）
+            XnMove p6 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 100.0);
+            XnMove p7 = MakeMove(XN_MOVE_RAPID, 20.0, 0.0, 2.0, 0.0);
+            p7.link = XN_LINK_RETRACT;                // 末块之后抬到全局安全高度
+            XN_CHECK_STATUS(XnToolpath_Push(pre, &p0));
+            XN_CHECK_STATUS(XnToolpath_Push(pre, &p1));
+            XN_CHECK_STATUS(XnToolpath_Push(pre, &p2));
+            XN_CHECK_STATUS(XnToolpath_Push(pre, &p3));
+            XN_CHECK_STATUS(XnToolpath_Push(pre, &p4));
+            XN_CHECK_STATUS(XnToolpath_Push(pre, &p5));
+            XN_CHECK_STATUS(XnToolpath_Push(pre, &p6));
+            XN_CHECK_STATUS(XnToolpath_Push(pre, &p7));
+            XN_CHECK_EQ(XnToolpath_Count(pre), 8);
+            for (int32_t i = 0; i < 8; ++i) {
+                const XnMove was = MoveAt(pre, i);       // 改前
+                const XnMove now = MoveAt(lout, i);      // 改后
+                if (i == 2) {
+                    XnMove expect = was;                 // 唯一的差异：`pt.x`
+                    expect.pt.x = 5.0;
+                    XN_CHECK_TRUE(memcmp(&expect, &now, sizeof(XnMove)) == 0);
+                } else {
+                    XN_CHECK_TRUE(memcmp(&was, &now, sizeof(XnMove)) == 0);
+                }
+            }
         }
 
         /* ── ④ 优先级：标记落在**切削**首条上 ⇒ STATION 胜出、CUT **顺延** ──── */
@@ -2782,7 +2868,7 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
             XN_CHECK_EQ(MoveAt(lout, 6).link, XN_LINK_CUT);
         }
 
-        /* ── ⑥ 三段式**为空**（下降段未产出）⇒ 首条不被跳过、标记原地保留 ──── */
+        /* ── ⑥ 三段式**无下降段**（首条不被跳过、标记原地保留）──────────────── */
         {
             XnLinkBlock lblk[2];
             MakeLinkBlock(&lblk[0], 0, 2, 0.0);
@@ -2794,8 +2880,12 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
             XnToolpath* lin = nullptr;
             XN_CHECK_STATUS(XnToolpath_Create(sarena, &lin));
             XN_REQUIRE_TRUE(lin != nullptr);
-            /* 两块的首点**同高**（Z = 局部安全高度 2.0）且**同 XY** ⇒ 抬刀组为空
-             * （不抬刀、不横移、无下降段）⇒ 切块 1 的首条**并未被改写**。 */
+            /* 两块的首点**同高**（Z = 局部安全高度 2.0）且**同 XY** ⇒ 抬刀组**不含
+             * 抬刀段与下降段**。**W142**：横移段按**实际刀位**（＝**上一块的末点**
+             * `m1` = (5,0,2)）判定 ⇒ 它与接近点 (0,0,2) 的 **XY 不同** ⇒ **横移段
+             * 产出**（安全高度上的水平转移）⇒ 被保留的切块 1 首条（`m2`）在 IR 链上
+             * 成为**零长**条（见 `src/Motion/Link.cpp` 文件头缺口 ⑧ 待裁 ①）。
+             * **下降段仍未产出** ⇒ 切块 1 的首条**并未被改写**。 */
             XnMove m0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 2.0, 100.0);
             XnMove m1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 2.0, 100.0);
             XnMove m2 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 2.0, 0.0);
@@ -2812,13 +2902,19 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
             XnLinkFault lfault = XN_LINK_FAULT_BUDGET;
             XN_CHECK_STATUS_EQ(XnLink_Connect(&lo, &lplan, lin, lout, &lfault), XN_OK);
             XN_CHECK_EQ(lfault, XN_LINK_FAULT_NONE);
-            XN_CHECK_EQ(XnToolpath_Count(lout), 4);
+            /* **W142**：产出由 4 条变 5 条——多出的是**横移段**（下标 2：(5,0,2) →
+             * (0,0,2)，高度 ≡ 安全高度）⇒ 横移**不**再由切块 1 的首条代劳。 */
+            XN_CHECK_EQ(XnToolpath_Count(lout), 5);
+            XN_CHECK_EQ(MoveAt(lout, 2).kind, XN_MOVE_RAPID);
+            XN_CHECK_EQ(MoveAt(lout, 2).link, XN_LINK_NONE);
+            XN_CHECK_NEAR(MoveAt(lout, 2).pt.x, 0.0, 0.0, "横移段终点 x = 接近点 x");
+            XN_CHECK_NEAR(MoveAt(lout, 2).pt.z, 2.0, 0.0, "横移段高度 = 安全高度");
 
             /* **数量守恒**（改前：首条被**整体跳过** ⇒ 标记所在的 Move **消失**） */
             XN_CHECK_EQ(CountStationMarks(lout), 1);
             const int32_t sIdx = StationMarkIndex(lout, 0);
             XN_CHECK_TRUE(sIdx >= 0);
-            XN_CHECK_EQ(sIdx, 2);
+            XN_CHECK_EQ(sIdx, 3);                      // **W142**：横移段占了下标 2
             XN_CHECK_EQ(MoveAt(lout, sIdx).kind, XN_MOVE_RAPID);
             XN_CHECK_EQ(MoveAt(lout, sIdx).link, XN_LINK_STATION);
             /* **几何位置不变**（该条原地保留 ⇒ 终点不变） */
@@ -2827,6 +2923,103 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
         }
 
         XnArena_Destroy(sarena);
+    }
+
+    /* ── W142：连接段自**实际刀位**（上一块末点）起算（**逐块可验**）──────────
+     *
+     * **现象（修复前）**——连接段（抬刀 / 横移 / 下降）自**上一块的首点**起算，而
+     * IR 链上刀具此时在上一块的**末点** ⇒ 抬刀组首条的**起点**与实际刀位不符 ⇒
+     * 抬刀段**退化为斜快移**（(5,0,0) → (0,0,2)，而竖直抬刀应是 (5,0,0) →
+     * (5,0,2)）；更糟的情形：上一块**末点已下到切削深度**而**首点仍在安全高度**
+     * ⇒ 抬刀段被**静默省略** ⇒ 横移快移**在切削高度横穿**（撞刀方向，D-98：
+     * 漏报 = 过切）。
+     * **依据**——《08 篇》§6.1（连接段应自**实际刀位**起算）+ 本层"**不允许一条斜着
+     * 的快移**"；处置见 `src/Motion/Link.cpp`（块循环末尾 `cur` 取上一块末点）。
+     * **本段断言**——① 每个抬刀组首条的**起点**（IR 链上前一条 Move 的终点）≡
+     * **上一块末点**；② 抬刀段**竖直**（起点与终点同 XY）；③ 横移段的终点 Z ≡
+     * **安全高度**（快移禁区口径）。
+     * @note 本段 `wallRamp = 0`（不走贴壁爬升）⇒ 抬刀组首条恒可要求"竖直"
+     *       （贴壁爬升段按设计**不是**竖直的，见 `src/Motion/Link.cpp` 缺口 ②）。 */
+    {
+        XnLinkOpts wo;
+        memset(&wo, 0, sizeof(wo));
+        XN_CHECK_STATUS(XnLink_Default(&wo));
+        wo.maxGrowFactor = 0.0;                       // 不限预算（隔离预算域）
+        wo.zSafeGlobal = 0.0;                          // <= 0 ⇒ 由块计划 zTop 推得
+        wo.clearance = 2.0;
+        wo.zLocalRise = 2.0;
+        wo.wallClearance = 1.0;
+
+        XnLinkBlock wblk[3];
+        MakeLinkBlock(&wblk[0], 0, 2, 0.0);
+        MakeLinkBlock(&wblk[1], 2, 2, 0.0);
+        MakeLinkBlock(&wblk[2], 4, 2, 0.0);
+        XnLinkPlan wplan;
+        wplan.blocks = wblk;
+        wplan.nBlocks = 3;
+
+        XnArena* w142a = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&w142a, nullptr));
+        XN_REQUIRE_TRUE(w142a != nullptr);
+        XnToolpath* win = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(w142a, &win));
+        XN_REQUIRE_TRUE(win != nullptr);
+        /* 每块 2 条：切块首条是**接近快移**（被三段式改写）+ 一条切削；各块末点
+         * 分别为 (5,0,0) / (15,0,0) / (25,0,0) ⇒ 与各块**首点**皆不同 ⇒ 修复前
+         * （起点取首点）与修复后（起点取末点）的差异**逐块可辨**。 */
+        XnMove w0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0);
+        XnMove w1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 0.0, 100.0);
+        XnMove w2 = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0);
+        XnMove w3 = MakeMove(XN_MOVE_FEED, 15.0, 0.0, 0.0, 100.0);
+        XnMove w4 = MakeMove(XN_MOVE_RAPID, 20.0, 0.0, 0.0, 0.0);
+        XnMove w5 = MakeMove(XN_MOVE_FEED, 25.0, 0.0, 0.0, 100.0);
+        XN_CHECK_STATUS(XnToolpath_Push(win, &w0));
+        XN_CHECK_STATUS(XnToolpath_Push(win, &w1));
+        XN_CHECK_STATUS(XnToolpath_Push(win, &w2));
+        XN_CHECK_STATUS(XnToolpath_Push(win, &w3));
+        XN_CHECK_STATUS(XnToolpath_Push(win, &w4));
+        XN_CHECK_STATUS(XnToolpath_Push(win, &w5));
+        XN_CHECK_EQ(XnToolpath_Count(win), 6);
+
+        XnToolpath* wout = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(w142a, &wout));
+        XN_REQUIRE_TRUE(wout != nullptr);
+        XnLinkFault wfault = XN_LINK_FAULT_BUDGET;     // 哨兵（须被覆盖）
+        XN_CHECK_STATUS_EQ(XnLink_Connect(&wo, &wplan, win, wout, &wfault), XN_OK);
+        XN_CHECK_EQ(wfault, XN_LINK_FAULT_NONE);
+        /* 产出 11 条 = 块 0 的 2 条 + 连接 3 条 + 块 1 的 1 条（首条被改写）
+         * + 连接 3 条 + 块 2 的 1 条 + 末块之后抬刀 1 条 */
+        XN_CHECK_EQ(XnToolpath_Count(wout), 11);
+
+        /* 抬刀组首条（`XN_LINK_RETRACT`）的下标与其**起点**（＝上一块末点） */
+        const int32_t kIdx[3] = { 2, 6, 10 };
+        const double  kStartX[3] = { 5.0, 15.0, 25.0 };  // 上一块末点的 x
+        const double  kStartZ[3] = { 0.0, 0.0, 0.0 };    // 上一块末点的 z
+        for (int i = 0; i < 3; ++i) {
+            const XnMove prev = MoveAt(wout, kIdx[i] - 1);
+            const XnMove cur = MoveAt(wout, kIdx[i]);
+            XN_CHECK_EQ(cur.kind, XN_MOVE_RAPID);
+            XN_CHECK_EQ(cur.link, XN_LINK_RETRACT);
+            /* ① 起点 ≡ 上一块末点（实际刀位） */
+            XN_CHECK_NEAR(prev.pt.x, kStartX[i], 0.0, "抬刀段起点 X = 上一块末点 X");
+            XN_CHECK_NEAR(prev.pt.z, kStartZ[i], 0.0, "抬刀段起点 Z = 上一块末点 Z");
+            /* ② 抬刀段**竖直**（起点与终点同 XY） */
+            XN_CHECK_NEAR(cur.pt.x, prev.pt.x, 0.0, "抬刀段竖直：终点 X = 起点 X");
+            XN_CHECK_NEAR(cur.pt.y, prev.pt.y, 0.0, "抬刀段竖直：终点 Y = 起点 Y");
+            /* ③ 终点 Z ≡ 安全高度（zTop 0.0 + zLocalRise 2.0） */
+            XN_CHECK_NEAR(cur.pt.z, 2.0, 0.0, "抬刀段终点 Z = 安全高度");
+        }
+        /* 横移段的终点 Z ≡ 安全高度（快移禁区口径） */
+        XN_CHECK_NEAR(MoveAt(wout, 3).pt.z, 2.0, 0.0, "横移段高度 = 安全高度");
+        XN_CHECK_NEAR(MoveAt(wout, 7).pt.z, 2.0, 0.0, "横移段高度 = 安全高度");
+        /* 确定性：同一输入两次连刀 ⇒ 产出**逐字节**相同 */
+        XnToolpath* wout2 = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(w142a, &wout2));
+        XN_REQUIRE_TRUE(wout2 != nullptr);
+        wfault = XN_LINK_FAULT_BUDGET;
+        XN_CHECK_STATUS_EQ(XnLink_Connect(&wo, &wplan, win, wout2, &wfault), XN_OK);
+        XN_CHECK_TRUE(SameStream(wout, wout2));
+        XnArena_Destroy(w142a);
     }
 
     /* ── D-149 / W119：**进刀层**的工位标记（`XN_LINK_STATION`）贯通 ──────────
