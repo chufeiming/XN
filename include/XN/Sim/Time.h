@@ -80,6 +80,15 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev10  **D-187 ①：补「两族的 `0` 语义不同」的逐入口口径**（W153
+ *                    实测暴露的**门面 vs 直调分叉**的**契约面澄清**，纯注释、零布局
+ *                    变化、零 ABI 破坏）：① `XnSimTimeOpts`（**只属于自带 `mach` 的
+ *                    `Compute` / `ComputeStations` 族**）⇒ `feedOverride` /
+ *                    `rapidOverride` 的缺省来源是 **`<= 0` ⇒ 取机床默认**（机床值也
+ *                    `<= 0` ⇒ 1.0）⇒ 与 `src/Sim/Time.cpp` 既有归一**逐字同款**；
+ *                    ② `XnSimTime_EffectiveFeed` / `…Ex` 是**纯函数**（**无机床句柄**）
+ *                    ⇒ 形参 **`0` = 不额外缩放** ⇒ ⇒ **两族的 `0` 语义不同**
+ *                    （**层级职责之别，不是矛盾**）⇒ **宿主不得混读**。
  *      2026-10-21  rev9  **D-186 ④：补「工时不含『机床当前位 → 刀路起点』趋近段」的
  *                    口径声明注记**（W156 查实 + 实测：**缺失 0.2 ~ 0.9 s**，占比
  *                    **0.332% ~ 33.333%**；短刀路偏高得多）⇒ **口径声明，不是缺陷**
@@ -226,7 +235,21 @@ typedef struct XnSimTimeBreakdown {
  */
 typedef int32_t (*XnSimAirCutProbe)(void* ctx, int32_t moveIndex);
 
-/// 工时核算选项（版本化）[EVOLVING]
+/** 工时核算选项（版本化）[EVOLVING]
+ *
+ * @note ⚠️ **本结构体只属于「工时层自带机床」那一族**（`XnSimTime_Compute` 与
+ *       `XnSimTime_ComputeStations`）——这两个入口**自带 `mach` 句柄** ⇒ ⇒ 本结构体里
+ *       `feedOverride` / `rapidOverride` 的缺省来源是 **`<= 0` ⇒ 取机床默认**
+ *       （机床值也 `<= 0` ⇒ 取 1.0 不缩放）⇒ 与 `src/Sim/Time.cpp` 的既有归一
+ *       **逐字同款**（D-187 ①）。
+ * @note ⚠️ **与纯函数族的 `0` 语义不同**（**不是矛盾，是层级职责之别**，D-187 ①）：
+ *       `XnSimTime_EffectiveFeed` 与 `XnSimTime_EffectiveFeedEx` 是**纯函数**
+ *       （**没有机床句柄**）⇒ 它们的 `feedOverride` 形参 **`0` = 不额外缩放**
+ *       （**没有机床默认可回落**）⇒ ⇒ **宿主不要把两族的 `0` 读成同一件事**。
+ * @note ⚠️ **门面路径**（`XnSim_Run` / `XnSim_RunStations`）**自己解析**机床默认倍率
+ *       （`src/Sim/Sim.cpp`）⇒ 它的 `opts` **不是**本结构体 ⇒ 门面那条路另有
+ *       `XnSimOpts.feedOverride`（口径**同款**：`<= 0` ⇒ 取机床默认）。
+ */
 typedef struct XnSimTimeOpts {
     int32_t         structSize;        ///< 必须为 `sizeof(XnSimTimeOpts)`
     int32_t         settleOnRapid;     ///< 非 0 = 快移后计一次定位稳定（默认 1）
@@ -237,8 +260,8 @@ typedef struct XnSimTimeOpts {
     double          toolChangeSec;     ///< 一次 ATC 换刀耗时（s；0 = 不计）
     double          orientSec;         ///< 一次主轴定向耗时（s；0 = 不计）
     double          rapidRateMmPerMin; ///< 快移速率（mm/min；0 = 由机床 `limit` 推导）
-    double          feedOverride;      ///< 进给倍率（0 = 用机床默认 `feedOverride`）
-    double          rapidOverride;     ///< 快移倍率（0 = 用机床默认 `rapidOverride`）
+    double          feedOverride;      ///< 进给倍率（**`<= 0` = 用机床默认 `feedOverride`**）
+    double          rapidOverride;     ///< 快移倍率（**`<= 0` = 用机床默认 `rapidOverride`**）
     XnHandle        mach;              ///< 机床句柄（0 = 不读机床，取保守缺省）
     XnHandle        tool;              ///< 刀具句柄（0 = 不读刀具）
     XnSimAirCutProbe airCut;           ///< 空切判别回调（可空 = 不区分空切）
@@ -250,7 +273,10 @@ typedef struct XnSimTimeOpts {
  * @param[in]  mv           Move（只读）。
  * @param[in]  tool         刀具（可空 = 无刀具信息，按名义进给处理）。
  * @param[in]  spindle      主轴参数（可空 = 无封顶约束）。
- * @param[in]  feedOverride 进给倍率（0 = 不额外缩放）。
+ * @param[in]  feedOverride 进给倍率（**`0` = 不额外缩放**——本入口是**纯函数**、
+ *                            **没有机床句柄** ⇒ **取不到机床默认** ⇒ 与
+ *                            `XnSimTimeOpts.feedOverride` 的「`<= 0` ⇒ 取机床默认」
+ *                            **语义不同**（D-187 ①：层级职责之别，不是矛盾））。
  * @param[out] capped       接收"是否因封顶而降速"标志（可空）。
  * @return 实际进给（mm/min）；该 Move 不参与切削时返回 0。
  * @note **恒线速段必须按实际转速反算**（10 篇 §6）：
