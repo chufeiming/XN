@@ -42,13 +42,13 @@
  *      ③ 逐刀位明细数组的长度**恒等于 Move 数**（含未解出的点），故调用方
  *         必须按 Move 数预分配；容量不足时本层返回 `XN_OVERFLOW` 并**写出
  *         需求数**（两段式失败契约）。
- *      ④ `XnIkXf_SelectStation` **不校核** `XnIkStation.structSize`：冻结头
- *         （`include/XN/IK/PostXf.h:93`）写"必须为 `sizeof(XnIkStation)`"，而
- *         本入口只校核空指针与序号越界 ⇒ 与同族版本化入口（`XnIkXf_Compose` /
- *         `XnIkXf_SolveMove` / `XnIkXf_SolvePath` **均**校核版本头）**不一致**。
- *         **处置**——本批（W96 浮点审计）**不改判据**：改它属**行为变更**（会拒掉
- *         未写版本头的既有调用方），超出"审计浮点入参"的范围 ⇒ **登记待裁**
- *         （请负责人裁决：补版本头校核，或修订头注释）。
+ *      ④ `XnIkXf_SelectStation` 的 `XnIkStation.structSize` 校核（**已兑现**，rev8）：
+ *         W96 批登记的契约缺口——本入口当时**只校核空指针与序号越界**，而同族
+ *         版本化入口（`XnIkXf_Compose` / `XnIkXf_SolveMove` / `XnIkXf_SolvePath`
+ *         **均**校核版本头）⇒ 同族口径不一致。经负责人裁决（0.2.0 清单第 6 项，
+ *         D-137 ③③）**统一到"校"** ⇒ 本入口**新增**校核 `list[seq].structSize`
+ *         （**只校被访问的那一个**）⇒ 不符 ⇒ `XN_BAD_PARAM`（**不静默按旧布局
+ *         解释**）。**行为变更**：不预置版本头的调用方会被拒。
  *
  *      **非有限浮点入参（D-88 / D-64 全树审计；rev2 已兑现）**：
  *      `XnIkXf_SwappedWcs` 的**全部浮点入参**——预旋转角 `rotaryDeg`、附加平移
@@ -84,8 +84,8 @@
  *      **处置**——只补校验、只报错，**绝不修正**（不夹 0、不换缺省）；校验在
  *      **任何落笔之前** ⇒ 失败不改写出参；**判据只管非有限**（`rotary = 0`、
  *      `shift = 0` 皆合法）。
- *      ④ `XnIkXf_SelectStation` **不读**任何浮点字段（只做序号越界校核并回传
- *         `&list[seq]` 的**借用视图**）⇒ 第三类浮点入参审计（结构体承载浮点）
+ *      ④ `XnIkXf_SelectStation` **不读**任何浮点字段（只做空指针 / 序号越界 /
+ *         **版本头**校核并回传 `&list[seq]` 的**借用视图**）⇒ 第三类浮点入参审计（结构体承载浮点）
  *         对本入口的处置是 **NA（不适用）**：按 D-94 口径「**不读 ⇒ 不判**」，
  *         对一个**不读**的字段做非有限校验属**过度校验**（把出参当入参去校验）。
  *         **实测**（W96 离屏探针）：`part.z` 的三个分量分别喂 NaN / ±Inf ⇒
@@ -115,6 +115,18 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev8  W104（0.2.0 清单第 6 项 · **IK 侧**，负责人裁决）：
+ *                    `XnIkXf_SelectStation` **新增**校核 `list[seq].structSize`
+ *                    （**只校被访问的那一个**）⇒ 不符 ⇒ `XN_BAD_PARAM`
+ *                    （**不静默按旧布局解释**）⇒ 与同族 `XnIkXf_Compose` /
+ *                    `XnIkXf_SolveMove` / `XnIkXf_SolvePath` 口径**统一**（此前
+ *                    **唯独本入口不校** ⇒ 同族口径不一致）。校核置于**任何落笔
+ *                    之前** ⇒ 失败时 `*out` **逐字节未改写**（哨兵实测）；**合法
+ *                    路径行为逐位不变**（仍回传 `&list[seq]` 的同一借用视图）；
+ *                    **未被访问**的元素的版本头不符 ⇒ **不拒**（本入口不读它）。
+ *                    **行为变更**（"不预置版本头"的既有调用方会被拒）⇒ 属 0.2.0
+ *                    批次；**既有守卫的判据与错误码一字不动**（D-102 ①）；
+ *                    **零布局变化**。
  *      2026-10-20  rev7  W103：第三类浮点入参审计（`XnMove` 承载的 16 键）**结论
  *                    登记**——`XnIkXf_SolveMove` 的 `mv->pt` 三分量与 `mv->axis`
  *                    三分量处置 = **PRE-EXISTING**：本入口**只**把这两个字段交给
@@ -268,7 +280,7 @@ extern "C" XnStatus XnIkXf_Compose(const XnKinChain* chain, const XnWcs* wcs, Xn
 // ── 按工位合成"工件系 → 机床系"的复合变换（换面 / 换装夹）────────────────────
 //
 // **D-135**：站位的浮点承载此前**全树无消费点**（`XnIkXf_SelectStation` 只校序号
-// 并回传借用视图）⇒ 换面换装夹的**安装位姿不可表达**（宿主能自己把
+// 与版本头并回传借用视图）⇒ 换面换装夹的**安装位姿不可表达**（宿主能自己把
 // `&station.wcs` 传给 `Compose`，却**根本写不出** `station.part`）⇒ 本入口把
 // 站位自带的坐标系与安装系落进复合变换 ⇒ **"换面即换工位"可执行**。
 //
@@ -286,9 +298,8 @@ extern "C" XnStatus XnIkXf_ComposeStation(const XnIkStation* st, XnIkXf* out)
     }
     if (st->structSize != static_cast<int32_t>(sizeof(XnIkStation))) {
         // 版本化结构体：布局不符即拒（**不静默重解释**）。
-        // ⚠️ 与同族 `XnIkXf_SelectStation`（**不**校 `structSize`）的**显式
-        // 不对称**：新入口**无既有调用方**要照顾 ⇒ 按全仓惯例校；改
-        // `SelectStation` 属行为变更 ⇒ 已登记为 0.2.0 清单项（D-137 ③③）。
+        // 与同族 `XnIkXf_SelectStation` 的口径**现已统一**（rev8 / 0.2.0 清单
+        // 第 6 项 · IK 侧）：两者**都**校 `structSize` ⇒ 同族口径一致。
         return XN_BAD_PARAM;
     }
     if (out->structSize != static_cast<int32_t>(sizeof(XnIkXf))) {
@@ -392,15 +403,23 @@ extern "C" XnStatus XnIkXf_SwappedWcs(const XnWcs* base, double rotaryDeg,
 
 // ── 按序号取加工工位（换面 / 换装夹）───────────────────────────────────────
 //
-// **本入口不读任何浮点字段**：只校核空指针与序号越界，然后回传 `&list[seq]` 的
-// **借用视图**（不拷贝、不变换、不消费任何分量）⇒ 按 D-94 口径「**不读 ⇒ 不判**」
-// **不做**非有限校验（对一个不读的字段做跨域校验属**过度校验**）。
+// **本入口不读任何浮点字段**：只校核空指针、序号越界与**被访问元素**的版本头，
+// 然后回传 `&list[seq]` 的**借用视图**（不拷贝、不变换、不消费任何分量）⇒ 按 D-94
+// 口径「**不读 ⇒ 不判**」**不做**非有限校验（对一个不读的字段做跨域校验属
+// **过度校验**）。
 //
 // **实测**（W96 离屏探针）：`part.z` 的三个分量分别喂 NaN / ±Inf ⇒ 仍返回
 // `XN_OK`、仍回传**同一借用视图**、调用方数组**逐字节未被改写** ⇒ 佐证"确实不读"。
 //
-// ⚠️ 本入口**未校核** `XnIkStation.structSize`（与同族版本化入口不一致）——已作为
-// 契约缺口 ④ 登记在文件头，待负责人裁决；本批不改判据（属行为变更）。
+// **版本头校核（0.2.0 清单第 6 项 · IK 侧 · W104）**：同族的 `XnIkXf_Compose` /
+// `XnIkXf_SolveMove` / `XnIkXf_SolvePath` **都**校 `structSize`，唯独本入口此前
+// **不校** ⇒ 同族口径不一致 ⇒ 统一到"**校**"：**不静默按旧布局解释**。
+//
+// **只校被访问的那一个**（`list[seq]`）：本入口**不读**其它元素 ⇒ 按 D-94 的
+// `NA` 口径「**不读 ⇒ 不判**」**不扫全数组**（扫全数组属**过度校验** ⇒ 会误拒
+// 合法调用方）。
+//
+// **置于任何落笔之前** ⇒ 失败时 `*out` **逐字节未改写**（哨兵实测）。
 extern "C" XnStatus XnIkXf_SelectStation(const XnIkStation* list, int32_t n, int32_t seq,
                                         const XnIkStation** out)
 {
@@ -409,6 +428,13 @@ extern "C" XnStatus XnIkXf_SelectStation(const XnIkStation* list, int32_t n, int
     }
     if (seq < 0 || seq >= n) {
         return XN_BAD_PARAM;                            // 序号越界
+    }
+    // 版本化结构体：布局不符即拒（**不静默重解释**）——与同族其它入口口径统一
+    // （0.2.0 清单第 6 项 · IK 侧）。
+    // ⚠️ **只校被访问的那一个**（`list[seq]`）：本入口不读其它元素 ⇒ 不扫全数组
+    //     （扫全数组属**过度校验** ⇒ 会误拒合法调用方）。
+    if (list[seq].structSize != static_cast<int32_t>(sizeof(XnIkStation))) {
+        return XN_BAD_PARAM;                            // 版本头不符（不静默按旧布局解释）
     }
     *out = &list[seq];                                 // 借用视图（生命周期随 list）
     return XN_OK;

@@ -369,7 +369,9 @@ XnStatus XnProject_Write(const XnProject* proj, const XnFormatLimits* limits,
  * @param[in]  arena  Arena（各表在其中分配）。
  * @param[out] out    接收读出结果（`out->structSize` 必须为 `sizeof(XnProjectLoad)`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或记录含非有限实数**
+ *         （机床 / 刀具 / 工序的浮点承载 ⇒ **读回即拒**，判在落笔之前 ⇒
+ *         `out->project` 逐字节未改写）。
  * @retval XN_IO_FAULT 魔数不匹配或容器结构非法。
  * @retval XN_IO_VERSION 主版本不兼容。
  * @retval XN_IO_CRC 头部或段 CRC 不符（**整文件拒绝**）。

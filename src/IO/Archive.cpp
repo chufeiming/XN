@@ -63,9 +63,16 @@
  *         施加，是一条**空头支票**）；`maxStringBytes` 在本层**无适用点**
  *         （归档格式里没有字符串字段——标记/操作全是数值）⇒ 归一化已接上，
  *         但**无比较点**（如实登记，不凭空造字符串）。
- *         ⚠️ **待裁**：`XnArchive_AskMarks` / `XnArchive_ReplayToMark` 的冻结
- *         签名**没有 `limits` 参数** ⇒ 宿主在这两个入口**无法收紧**任何上限
- *         （只能用引擎默认）；公共头已冻结 ⇒ 本组无权改签名。
+ *         ⚠️ **已关闭**（rev4；0.2.0 清单第 3 项）：`XnArchive_AskMarks` /
+ *         `XnArchive_ReplayToMark` 的冻结签名**没有 `limits` 参数** ⇒ 宿主在这
+ *         两个入口**无法收紧**任何上限（只能用引擎默认）——本波按负责人**逐字指定**
+ *         的签名增了 `limits`（可空 = 用引擎默认）⇒ 两个入口的 `ResolveLimits`
+ *         **不再写死 `nullptr`** ⇒ 宿主可收紧 `maxBytes` / `maxRecords` /
+ *         `maxDepth`（"宿主可收紧、不可放宽到超过引擎默认"两条规则同时兑现）。
+ *         新增比较点：`XnArchive_AskMarks` 的**标记表项数**（`maxRecords`）、
+ *         两个入口的**整档字节数**（`maxBytes`，与 `XnArchive_Read` 同口径）。
+ *         ⚠️ **待裁**：`maxStringBytes` 在归档格式里**仍无适用点**（无字符串字段）——
+ *         归一化已接上，但**无比较点**（本层不凭空造字符串）。
  *
  *      **回放结果不带"存活记录数"**（rev2，clang 构型暴露的死变量清理）：内容区
  *      的快照区**没有条数字段**——记录区由**内容区长度**界定（读侧自己重数，见
@@ -81,6 +88,17 @@
  *  线程:   immutable（纯编解码与回放，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  0.2.0 清单第 3 项（**签名变更**）：`XnArchive_AskMarks` /
+ *                    `XnArchive_ReplayToMark` 增 `limits` 参数（可空 = 用引擎默认）
+ *                    ⇒ 两个入口的 `ResolveLimits` 不再写死 `nullptr` ⇒ 宿主可收紧
+ *                    `maxBytes` / `maxRecords` / `maxDepth`（"不可放宽到超过引擎
+ *                    默认"的口径不变）。新增比较点：`AskMarks` 的**标记表项数**
+ *                    （`maxRecords`，**分配前**判定）、两入口的**整档字节数**
+ *                    （`maxBytes`，与 `XnArchive_Read` 同口径）、`ReplayToMark` 的
+ *                    **记录数**（`nMarks + nOps`，与 `XnArchive_Read` 同口径）。
+ *                    失败契约不变：除 `XN_OVERFLOW` 外的一切失败**不写** `*n` 与
+ *                    `buf`；**既有守卫的判据与错误码一字未动**（D-102 ①）。
+ *                    公共头改动**由负责人逐字指定**（`include/XN/IO/Archive.h`）。
  *      2026-10-20  rev3  兑现 `XnFormatLimits` 的"宿主可收紧"契约（D-115）：
  *                    `ResolveLimits` 补齐 `maxRecords` / `maxDepth` /
  *                    `maxStringBytes` 三项归一化（逐字段 `min(宿主, 默认)`
@@ -488,8 +506,8 @@ XnStatus XnArchive_Read(const uint8_t* data, int64_t len, const XnFormatLimits* 
 }
 
 // ── 枚举标记点（两段式）──────────────────────────────────────────────────
-XnStatus XnArchive_AskMarks(const uint8_t* data, int64_t len, XnArchiveMark* buf,
-                             int32_t cap, int32_t* n) {
+XnStatus XnArchive_AskMarks(const uint8_t* data, int64_t len, const XnFormatLimits* limits,
+                             XnArchiveMark* buf, int32_t cap, int32_t* n) {
     if (data == nullptr || n == nullptr) {
         return XN_BAD_PARAM;
     }
@@ -499,7 +517,11 @@ XnStatus XnArchive_AskMarks(const uint8_t* data, int64_t len, XnArchiveMark* buf
     if (cap > 0 && buf == nullptr) {
         return XN_BAD_PARAM;
     }
-    const XnFormatLimits lim = ResolveLimits(nullptr);
+    const XnFormatLimits lim = ResolveLimits(limits);
+    // 整档字节上限（与 `XnArchive_Read` **同口径**：宿主可收紧 ⇒ 收紧生效）。
+    if (len > lim.maxBytes) {
+        return XN_IO_LIMIT;
+    }
     XnArena* arena = nullptr;
     XnStatus st = XnArena_Create(&arena, nullptr);
     if (!XN_SUCCEEDED(st)) {
@@ -520,6 +542,14 @@ XnStatus XnArchive_AskMarks(const uint8_t* data, int64_t len, XnArchiveMark* buf
             nMarks = cv.nMarks;
             marksOffset = pay + cv.marksOffset;
         }
+    }
+    // 标记表项数上限（`XNFormat.h:189` "单段记录数上限"）：本入口只枚举**标记表**
+    // ⇒ 记录数 = 标记表项数（`XnArchive_Read` 同族口径数的是 `nMarks + nOps`——
+    // 那里两个表都要读进来）。**分配前**判定（ADR-11）⇒ 宿主的 `maxRecords`
+    // 收紧可拒读（`maxRecords` 的比较点本层此前只落在 `XnArchive_Read` 与
+    // `XnArchive_ReplayToMark` 的快照区 ⇒ 本入口是第三个比较点）。
+    if (XN_SUCCEEDED(st) && static_cast<int64_t>(nMarks) > lim.maxRecords) {
+        st = XN_IO_LIMIT;
     }
     if (XN_SUCCEEDED(st) && nMarks > cap) {
         *n = nMarks;          // `XN_OVERFLOW` 必须写出需求数
@@ -555,7 +585,8 @@ void EmitRecord(uint8_t* dst, const Slot& s, const uint8_t* content) {
 }  // namespace
 
 XnStatus XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId,
-                                 XnArena* arena, XnArchiveContent* out) {
+                                 const XnFormatLimits* limits, XnArena* arena,
+                                 XnArchiveContent* out) {
     if (data == nullptr || arena == nullptr || out == nullptr) {
         return XN_BAD_PARAM;
     }
@@ -565,7 +596,11 @@ XnStatus XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId
     if (out->structSize != static_cast<int32_t>(sizeof(XnArchiveContent))) {
         return XN_BAD_PARAM;
     }
-    const XnFormatLimits lim = ResolveLimits(nullptr);
+    const XnFormatLimits lim = ResolveLimits(limits);
+    // 整档字节上限（与 `XnArchive_Read` **同口径**：宿主可收紧 ⇒ 收紧生效）。
+    if (len > lim.maxBytes) {
+        return XN_IO_LIMIT;
+    }
     const uint8_t* metaBytes = nullptr;
     int64_t metaLen = 0;
     const uint8_t* pay = nullptr;
@@ -588,6 +623,12 @@ XnStatus XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId
     ContentView cv;
     if (!XN_SUCCEEDED(ParseContentHeader(pay, payLen, &cv))) {
         return XN_IO_MALFORMED;
+    }
+    // 记录数上限（`XNFormat.h:189` "单段记录数上限"；与 `XnArchive_Read` **同口径**：
+    // 记录数 = 标记表项数 + 操作表项数）⇒ 宿主可收紧。**分配前**判定（ADR-11）。
+    const int64_t recCount = static_cast<int64_t>(cv.nMarks) + static_cast<int64_t>(cv.nOps);
+    if (recCount > lim.maxRecords) {
+        return XN_IO_LIMIT;
     }
     // ── 标记表 ───────────────────────────────────────────────────────────
     XnArchiveMark* marks = nullptr;

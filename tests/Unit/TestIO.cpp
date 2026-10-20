@@ -76,6 +76,16 @@
  *         **只报错、绝不修正**；拒绝**早于任何分配与落笔** ⇒ 出参**逐字节未改写**
  *         + Arena **未分配**）。**反向判据**：`0` 与负值是**合法**容差 ⇒ 不得
  *         被拒（防过度校验 ⇒ 防误拒合法调用方）。
+ *      ⑩ **归档两入口的 `limits` 参数**（rev7，0.2.0 清单第 3 项）：`XnArchive_
+ *         AskMarks` / `XnArchive_ReplayToMark` 增 `limits`（**可空 = 引擎默认**）
+ *         ⇒ 宿主**可收紧**（收紧 ⇒ `XN_IO_LIMIT`、出参未改写、入参未被就地改写）
+ *         / **不可放宽**（超过引擎默认 ⇒ 被夹 ⇒ 与默认路径**逐位相同**）。
+ *      ⑪ **读回路径的非有限拒绝**（rev7，0.2.0 清单第 10 项前半）：机床 / 刀具 /
+ *         工序三族的浮点承载此前**只搬运不判定** ⇒ 外来工程文件里的非有限浮点会
+ *         **原样进引擎**（零告警）；而建机期 / 建刀期的守卫**不支配**读回路径
+ *         ⇒ 读端必须**自守**：非有限 ⇒ **`XN_BAD_PARAM`**、**只报错不修正**、
+ *         **出参逐字节未改写**。**反向判据**：本波**不判**的族（装夹族）带 `NaN`
+ *         ⇒ **不得被拒**；`0` / 负数等**合法值域**⇒ **不得被拒**。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/IO/{Archive,CL,Project,XNFormat}.h、XN/Motion/Toolpath.h
@@ -88,6 +98,16 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev7  0.2.0 清单第 3 项 + 第 10 项（前半）：并入**归档两入口的
+ *                    `limits` 参数**（说明段 ⑩）与**读回路径的非有限拒绝**（说明段
+ *                    ⑪）的判别性断言——前者：收紧 ⇒ `XN_IO_LIMIT` + 出参未改写 +
+ *                    入参未被就地改写，放宽 ⇒ 被夹到引擎默认 ⇒ 与默认路径**逐位
+ *                    相同**；后者：机床 / 刀具 / 工序三族 × 十个浮点承载 ×
+ *                    {`NaN`, `+Inf`, `-Inf`} ⇒ 读端报 **`XN_BAD_PARAM`**、
+ *                    `out->project` **逐字节未改写**，另含**反向判据**（装夹族
+ *                    （本波不判）带 `NaN` ⇒ 不拒；`0` / 负数等合法值域 ⇒ 不拒）。
+ *                    **未新增用例名**（用例声明清单在 `tests/Framework/TestMain.cpp`，
+ *                    不在本组独占范围）。
  *      2026-10-20  rev6  W97（第三类浮点入参审计）：并入**三个容差的非有限拒绝**
  *                    的判别性断言（说明段 ⑨）——在既有用例
  *                    `Unit.IoFormatFailurePaths` 内新增 ⑪-b-9：三个容差 ×
@@ -883,15 +903,16 @@ XN_TEST(Unit, IoFormatFailurePaths)
             memset(&deep, 0, sizeof(deep));
             deep.structSize = static_cast<int32_t>(sizeof(XnArchiveContent));
             deep.nMarks = 777;                              // 哨兵
-            XN_CHECK_STATUS(XnArchive_ReplayToMark(arcBytes.data, arcBytes.bytes, 10, arena, &deep));
+            XN_CHECK_STATUS(XnArchive_ReplayToMark(arcBytes.data, arcBytes.bytes, 10, nullptr,
+                                                   arena, &deep));
             XN_CHECK_EQ(deep.nMarks, 0);                    // 成功路径：产出纯快照（标记表为空）
 
             XnArchiveContent tooDeep;
             memset(&tooDeep, 0, sizeof(tooDeep));
             tooDeep.structSize = static_cast<int32_t>(sizeof(XnArchiveContent));
             tooDeep.nMarks = 777;                           // 哨兵
-            XN_CHECK_STATUS_EQ(XnArchive_ReplayToMark(arcBytes.data, arcBytes.bytes, 100, arena,
-                                                      &tooDeep),
+            XN_CHECK_STATUS_EQ(XnArchive_ReplayToMark(arcBytes.data, arcBytes.bytes, 100, nullptr,
+                                                      arena, &tooDeep),
                                XN_IO_LIMIT);
             XN_CHECK_EQ(tooDeep.nMarks, 777);               // 失败不改写调用方出参
         }
@@ -1159,6 +1180,246 @@ XN_TEST(Unit, IoFormatFailurePaths)
             }
             XN_NOTE("W97 实测：三个容差任一为 NaN/±Inf ⇒ 校验入口与写入口均报 "
                     "XN_BAD_PARAM，出参逐字节未改写、Arena 未分配；0 与负值仍合法");
+        }
+
+        /* ⑪-b-10 **0.2.0 第 10 项（前半）：读回路径的非有限拒绝**——机床 / 刀具 /
+         *   工序三族的浮点承载此前**只搬运不判定**（写端 `BinF64` **原样写**、读端
+         *   `RdF64` **原样读**）⇒ 外来工程文件里的非有限浮点会**原样进引擎**（零
+         *   告警）。而建机期（`XnMachine_Create`）/ 建刀期（`XnTool_Create`）的守卫
+         *   **不支配**读回路径 ⇒ 读端必须**自守**。
+         *   ⇒ 非有限 ⇒ **`XN_BAD_PARAM`**（"调用方责任"：文件里存了非有限浮点）、
+         *   **只报错不修正**（不夹值、不换缺省、不静默钳制）、**只判非有限**
+         *   （`0` 与负值是合法语义）、**出参逐字节未改写**。
+         *   ⚠️ **写端尚未对称**（待裁项 ⑪）：写端仍**原样写出**非有限值 ⇒ 本块
+         *   **用写端造出坏文件**（这既是造坏文件的手段，也是该缺口的可复现证据）。 */
+        {
+            const double kNan = std::numeric_limits<double>::quiet_NaN();
+            const double kInf = std::numeric_limits<double>::infinity();
+            const double kBad[3] = { kNan, kInf, -kInf };
+
+            /* 造一条**自洽**的工程：1 台机床 + 1 把刀 + 1 道工序（带 1 个参数）。 */
+            XnProjectMachine mach;
+            memset(&mach, 0, sizeof(mach));
+            mach.structSize = static_cast<int32_t>(sizeof(XnProjectMachine));
+            mach.id = 11;
+            mach.settleTimeMs = 100;
+            mach.name = "M1";
+            mach.chain.nJoints = 3;
+            mach.chain.kin = XN_KIN_3AXIS;
+            mach.spindle.rpmMin = 1000;
+            mach.spindle.rpmMax = 8000;
+            mach.spindle.powerKw = 15.0;
+            mach.spindle.torqueNm = 80.0;
+            mach.feedOverride = 1.0;
+            mach.rapidOverride = 1.0;
+
+            XnProjectTool tool;
+            memset(&tool, 0, sizeof(tool));
+            tool.structSize = static_cast<int32_t>(sizeof(XnProjectTool));
+            tool.id = 21;
+            tool.number = 1;
+            tool.gauge = 1;
+            tool.kind = XN_TOOL_MILL;
+            tool.geom = XN_GEOM_FLAT;
+            tool.name = "T1";
+            tool.dia = 10.0;
+            tool.cornerR = 0.5;
+            tool.fluteLen = 20.0;
+            tool.fluteZ = 3.0;
+            tool.shankDia = 6.0;
+            tool.fluteToHolder = 25.0;
+            tool.fluteRake = 0.0;
+            tool.fluteHelix = 30.0;
+            tool.wearR = 0.0;
+            tool.maxVc = 120.0;
+            tool.maxFz = 0.05;
+            tool.maxAe = 2.0;
+            tool.maxAp = 5.0;
+            tool.balance = 0.0;
+
+            XnProjectParam prm;
+            memset(&prm, 0, sizeof(prm));
+            prm.structSize = static_cast<int32_t>(sizeof(XnProjectParam));
+            prm.type = XN_PROJPARAM_REAL;
+            prm.key = "stepdown";
+            prm.text = nullptr;
+            prm.num = 1.5;
+            prm.refId = -1;
+            prm.vec[0] = 0.5;
+            prm.vec[1] = 0.0;
+            prm.vec[2] = 0.0;
+
+            XnProjectOperation op;
+            memset(&op, 0, sizeof(op));
+            op.structSize = static_cast<int32_t>(sizeof(XnProjectOperation));
+            op.id = 31;
+            op.groupId = -1;                                // 无工序组（-1 = 无，合法）
+            op.toolId = tool.id;                            // 引用闭合
+            op.number = 1;
+            op.seq = 1;
+            op.enabled = 1;
+            op.simulated = 0;
+            op.stockAllow = 0.5;
+            op.strategyVersion = 1;
+            op.strategy = "profile";
+            op.comment = nullptr;
+            op.nParams = 1;
+            op.params = &prm;
+
+            XnProject base;
+            memset(&base, 0, sizeof(base));
+            base.structSize = static_cast<int32_t>(sizeof(XnProject));
+            base.meta.structSize = static_cast<int32_t>(sizeof(XnProjectMeta));
+            base.meta.versionMajor = 1;
+            base.meta.versionMinor = 0;
+            base.meta.unit = XN_UNIT_MM;
+            base.meta.feedUnit = XN_UNIT_MM_MIN;
+            base.meta.strategyVersion = 1;
+            base.nMachines = 1;
+            base.machines = &mach;
+            base.nTools = 1;
+            base.tools = &tool;
+            base.nOperations = 1;
+            base.operations = &op;
+
+            /* ① **合法路径逐位不变**：默认上限 ⇒ 写得进、读得回，浮点**逐位相同**。 */
+            {
+                XnBytes good;
+                memset(&good, 0, sizeof(good));
+                good.structSize = static_cast<int32_t>(sizeof(XnBytes));
+                XN_CHECK_STATUS(XnProject_Write(&base, nullptr, arena, &good));
+                XN_REQUIRE_TRUE(good.bytes > 0);
+                XnProjectLoad load;
+                memset(&load, 0, sizeof(load));
+                load.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+                XN_CHECK_STATUS(XnProject_Read(good.data, good.bytes, nullptr, arena, &load));
+                XN_CHECK_EQ(load.project.nMachines, 1);
+                XN_CHECK_EQ(load.project.nTools, 1);
+                XN_CHECK_EQ(load.project.nOperations, 1);
+                XN_REQUIRE_TRUE(load.project.machines != nullptr);
+                XN_REQUIRE_TRUE(load.project.tools != nullptr);
+                XN_REQUIRE_TRUE(load.project.operations != nullptr);
+                {
+                    double got = load.project.machines[0].spindle.powerKw;
+                    double want = 15.0;
+                    XN_CHECK_TRUE(memcmp(&got, &want, sizeof(double)) == 0);
+                    got = load.project.tools[0].dia;
+                    want = 10.0;
+                    XN_CHECK_TRUE(memcmp(&got, &want, sizeof(double)) == 0);
+                    got = load.project.operations[0].stockAllow;
+                    want = 0.5;
+                    XN_CHECK_TRUE(memcmp(&got, &want, sizeof(double)) == 0);
+                }
+            }
+
+            /* ② 三族 × 十个浮点承载 × {`NaN`, `+Inf`, `-Inf`} ⇒ 读端**必须拒**：
+             *   码 `XN_BAD_PARAM`、**出参逐字节未改写**、诊断分类 = 记录非法。 */
+            for (int32_t which = 0; which < 10; ++which) {
+                for (int32_t b = 0; b < 3; ++b) {
+                    XnProjectMachine m2 = mach;
+                    XnProjectTool t2 = tool;
+                    XnProjectOperation o2 = op;
+                    XnProjectParam p2 = prm;
+                    o2.params = &p2;
+                    switch (which) {
+                        case 0: m2.spindle.powerKw = kBad[b]; break;      // 机床·主轴功率
+                        case 1: m2.wcs.shift[1] = kBad[b]; break;           // 机床·工件系偏置
+                        case 2: m2.chain.joints[0].minT = kBad[b]; break;  // 机床·关节行程
+                        case 3: m2.limit.accel[3] = kBad[b]; break;        // 机床·限位加速度
+                        case 4: m2.feedOverride = kBad[b]; break;          // 机床·进给倍率
+                        case 5: m2.wcs.frame.origin.x = kBad[b]; break;    // 机床·工件系原点
+                        case 6: t2.dia = kBad[b]; break;                    // 刀具·直径
+                        case 7: o2.stockAllow = kBad[b]; break;            // 工序·留量
+                        case 8: p2.num = kBad[b]; break;                    // 工序·参数数值
+                        default: p2.vec[1] = kBad[b]; break;               // 工序·参数向量
+                    }
+                    XnProject bad = base;
+                    bad.machines = &m2;
+                    bad.tools = &t2;
+                    bad.operations = &o2;
+
+                    XnBytes badBytes;
+                    memset(&badBytes, 0, sizeof(badBytes));
+                    badBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+                    /* ⚠️ 写端**尚未**对称（待裁项 ⑪）⇒ 这里写得出"坏文件"。 */
+                    XN_CHECK_STATUS(XnProject_Write(&bad, nullptr, arena, &badBytes));
+                    XN_REQUIRE_TRUE(badBytes.bytes > 0);
+
+                    XnProjectLoad load;
+                    memset(&load, 0x5A, sizeof(load));
+                    load.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+                    const XnProject projBefore = load.project;
+                    XN_CHECK_STATUS_EQ(XnProject_Read(badBytes.data, badBytes.bytes, nullptr,
+                                                       arena, &load),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_TRUE(memcmp(&load.project, &projBefore, sizeof(XnProject)) == 0);
+                    XN_CHECK_EQ(load.diag.fault, XN_IOFAULT_MALFORMED);
+                }
+            }
+
+            /* ③ **反向判据**（防过度校验 ⇒ 防误拒合法调用方）：
+             *   ① **本波不判的族**（装夹族 `XnProjectSetup` 的 `stockSize`）带
+             *      `NaN` ⇒ **不得被拒**（读得进来）——本波只授权三族 ⇒ 装夹族
+             *      **维持原样**（待裁项 ⑩）；
+             *   ② **合法但"看起来非法"的值域**（`0` / 负数）⇒ **不得被拒**
+             *      （只判非有限，不判值域）。 */
+            {
+                XnProjectSetup stp;
+                memset(&stp, 0, sizeof(stp));
+                stp.structSize = static_cast<int32_t>(sizeof(XnProjectSetup));
+                stp.id = 41;
+                stp.machineId = -1;                         // 无机床（-1 = 无，合法）
+                stp.partId = -1;
+                stp.seq = 1;
+                stp.stockType = XN_STOCK_BLOCK;
+                stp.name = "S1";
+                stp.stockSolidId = -1;
+                stp.fixtureSolidId = -1;
+                stp.stockSize.x = kNan;                     // 装夹族：本波**不判**
+                stp.fixtureClearance.y = 0.0;
+                XnProject withSetup = base;
+                withSetup.nSetups = 1;
+                withSetup.setups = &stp;
+
+                XnBytes sb;
+                memset(&sb, 0, sizeof(sb));
+                sb.structSize = static_cast<int32_t>(sizeof(XnBytes));
+                XN_CHECK_STATUS(XnProject_Write(&withSetup, nullptr, arena, &sb));
+                XN_REQUIRE_TRUE(sb.bytes > 0);
+                XnProjectLoad sload;
+                memset(&sload, 0, sizeof(sload));
+                sload.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+                XN_CHECK_STATUS(XnProject_Read(sb.data, sb.bytes, nullptr, arena, &sload));
+                XN_CHECK_EQ(sload.project.nSetups, 1);
+
+                /* ② 值域合法（`0` / 负数）⇒ 三族仍读得进来。 */
+                XnProjectMachine m3 = mach;
+                m3.feedOverride = 0.0;                      // 0 = 合法
+                m3.rapidOverride = -1.0;                    // 负数 = 合法（本波不判值域）
+                XnProjectTool t3 = tool;
+                t3.dia = 0.0;                               // 0 = 合法
+                XnProjectOperation o3 = op;
+                o3.stockAllow = -0.5;                       // 负数 = 合法
+                XnProject legal = base;
+                legal.machines = &m3;
+                legal.tools = &t3;
+                legal.operations = &o3;
+                XnBytes lb;
+                memset(&lb, 0, sizeof(lb));
+                lb.structSize = static_cast<int32_t>(sizeof(XnBytes));
+                XN_CHECK_STATUS(XnProject_Write(&legal, nullptr, arena, &lb));
+                XN_REQUIRE_TRUE(lb.bytes > 0);
+                XnProjectLoad lload;
+                memset(&lload, 0, sizeof(lload));
+                lload.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+                XN_CHECK_STATUS(XnProject_Read(lb.data, lb.bytes, nullptr, arena, &lload));
+                XN_CHECK_EQ(lload.project.nMachines, 1);
+                XN_CHECK_EQ(lload.project.nTools, 1);
+                XN_CHECK_EQ(lload.project.nOperations, 1);
+            }
+            XN_NOTE("0.2.0 第 10 项实测：机床/刀具/工序三族的浮点承载带 NaN/±Inf ⇒ 读端"
+                    "报 XN_BAD_PARAM 且 out->project 逐字节未改写；装夹族（不判）与合法"
+                    "值域（0/负数）仍读得进来");
         }
 
         /* ⑪-c CL 文本导入：宿主收紧 `maxBytes = 16` ⇒ 必须被拒。 */
@@ -1573,14 +1834,14 @@ XN_TEST(Unit, IoArchiveMarks)
     XnArchiveMark marks[4];
     memset(marks, 0, sizeof(marks));
     int32_t nMarks = 999;                            // 哨兵
-    XN_CHECK_STATUS(XnArchive_AskMarks(archive.data, archive.bytes, marks, 4, &nMarks));
+    XN_CHECK_STATUS(XnArchive_AskMarks(archive.data, archive.bytes, nullptr, marks, 4, &nMarks));
     XN_CHECK_EQ(nMarks, 2);
     XN_CHECK_EQ(marks[0].markId, 1);
     XN_CHECK_EQ(marks[1].parentMarkId, 1);
 
     /* ── ③ 溢出：**必须写需求数**（容量 1 ⇒ 需求数 2）──────────────────── */
     nMarks = 999;
-    XN_CHECK_STATUS_EQ(XnArchive_AskMarks(archive.data, archive.bytes, marks, 1, &nMarks),
+    XN_CHECK_STATUS_EQ(XnArchive_AskMarks(archive.data, archive.bytes, nullptr, marks, 1, &nMarks),
                        XN_OVERFLOW);
     XN_CHECK_EQ(nMarks, 2);
 
@@ -1647,19 +1908,19 @@ XN_TEST(Unit, IoArchiveMarks)
         memcpy(bad, buf, static_cast<size_t>(archive.bytes));
         bad[0] = static_cast<uint8_t>(bad[0] ^ 0xFFu);
         nMarks = 999;
-        XN_CHECK_STATUS_EQ(XnArchive_AskMarks(bad, archive.bytes, marks, 4, &nMarks),
+        XN_CHECK_STATUS_EQ(XnArchive_AskMarks(bad, archive.bytes, nullptr, marks, 4, &nMarks),
                            XN_IO_FAULT);
         XN_CHECK_EQ(nMarks, 999);
     }
 
     /* ── ⑥ 参数校验 ───────────────────────────────────────────────────── */
     nMarks = 999;
-    XN_CHECK_STATUS_EQ(XnArchive_AskMarks(nullptr, 0, marks, 4, &nMarks), XN_BAD_PARAM);
-    XN_CHECK_STATUS_EQ(XnArchive_AskMarks(archive.data, archive.bytes, marks, 4, nullptr),
+    XN_CHECK_STATUS_EQ(XnArchive_AskMarks(nullptr, 0, nullptr, marks, 4, &nMarks), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnArchive_AskMarks(archive.data, archive.bytes, nullptr, marks, 4, nullptr),
                        XN_BAD_PARAM);
-    XN_CHECK_STATUS_EQ(XnArchive_AskMarks(archive.data, archive.bytes, marks, -1, &nMarks),
+    XN_CHECK_STATUS_EQ(XnArchive_AskMarks(archive.data, archive.bytes, nullptr, marks, -1, &nMarks),
                        XN_BAD_PARAM);
-    XN_CHECK_STATUS_EQ(XnArchive_AskMarks(archive.data, archive.bytes, nullptr, 4, &nMarks),
+    XN_CHECK_STATUS_EQ(XnArchive_AskMarks(archive.data, archive.bytes, nullptr, nullptr, 4, &nMarks),
                        XN_BAD_PARAM);
     {
         XnArchiveMeta badMeta = meta;
@@ -1671,6 +1932,75 @@ XN_TEST(Unit, IoArchiveMarks)
                            XN_BAD_PARAM);
         XN_CHECK_STATUS_EQ(XnArchive_Write(&meta, nullptr, nullptr, arena, &out),
                            XN_BAD_PARAM);
+    }
+
+    /* ── ⑦ 0.2.0 第 3 项：两个入口的 `limits` 参数（**可空 = 引擎默认**）────
+     *   ① **可空 ⇒ 默认路径逐位不变**（枚举结果与回放结果与默认路径一致）；
+     *   ② 宿主**收紧** `maxRecords` / `maxBytes` / `maxDepth` ⇒ 必须被拒
+     *      （`XN_IO_LIMIT`）且**不改写调用方出参**（`*n` 保持哨兵）、**不改写
+     *      入参**（归一化只产生局部副本）；
+     *   ③ 宿主**放宽**（超过引擎默认）⇒ **被夹到引擎默认**（"不可放宽到超过
+     *      引擎默认"）⇒ 与默认路径**逐位相同**。 */
+    {
+        XnFormatLimits tight;
+        memset(&tight, 0, sizeof(tight));
+        tight.structSize = static_cast<int32_t>(sizeof(XnFormatLimits));
+        tight.maxRecords = 1;                              // 归档有 2 个标记 ⇒ 超限
+        tight.maxBytes = 8;                                // 整档字节数远大于 8
+        tight.maxDepth = 1;                                // 标记 2 的祖先链深度 = 2
+
+        /* ② 收紧 ⇒ 拒（`XN_IO_LIMIT`）⇒ 出参未改写、入参未被就地改写。 */
+        nMarks = 999;
+        XN_CHECK_STATUS_EQ(XnArchive_AskMarks(archive.data, archive.bytes, &tight, marks, 4,
+                                               &nMarks),
+                           XN_IO_LIMIT);
+        XN_CHECK_EQ(nMarks, 999);                          // 失败不改写调用方出参
+        XN_CHECK_EQ(tight.maxRecords, 1);                  // 入参未被就地改写
+        XN_CHECK_EQ(tight.maxBytes, 8);
+        XN_CHECK_EQ(tight.maxDepth, 1);
+
+        {
+            XnArchiveContent c;
+            memset(&c, 0, sizeof(c));
+            c.structSize = static_cast<int32_t>(sizeof(XnArchiveContent));
+            c.nMarks = 777;                                 // 哨兵
+            XN_CHECK_STATUS_EQ(XnArchive_ReplayToMark(archive.data, archive.bytes, 2, &tight, arena,
+                                                      &c),
+                               XN_IO_LIMIT);
+            XN_CHECK_EQ(c.nMarks, 777);                    // 失败不改写调用方出参
+        }
+
+        /* ③ 放宽 ⇒ 被夹到引擎默认 ⇒ 与默认路径**逐位相同**。 */
+        {
+            XnFormatLimits loose;
+            memset(&loose, 0, sizeof(loose));
+            loose.structSize = static_cast<int32_t>(sizeof(XnFormatLimits));
+            loose.maxRecords = 200000000;                  // > 引擎默认 1e8 ⇒ 被夹
+            loose.maxBytes = 4294967296LL;                 // > 引擎默认 2 GiB ⇒ 被夹
+            loose.maxDepth = 4096;                         // > 引擎默认 64 ⇒ 被夹
+
+            nMarks = 999;
+            XN_CHECK_STATUS(XnArchive_AskMarks(archive.data, archive.bytes, &loose, marks, 4,
+                                                &nMarks));
+            XN_CHECK_EQ(nMarks, 2);
+
+            XnArchiveContent looseOut;
+            XnArchiveContent defaultOut;
+            memset(&looseOut, 0, sizeof(looseOut));
+            memset(&defaultOut, 0, sizeof(defaultOut));
+            looseOut.structSize = static_cast<int32_t>(sizeof(XnArchiveContent));
+            defaultOut.structSize = static_cast<int32_t>(sizeof(XnArchiveContent));
+            XN_CHECK_STATUS(XnArchive_ReplayToMark(archive.data, archive.bytes, 1, &loose, arena,
+                                                   &looseOut));
+            XN_CHECK_STATUS(XnArchive_ReplayToMark(archive.data, archive.bytes, 1, nullptr, arena,
+                                                   &defaultOut));
+            XN_CHECK_EQ(looseOut.payload.bytes, defaultOut.payload.bytes);
+            XN_REQUIRE_TRUE(looseOut.payload.data != nullptr && defaultOut.payload.data != nullptr);
+            XN_CHECK_TRUE(memcmp(looseOut.payload.data, defaultOut.payload.data,
+                                 static_cast<size_t>(looseOut.payload.bytes)) == 0);
+        }
+        XN_NOTE("0.2.0 第 3 项实测：两个入口的 limits 收紧 ⇒ XN_IO_LIMIT 且出参未改写；"
+                "放宽 ⇒ 被夹到引擎默认 ⇒ 与默认路径逐位相同");
     }
 
     XnArena_Destroy(arena);

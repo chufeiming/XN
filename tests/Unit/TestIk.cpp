@@ -2243,6 +2243,83 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
         XN_CHECK_STATUS_EQ(XnIkXf_ComposeStation(&st, &bx4), XN_BAD_PARAM);
     }
 
+    // ═══ ⑱ W104（0.2.0 清单第 6 项 · **IK 侧**）：`XnIkXf_SelectStation` 版本头 ═══
+    //
+    // **本段钉住三件事**（0.2.0 清单第 6 项 · IK 侧：版本化结构体的 `structSize`
+    // 校验口径**按族统一**——同族的 `XnIkXf_Compose` / `XnIkXf_SolveMove` /
+    // `XnIkXf_SolvePath` **都**校，唯独 `XnIkXf_SelectStation` 此前**不校** ⇒
+    // 同族口径不一致 ⇒ 统一到"**校**"）：
+    // ① **版本头不符 ⇒ 拒**：`list[seq].structSize != sizeof(XnIkStation)` ⇒
+    //    `XN_BAD_PARAM`，且 `*out` **逐字节未改写**（哨兵 ⇒ 出参**未被落笔**）。
+    //    出参是**指针** ⇒ 哨兵取一个**合法**的指向（指向本地工位），断言其
+    //    **指针字节**逐字节未变（`memcmp`）且仍指向同一目标（避免造非法指针值）。
+    // ② **合法路径行为逐位不变**：`out` 仍指向 `&list[seq]` 的**同一借用视图**，
+    //    调用方数组**逐字节未被改写**。
+    // ③ **反向判据**：**未被访问**的元素的版本头不符 ⇒ **不拒**（本入口**不读**
+    //    它 ⇒ 按 D-94 的 `NA` 口径「**不读 ⇒ 不判**」**不扫全数组**——扫全数组
+    //    属**过度校验** ⇒ 会误拒合法调用方）。
+    {
+        const int32_t kSize = static_cast<int32_t>(sizeof(XnIkStation));
+
+        XnIkStation list[2];
+        memset(list, 0, sizeof(list));
+        list[0].structSize = kSize;
+        list[0].seq = 0;
+        list[1].structSize = kSize;
+        list[1].seq = 1;
+
+        /* ⑱① 版本头不符 ⇒ 拒 + `*out` 逐字节未改写（哨兵）。
+         *     三个变体：**未预置**（0）/ **偏大**（+4）/ **偏小**（−4）
+         *     ⇒ 一律**不静默按旧布局解释**。 */
+        XnIkStation sentinelTarget;
+        memset(&sentinelTarget, 0, sizeof(sentinelTarget));
+        sentinelTarget.structSize = kSize;
+
+        for (int variant = 0; variant < 3; ++variant) {
+            XnIkStation bad[2];
+            memset(bad, 0, sizeof(bad));
+            bad[0].structSize = kSize;
+            bad[0].seq = 0;
+            bad[1].structSize = kSize;
+            bad[1].seq = 1;
+            if (variant == 0) { bad[1].structSize = 0; }          // 未预置
+            if (variant == 1) { bad[1].structSize = kSize + 4; }  // 偏大
+            if (variant == 2) { bad[1].structSize = kSize - 4; }  // 偏小
+
+            const XnIkStation* view = &sentinelTarget;
+            const XnIkStation* viewSnapshot = view;
+            XN_CHECK_STATUS_EQ(XnIkXf_SelectStation(bad, 2, 1, &view), XN_BAD_PARAM);
+            XN_CHECK_EQ(memcmp(&view, &viewSnapshot, sizeof(view)), 0); // 逐字节未改写
+            XN_CHECK_TRUE(view == &sentinelTarget);                      // 仍指向哨兵目标
+        }
+
+        /* ⑱② 合法路径 ⇒ 仍回传 `&list[seq]` 的**同一借用视图**，
+         *     调用方数组**逐字节未被改写**（行为逐位不变）。 */
+        {
+            XnIkStation snapshot[2];
+            memcpy(snapshot, list, sizeof(list));
+            const XnIkStation* view = nullptr;
+            XN_CHECK_STATUS(XnIkXf_SelectStation(list, 2, 1, &view));
+            XN_CHECK_TRUE(view == &list[1]);                            // 同一借用视图
+            XN_CHECK_EQ(memcmp(snapshot, list, sizeof(list)), 0);       // 数组未被改写
+        }
+
+        /* ⑱③ **反向判据**：**未被访问**的 `list[0]` 版本头不符 ⇒ **不拒**
+         *     （本入口只读 `list[seq]` ⇒ 不扫全数组 ⇒ 不误拒合法调用方）。 */
+        {
+            XnIkStation mixed[2];
+            memset(mixed, 0, sizeof(mixed));
+            mixed[0].structSize = kSize + 4;   // 不符（但**不被访问**）
+            mixed[0].seq = 0;
+            mixed[1].structSize = kSize;        // 正确（被访问）
+            mixed[1].seq = 1;
+
+            const XnIkStation* view = nullptr;
+            XN_CHECK_STATUS(XnIkXf_SelectStation(mixed, 2, 1, &view));
+            XN_CHECK_TRUE(view == &mixed[1]);
+        }
+    }
+
     /* 覆盖矩阵如实披露（非有限样例 = %s / %s / %s；11 入口 × 各浮点槽位）。 */
     XN_NOTE("D-88/D-94 非有限入参矩阵：%s / %s / %s", bad[0].name, bad[1].name, bad[2].name);
     XN_NOTE("W81 P0：刀尖/刀轴三分量守卫（XnSingular_Detect / XnIk_Solve / "
@@ -2257,6 +2334,10 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
     XN_NOTE("D-135：新增 XnIkXf_ComposeStation（换面/换装夹的变换接通）——站位的 "
             "wcs/part 首次有消费点；本段钉住工位号落位、坐标系逐字节转发、"
             "变换真的生效（非有限 ⇒ 拒 + 出参哨兵未改写）");
+    XN_NOTE("W104（0.2.0 清单第 6 项 · IK 侧）：XnIkXf_SelectStation 新增校核 "
+            "list[seq].structSize（只校被访问的那一个）——版本头不符 ⇒ XN_BAD_PARAM "
+            "+ *out 逐字节未改写；合法路径仍回传同一借用视图；未被访问的元素版本头 "
+            "不符 ⇒ 不拒");
 }
 
 }  // namespace

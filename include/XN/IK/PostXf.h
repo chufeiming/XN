@@ -63,6 +63,9 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  **行为变更**（0.2.0 清单第 6 项，IK 侧）：`XnIkXf_SelectStation`
+ *                    **新增**校核 `list[seq].structSize` ⇒ 与同族 `Compose`/`SolveMove`/`SolvePath`
+ *                    口径统一（此前**只校 `Compose` 等、不校本入口**）。**零布局变化**。
  *      2026-10-20  rev3  D-135：**新增** `XnIkXf_ComposeStation`（**追加式**，零
  *                    破坏）——把**工位**自带的 `wcs`/`part` 落进复合变换，接通
  *                    **换面/换装夹**的安装位姿（此前站位浮点**全树无消费点** ⇒
@@ -244,7 +247,8 @@ XnStatus XnIkXf_SwappedWcs(const XnWcs* base, double rotaryDeg, const XnVec3* sh
  * @param[in]  seq  工位序号（0 起；须 < `n`）。
  * @param[out] out  接收工位指针（**借用视图**，生命周期随 `list`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `seq` 越界。
+ * @retval XN_BAD_PARAM 参数非法、`seq` 越界，**或 `list[seq].structSize` 不符**
+ *         （**不静默按旧布局解释**——同族其它入口都校此项）。
  * @note **换面即换工位**：刀轨（工件系）不变，换的是"这个刀轨相对哪个
  *       工位"。故换面后的重解算走的是**同一条刀轨 + 另一个工位**，
  *       而不是重新生成刀路。

@@ -27,6 +27,36 @@
  *      不判值域**：容差为 `0` 或负值是**合法**输入（"继承缺省"由上游按 `<= 0`
  *      口径处理）⇒ 守卫**不越权**加值域判据。
  *
+ *      **读回路径也拒非有限**（rev8；0.2.0 清单第 10 项前半）：机床 / 刀具 / 工序
+ *      三族的浮点承载（`XnProjectMachine` / `XnProjectTool` / `XnProjectOperation`）
+ *      此前**只搬运不判定**——写端以 `BinF64` **原样写入**、读端以 `RdF64`
+ *      **原样读回** ⇒ 外来工程文件里的非有限浮点会**原样进入引擎**（"打开时才炸"
+ *      的雷，且**没有任何告警**）。而建机期（`XnMachine_Create`）与建刀期
+ *      （`XnTool_Create`）的守卫**不支配**这条路径（读回**不经过**那两道构造期
+ *      守卫）⇒ 读回路径必须**自守**。
+ *      ⇒ 处置：读端新增**位级**判据 `RdFiniteF64`（与 `io/cl` 同口径的
+ *      `IsFiniteF64`）⇒ 非有限 ⇒ 记**内部**失败细分 `RdFault::kNonFinite` ⇒
+ *      公共入口报 **`XN_BAD_PARAM`**（D-102 ①；"调用方责任"：文件里存了非有限
+ *      浮点）⇒ **只报错、绝不修正**（不夹值、不换缺省、不静默钳制）；**只判非
+ *      有限**（`0` 与负值合法 ⇒ 不加值域判据）；**判据在落笔之前**（先读进临时
+ *      变量、判完才写目标字段）⇒ 失败时目标字段**保持原样**、`out->project`
+ *      **逐字节未改写**。**既有守卫的判据与错误码一字未动**（D-102 ①：串超限
+ *      仍报 `XN_IO_LIMIT`、其余解析失败仍逐字保持 `XN_IO_MALFORMED`）。
+ *      ⇒ **覆盖面**（逐字段）：机床 = 运动链（关节 `dir`/`origin`/`minT`/`maxT`
+ *      + 两个参考系的十二个分量）、限位（4×6 数组）、主轴 `powerKw`/`torqueNm`、
+ *      工件坐标系（`frame` 十二个分量 + `shift[3]` + `rotary`）、`feedOverride`/
+ *      `rapidOverride`；刀具 = 14 个 `double`；工序 = `stockAllow` + 每项参数的
+ *      `num` 与 `vec[3]`（**对每一种参数类型都被读出** ⇒ "真读到的字段"）。
+ *      ⇒ **不覆盖**（如实登记，不越权扩面）：**装夹族**（`XnProjectSetup` 的
+ *      `stockFrame` / `stockSize` / `fixtureClearance`）与**元信息三容差**之外的
+ *      其它族**维持原样**（`ReadVec3` / `ReadFrame` 的 `checkFinite` 开关在装夹
+ *      路径上为**关**）——见待裁项 ⑩。
+ *      ⚠️ **写端尚未对称**（**待裁项 ⑪**）：本波只补**读回路径**（0.2.0 清单
+ *      第 10 项前半的措辞）⇒ `XnProject_Write` 仍会**原样写出**非有限的机床 /
+ *      刀具 / 工序浮点 ⇒ 引擎仍能写出"自己读不回来"的工程文件（**往返不变式
+ *      的缺口**，与 W74 裁决 ① 同形）——写端补守卫属**另一处**改动（写路径），
+ *      不在本波授权范围 ⇒ 如实登记，交负责人裁定。
+ *
  *      **刀路以 CL 二进制形态承载**：单一序列化实现是刻意的——两套编码（工程
  *      文件一套、CL 一套）意味着"同一条刀路有两种字节表示"，而它们迟早会分叉；
  *      分叉之后"文件里的刀路"与"导出的 CL"就不再是同一条。
@@ -102,6 +132,21 @@
  *         该码 ⇒ **散文与实现本就有偏差**（与同头 `:389-390` 登记的既有偏差
  *         同形）。本波新增的非有限拒绝沿用**同一码**（`@retval` 已覆盖 ⇒ 契约侧
  *         **无需改动**）⇒ **公共头 `@return` 措辞待裁**（公共头**冻结**，不可改）。
+ *      ⑩ **装夹族（`XnProjectSetup`）的浮点承载仍未判**（rev8）：`stockFrame` /
+ *         `stockSize` / `fixtureClearance` 仍**原样搬运**（`ReadVec3` /
+ *         `ReadFrame` 的 `checkFinite` 开关在装夹路径上为**关**）⇒ 外来工程文件
+ *         里的非有限装夹浮点仍会进引擎。**本波只授权三族**（机床 / 刀具 /
+ *         工序）⇒ 不越权扩面 ⇒ 登记**待裁**（建议与 ⑪ 一并补齐）。
+ *      ⑪ **写端未对称**（rev8）：`WriteMachine` / `WriteTool` / `WriteOperation` /
+ *         `WriteParam` 仍以 `BinF64` **原样写出**非有限值 ⇒ 引擎能写出"自己读不
+ *         回来"的工程文件（**往返不变式的缺口**；与 W74 裁决 ① 同形）。本波只补
+ *         **读回路径** ⇒ 登记**待裁**（建议在写端或 `XnProject_Validate` 补同一
+ *         判据，使两端同源）。
+ *      ⑫ **`XnProject_Read` 的 `@retval XN_BAD_PARAM` 未列新触发条件**（rev8）：
+ *         公共头 `include/XN/IO/Project.h:372` 已列 `XN_BAD_PARAM`（"参数非法或
+ *         `structSize` 不符"）⇒ **错误码未新增**（契约侧**不破**），但本波新增
+ *         了**触发条件**（记录里的非有限实数）⇒ 与 D-122 ① 同形 ⇒ 公共头**冻结**
+ *         ⇒ 登记**待裁**（负责人可在收口批补纯注释：零 ABI）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、math/pos、tool/tool、machine/machine、
  *           setup/setup、io/xnformat、io/cl
@@ -112,6 +157,16 @@
  *  线程:   immutable（纯编解码与校验，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev8  0.2.0 清单第 10 项（前半）：**读回路径**补**非有限拒绝**
+ *                    ——机床 / 刀具 / 工序三族的浮点承载（`XnProjectMachine` /
+ *                    `XnProjectTool` / `XnProjectOperation`）在**读端**一律判
+ *                    非有限（位级 `IsFiniteF64`，与 `io/cl` 同口径）⇒ 非有限 ⇒
+ *                    **`XN_BAD_PARAM`**（D-102 ①；"调用方责任"：文件里存了非有限
+ *                    浮点）⇒ **只报错、绝不修正**；**只判非有限**（`0` 与负值
+ *                    合法）；**判据在落笔之前**（临时变量 ⇒ 目标字段保持原样）
+ *                    ⇒ 失败时 `out->project` **逐字节未改写**。既有守卫的判据
+ *                    与错误码**一字未动**（串超限仍 `XN_IO_LIMIT`、其余解析失败
+ *                    仍 `XN_IO_MALFORMED`）。零公共头改动、零 ABI 变化。
  *      2026-10-20  rev7  W97（第三类浮点入参审计）：`meta.chordTol` /
  *                    `meta.surfTol` / `meta.geomTol` 补**非有限拒绝**——校验
  *                    入口与写入口**各自独立**调用同一判据（`FirstNonFiniteTol`，
@@ -454,7 +509,8 @@ void BinPatch32(BinBuf* bb, int64_t at, uint32_t v) { PutLe32(bb->data + at, v);
 enum class RdFault {
     kNone = 0,      ///< 无失败
     kMalformed = 1, ///< 格式非法（字段越界 / 记录非法 / Arena 不足）
-    kLimit = 2      ///< 超出安全上限（**单字符串字节数**）
+    kLimit = 2,     ///< 超出安全上限（**单字符串字节数**）
+    kNonFinite = 3  ///< **非有限实数**（`NaN` / `±Inf`；调用方责任：文件里存了它）
 };
 
 struct Rd {
@@ -519,6 +575,32 @@ bool RdF64(Rd* r, double* v) {
     return true;
 }
 
+/// 取 `f64` 并**判非有限**（`NaN` / `±Inf` ⇒ 失败）。
+///
+/// @param[in]  r 读取游标。
+/// @param[out] v 接收实数（**只在有限时才写**）。
+/// @return 非 0 = 读出且有限；0 = 读失败（`r->fault` = `kMalformed`）或
+///         **值非有限**（`r->fault` = `kNonFinite`）。
+///
+/// @note **只报错、绝不修正**（不夹值、不换缺省、不静默钳制）：非有限值**不写**
+///       `*v` ⇒ 目标字段**保持原样**（"落笔之前"拒绝 ⇒ 失败时**出参逐字节未改写**）。
+/// @note **只判非有限**：值域（`v <= 0` 之类）是**合法**语义（"继承缺省"由上游按
+///       `<= 0` 口径处理）⇒ 本判据**不越权**加值域判据（D-102 ①）。
+/// @note 判据用**位级** `IsFiniteF64`（按 IEEE-754 指数位判；与 `io/cl` 同口径）
+///       ⇒ 不依赖数学库、也不引入无穷常量。
+bool RdFiniteF64(Rd* r, double* v) {
+    double tmp = 0.0;
+    if (!RdF64(r, &tmp)) {
+        return false;
+    }
+    if (!IsFiniteF64(tmp)) {
+        r->fault = RdFault::kNonFinite;
+        return false;
+    }
+    *v = tmp;
+    return true;
+}
+
 /// 取字符串（`u32 bytes` + UTF-8；读出时在 Arena 中补 NUL 结尾）。
 ///
 /// @note **失败细分**（W74 裁决 ②）："串超长"记 `RdFault::kLimit`（⇒ 公共入口
@@ -568,7 +650,18 @@ XnStatus WriteVec3(BinBuf* bb, const XnVec3& v) {
 }
 
 /// 读 `XnVec3`。
-bool ReadVec3(Rd* r, XnVec3* v) {
+///
+/// @param[in] checkFinite 非 0 = 逐分量**判非有限**（`NaN` / `±Inf` ⇒ 失败，
+///        `r->fault` = `kNonFinite`）；0 = **原样搬运**（IO 层"只搬运"的旧行为）。
+///
+/// @note **为什么带这个开关**：`ReadVec3` / `ReadFrame` 被**两类**记录共用——
+///       **机床族**（`chain` 的关节与参考系、`wcs.frame`）与**装夹族**
+///       （`stockFrame` / `stockSize` / `fixtureClearance`）。本波只给**三族**
+///       （机床 / 刀具 / 工序）补非有限拒绝 ⇒ 装夹族**维持原样**（不越权扩面）。
+bool ReadVec3(Rd* r, XnVec3* v, bool checkFinite) {
+    if (checkFinite) {
+        return RdFiniteF64(r, &v->x) && RdFiniteF64(r, &v->y) && RdFiniteF64(r, &v->z);
+    }
     return RdF64(r, &v->x) && RdF64(r, &v->y) && RdF64(r, &v->z);
 }
 
@@ -582,9 +675,11 @@ XnStatus WriteFrame(BinBuf* bb, const XnFrame& f) {
 }
 
 /// 读 `XnFrame`。
-bool ReadFrame(Rd* r, XnFrame* f) {
-    return ReadVec3(r, &f->origin) && ReadVec3(r, &f->z) && ReadVec3(r, &f->x) &&
-           ReadVec3(r, &f->y);
+///
+/// @param[in] checkFinite 非 0 = 逐分量**判非有限**（见 `ReadVec3`）。
+bool ReadFrame(Rd* r, XnFrame* f, bool checkFinite) {
+    return ReadVec3(r, &f->origin, checkFinite) && ReadVec3(r, &f->z, checkFinite) &&
+           ReadVec3(r, &f->x, checkFinite) && ReadVec3(r, &f->y, checkFinite);
 }
 
 /// 写 `XnKinChain`（关节数 + 6 个关节 + 构型 + 两个参考系）。
@@ -605,6 +700,10 @@ XnStatus WriteChain(BinBuf* bb, const XnKinChain& c) {
 }
 
 /// 读 `XnKinChain`。
+///
+/// @note **非有限拒绝**（机床族）：本函数**只**被 `ReadMachine` 调用 ⇒ 关节的
+///       `dir` / `origin`（`XnVec3`）、`minT` / `maxT` 与两个参考系的十二个分量
+///       **一律判非有限**（`NaN` / `±Inf` ⇒ `kNonFinite`）。
 bool ReadChain(Rd* r, XnKinChain* c) {
     memset(c, 0, sizeof(*c));
     if (!RdI32(r, &c->nJoints)) {
@@ -617,10 +716,10 @@ bool ReadChain(Rd* r, XnKinChain* c) {
             return false;
         }
         j.type = static_cast<XnJointType>(type);
-        if (!ReadVec3(r, &j.dir) || !ReadVec3(r, &j.origin)) {
+        if (!ReadVec3(r, &j.dir, true) || !ReadVec3(r, &j.origin, true)) {
             return false;
         }
-        if (!RdF64(r, &j.minT) || !RdF64(r, &j.maxT)) {
+        if (!RdFiniteF64(r, &j.minT) || !RdFiniteF64(r, &j.maxT)) {
             return false;
         }
     }
@@ -629,7 +728,7 @@ bool ReadChain(Rd* r, XnKinChain* c) {
         return false;
     }
     c->kin = static_cast<XnKinType>(kin);
-    return ReadFrame(r, &c->toolFrame) && ReadFrame(r, &c->partFrame);
+    return ReadFrame(r, &c->toolFrame, true) && ReadFrame(r, &c->partFrame, true);
 }
 
 /// 写 `XnLimit`（4 组 × 6 个 double）。
@@ -643,11 +742,16 @@ XnStatus WriteLimit(BinBuf* bb, const XnLimit& l) {
 }
 
 /// 读 `XnLimit`。
+///
+/// @note **非有限拒绝**（机床族）：本函数**只**被 `ReadMachine` 调用 ⇒ 四组六元
+///       数组（`travel` / `feedMax` / `rapidMax` / `accel`）**一律判非有限**。
 bool ReadLimit(Rd* r, XnLimit* l) {
-    for (int32_t i = 0; i < 6; ++i) { if (!RdF64(r, &l->travel[i])) { return false; } }
-    for (int32_t i = 0; i < 6; ++i) { if (!RdF64(r, &l->feedMax[i])) { return false; } }
-    for (int32_t i = 0; i < 6; ++i) { if (!RdF64(r, &l->rapidMax[i])) { return false; } }
-    for (int32_t i = 0; i < 6; ++i) { if (!RdF64(r, &l->accel[i])) { return false; } }
+    double* groups[4] = {l->travel, l->feedMax, l->rapidMax, l->accel};
+    for (int32_t g = 0; g < 4; ++g) {
+        for (int32_t i = 0; i < 6; ++i) {
+            if (!RdFiniteF64(r, &groups[g][i])) { return false; }
+        }
+    }
     return true;
 }
 
@@ -702,7 +806,17 @@ XnStatus ReadTable(const uint8_t* data, int64_t size, XnArena* arena, int32_t ma
         }
         Rd rec{r.data + r.pos, static_cast<int64_t>(len), 0, maxStringBytes, RdFault::kNone};
         if (!reader(&rec, &items[i], arena)) {
-            return (rec.fault == RdFault::kLimit) ? XN_IO_LIMIT : XN_IO_MALFORMED;
+            // 失败码的细分（W74 裁决 ② + 0.2.0 第 10 项）："串超限" ⇒ `XN_IO_LIMIT`；
+            // **非有限实数** ⇒ `XN_BAD_PARAM`（D-102 ①：新增的非有限拒绝统一报该码；
+            // "调用方责任"——文件里存了非有限浮点）；**其余解析失败仍逐字保持
+            // `XN_IO_MALFORMED`**（既有守卫的判据与错误码一字未动）。
+            if (rec.fault == RdFault::kLimit) {
+                return XN_IO_LIMIT;
+            }
+            if (rec.fault == RdFault::kNonFinite) {
+                return XN_BAD_PARAM;
+            }
+            return XN_IO_MALFORMED;
         }
         r.pos += static_cast<int64_t>(len);
     }
@@ -789,7 +903,7 @@ bool ReadMachine(Rd* r, XnProjectMachine* m, XnArena* arena) {
     if (!RdI32(r, &rpmMin) || !RdI32(r, &rpmMax)) {
         return false;
     }
-    if (!RdF64(r, &m->spindle.powerKw) || !RdF64(r, &m->spindle.torqueNm)) {
+    if (!RdFiniteF64(r, &m->spindle.powerKw) || !RdFiniteF64(r, &m->spindle.torqueNm)) {
         return false;
     }
     if (!RdI32(r, &orientable) || !RdI32(r, &taper)) {
@@ -803,18 +917,18 @@ bool ReadMachine(Rd* r, XnProjectMachine* m, XnArena* arena) {
         !RdI32(r, &m->atc.initSta) || !RdI32(r, &m->atc.random)) {
         return false;
     }
-    if (!ReadFrame(r, &m->wcs.frame)) {
+    if (!ReadFrame(r, &m->wcs.frame, true)) {
         return false;
     }
     for (int32_t i = 0; i < 3; ++i) {
-        if (!RdF64(r, &m->wcs.shift[i])) {
+        if (!RdFiniteF64(r, &m->wcs.shift[i])) {
             return false;
         }
     }
-    if (!RdF64(r, &m->wcs.rotary)) {
+    if (!RdFiniteF64(r, &m->wcs.rotary)) {
         return false;
     }
-    return RdF64(r, &m->feedOverride) && RdF64(r, &m->rapidOverride);
+    return RdFiniteF64(r, &m->feedOverride) && RdFiniteF64(r, &m->rapidOverride);
 }
 
 // ── 刀具（`XnProjectTool`）──────────────────────────────────────────────
@@ -856,7 +970,7 @@ bool ReadTool(Rd* r, XnProjectTool* t, XnArena* arena) {
                                  &t->fluteHelix, &t->wearR, &t->maxVc, &t->maxFz,
                                  &t->maxAe, &t->maxAp, &t->balance};
     for (int32_t i = 0; i < kToolDoubles; ++i) {
-        if (!RdF64(r, dbl[i])) {
+        if (!RdFiniteF64(r, dbl[i])) {
             return false;
         }
     }
@@ -892,13 +1006,13 @@ bool ReadSetup(Rd* r, XnProjectSetup* s, XnArena* arena) {
         return false;
     }
     s->stockType = static_cast<XnStockType>(stockType);
-    if (!ReadFrame(r, &s->stockFrame) || !ReadVec3(r, &s->stockSize)) {
+    if (!ReadFrame(r, &s->stockFrame, false) || !ReadVec3(r, &s->stockSize, false)) {
         return false;
     }
     if (!RdI64(r, &s->stockSolidId) || !RdI64(r, &s->fixtureSolidId)) {
         return false;
     }
-    if (!ReadVec3(r, &s->fixtureClearance)) {
+    if (!ReadVec3(r, &s->fixtureClearance, false)) {
         return false;
     }
     return RdI32(r, &s->fixtureClampPt) && RdI32(r, &s->fixtureActive);
@@ -942,6 +1056,11 @@ XnStatus WriteParam(BinBuf* bb, const XnProjectParam* p) {
     return st;
 }
 
+/// 读 `XnProjectParam`。
+///
+/// @note **非有限拒绝**（工序族）：本函数**只**被 `ReadOperation` 调用 ⇒ `num` 与
+///       `vec[0..2]` **一律判非有限**（它们对**每一种**参数类型都被**读出**⇒
+///       "真读到的字段"；D-94 的 NA 口径不适用——NA 只在"**根本不读**"时成立）。
 bool ReadParam(Rd* r, XnProjectParam* p, XnArena* arena) {
     memset(p, 0, sizeof(*p));
     p->structSize = static_cast<int32_t>(sizeof(XnProjectParam));
@@ -952,10 +1071,11 @@ bool ReadParam(Rd* r, XnProjectParam* p, XnArena* arena) {
     if (!RdU32(r, &pad) || !RdStr(r, arena, &p->key) || !RdStr(r, arena, &p->text)) {
         return false;
     }
-    if (!RdF64(r, &p->num) || !RdI64(r, &p->refId)) {
+    if (!RdFiniteF64(r, &p->num) || !RdI64(r, &p->refId)) {
         return false;
     }
-    return RdF64(r, &p->vec[0]) && RdF64(r, &p->vec[1]) && RdF64(r, &p->vec[2]);
+    return RdFiniteF64(r, &p->vec[0]) && RdFiniteF64(r, &p->vec[1]) &&
+           RdFiniteF64(r, &p->vec[2]);
 }
 
 XnStatus WriteOperation(BinBuf* bb, const XnProjectOperation* o) {
@@ -986,7 +1106,7 @@ bool ReadOperation(Rd* r, XnProjectOperation* o, XnArena* arena) {
         return false;
     }
     if (!RdI32(r, &o->number) || !RdI32(r, &o->seq) || !RdI32(r, &o->enabled) ||
-        !RdI32(r, &o->simulated) || !RdF64(r, &o->stockAllow)) {
+        !RdI32(r, &o->simulated) || !RdFiniteF64(r, &o->stockAllow)) {
         return false;
     }
     if (!RdU32(r, &strategyVersion)) {
@@ -1658,12 +1778,15 @@ XnStatus XnProject_Read(const uint8_t* data, int64_t len, const XnFormatLimits* 
                         });
     }
     if (!XN_SUCCEEDED(st)) {
-        // 失败码的细分（W74 裁决 ②）："串超限" ⇒ `XN_IO_LIMIT`（`XN_IOFAULT_LIMIT`）；
-        // **其余解析失败仍逐字保持 `XN_IO_MALFORMED`**（`XN_IOFAULT_MALFORMED`）。
+        // 失败码的细分（W74 裁决 ② + 0.2.0 第 10 项）："串超限" ⇒ `XN_IO_LIMIT`
+        // （`XN_IOFAULT_LIMIT`）；**非有限实数** ⇒ `XN_BAD_PARAM`（分类 = **记录非法**
+        // ⇒ `XN_IOFAULT_MALFORMED`）；**其余解析失败仍逐字保持 `XN_IO_MALFORMED`**。
+        // ⚠️ 失败时 `out->project` **逐字节未改写**（内容在成功分支末尾才整体赋值）。
         SetDiag(&out->diag, (st == XN_IO_LIMIT) ? XN_IOFAULT_LIMIT
                                                  : XN_IOFAULT_MALFORMED,
                 -1, -1, (st == XN_IO_LIMIT) ? "表段记录超出安全上限（单字符串字节数）"
-                                            : "表段记录非法");
+                        : (st == XN_BAD_PARAM) ? "表段记录含非有限实数（NaN/±Inf）"
+                                                : "表段记录非法");
         return st;
     }
     // 记录域校验（引用闭合 / id 唯一 / 路径合法 / 单位合法）

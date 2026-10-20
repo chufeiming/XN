@@ -655,6 +655,80 @@ XN_TEST(Unit, ToolEntityRoundTrip)
     XN_CHECK_NEAR(thkZNaN, 30.0, 0.0, "解析：不读 Z 的入口不受 bbMin.z 影响");
     model->bbMin.z = 0.0;
 
+    /* ── ③' 残料模型的**体量字段**被调用方改写（`residualVol`/`removedVol` 与
+     *    `bbMin`/`bbMax` **同源**：都是**公共头里的可写字段**）⇒
+     *    `XnStockModel_Stats` 是**整结构转发**（`*stats = *model`）⇒ 非有限体量
+     *    **原样落进**调用方的统计出参 ⇒ 下游拿它做**算术**（材料去除率 =
+     *    `removedVol / residualVol`、剩余体积百分比）⇒ 污染下游（D-140：
+     *    "读出面向外给出的一切数值都要有限"；0.2.0 第 7 项："基准与结果一视同仁"）。
+     *    改后一律 `XN_BAD_PARAM`（**只报错不修正**：不夹值、不换缺省），且失败时
+     *    出参**逐字节未改写**。 ────────────────────────────────────────────── */
+    XnStockModel statsGood;
+    memset(&statsGood, 0xA5, sizeof(statsGood));
+    statsGood.structSize = static_cast<int32_t>(sizeof(XnStockModel));
+    XN_CHECK_STATUS(XnStockModel_Stats(model, &statsGood));
+    XN_CHECK_NEAR(statsGood.residualVol, 6000.0, 0.0,
+                  "解析：初始材料体积 = 3200 列 × 1.875（精确可表示量）");
+    XN_CHECK_NEAR(statsGood.removedVol, 0.0, 0.0,
+                  "解析：尚未去除 ⇒ 已去除体量为 0（精确可表示量）");
+
+    /* **`NaN` 体量** ⇒ 拒绝（`XN_BAD_PARAM`），且 `*stats` **逐字节未改写**。 */
+    model->residualVol = std::numeric_limits<double>::quiet_NaN();
+    XnStockModel statVolBad;
+    memset(&statVolBad, 0xA5, sizeof(statVolBad));
+    statVolBad.structSize = static_cast<int32_t>(sizeof(XnStockModel));
+    XnStockModel statVolBadBefore = statVolBad;
+    XN_CHECK_STATUS_EQ(XnStockModel_Stats(model, &statVolBad), XN_BAD_PARAM);
+    XN_CHECK_TRUE(memcmp(&statVolBad, &statVolBadBefore, sizeof(statVolBad)) == 0);
+
+    /* **`±Inf` 体量** ⇒ 同样拒绝（**只判非有限** ⇒ 三种非有限一视同仁）。 */
+    model->residualVol = 6000.0;
+    model->removedVol = std::numeric_limits<double>::infinity();
+    memset(&statVolBad, 0xA5, sizeof(statVolBad));
+    statVolBad.structSize = static_cast<int32_t>(sizeof(XnStockModel));
+    statVolBadBefore = statVolBad;
+    XN_CHECK_STATUS_EQ(XnStockModel_Stats(model, &statVolBad), XN_BAD_PARAM);
+    XN_CHECK_TRUE(memcmp(&statVolBad, &statVolBadBefore, sizeof(statVolBad)) == 0);
+
+    model->removedVol = -std::numeric_limits<double>::infinity();
+    memset(&statVolBad, 0xA5, sizeof(statVolBad));
+    statVolBad.structSize = static_cast<int32_t>(sizeof(XnStockModel));
+    statVolBadBefore = statVolBad;
+    XN_CHECK_STATUS_EQ(XnStockModel_Stats(model, &statVolBad), XN_BAD_PARAM);
+    XN_CHECK_TRUE(memcmp(&statVolBad, &statVolBadBefore, sizeof(statVolBad)) == 0);
+
+    /* **`0` 是合法值**（还没切 / 还没去除）⇒ **不拒**（不得引入 `<= 0` 值域判据）。 */
+    model->residualVol = 0.0;
+    model->removedVol = 0.0;
+    XnStockModel statVolZero;
+    memset(&statVolZero, 0xA5, sizeof(statVolZero));
+    statVolZero.structSize = static_cast<int32_t>(sizeof(XnStockModel));
+    XN_CHECK_STATUS(XnStockModel_Stats(model, &statVolZero));
+    XN_CHECK_NEAR(statVolZero.residualVol, 0.0, 0.0, "解析：体量 0 合法（不拒）");
+    XN_CHECK_NEAR(statVolZero.removedVol, 0.0, 0.0, "解析：体量 0 合法（不拒）");
+
+    /* **反向判据**（D-94「不读 ⇒ 不判」⇒ 不做过度校验）：`XnStockQuery_Info`
+     *  **不读**体量（其出参 `XnStockModelInfo` **不含**体量字段 ⇒ 无体量可转发）
+     *  ⇒ 体量带 `NaN` **不拒** ⇒ 该入口对同一份模型仍给出**有限**的视图。 */
+    model->residualVol = std::numeric_limits<double>::quiet_NaN();
+    model->removedVol = std::numeric_limits<double>::quiet_NaN();
+    XnStockModelInfo infoVolNaN;
+    memset(&infoVolNaN, 0xA5, sizeof(infoVolNaN));
+    infoVolNaN.structSize = static_cast<int32_t>(sizeof(XnStockModelInfo));
+    XN_CHECK_STATUS(XnStockQuery_Info(model, &infoVolNaN));
+    XN_CHECK_NEAR(infoVolNaN.bbMin.x, -5.0, 0.0,
+                  "解析：Info 不读体量 ⇒ 视图照常给出（不拒）");
+
+    /* **合法路径逐位不变**（D-93 位模式硬判据）：体量恢复成模型原值后，统计出参
+     *  与前面**逐字节相同**（守卫只拒非有限值 ⇒ 有限入参的执行路径一字未变）。 */
+    model->residualVol = 6000.0;
+    model->removedVol = 0.0;
+    XnStockModel statsAfter;
+    memset(&statsAfter, 0xA5, sizeof(statsAfter));
+    statsAfter.structSize = static_cast<int32_t>(sizeof(XnStockModel));
+    XN_CHECK_STATUS(XnStockModel_Stats(model, &statsAfter));
+    XN_CHECK_TRUE(memcmp(&statsAfter, &statsGood, sizeof(statsAfter)) == 0);
+
     /* ── ④ 合法路径**逐位不变**：坏值往返之后，合法查询的答案与前面**逐字节
      *    相同**（守卫只拒非有限值 ⇒ 有限入参的执行路径一字未变）。 ──────── */
     XnStockProbe after;

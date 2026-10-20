@@ -48,6 +48,9 @@
  *  线程:   immutable（纯编解码与回放，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  **签名变更**（0.2.0 清单第 3 项）：两个入口增 `limits` 参数
+ *                    （可空 = 用引擎默认）⇒ 与 IO 层其它入口的 `limits` 口径统一；
+ *                    **调用方须改**。
  *      2026-10-19  rev1  初版（阶段二：L12 数据交换契约冻结）
  *============================================================================*/
 #ifndef XN_IO_ARCHIVE_H
@@ -208,6 +211,7 @@ XnStatus XnArchive_Read(const uint8_t* data, int64_t len, const XnFormatLimits* 
  * @brief 枚举归档内的标记点（两段式）。[STABLE]
  * @param[in]  data 归档字节（**借用视图**）。
  * @param[in]  len  字节数（必须 >= 0）。
+ * @param[in]  limits 安全上限（可空 ⇒ 用引擎默认）。
  * @param[out] buf  接收标记数组（**由调用方提供**的缓冲，容量 `cap`）。
  * @param[in]  cap  `buf` 的容量（元素数）。
  * @param[out] n    接收标记数（`XN_OK` 时为已写入数；`XN_OVERFLOW` 时为**需求数**）。
@@ -215,17 +219,19 @@ XnStatus XnArchive_Read(const uint8_t* data, int64_t len, const XnFormatLimits* 
  * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容调用方**不得依赖**。
  * @retval XN_BAD_PARAM 参数非法或 `cap < 0`。
  * @retval XN_IO_CRC 归档损坏（**不写** `*n` 与 `buf`）。
+ * @retval XN_IO_LIMIT 超出安全上限。
  * @note **失败契约**（`17 篇 §3.1` 主表）：除 `XN_OVERFLOW` 外的一切失败
  *       **必须不写** `*n` 与 `buf`——写 0 与"没有标记"不可区分。
  */
-XnStatus XnArchive_AskMarks(const uint8_t* data, int64_t len, XnArchiveMark* buf,
-                             int32_t cap, int32_t* n);
+XnStatus XnArchive_AskMarks(const uint8_t* data, int64_t len, const XnFormatLimits* limits,
+                             XnArchiveMark* buf, int32_t cap, int32_t* n);
 
 /**
  * @brief 把归档内容回放到指定标记（**内容级回放，不触碰活动上下文**）。[STABLE]
  * @param[in]  data   归档字节（**借用视图**）。
  * @param[in]  len    字节数（必须 >= 0）。
  * @param[in]  markId 目标标记 id（必须存在于归档内）。
+ * @param[in]  limits 安全上限（可空 ⇒ 用引擎默认）。
  * @param[in]  arena  Arena（回放结果在其中分配）。
  * @param[out] out    接收回放结果（`out->structSize` 必须为 `sizeof(XnArchiveContent)`）。
  * @return XnStatus 成功返回 `XN_OK`。
@@ -241,7 +247,8 @@ XnStatus XnArchive_AskMarks(const uint8_t* data, int64_t len, XnArchiveMark* buf
  *       表顺序施加（改写覆盖同 id、删除移除同 id）。结果与快照区**同形状**。
  */
 XnStatus XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId,
-                                 XnArena* arena, XnArchiveContent* out);
+                                 const XnFormatLimits* limits, XnArena* arena,
+                                 XnArchiveContent* out);
 
 #ifdef __cplusplus
 } /* extern "C" */
