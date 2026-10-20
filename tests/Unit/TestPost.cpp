@@ -61,6 +61,21 @@
  *      `XN_BAD_PARAM`** 且**不改写调用方出参**（哨兵原样；出参为 NULL 亦然）；④ **确定性**
  *      （P6）：同一输入连查两次 ⇒ **同一指针**、同一文本、同一状态码。
  *
+ *      **工件坐标系旋转角的"二选一"守卫**（rev13，W135）：门面的 `opts->preRotDeg`
+ *      （**α**）与机床侧的 `XnMachine.wcs.rotary`（**β**）**是同一个物理量**（工件系
+ *      相对机床系绕 Z 的旋转角）⇒ W129 / W133 两组实测坐实**两路同链同级、角可加**
+ *      （IK 目标 = `R_z(α+β)·p_work`）、**A/B 只依赖 `α+β`**、且**门面的 α 单独使用
+ *      就改变 A/B**（⇒ "两级分离"被证伪）⇒ **同时非零 ⇒ 旋转被算成 `α+β` ⇒ 重复
+ *      旋转** ⇒ 实际过切 ⇒ **谁提供都行，但不能两个都提供** ⇒ 门面报 `XN_BAD_PARAM`
+ *      （与 `wcsShift` 守卫**同码**；**只报错、绝不修正**）。本用例补 ⑯ 段：① **两路
+ *      都非零** ⇒ `XN_BAD_PARAM` 且 `res` **逐字节未改写**（两条机床句柄读法都覆盖）；
+ *      ② **只有 α** ⇒ 放行（且通道是**活的**）；③ **只有 β** ⇒ 放行（文本与基准**逐
+ *      字节相同**）；④ **皆零** ⇒ 放行；⑤ **不误伤**（既有的 `shift` 守卫仍在；**不
+ *      计入**机床侧 `wcs.shift[3]`、**不计入** `wcs.frame` 的**姿态与原点** ⇒ 合法
+ *      的**倾斜装夹**放行）；⑥ **既有行为不变**（**单工位**与**多工位**程序挂机床与
+ *      不挂机床**逐字节相同**，且多工位产出 ≡ **改动前**实测常量）；⑦ **确定性**
+ *      （同一输入连跑两次 ⇒ 逐字节相同）。
+ *
  *      **契约缺口（现象 → 依据 → 处置 → 待裁）**：
  *      ① 现象——`XnModal_Join` 在冻结签名内**永远判不可合并**：共线判据需要"段起点"，
  *         而 `XnMove` 只带终点，起点在签名内不可得 ⇒ 共线不可证明 ⇒ 拒绝合并。
@@ -102,6 +117,19 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev13 W135：**工件坐标系旋转角的"二选一"守卫**——并入既有用例
+ *                    `Unit.PostNcOutput`（**未新增用例名**），补 ⑯ 段：① **两路都非零**
+ *                    （门面 `preRotDeg` + 机床侧 `wcs.rotary`）⇒ `XN_BAD_PARAM` 且 `res`
+ *                    **逐字节未改写**（`mach` 形参与 `opts->machine` 两条读法都覆盖）；
+ *                    ② **只有门面的 α** ⇒ 放行（且该通道**是活的** ⇒ 坐标确实被旋转）；
+ *                    ③ **只有机床侧的 β** ⇒ 放行（文本与基准**逐字节相同**）；
+ *                    ④ **皆零** ⇒ 放行；⑤ **不误伤**：既有的 `shift` 守卫仍在
+ *                    （`wcs.shift[3]` + `opts->wcsShift` 同时非零 ⇒ `XN_BAD_PARAM`）、
+ *                    **不计入**机床侧 `wcs.shift[3]`、**不计入** `wcs.frame` 的**姿态与
+ *                    原点**（**倾斜装夹** + 门面 α + β = 0 ⇒ 放行）；⑥ **既有行为不变**：
+ *                    **单工位**与**多工位**程序挂机床与不挂机床**逐字节相同**，多工位
+ *                    产出 ≡ **改动前**实测常量（154 字节 / `0x76e8a6297d7f661f`）；
+ *                    ⑦ **确定性**（同一输入连跑两次 ⇒ 逐字节相同）。
  *      2026-10-21  rev12 W124：**事件 → 处理器名的"一一对应"**（D-91 的契约补齐）——
  *                    并入既有用例 `Unit.PostNcOutput`（**未新增用例名**），补 ⑮ 段
  *                    四条判据：① **既有 12 个事件的名字逐个不变**（**硬判据**：逐条
@@ -3754,6 +3782,246 @@ XN_TEST(Unit, PostNcOutput)
             }
             /* 出参为 NULL ⇒ 仍 `XN_BAD_PARAM`（既有判据**未动**）。 */
             XN_CHECK_STATUS_EQ(XnMacro_HandlerName(XN_EV_STATION, nullptr), XN_BAD_PARAM);
+        }
+
+        /* ── ⑯ **工件坐标系旋转角的"二选一"守卫**（W135）─────────────────────────
+         *
+         * **危害**：门面的 `opts->preRotDeg`（记 **α**）与机床侧的
+         * `XnMachine.wcs.rotary`（记 **β**）**是同一个物理量**——"工件系相对机床系
+         * 绕 Z 的旋转角"（契约原文：`Post.h`「工件系绕 Z 旋转」、`Post.cpp`「工件系
+         * 相对机床系绕 Z 的旋转角」、`Machine.h`「工件坐标系旋转角」；`09 篇` 明文
+         * 「`XnWcs` **必须携带旋转**（`XnWcs.rotary`）」）。
+         *
+         * **实测依据（W129 / W133 两组）**：**两路同链同级、角可加**（IK 目标 =
+         * `R_z(α+β) · p_work`，12 组 `|Δp| ≤ 2.1e-15`）、**A/B 只依赖 `α+β`**
+         * （⇒ 两路在关节角上**完全可互换**）、且**门面的 α 单独使用就改变 A/B**
+         * （⇒ α **不是**"只改坐标"的通道 ⇒ "两级分离"被**证伪**）
+         * ⇒ **同时非零 ⇒ 旋转被算成 `α+β` ⇒ 重复旋转** ⇒ 程序与刀路不一致 ⇒
+         * **实际过切**。
+         *
+         * **裁决**：与 `wcsShift` / `wcs.shift` 的「二选一」守卫**同款**——**谁提供
+         * 都行，但不能两个都提供** ⇒ **只报错、绝不修正**（不裁剪、不投影、不静默钳位）。
+         *
+         * **判据**：门面的 `opts->preRotDeg != 0.0` **且** 机床侧
+         * `XnMachine.wcs.rotary != 0.0` ⇒ `XN_BAD_PARAM`（**与同块既有的 `wcsShift`
+         * 守卫同码**）。**只看 `wcs.rotary`**：**不计入** `wcs.shift[3]`（已实测
+         * **不进 NC**）、**不计入** `wcs.frame.origin`（同）、**更不计入 `wcs.frame`
+         * 的姿态**（**3 自由度独立量**、属 `T_wcs` 的**另一个节点** ⇒ 计入会**误伤
+         * 合法的倾斜装夹**）。
+         *
+         * **读法**：机床侧旋转角经**既有的公共读取入口** `XnMachine_Ask`
+         * （`include/XN/Machine/Machine.h`）⇒ `XnMachine.wcs.rotary`（`XnMachine` 是
+         * **公开结构体** ⇒ 直接读字段；**不**自造访问器、**不**解引用内部结构）。
+         */
+        {
+            /* 机床实体：**旋转角非零**、**倾斜坐标系 + 旋转角为零**（其余字段与
+             * ⑭ 段的 `hZero` 逐字相同）。 */
+            XnMachineOpts mRot = MakeThreeAxisMachineOpts();
+            mRot.wcs.rotary = 30.0;                        // 机床侧工件坐标系旋转角（度）
+            XnMachineOpts mTilt = MakeThreeAxisMachineOpts();
+            /* **倾斜装夹**：`wcs.frame.z` **不平行于 +Z**（`|z| = 1` ⇒ `sNormalizeWcs`
+             * 放行；`x` 非零 ⇒ 变换矩阵不退化）⇒ **姿态非零** ⇒ 守卫**不得**计入。 */
+            mTilt.wcs.frame.z = XnVec3{ 0.0, 0.6, 0.8 };
+            mTilt.wcs.frame.x = XnVec3{ 1.0, 0.0, 0.0 };
+            mTilt.wcs.frame.origin = XnVec3{ 5.0, 7.0, 11.0 };   // **原点非零** ⇒ 亦不计入
+            XnHandle hRot = XN_HANDLE_NULL;
+            XnHandle hTilt = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnMachine_Create(partId, &mRot, &hRot));
+            XN_CHECK_STATUS(XnMachine_Create(partId, &mTilt, &hTilt));
+            XN_REQUIRE_TRUE(hRot != XN_HANDLE_NULL);
+            XN_REQUIRE_TRUE(hTilt != XN_HANDLE_NULL);
+
+            /* ── ⑯.1 **两路都非零 ⇒ `XN_BAD_PARAM` 且 `res` 逐字节未改写** ────────
+             * 两条机床句柄读法都被覆盖：`mach` 形参（D-12：opts 为空时以它为准）
+             * 与 `opts->machine`（opts 优先）。**只报错、绝不修正** ⇒ 失败路径
+             * **不改写**调用方出参 ⇒ 整个结果结构与调用前**逐字节相同**。 */
+            for (int32_t via = 0; via < 2; ++via) {
+                static const char kSentinelRot[] = "XN_TEST_SENTINEL";
+                XnPostOpts o = MakePostOpts();
+                o.preRotDeg = 30.0;                        // 门面的 α（非零）
+                if (via == 1) {
+                    o.machine = hRot;                      // 走 `opts->machine` 通道
+                }
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                r.fault = static_cast<XnPostFault>(0x5A);
+                r.nBlocks = 0x5A5A5A5A;
+                r.nLines = 0x5A5A5A5A;
+                r.nModalSaved = 0x5A5A5A5A;
+                r.bytes = 0x5A5A5A5A;
+                r.text = kSentinelRot;
+                const XnPostResult snap = r;               // 调用前快照
+                const XnHandle machArg = (via == 0) ? hRot : XN_HANDLE_NULL;
+                XN_CHECK_STATUS_EQ(XnPost_Run(machArg, tp, &o, arena, &r), XN_BAD_PARAM);
+                XN_CHECK_EQ(memcmp(&r, &snap, sizeof(r)), 0);   // 逐字节未改写
+                XN_CHECK_TRUE(r.text == kSentinelRot);
+                XN_CHECK_EQ(r.nBlocks, 0x5A5A5A5A);
+                XN_CHECK_EQ(r.bytes, 0x5A5A5A5A);
+            }
+
+            /* ── ⑯.2 **只有门面的 α 非零** ⇒ 放行（NC 正常产出；通道是**活的**）─ */
+            {
+                XnPostOpts o = MakePostOpts();
+                o.preRotDeg = 30.0;
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(hZero, tp, &o, arena, &r));
+                XN_REQUIRE_TRUE(r.text != nullptr);
+                XN_CHECK_TRUE(r.bytes > 0);
+                /* **门面的 α 通道是活的**（不是死选项）：坐标**确实**被旋转 ⇒ 与
+                 * α = 0 的基准（⑭.1 的 `r1`）**内容不同**。
+                 * ⚠️ **判据用内容、不是字节数**：30° 旋转把 `X10.000` 变成 `X8.660`
+                 * （**字符数相同**）⇒ 字节数**可能巧合相等** ⇒ 字节数**不是**判别性
+                 * 判据（实测：两者均为 322 字节 ⇒ 判据必须落在**内容**上）。 */
+                const size_t nCmp =
+                    (static_cast<size_t>(r.bytes) < static_cast<size_t>(baseBytes))
+                        ? static_cast<size_t>(r.bytes) : static_cast<size_t>(baseBytes);
+                XN_CHECK_TRUE(nCmp > 0);
+                XN_CHECK_TRUE(memcmp(r.text, r1.text, nCmp) != 0);
+            }
+
+            /* ── ⑯.3 **只有机床侧的 β 非零** ⇒ 放行（NC 正常产出）───────────────
+             * 本刀路的刀轴**竖直** ⇒ 写出器的 IK 分支**不进**（`AddRotary` 的
+             * `IsVertical` 早退）⇒ 机床侧旋转角**不进 NC** ⇒ 文本与基准**逐字节
+             * 相同**（与 ⑭.3 对 `wcs.shift` 的实测口径一致）。 */
+            {
+                XnPostOpts o = MakePostOpts();
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(hRot, tp, &o, arena, &r));
+                XN_REQUIRE_TRUE(r.text != nullptr);
+                XN_CHECK_EQ(r.bytes, baseBytes);
+                XN_CHECK_EQ(memcmp(r.text, r1.text, static_cast<size_t>(baseBytes)), 0);
+            }
+
+            /* ── ⑯.4 **两者皆零** ⇒ 放行（且与基准**逐字节相同**）──────────────── */
+            {
+                XnPostOpts o = MakePostOpts();
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(hZero, tp, &o, arena, &r));
+                XN_REQUIRE_TRUE(r.text != nullptr);
+                XN_CHECK_EQ(r.bytes, baseBytes);
+                XN_CHECK_EQ(memcmp(r.text, r1.text, static_cast<size_t>(baseBytes)), 0);
+            }
+
+            /* ── ⑯.5 **不误伤** ────────────────────────────────────────────────── */
+            {
+                /* ⑤-a **既有的 `shift` 守卫仍在**（本波改了它的括号层次 ⇒ 回归钉住）：
+                 * 机床侧 `wcs.shift[3]` **与** 门面 `opts->wcsShift` 同时非零 ⇒
+                 * 命中**既有**的 `shift` 守卫 ⇒ `XN_BAD_PARAM`（α = β = 0 ⇒ 隔离）。 */
+                XnPostOpts o = MakePostOpts();
+                o.wcsShift[0] = 12.5;
+                o.machine = hShift;
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r),
+                                   XN_BAD_PARAM);
+
+                /* ⑤-b **不计入机床侧 `wcs.shift[3]`**：机床侧偏置非零 + 门面的 α
+                 * 非零 + β = 0 ⇒ **放行**（守卫**不读** shift）。 */
+                XnPostOpts ob = MakePostOpts();
+                ob.preRotDeg = 30.0;
+                ob.machine = hShift;
+                XnPostResult rb;
+                memset(&rb, 0, sizeof(rb));
+                rb.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &ob, arena, &rb));
+                XN_REQUIRE_TRUE(rb.text != nullptr);
+                XN_CHECK_TRUE(rb.bytes > 0);
+
+                /* ⑤-c **不计入 `wcs.frame` 的姿态与原点**：**倾斜装夹**（`frame.z`
+                 * 不平行 +Z、原点非零）+ 门面的 α 非零 + β = 0 ⇒ **放行**
+                 * （证明守卫**没有**误伤合法的倾斜装夹）。 */
+                XnPostOpts ot = MakePostOpts();
+                ot.preRotDeg = 30.0;
+                ot.machine = hTilt;
+                XnPostResult rt;
+                memset(&rt, 0, sizeof(rt));
+                rt.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &ot, arena, &rt));
+                XN_REQUIRE_TRUE(rt.text != nullptr);
+                XN_CHECK_TRUE(rt.bytes > 0);
+            }
+
+            /* ── ⑯.6 **既有行为不变**（无 `preRotDeg` ⇒ 逐字节不变）───────────────
+             * ① **单工位**：挂机床（β = 0 ⇒ 守卫不触发）与不挂机床 ⇒ **逐字节相同**。
+             * ② **多工位**：同一条带工位标记的刀路 ⇒ 挂机床与不挂机床**逐字节相同**，
+             *    且 ≡ **改动前**实测的常量（154 字节 / `0x76e8a6297d7f661f`，
+             *    证据 `build/wave/w113p_baseline.txt`）⇒ 既有程序**一个字节未动**。 */
+            {
+                XnPostOpts o1 = MakePostOpts();
+                XnPostResult r1m;
+                memset(&r1m, 0, sizeof(r1m));
+                r1m.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(hZero, tp, &o1, arena, &r1m));
+                XN_REQUIRE_TRUE(r1m.text != nullptr);
+                XN_CHECK_EQ(r1m.bytes, baseBytes);
+                XN_CHECK_EQ(memcmp(r1m.text, r1.text, static_cast<size_t>(baseBytes)), 0);
+
+                XnToolpath* tpM = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &tpM));
+                XN_REQUIRE_TRUE(tpM != nullptr);
+                XnMove s0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+                s0.link = XN_LINK_STATION;                  // 工位 0 ⇒ 第 0 档（G54）
+                XnMove s1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+                XnMove s2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+                XN_CHECK_STATUS(XnToolpath_Push(tpM, &s0));
+                XN_CHECK_STATUS(XnToolpath_Push(tpM, &s1));
+                XN_CHECK_STATUS(XnToolpath_Push(tpM, &s2));
+
+                XnPostOpts oM = MakePostOpts();
+                oM.wcsIndex = 1;                            // 多工位 ⇒ 必须解析为 slot 0
+                XnPostResult rM;
+                memset(&rM, 0, sizeof(rM));
+                rM.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tpM, &oM, arena, &rM));
+                XN_REQUIRE_TRUE(rM.text != nullptr);
+                const int64_t multiBytes = rM.bytes;
+                const uint64_t multiFp = Fnv1a64(rM.text, static_cast<size_t>(rM.bytes));
+
+                XnPostOpts oM2 = MakePostOpts();
+                oM2.wcsIndex = 1;
+                oM2.machine = hZero;
+                XnPostResult rM2;
+                memset(&rM2, 0, sizeof(rM2));
+                rM2.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tpM, &oM2, arena, &rM2));
+                XN_REQUIRE_TRUE(rM2.text != nullptr);
+                XN_CHECK_EQ(rM2.bytes, multiBytes);         // 挂机床不改程序
+                XN_CHECK_EQ(memcmp(rM2.text, rM.text, static_cast<size_t>(multiBytes)), 0);
+                /* ≡ **改动前**实测的常量（零容差位模式判据，D-93）。 */
+                XN_CHECK_EQ(multiBytes, 154);
+                XN_CHECK_TRUE(multiFp == 0x76e8a6297d7f661fULL);
+                XN_NOTE("W135 multi-station fp=%016llx bytes=%d（≡ 改动前实测常量）",
+                        static_cast<unsigned long long>(multiFp),
+                        static_cast<int>(multiBytes));
+            }
+
+            /* ── ⑯.7 **确定性**（P6）：同一输入连跑两次 ⇒ 逐字节相同 ───────────── */
+            {
+                XnPostOpts o = MakePostOpts();
+                o.preRotDeg = 30.0;
+                XnPostResult ra;
+                XnPostResult rb2;
+                memset(&ra, 0, sizeof(ra));
+                memset(&rb2, 0, sizeof(rb2));
+                ra.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                rb2.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(hZero, tp, &o, arena, &ra));
+                XN_CHECK_STATUS(XnPost_Run(hZero, tp, &o, arena, &rb2));
+                XN_REQUIRE_TRUE(ra.text != nullptr);
+                XN_REQUIRE_TRUE(rb2.text != nullptr);
+                XN_CHECK_EQ(rb2.bytes, ra.bytes);
+                XN_CHECK_EQ(memcmp(rb2.text, ra.text, static_cast<size_t>(ra.bytes)), 0);
+                XN_CHECK_TRUE(Fnv1a64(rb2.text, static_cast<size_t>(rb2.bytes)) ==
+                               Fnv1a64(ra.text, static_cast<size_t>(ra.bytes)));
+            }
         }
 
         XnThread_Unbind();
