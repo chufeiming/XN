@@ -115,6 +115,25 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev9  W109（D-149）：文本 CL 的 `link` **新增名字值** `STATION`
+ *                    （换面标记贯通）——`XN_LINK_STATION = 5` 已由 W105 冻结进
+ *                    `Toolpath.h`（**既有值 0..4 一个未动**）⇒ 文本 CL 的**名字表**与
+ *                    `ValidateMove` 的 **`link` 值域白名单**必须**同时**认识它，否则
+ *                    带工位标记的 Move **导不进来**（文本读端按名字查值 ⇒ 查不到 ⇒
+ *                    报畸形）。在既有用例 `Unit.IoFormatFailurePaths` 内新增 ⑭ 段：
+ *                    ⑭-1 **手写黄金**（按 `CL.h:82-85` 的键序与 `%.17g` 规则逐字节
+ *                    手写，**不依赖**被测代码的编码器 ⇒ 不自证）⇒ 导出文本**逐字节
+ *                    等于**黄金 ⇒ **既有 5 个 link 值的字节一个未变**；⑭-2 **旧文件
+ *                    兼容**（那份黄金就是一份**既有 CL 文件** ⇒ 导入成功 ⇒ 再导出
+ *                    **逐字节相同**）；⑭-3 **往返**（`link=STATION` 确实出现在文本里
+ *                    ⇒ 读回 `link` **逐位**相等；既有 5 个值同样逐位相等；文本里
+ *                    `link=` 的名字**按序**等于 6 个期望名 ⇒ **下标未移位**）；
+ *                    ⑭-4 **值域外仍被拒**（`link` = 6 / 99 ⇒ `XN_IO_MALFORMED` +
+ *                    内容通道未交出 ⇒ 追加一个合法值**没有**放宽白名单；**改字节**
+ *                    注入，不写 `= 6`——把越界的整数转成枚举本身就是第二处 UB）；
+ *                    ⑭-5 **二进制 CL 往返**（link 以 u32 原始值承载 ⇒ 该路径**不需
+ *                    改实现** ⇒ `link` **逐位**相等）。**未新增用例名**（用例声明清单
+ *                    在 `tests/Framework/TestMain.cpp`，不在本组独占范围）。
  *      2026-10-20  rev8  0.2.0 清单第 10 项（后半）：并入**写端对称**与**装夹族
  *                    并入**的判别性断言（说明段 ⑫）——在既有用例
  *                    `Unit.IoFormatFailurePaths` 内：① ⑪-b-10 的"写端写得出坏
@@ -2263,6 +2282,223 @@ XN_TEST(Unit, IoFormatFailurePaths)
             XN_CHECK_EQ(diff.equal, 0);
             XN_CHECK_EQ(diff.moveIndex, 0);
             XN_CHECK_EQ(diff.field, XN_CLFIELD_KIND);
+        }
+    }
+
+    /* ── ⑭ W109（D-149）：文本 CL 的 `link` 新增 `STATION`（换面标记贯通）────────
+     *   背景：`XnLinkKind.XN_LINK_STATION = 5` 已由 W105 冻结进 `Toolpath.h`
+     *   （**既有值 0..4 一个未动**）⇒ 文本 CL 的**名字表**与 `ValidateMove` 的
+     *   **`link` 值域白名单**必须**同时**认识它，否则带工位标记的 Move **导不进来**
+     *   （文本读端按**名字**查值 ⇒ 查不到 ⇒ 报畸形）。
+     *
+     *   ⑭-1 **既有 5 个值逐字节不变**：名字表**末尾追加** ⇒ 既有名字的**下标一个
+     *        未移位** ⇒ 既有名字写出的字节**逐字节不变**。判据用**手写黄金**
+     *        （按 `CL.h:82-85` 的字段顺序与 `%.17g` 规则**逐字节手写**，**不依赖**
+     *        被测代码的编码器 ⇒ 不自证）。
+     *   ⑭-2 **旧文件兼容**：那份**手写黄金**就是一份"既有 CL 文件"（**不含**
+     *        `STATION`）⇒ 导入成功 ⇒ 再导出 ⇒ 与**手写原文逐字节相同**。
+     *   ⑭-3 **往返**：写出一条 `link = XN_LINK_STATION` 的 Move ⇒ 文本里确实出现
+     *        `link=STATION` ⇒ 读回后 `link` **逐位**相等；既有 5 个值同样逐位相等。
+     *   ⑭-4 **值域外仍被拒**：`link` = 6 / 99 ⇒ 报 `XN_IO_MALFORMED`（**错误码与
+     *        既有路径一致**）+ 内容通道未交出 ⇒ 追加 `STATION` **没有**把白名单放宽。
+     *   ⑭-5 **二进制 CL 往返**：link 以 **u32 原始值**承载 ⇒ 该路径**不需改实现**
+     *        ⇒ 带 `XN_LINK_STATION` 的 Move 走二进制往返后 `link` **逐位**相等。 */
+    {
+        /* 六条 Move：link 依次取既有 5 个值 + 新增的 `STATION`。 */
+        const XnLinkKind kLinks[6] = { XN_LINK_NONE, XN_LINK_CUT, XN_LINK_RETRACT,
+                                      XN_LINK_SUB_BEGIN, XN_LINK_SUB_END, XN_LINK_STATION };
+        const char* const kLinkNames[6] = { "NONE", "CUT", "RETRACT",
+                                            "SUB_BEGIN", "SUB_END", "STATION" };
+        /* 两条**既有** link 值（NONE / SUB_END）⇒ 黄金字节的比对对象。 */
+        const XnLinkKind kLegacy[2] = { XN_LINK_NONE, XN_LINK_SUB_END };
+
+        XnToolpath* legacy = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &legacy));
+        XnToolpath* tp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+        /* 两条**既有** link 值（NONE / SUB_END）⇒ 黄金字节的比对对象。 */
+        for (int32_t i = 0; i < 2; ++i) {
+            XnMove mv;
+            memset(&mv, 0, sizeof(mv));
+            mv.structSize = static_cast<int32_t>(sizeof(XnMove));
+            mv.kind = XN_MOVE_FEED;
+            mv.tool = 1;
+            mv.pt = XnVec3{static_cast<double>(i), 0.0, 10.0};
+            mv.axis = XnVec3{0.0, 0.0, 1.0};
+            mv.feed = 100.0;
+            mv.speedMode = XN_SPEED_RPM;
+            mv.rpm = 3000.0;
+            mv.comp = XN_COMP_OFF;
+            mv.link = kLegacy[i];
+            XN_CHECK_STATUS(XnToolpath_Push(legacy, &mv));
+        }
+        /* 六条：link 依次取既有 5 个值 + 新增的 `STATION`（**按值域顺序**）。 */
+        for (int32_t i = 0; i < 6; ++i) {
+            XnMove mv;
+            memset(&mv, 0, sizeof(mv));
+            mv.structSize = static_cast<int32_t>(sizeof(XnMove));
+            mv.kind = XN_MOVE_FEED;
+            mv.tool = 1;
+            mv.pt = XnVec3{static_cast<double>(i), 0.0, 10.0};
+            mv.axis = XnVec3{0.0, 0.0, 1.0};
+            mv.feed = 100.0;
+            mv.speedMode = XN_SPEED_RPM;
+            mv.rpm = 3000.0;
+            mv.comp = XN_COMP_OFF;
+            mv.link = kLinks[i];
+            XN_CHECK_STATUS(XnToolpath_Push(tp, &mv));
+        }
+        XN_CHECK_EQ(XnToolpath_Count(legacy), 2);
+        XN_CHECK_EQ(XnToolpath_Count(tp), 6);
+
+        XnClOpts txtOpts;
+        memset(&txtOpts, 0, sizeof(txtOpts));
+        txtOpts.structSize = static_cast<int32_t>(sizeof(XnClOpts));
+        txtOpts.form = XN_CL_FORM_TEXT;
+
+        /* ⑭-1 黄金（**手写**：按 `CL.h:82-85` 的**键序**与 `%.17g` 规则逐字节写；
+         *   **不含** `STATION` ⇒ 它同时就是一份"既有 CL 文件"）。 */
+        static const char kLegacyText[] =
+            "%XN-CL 1.0\n"
+            "%FORM TEXT\n"
+            "%UNIT MM\n"
+            "%MOVE 2\n"
+            "M kind=FEED tool=1 pt=(0,0,10) axis=(0,0,1) feed=100 spd=RPM rpm=3000 rpmMax=0 "
+            "arc=NONE sense=CCW full=0 center=(0,0,0) radius=0 comp=OFF link=NONE jv=0 "
+            "a=0 b=0 c=0\n"
+            "M kind=FEED tool=1 pt=(1,0,10) axis=(0,0,1) feed=100 spd=RPM rpm=3000 rpmMax=0 "
+            "arc=NONE sense=CCW full=0 center=(0,0,0) radius=0 comp=OFF link=SUB_END jv=0 "
+            "a=0 b=0 c=0\n"
+            "%END 2\n";
+        const int64_t kLegacyBytes = static_cast<int64_t>(sizeof(kLegacyText) - 1);
+
+        /* ⑭-1 导出文本 **逐字节等于**黄金 ⇒ 既有名字写出的字节一个未变。 */
+        XnClResult legOut;
+        memset(&legOut, 0, sizeof(legOut));
+        legOut.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(legacy, &txtOpts, arena, &legOut));
+        XN_CHECK_EQ(legOut.nMoves, 2);
+        XN_REQUIRE_TRUE(legOut.text != nullptr);
+        XN_REQUIRE_TRUE(legOut.bytes == kLegacyBytes);
+        XN_CHECK_TRUE(memcmp(legOut.text, kLegacyText, static_cast<size_t>(kLegacyBytes)) == 0);
+        /* （供 W109 的**跨版本字节比对**取证：同一段文本在改动前/后应逐字节相同） */
+        XN_NOTE("W109 legacy CL text >>>%s<<<", legOut.text);
+
+        /* ⑭-2 旧文件兼容：导入**手写黄金**（一份既有 CL 文件）⇒ 再导出逐字节相同。 */
+        XnClResult legIn;
+        memset(&legIn, 0, sizeof(legIn));
+        legIn.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Import(reinterpret_cast<const uint8_t*>(kLegacyText), kLegacyBytes,
+                                    &txtOpts, arena, &legIn));
+        XN_CHECK_EQ(legIn.nMoves, 2);
+        XN_REQUIRE_TRUE(legIn.toolpath != nullptr);
+        for (int32_t i = 0; i < 2; ++i) {
+            const XnMove* mv = nullptr;
+            XN_CHECK_STATUS(XnToolpath_At(legIn.toolpath, i, &mv));
+            XN_REQUIRE_TRUE(mv != nullptr);
+            XN_CHECK_EQ(static_cast<int32_t>(mv->link), static_cast<int32_t>(kLegacy[i]));
+        }
+        XnClResult legOut2;
+        memset(&legOut2, 0, sizeof(legOut2));
+        legOut2.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(legIn.toolpath, &txtOpts, arena, &legOut2));
+        XN_REQUIRE_TRUE(legOut2.text != nullptr);
+        XN_CHECK_EQ(legOut2.bytes, kLegacyBytes);
+        XN_CHECK_TRUE(memcmp(legOut2.text, kLegacyText, static_cast<size_t>(kLegacyBytes)) == 0);
+
+        /* ⑭-3 往返：`STATION` 进得去、读得回（**逐位**相等）；既有 5 个值同样。 */
+        XnClResult txt;
+        memset(&txt, 0, sizeof(txt));
+        txt.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(tp, &txtOpts, arena, &txt));
+        XN_CHECK_EQ(txt.nMoves, 6);
+        XN_REQUIRE_TRUE(txt.text != nullptr);
+        XN_REQUIRE_TRUE(txt.bytes > 0);
+        /* 文本里确实出现 `link=STATION`（后随一个空格 ⇒ 字段名而非值的一部分）。 */
+        XN_REQUIRE_TRUE(strstr(txt.text, " link=STATION ") != nullptr);
+        /* 名字按序出现 ⇒ **下标未移位**（既有名字的字节位置不变）。 */
+        {
+            const char* p = txt.text;
+            for (int32_t i = 0; i < 6; ++i) {
+                const char* hit = strstr(p, " link=");
+                XN_REQUIRE_TRUE(hit != nullptr);
+                hit += 6;                                  // 跳过 " link="
+                const char* hitEnd = strchr(hit, ' ');
+                XN_REQUIRE_TRUE(hitEnd != nullptr);
+                const size_t len = static_cast<size_t>(hitEnd - hit);
+                XN_CHECK_EQ(len, strlen(kLinkNames[i]));
+                XN_CHECK_TRUE(memcmp(hit, kLinkNames[i], len) == 0);
+                p = hitEnd;
+            }
+            XN_CHECK_TRUE(strstr(p, " link=") == nullptr);   // 恰好 6 条
+        }
+        XnClResult back;
+        memset(&back, 0, sizeof(back));
+        back.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Import(reinterpret_cast<const uint8_t*>(txt.text), txt.bytes,
+                                    &txtOpts, arena, &back));
+        XN_CHECK_EQ(back.nMoves, 6);
+        XN_REQUIRE_TRUE(back.toolpath != nullptr);
+        for (int32_t i = 0; i < 6; ++i) {
+            const XnMove* mv = nullptr;
+            XN_CHECK_STATUS(XnToolpath_At(back.toolpath, i, &mv));
+            XN_REQUIRE_TRUE(mv != nullptr);
+            XN_CHECK_EQ(static_cast<int32_t>(mv->link), static_cast<int32_t>(kLinks[i]));
+        }
+
+        /* ⑭-4 值域外仍被拒：`link` = 6 / 99 ⇒ 同一错误码、同一失败路径。
+         *   ⚠️ **改字节**（不写 `= 6`：把越界的整数转成枚举本身就是第二处 UB）——
+         *   这与 ⑬-b 的手法一致：走**二进制形态**（记录定长 ⇒ 偏移可算）。 */
+        XnClOpts binOpts = txtOpts;
+        binOpts.form = XN_CL_FORM_BINARY;
+        XnClResult binOut;
+        memset(&binOut, 0, sizeof(binOut));
+        binOut.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(tp, &binOpts, arena, &binOut));
+        XN_CHECK_EQ(binOut.nMoves, 6);
+        XN_REQUIRE_TRUE(binOut.data != nullptr);
+        {
+            /* 头部 16 字节；记录内 link 的字节偏移 = 24（`CL.h:123`）。 */
+            const int32_t kRecOff = 16;
+            const int32_t kLinkOff = 24;
+            const uint32_t kOob[2] = { 6u, 99u };
+            const int32_t kBufMax = 2048;
+            for (int32_t o = 0; o < 2; ++o) {
+                uint8_t bad[kBufMax];
+                XN_REQUIRE_TRUE(binOut.bytes <= kBufMax);
+                memcpy(bad, binOut.data, static_cast<size_t>(binOut.bytes));
+                PutLe32(bad + kRecOff + kLinkOff, kOob[o]);   // **改字节**
+                XnClResult res;
+                memset(&res, 0, sizeof(res));
+                res.structSize = static_cast<int32_t>(sizeof(XnClResult));
+                res.nMoves = 0x5A5A5A5A;      // 哨兵（入口会清零内容通道）
+                res.bytes = 0x5A5A5A5A;
+                XN_CHECK_STATUS_EQ(XnCl_Import(bad, binOut.bytes, &binOpts, arena, &res),
+                                   XN_IO_MALFORMED);
+                XN_CHECK_EQ(res.fault, XN_IOFAULT_MALFORMED);
+                XN_CHECK_EQ(res.moveIndex, 0);
+                XN_CHECK_EQ(res.offset, kRecOff);
+                XN_CHECK_EQ(res.nMoves, 0);       // 内容通道被清零 ⇒ 未交出刀路
+                XN_CHECK_EQ(res.bytes, 0);
+                XN_CHECK_TRUE(res.toolpath == nullptr);
+                XN_CHECK_TRUE(res.data == nullptr);
+                XN_CHECK_TRUE(res.text == nullptr);
+                XN_NOTE("W109 link=%u ⇒ XN_IO_MALFORMED（值域外仍被拒）", kOob[o]);
+            }
+        }
+
+        /* ⑭-5 二进制 CL 往返（该路径**不需改实现**：link 以 u32 原始值承载）。 */
+        XnClResult binIn;
+        memset(&binIn, 0, sizeof(binIn));
+        binIn.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Import(binOut.data, binOut.bytes, &binOpts, arena, &binIn));
+        XN_CHECK_EQ(binIn.nMoves, 6);
+        XN_REQUIRE_TRUE(binIn.toolpath != nullptr);
+        for (int32_t i = 0; i < 6; ++i) {
+            const XnMove* mv = nullptr;
+            XN_CHECK_STATUS(XnToolpath_At(binIn.toolpath, i, &mv));
+            XN_REQUIRE_TRUE(mv != nullptr);
+            XN_CHECK_EQ(static_cast<int32_t>(mv->link), static_cast<int32_t>(kLinks[i]));
         }
     }
 

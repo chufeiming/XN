@@ -82,10 +82,29 @@
  *  导出:   XnCl_Export、XnCl_Import、XnCl_Equivalent、XnCl_FieldText
  *  不变量: 文本与二进制形态解析出的 Move 序列逐字段相同；
  *          记录字段全部必填（无缺省、无省略）；实数恒为 `%.17g` 文本 / binary64；
- *          导入的每条 Move 满足 `Toolpath.h` 的全部不变量
+ *          导入的每条 Move 满足 `Toolpath.h` 的全部不变量；
+ *          **枚举名字表的下标 ⇔ 枚举值一一对应**（`kLinkNames` 与 `XnLinkKind`
+ *          同步 ⇒ 写端裸下标恒在表内）
  *  线程:   ctx-confined（写入器与导入结果均驻留调用方提供的 Arena）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev7  W109：文本 CL 的 `link` **新增名字值** `STATION`（D-149）——
+ *                    `XnLinkKind` 的 `XN_LINK_STATION = 5` 已由 W105 冻结进
+ *                    `Toolpath.h`（**既有值 0..4 一个未动**）⇒ 本层补齐两处"不认识
+ *                    它"的地方：① 文本形态的**名字表** `kLinkNames` **末尾追加**
+ *                    `"STATION"`（`kLinkCount` 5 → 6 ⇒ **既有 5 个名字的下标一个
+ *                    不变** ⇒ **既有 CL 文件逐字节不变**）；② `ValidateMove` 的
+ *                    `link` **值域白名单追加** `XN_LINK_STATION`（**错误码与判据的
+ *                    先后次序一字不动**，D-102 ① ⇒ 只多出一个合法值，值域外仍报
+ *                    `XN_CLFIELD_LINK`）。**二进制形态不需改**：link 以 u32 **原始值**
+ *                    承载（值 5 直接落盘）⇒ 读端按 u32 还原 ⇒ **自动兼容**。
+ *                    **写端越界读审计（结论：有检查）**：文本导出在写 `link=` **之前**
+ *                    逐记录先过 `ValidateMove`（`ExportText` 的记录循环）⇒ 越界
+ *                    `link` 判 `XN_CLFIELD_LINK` ⇒ 报 `XN_IO_MALFORMED` 并**中止导出**
+ *                    （**内容通道未交出**：`out->text` / `out->data` 仍为空）
+ *                    ⇒ `kLinkNames[link]` 的**裸下标恒在 [0, 6) 内**
+ *                    ⇒ **无越界读**。⇒ 名字表与白名单**必须同步**（白名单是裸下标的
+ *                    **唯一**防线）。
  *      2026-10-20  rev6  W83：清掉"读枚举判越界"这一类 UB 的**残余读点**（D-109 ③）
  *                    ——`XnMove` 是**公共结构体**、宿主**可以**构造 ⇒ 其枚举字段属
  *                    **引擎外**的值 ⇒ 越界值**一读即 UB**（UBSan：`load of value 99,
@@ -245,8 +264,13 @@ constexpr int32_t kSenseCount = 2;
 const char* const kCompNames[] = {"OFF", "LEFT", "RIGHT"};
 constexpr int32_t kCompCount = 3;
 
-const char* const kLinkNames[] = {"NONE", "CUT", "RETRACT", "SUB_BEGIN", "SUB_END"};
-constexpr int32_t kLinkCount = 5;
+/* **`link` 名字表（W109 / D-149）**：下标 ⇔ `XnLinkKind` 值**一一对应**
+ *   ⇒ 表的下标即枚举值 ⇒ 读端 `ReadEnum` 返下标、写端 `kLinkNames[link]` 取名字，
+ *   两侧恒等。**追加必须在末尾**（既有下标一个不变 ⇒ **既有 CL 文件逐字节不变**），
+ *   且**必须与 `ValidateMove` 的 `link` 白名单同步**（白名单是写端裸下标的**唯一**
+ *   越界防线 ⇒ 表长 6 ⇒ 白名单必须恰好覆盖 {0..5}）。*/
+const char* const kLinkNames[] = {"NONE", "CUT", "RETRACT", "SUB_BEGIN", "SUB_END", "STATION"};
+constexpr int32_t kLinkCount = 6;
 
 /// 按名字查枚举值（线性扫描；确定性；未登记 ⇒ 失败）。
 bool EnumFromName(const char* const* names, int32_t count, const char* token,
@@ -674,7 +698,8 @@ XnClField ValidateMove(const XnMove& mv) {
     }
     const int32_t linkRaw = sEnumRaw(mv.link);        // **按位取值**（不读枚举值）
     if (linkRaw != XN_LINK_NONE && linkRaw != XN_LINK_CUT && linkRaw != XN_LINK_RETRACT &&
-        linkRaw != XN_LINK_SUB_BEGIN && linkRaw != XN_LINK_SUB_END) {
+        linkRaw != XN_LINK_SUB_BEGIN && linkRaw != XN_LINK_SUB_END &&
+        linkRaw != XN_LINK_STATION) {                  // W109 / D-149：**追加**一个合法值
         return XN_CLFIELD_LINK;
     }
     if (mv.jointValid != 0 && mv.jointValid != 1) {
