@@ -35,6 +35,17 @@
  *      **不自动修正运动**（20 篇 §4.3）：单行超长即**报错**，不折行、不截断；坐标
  *      数值不可表达即报错，不静默改精度。
  *
+ *      **块元数据的运行期可观测面**（rev6，W137）：块的 `event` / `flags` 由状态机
+ *      打标（`Emitter.cpp`），本层此前**只读** `structSize` / `blockNo` / `words` /
+ *      `text` ⇒ 消费后即**丢弃** ⇒ 下游**无法在运行期**区分"工位切换行"
+ *      （`XN_EV_STATION` / `XN_NC_BLOCK_STATION`）与"程序头基准坐标系声明行"
+ *      （`XN_EV_PROGRAM_BEGIN` / `XN_NC_BLOCK_PROGRAM`）⇒ 那两个标签**只在契约层
+ *      成立**。本层据此**只读出**：写出器在 `Append` 时把每个**成功写出**的块的
+ *      摘要（序号 / 事件 / 标志 / 输出字数）记进一块与文本缓冲**同步增长**的数组，
+ *      并由 `XnNcWriter_BlockInfo` 交出（调用方预分配；容量不足 ⇒ `XN_OVERFLOW` 并
+ *      **写出需求数**，**不截断**）。**既有入口与既有结构体一个字节未改** ⇒ 零布局
+ *      变化、零破坏；**产出逐字节不变**（摘要不参与渲染）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① 整数/定点分界无契约字段：方言表只有 `decimals`（坐标小数位），无"哪些字
  *         按整数输出"的字段。本层按控制器通用约定裁决（见上），登记待裁。
@@ -56,14 +67,22 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、math/pos、motion/toolpath、post/post、post/dialect
  *  导出:   XnNcWriter_Create、XnNcWriter_DefaultOpts、XnNcWriter_Begin、
- *          XnNcWriter_Append、XnNcWriter_Finish、XnNcCheck_Parse、
- *          XnNcNormalize、XnNcCompare
+ *          XnNcWriter_Append、XnNcWriter_Finish、XnNcWriter_BlockInfo、
+ *          XnNcCheck_Parse、XnNcNormalize、XnNcCompare
  *  不变量: 同一输入（文本 + 方言表 + 选项）经 `XnNcNormalize` 得到逐字段相同的算子
  *          序列；写出的文本以 NUL 结尾且 `bytes` 与实际长度一致；失败路径不改写
- *          调用方出参（`XN_NC_CHECK_*` 的报告除外——它就是失败通道）
+ *          调用方出参（`XN_NC_CHECK_*` 的报告除外——它就是失败通道）；**块摘要条数
+ *          恒等于已写块数**（摘要只记**成功写出**的块）
  *  线程:   ctx-confined（写出器实例由调用方独占；方言表只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev6  **块元数据的运行期可观测面**（W137 / D-158 ②）：写出器在
+ *                     `Append` 时**只读出**每个成功写出块的摘要（事件 / 标志 / 输出
+ *                     字数 / 0 起连续序号），由新入口 `XnNcWriter_BlockInfo` 交出
+ *                     （调用方预分配；容量不足 ⇒ `XN_OVERFLOW` + **写出需求数**，
+ *                     摘要数组**逐字节未改写**；零块 ⇒ 成功、需求数 0）。
+ *                     **既有入口与既有结构体一个字节未改** ⇒ 零布局变化、零破坏；
+ *                     **产出逐字节不变**（摘要不参与渲染）；**零新枚举值**。
  *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
  *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（W23a 实现组：渲染器 + G8 三层自检 + 归一化 + 比对）
@@ -130,12 +149,15 @@ struct XnNcWriter {
     int32_t               nLines;   ///< 已写行数
     int32_t               begun;    ///< 是否已 Begin
     int32_t               finished; ///< 是否已 Finish
+    XnNcBlockInfo*        infos;    ///< 块摘要数组（Arena 分配；扩容时旧块随 Arena 释放）
+    int64_t               infoCap;  ///< 摘要数组容量（元素数）
 };
 
 namespace {
 
 // ── 常量 ────────────────────────────────────────────────────────────────
 constexpr int64_t kChunkData = 4096;   ///< 文本缓冲初始容量（字节）
+constexpr int64_t kInfoChunk = 32;     ///< 块摘要数组初始容量（元素数）
 constexpr int32_t kMaxWords = 48;      ///< 单块最大词数（防御上限）
 constexpr int32_t kMaxDecimals = 6;    ///< 小数位上限（与方言 `decimalsMax` 同域）
 constexpr int32_t kMinDecimals = 2;    ///< 小数位下限（方言契约）
@@ -338,6 +360,36 @@ const char* AddressLetter(XnDialectWord w) {
     }
 }
 
+/// 统计一个块**实际写出**的词条数（与 `RenderBlockTo` 的渲染口径一致）。
+///
+/// @param b 待写的块（只读）。
+/// @return 写出的词条数。
+/// @note **整块文本写出**（`text` 非空）⇒ 0（无 `XnNcWord` 参与渲染）。
+/// @note 字面量词（`isText` 非 0）**有文本**才计数；数值词**有地址字母**才计数
+///       （`XN_DIALECT_WORD_NONE` 不渲染 ⇒ 不计数）。
+int32_t CountRenderedWords(const XnNcBlock* b) {
+    if (b->text != nullptr) {
+        return 0;
+    }
+    if ((b->nWords <= 0) || (b->words == nullptr)) {
+        return 0;
+    }
+    int32_t n = 0;
+    for (int32_t i = 0; i < b->nWords; ++i) {
+        const XnNcWord* wd = &b->words[i];
+        if (wd->isText != 0) {
+            if ((wd->text != nullptr) && (wd->text[0] != '\0')) {
+                ++n;
+            }
+            continue;
+        }
+        if (AddressLetter(wd->kind)[0] != '\0') {
+            ++n;
+        }
+    }
+    return n;
+}
+
 /// 判定该地址字按整数输出（见文件头"整数字与定点字的分工"）。
 /// @return 非 0 = 按整数输出。
 int32_t IsIntegralWord(XnDialectWord w) {
@@ -410,6 +462,37 @@ XnStatus BufferAppend(XnNcWriter* w, const char* data, int64_t len) {
     }
     memcpy(w->buf + w->len, data, static_cast<size_t>(len));
     w->len += len;
+    return XN_OK;
+}
+
+/// 确保块摘要数组容量足够（按 2 倍增长；旧块随 Arena 整体释放）。
+///
+/// @param w   写出器。
+/// @param need 需要的元素个数。
+/// @return XN_OK / XN_OOM
+/// @note 摘要数组与文本缓冲**同步增长** ⇒ 分配失败时**一个字节都不写**（既有输出
+///       逐字节不变，且不留"写了块却没摘要"的半截状态）。
+XnStatus EnsureInfoCapacity(XnNcWriter* w, int64_t need) {
+    if (need <= w->infoCap) {
+        return XN_OK;
+    }
+    int64_t ncap = (w->infoCap > 0) ? (w->infoCap * 2) : kInfoChunk;
+    while (ncap < need) {
+        ncap *= 2;
+    }
+    XnNcBlockInfo* nb = nullptr;
+    XnStatus st = XnArena_AllocArray(w->arena, ncap,
+                                     static_cast<int64_t>(sizeof(XnNcBlockInfo)),
+                                     reinterpret_cast<void**>(&nb));
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    if ((w->infos != nullptr) && (w->nBlocks > 0)) {
+        memcpy(nb, w->infos,
+               static_cast<size_t>(w->nBlocks) * sizeof(XnNcBlockInfo));
+    }
+    w->infos = nb;
+    w->infoCap = ncap;
     return XN_OK;
 }
 
@@ -850,6 +933,13 @@ int32_t LiteralCode(const char* s, char letter) {
 
 } // namespace
 
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// **前置声明**（W137）：块摘要要交出块的 `event`（`XnPostEvent`），而写出器在
+// `Append` 里就要用它 ⇒ 本处（定义之前）须可见；**定义**见下方"G8 三层自检"节。
+template <typename E>
+int32_t sEnumRaw(const E& e);
+
 // ── 写出器 ──────────────────────────────────────────────────────────────
 
 extern "C" XnStatus XnNcWriter_Create(XnArena* arena, XnNcWriter** out) {
@@ -876,6 +966,8 @@ extern "C" XnStatus XnNcWriter_Create(XnArena* arena, XnNcWriter** out) {
     w->nLines = 0;
     w->begun = 0;
     w->finished = 0;
+    w->infos = nullptr;
+    w->infoCap = 0;
     *out = w;
     return XN_OK;
 }
@@ -965,6 +1057,12 @@ extern "C" XnStatus XnNcWriter_Append(XnNcWriter* w, const XnNcBlock* block,
     if ((w->begun == 0) || (w->finished != 0)) {
         return XN_BAD_PARAM;
     }
+    // **块摘要容量先备**（W137）：分配失败 ⇒ **一个字节都不写**（既有输出逐字节
+    // 不变，也不留"写了块却没摘要"的半截状态）。
+    XnStatus ist = EnsureInfoCapacity(w, static_cast<int64_t>(w->nBlocks) + 1);
+    if (!XN_SUCCEEDED(ist)) {
+        return ist;
+    }
     int32_t blockNo = 0;
     if (w->lineNo != 0) {
         blockNo = (block->blockNo > 0) ? block->blockNo
@@ -1016,6 +1114,14 @@ extern "C" XnStatus XnNcWriter_Append(XnNcWriter* w, const XnNcBlock* block,
     }
     ++w->nBlocks;
     ++w->nLines;
+    // **块元数据只读出**（W137）：记录摘要（**不改写**块的 `event` / `flags`，
+    // 也不参与渲染 ⇒ NC 产出逐字节不变）。
+    XnNcBlockInfo* rec = &w->infos[w->nBlocks - 1];
+    rec->structSize = static_cast<int32_t>(sizeof(XnNcBlockInfo));
+    rec->blockNo = w->nBlocks - 1;                      // 块流内的 0 起连续序号
+    rec->event = sEnumRaw(block->event);                // 按位取值（越界值不触发 UB）
+    rec->flags = static_cast<int32_t>(block->flags);
+    rec->wordCount = CountRenderedWords(block);
     return XN_OK;
 }
 
@@ -1040,6 +1146,36 @@ extern "C" XnStatus XnNcWriter_Finish(XnNcWriter* w, XnNcText* out) {
     out->bytes = w->len;
     out->text = w->buf;
     w->finished = 1;
+    return XN_OK;
+}
+
+extern "C" XnStatus XnNcWriter_BlockInfo(const XnNcWriter* w, XnNcBlockInfo* out,
+                                          int32_t cap, int32_t* nOut) {
+    if ((w == nullptr) || (nOut == nullptr) || (cap < 0)) {
+        return XN_BAD_PARAM;
+    }
+    if ((out == nullptr) && (cap > 0)) {
+        return XN_BAD_PARAM;
+    }
+    if (w->begun == 0) {
+        return XN_BAD_PARAM;                    // 尚未 Begin（与同层其余入口同口径）
+    }
+    const int32_t n = w->nBlocks;
+    if (n > cap) {
+        *nOut = n;                              // 两段式失败契约：写出需求数
+        return XN_OVERFLOW;                     // 摘要数组逐字节未改写（**不截断**）
+    }
+    // **逐元素校版本头**（预检遍；**任何落笔之前** ⇒ 失败时数组逐字节未改写）。
+    for (int32_t i = 0; i < n; ++i) {
+        const int32_t ss = out[i].structSize;
+        if ((ss != 0) && (ss != static_cast<int32_t>(sizeof(XnNcBlockInfo)))) {
+            return XN_BAD_PARAM;                // 旧布局 ⇒ 拒（不越界写）
+        }
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        out[i] = w->infos[i];                   // 逐字节复制（确定性：两次逐字节相同）
+    }
+    *nOut = n;
     return XN_OK;
 }
 

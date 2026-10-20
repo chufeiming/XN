@@ -4029,5 +4029,220 @@ XN_TEST(Unit, PostNcOutput)
         XnContext_Destroy(ctx);
     }
 
+    /* ── ⑰ **块元数据的运行期可观测面**（W137 / D-158 ②）───────────────────────
+     *
+     * **背景**：块的 `event` / `flags` 由状态机打标（`src/Post/Emitter.cpp`：程序头
+     * 基准 WCS 行 = `XN_EV_PROGRAM_BEGIN` + `XN_NC_BLOCK_PROGRAM |
+     * XN_NC_BLOCK_MODAL_FULL`（`Emitter.cpp:981`）；工位切换行 = `XN_EV_STATION` +
+     * `XN_NC_BLOCK_STATION | XN_NC_BLOCK_MODAL_FULL`（`Emitter.cpp:1807`）），
+     * 但写出器此前**只读** `structSize` / `blockNo` / `words` / `text` ⇒ **消费后即
+     * 丢弃** ⇒ **公共头无"块流"入口** ⇒ 下游**无法在运行期**区分那两行（此前只在
+     * **契约层**成立——见 ⑬.3 登记的缺口）。本波补 `XnNcBlockInfo` +
+     * `XnNcWriter_BlockInfo`（**追加式**出参；既有入口与既有结构体**一个字节未改**）。
+     *
+     * **判据**：⑰.1 **两行可区分**（事件不同 **且** 标志互斥）；⑰.2 **块数与顺序**
+     * （条数 == 产出块数、序号 0 起连续、字数与实际写出的一致）；⑰.3 **容量不足**
+     * ⇒ `XN_OVERFLOW` + **写出需求数** + 摘要数组**逐字节未改写**；⑰.4 **零块**
+     * ⇒ 成功、需求数 0；⑰.5 **既有产出逐字节不变**（有/无摘要调用）；⑰.6
+     * **确定性**（同一输入两次 ⇒ 摘要数组逐字节相同）。
+     */
+    {
+        /* 运动块的三条字（X / Y / F）——**逐字复刻**状态机的打标与块的承载方式。 */
+        XnNcWord words[3];
+        memset(words, 0, sizeof(words));
+        words[0].kind = XN_DIALECT_WORD_X;
+        words[0].value = 10.0;
+        words[1].kind = XN_DIALECT_WORD_Y;
+        words[1].value = 0.0;
+        words[2].kind = XN_DIALECT_WORD_F;
+        words[2].value = 800.0;
+
+        /* 程序头**基准坐标系声明行**（`Emitter.cpp:981` 的打标）。 */
+        XnNcBlock blkBase;
+        memset(&blkBase, 0, sizeof(blkBase));
+        blkBase.structSize = static_cast<int32_t>(sizeof(XnNcBlock));
+        blkBase.moveIndex = -1;
+        blkBase.event = XN_EV_PROGRAM_BEGIN;
+        blkBase.flags = XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL;
+        blkBase.text = "G54";
+        blkBase.textLen = 3;
+
+        /* **工位切换行**（`Emitter.cpp:1807` 的打标）：事件与标志**各换自己的**。 */
+        XnNcBlock blkStation = blkBase;
+        blkStation.event = XN_EV_STATION;
+        blkStation.flags = XN_NC_BLOCK_STATION | XN_NC_BLOCK_MODAL_FULL;
+        blkStation.text = "G55";
+        blkStation.textLen = 3;
+
+        /* 运动块（**由字列表渲染**，非整块文本 ⇒ 输出字数 = 3）。 */
+        XnNcBlock blkMove;
+        memset(&blkMove, 0, sizeof(blkMove));
+        blkMove.structSize = static_cast<int32_t>(sizeof(XnNcBlock));
+        blkMove.moveIndex = 0;
+        blkMove.event = XN_EV_CUT_BEGIN;
+        blkMove.flags = 0;
+        blkMove.nWords = 3;
+        blkMove.words = words;
+
+        XnNcWriter* w = nullptr;
+        XN_CHECK_STATUS(XnNcWriter_Create(arena, &w));
+        XN_REQUIRE_TRUE(w != nullptr);
+        XN_CHECK_STATUS(XnNcWriter_Begin(w, fanuc, nullptr));
+        XN_CHECK_STATUS(XnNcWriter_Append(w, &blkBase, nullptr));
+        XN_CHECK_STATUS(XnNcWriter_Append(w, &blkStation, nullptr));
+        XN_CHECK_STATUS(XnNcWriter_Append(w, &blkMove, nullptr));
+
+        /* **失败块不进块流**：坐标不可表达 ⇒ 该块**没有写出** ⇒ 不进摘要。 */
+        XnNcWord badWord[1];
+        memset(badWord, 0, sizeof(badWord));
+        badWord[0].kind = XN_DIALECT_WORD_X;
+        badWord[0].value = std::numeric_limits<double>::quiet_NaN();
+        XnNcBlock blkBad;
+        memset(&blkBad, 0, sizeof(blkBad));
+        blkBad.structSize = static_cast<int32_t>(sizeof(XnNcBlock));
+        blkBad.event = XN_EV_CUT_BEGIN;
+        blkBad.nWords = 1;
+        blkBad.words = badWord;
+        XN_CHECK_STATUS_EQ(XnNcWriter_Append(w, &blkBad, nullptr),
+                           XN_POST_UNREPRESENTABLE);
+
+        /* ── ⑰.1 **两行可区分**（事件不同 **且** 标志互斥）──────────────────── */
+        XnNcBlockInfo info[4];
+        memset(info, 0, sizeof(info));
+        int32_t nOut = -1;
+        XN_CHECK_STATUS(XnNcWriter_BlockInfo(w, info, 4, &nOut));
+        XN_REQUIRE_TRUE(nOut == 3);
+        XN_CHECK_EQ(info[0].event, static_cast<int32_t>(XN_EV_PROGRAM_BEGIN));
+        XN_CHECK_EQ(info[1].event, static_cast<int32_t>(XN_EV_STATION));
+        XN_CHECK_TRUE(info[0].event != info[1].event);       // **事件不同**
+        XN_CHECK_EQ(info[0].flags & static_cast<int32_t>(XN_NC_BLOCK_PROGRAM),
+                    static_cast<int32_t>(XN_NC_BLOCK_PROGRAM));
+        XN_CHECK_EQ(info[1].flags & static_cast<int32_t>(XN_NC_BLOCK_STATION),
+                    static_cast<int32_t>(XN_NC_BLOCK_STATION));
+        /* **标志互斥**（本波的目的）：任一行的标志都足以判定它是哪一行。 */
+        XN_CHECK_EQ(info[1].flags & static_cast<int32_t>(XN_NC_BLOCK_PROGRAM), 0);
+        XN_CHECK_EQ(info[0].flags & static_cast<int32_t>(XN_NC_BLOCK_STATION), 0);
+
+        /* ── ⑰.2 **块数与顺序**：条数 == 产出块数；序号 0 起连续；字数一致 ─── */
+        XnNcText txt;
+        memset(&txt, 0, sizeof(txt));
+        txt.structSize = static_cast<int32_t>(sizeof(XnNcText));
+        XN_CHECK_STATUS(XnNcWriter_Finish(w, &txt));
+        XN_CHECK_EQ(nOut, txt.nBlocks);                      // 摘要条数 == 产出块数
+        XN_CHECK_EQ(info[0].blockNo, 0);
+        XN_CHECK_EQ(info[1].blockNo, 1);
+        XN_CHECK_EQ(info[2].blockNo, 2);
+        XN_CHECK_EQ(info[0].wordCount, 0);                   // 整块文本写出 ⇒ 0
+        XN_CHECK_EQ(info[1].wordCount, 0);
+        XN_CHECK_EQ(info[2].wordCount, 3);                   // X / Y / F 三条
+        XN_REQUIRE_TRUE(txt.text != nullptr);
+        XN_CHECK_TRUE(FindNcLineContaining(txt.text, "X10") > 0);   // 运动块确实写出
+        XN_CHECK_TRUE(FindNcLine(txt.text, "G54") > 0);
+        XN_CHECK_TRUE(FindNcLine(txt.text, "G55") > 0);
+
+        /* ── ⑰.3 **容量不足** ⇒ `XN_OVERFLOW` + **需求数** + 数组逐字节未改写 ── */
+        XnNcBlockInfo small[2];
+        XnNcBlockInfo smallSnap[2];
+        memset(small, 0x5A, sizeof(small));
+        small[0].structSize = static_cast<int32_t>(sizeof(XnNcBlockInfo));
+        small[1].structSize = static_cast<int32_t>(sizeof(XnNcBlockInfo));
+        memcpy(smallSnap, small, sizeof(small));
+        int32_t need = -1;
+        XN_CHECK_STATUS_EQ(XnNcWriter_BlockInfo(w, small, 2, &need), XN_OVERFLOW);
+        XN_CHECK_EQ(need, 3);                                // **需求数可查**
+        XN_CHECK_EQ(memcmp(small, smallSnap, sizeof(small)), 0);   // 逐字节未改写
+        /* **只要需求数**（`out` 为 NULL、`cap = 0`）⇒ 同样报 `XN_OVERFLOW` + 需求数。 */
+        int32_t needOnly = -1;
+        XN_CHECK_STATUS_EQ(XnNcWriter_BlockInfo(w, nullptr, 0, &needOnly),
+                           XN_OVERFLOW);
+        XN_CHECK_EQ(needOnly, 3);
+
+        /* ── ⑰.4 **零块**（已 Begin 但未写出任何块）⇒ 成功、需求数 0 ───────── */
+        XnNcWriter* wz = nullptr;
+        XN_CHECK_STATUS(XnNcWriter_Create(arena, &wz));
+        XN_REQUIRE_TRUE(wz != nullptr);
+        XN_CHECK_STATUS(XnNcWriter_Begin(wz, fanuc, nullptr));
+        XnNcBlockInfo zinfo[2];
+        XnNcBlockInfo zinfoSnap[2];
+        memset(zinfo, 0x5A, sizeof(zinfo));
+        memcpy(zinfoSnap, zinfo, sizeof(zinfo));
+        int32_t zn = -1;
+        XN_CHECK_STATUS(XnNcWriter_BlockInfo(wz, zinfo, 2, &zn));
+        XN_CHECK_EQ(zn, 0);
+        XN_CHECK_EQ(memcmp(zinfo, zinfoSnap, sizeof(zinfo)), 0);
+
+        /* ── ⑰.5 **既有产出逐字节不变**：取摘要 vs 不取摘要 ⇒ 文本逐字节相同 ── */
+        XnNcText ta;
+        XnNcText tb;
+        XnNcBlockInfo ia[4];
+        memset(ia, 0, sizeof(ia));
+        int32_t na = -1;
+        {
+            XnNcWriter* wa = nullptr;
+            XN_CHECK_STATUS(XnNcWriter_Create(arena, &wa));
+            XN_REQUIRE_TRUE(wa != nullptr);
+            XN_CHECK_STATUS(XnNcWriter_Begin(wa, fanuc, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wa, &blkBase, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wa, &blkStation, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wa, &blkMove, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_BlockInfo(wa, ia, 4, &na));
+            memset(&ta, 0, sizeof(ta));
+            ta.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnNcWriter_Finish(wa, &ta));
+        }
+        {
+            XnNcWriter* wnb = nullptr;
+            XN_CHECK_STATUS(XnNcWriter_Create(arena, &wnb));
+            XN_REQUIRE_TRUE(wnb != nullptr);
+            XN_CHECK_STATUS(XnNcWriter_Begin(wnb, fanuc, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wnb, &blkBase, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wnb, &blkStation, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wnb, &blkMove, nullptr));
+            memset(&tb, 0, sizeof(tb));
+            tb.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnNcWriter_Finish(wnb, &tb));
+        }
+        XN_REQUIRE_TRUE(ta.text != nullptr);
+        XN_REQUIRE_TRUE(tb.text != nullptr);
+        XN_CHECK_EQ(ta.bytes, tb.bytes);
+        XN_CHECK_EQ(memcmp(ta.text, tb.text, static_cast<size_t>(ta.bytes)), 0);
+        XN_CHECK_EQ(na, 3);
+
+        /* ── ⑰.6 **确定性**（P6）：同一输入两次 ⇒ 摘要数组**逐字节相同** ────── */
+        XnNcBlockInfo id1[4];
+        XnNcBlockInfo id2[4];
+        memset(id1, 0, sizeof(id1));
+        memset(id2, 0, sizeof(id2));
+        int32_t n1 = -1;
+        int32_t n2 = -1;
+        {
+            XnNcWriter* wd1 = nullptr;
+            XN_CHECK_STATUS(XnNcWriter_Create(arena, &wd1));
+            XN_REQUIRE_TRUE(wd1 != nullptr);
+            XN_CHECK_STATUS(XnNcWriter_Begin(wd1, fanuc, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wd1, &blkBase, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wd1, &blkStation, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wd1, &blkMove, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_BlockInfo(wd1, id1, 4, &n1));
+        }
+        {
+            XnNcWriter* wd2 = nullptr;
+            XN_CHECK_STATUS(XnNcWriter_Create(arena, &wd2));
+            XN_REQUIRE_TRUE(wd2 != nullptr);
+            XN_CHECK_STATUS(XnNcWriter_Begin(wd2, fanuc, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wd2, &blkBase, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wd2, &blkStation, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wd2, &blkMove, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_BlockInfo(wd2, id2, 4, &n2));
+        }
+        XN_CHECK_EQ(n1, n2);
+        XN_CHECK_EQ(memcmp(id1, id2, sizeof(id1)), 0);
+        XN_NOTE("W137 block-info：n=%d 指纹=%016llx（事件 %d/%d 标志 0x%x/0x%x）",
+                static_cast<int>(n1),
+                static_cast<unsigned long long>(Fnv1a64(id1, sizeof(id1))),
+                static_cast<int>(id1[0].event), static_cast<int>(id1[1].event),
+                static_cast<int>(id1[0].flags), static_cast<int>(id1[1].flags));
+    }
+
     XnArena_Destroy(arena);
 }

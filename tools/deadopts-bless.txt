@@ -27,6 +27,10 @@
 #   不是"承诺了却不兑现"。这 3 条与上方 20 条 OUT 先例**同形**。
 #   **入参向（`Xn*Opts`）与状态向（`XnModalState`）的字段一条都不许登记豁免**——
 #   豁免是登记，不是额度。
+#   rev3（2026-10-21，W137）：**销号** `XnNcBlock.event`——该字段此前"引擎从不读"
+#   （写出器消费后即丢弃 ⇒ 工位切换行与基准 WCS 行在运行期不可区分）。本波让写出器
+#   **只读出**该字段并经 `XnNcWriter_BlockInfo` 交出 ⇒ 字段**有了活的消费者** ⇒
+#   死选项判据不再命中 ⇒ 按"存量只减不增"**删除**该条目（豁免是登记，不是额度）。
 #
 # ── 阻断项（**未登记为豁免**，按真缺陷处理）────────────────────────────────────
 #   · XnTrochoidOpts.stepDown —— D-37（2026-10-20）追加到摆线/HSM 共享 opts
@@ -66,4 +70,3 @@ DEADOPT | XnFormatView.header | OUT | 存档视图由引擎回填（src/IO/XNFor
 DEADOPT | XnChunkPlan.maxChunk | OUT | 分块计划由引擎回填（src/Core/Thread.cpp 的 XnThread_MakePlan），由调用方读 | 2026-10-20 rev1 | 门禁工具组
 DEADOPT | XnModalEvent.arcFull | OUT | 模态事件由模态层产出、供调用方/宿主读；本层判定不依赖自己产出的字段（"本层不读自己的出参"是分层正常，非死选项） | 2026-10-20 rev2 | 负责人（D-61）
 DEADOPT | XnNcBlock.moveIndex | OUT | NC 块由写出器回填、供调用方读（追溯到 IR Move 序号）；引擎不据其再决策 | 2026-10-20 rev2 | 负责人（D-61）
-DEADOPT | XnNcBlock.event | OUT | 同上：触发该块的事件类型是写给调用方的元数据，引擎不据其再决策 | 2026-10-20 rev2 | 负责人（D-61）

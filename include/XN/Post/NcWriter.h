@@ -25,6 +25,14 @@
  *      文本并管住行缓冲、块号与行宽。命令字面量全部来自方言表（见
  *      `Dialect.h`），**本层不出现任何 G/M 码字面量**。
  *
+ *      **块元数据必须有运行期可观测面**（rev5）：块的 `event` / `flags` 由状态机
+ *      打标（`Emitter.h`），但写出器此前**只读** `structSize` / `blockNo` /
+ *      `words` / `text` ⇒ 消费后即**丢弃** ⇒ **下游无法在运行期**区分"工位切换行"
+ *      （`XN_EV_STATION` / `XN_NC_BLOCK_STATION`）与"程序头基准坐标系声明行"
+ *      （`XN_EV_PROGRAM_BEGIN` / `XN_NC_BLOCK_PROGRAM`）⇒ 那两个标签此前**只在契约层
+ *      成立**。本头因此新增 `XnNcBlockInfo` 与 `XnNcWriter_BlockInfo`：**追加式**的
+ *      块摘要出参（**既有结构体与既有入口一个字节未改** ⇒ 零布局变化、零破坏）。
+ *
  *      **确定性（P6）**：同一 IR + 同一方言 + 同一选项 ⇒ **逐字节相同**的 NC。
  *      为此本层规定：① 数值格式化**不经 printf**（不受 locale 影响），采用
  *      "十进制四舍五入、半值远离零"；② 地址字母由 ISO 6983 固定，不随方言
@@ -35,18 +43,26 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、math/pos、motion/toolpath、post/post、
  *           post/dialect
- *  导出:   XnNcBlockFlag、XnNcWord、XnNcBlock、XnNcWriterOpts、XnNcText、
- *          XnNcWriter、XnNcWriter_Create、XnNcWriter_DefaultOpts、
+ *  导出:   XnNcBlockFlag、XnNcWord、XnNcBlock、XnNcBlockInfo、XnNcWriterOpts、
+ *          XnNcText、XnNcWriter、XnNcWriter_Create、XnNcWriter_DefaultOpts、
  *          XnNcWriter_Begin、XnNcWriter_Append、XnNcWriter_Finish、
- *          XnNcCheckLevel、XnNcCheckCode、XnNcCheckReport、XnNcCheck_Parse、
- *          XnNcOpKind、XnNcOp、XnNcNorm、XnNcDiffKind、XnNcCompareResult、
- *          XnNcNormalize、XnNcCompare
+ *          XnNcWriter_BlockInfo、XnNcCheckLevel、XnNcCheckCode、XnNcCheckReport、
+ *          XnNcCheck_Parse、XnNcOpKind、XnNcOp、XnNcNorm、XnNcDiffKind、
+ *          XnNcCompareResult、XnNcNormalize、XnNcCompare
  *  不变量: 同一输入（文本 + 方言表 + 选项）经 `XnNcNormalize` 得到**逐字段相同**
  *          的算子序列；`XnNcCompare` 对同一对输入的判定结果**可复现**；
  *          写出的文本以 NUL 结尾且 `bytes` 与实际长度一致
  *  线程:   ctx-confined（写出器实例由调用方独占）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev5  **块元数据的运行期可观测面**（W137 / D-158 ②）：**追加**
+ *                    `XnNcBlockInfo`（块摘要：序号 / 事件 / 标志 / 输出字数）与
+ *                    `XnNcWriter_BlockInfo`（取块摘要数组；调用方预分配，容量不足
+ *                    ⇒ `XN_OVERFLOW` 并**写出需求数**，**不截断**）⇒ 写出器消费掉的
+ *                    `event` / `flags` **不再丢弃** ⇒ 下游可在**运行期**区分"工位切换行"
+ *                    与"程序头基准坐标系声明行"（事件不同 **且** 标志互斥）。
+ *                    **既有结构体与既有入口一个字节未改**（零布局变化、零破坏）；
+ *                    **零新枚举值**（未动契约登记表）。
  *      2026-10-21  rev4  **枚举追加**（W113' / D-149）：`XnNcBlockFlag` 末尾追加
  *                    `XN_NC_BLOCK_STATION = 1 << 9`（工位/换面切换块）——**既有 10 项
  *                    的值与顺序一个未动** ⇒ 零布局变化、对既有调用方零破坏；本项是
@@ -118,6 +134,16 @@ typedef struct XnNcBlock {
     int32_t         textLen;    ///< `text` 的字符数（不含结尾 NUL）
     int32_t         reserved1;  ///< ABI 保留位（必须置 0）
 } XnNcBlock;
+
+/// NC 块元数据摘要（**运行期可观测面**：把写出器消费掉的 `event`/`flags` 交出来）[STABLE]
+typedef struct XnNcBlockInfo {
+    int32_t structSize; ///< 必须为 `sizeof(XnNcBlockInfo)`
+    int32_t blockNo;    ///< 块**流内**的 0 起连续序号（**不是** NC 文本里的 `N` 块号——后者
+                        ///<   随方言/选项的块号策略变化、1 起 ⇒ **不可作稳定索引**）
+    int32_t event;      ///< 块事件（`XnPostEvent` 的值）
+    int32_t flags;      ///< 块标志（`XnNcBlockFlag` 的位掩码）
+    int32_t wordCount;  ///< 该块写出的**输出字数**（`XnNcWord` 条数）
+} XnNcBlockInfo;
 
 /// NC 写出选项（版本化）[EVOLVING]
 typedef struct XnNcWriterOpts {
@@ -319,6 +345,31 @@ XnStatus XnNcWriter_Append(XnNcWriter* w, const XnNcBlock* block,
  * @note 失败时**不写** `*out`（17 篇 §3.1 的失败契约）。
  */
 XnStatus XnNcWriter_Finish(XnNcWriter* w, XnNcText* out);
+
+/**
+ * @brief 取写出器已写块流的**逐块元数据摘要**（事件 / 标志 / 输出字数）。[STABLE]
+ * @param[in]  w    写出器（只读；须已 Begin）。
+ * @param[out] out   摘要数组（**调用方预分配**；`cap` 个 `XnNcBlockInfo`）。
+ * @param[in]  cap   `out` 的元素个数（>= 0；0 = 只要需求数）。
+ * @param[out] nOut  接收摘要条数（容量不足时接收**需求数**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM `w`/`nOut` 为 NULL、`cap < 0`、`out` 为 NULL 而 `cap > 0`、
+ *         尚未 Begin，或 `out[i].structSize` 非 0 且不等于 `sizeof(XnNcBlockInfo)`。
+ * @retval XN_OVERFLOW `cap` 不足 ⇒ `*nOut` 写出**需求数**（两段式失败契约），
+ *         摘要数组**逐字节未改写**（**不截断**——截断会让调用方误以为"块少了几块"）。
+ * @note **只读出，不改产出**：本入口**不改写**任何既有块的 `event` / `flags`，
+ *       也**不影响** NC 文本（有/无本次调用 ⇒ 文本**逐字节相同**）。
+ * @note **逐元素校 `structSize`**（同 `XnIkXf_SolvePath` 的口径）：① `out[i].structSize == 0`
+ *       （**未预置**）⇒ 引擎按当前布局代写；② `== sizeof(XnNcBlockInfo)` ⇒ 正常；
+ *       ③ 其它（**非 0 且不符**，典型是旧布局）⇒ `XN_BAD_PARAM`。
+ *       校验在**预检遍**、**任何落笔之前** ⇒ 失败时摘要数组**逐字节未改写**。
+ * @note `blockNo` 是**块流内的 0 起连续序号**（**不是** NC 文本里的 `N` 块号——
+ *       后者随方言/选项的块号策略变化，**不可作稳定索引**）。
+ * @note `wordCount` 是该块**实际写出**的词条数（`text` 整块写出 ⇒ 0）。
+ * @note **确定性（P6）**：块按序号升序输出；同一输入两次 ⇒ 摘要数组**逐字节相同**。
+ */
+XnStatus XnNcWriter_BlockInfo(const XnNcWriter* w, XnNcBlockInfo* out, int32_t cap,
+                              int32_t* nOut);
 
 /**
  * @brief 对 NC 文本做分层自检（**G8 门禁的判据入口**）。[EVOLVING]
