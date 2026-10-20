@@ -110,7 +110,7 @@ XK 未接入时（工程以 `-DXN_WITH_XK=OFF` 构建），凡**必须依赖真�
 - 段失败枚举统一 `XN_<SEG>FAULT_*` 前缀（与错误码宏**命名空间分离**，D-11）。
 - 规则撞上**合法领域概念**时**改名而非开豁免**（D-23）。
 - **不承诺不存在的符号**：头里声明的必须真有实现（幽灵 API 检查）。
-- 公共头的 ABI 快照基线：`docs/ABI/XN_0.1.0-abi.txt`（`tools/abi.py` 维护，**不手写**）。
+- 公共头的 ABI 快照基线：`docs/ABI/XN_0.2.0-abi.txt`（`tools/abi.py` 维护，**不手写**）。
 
 ### 3.6 依赖方向
 
@@ -172,7 +172,7 @@ cd <builddir> && ./bin/xn_tests
 python3 tools/depscan.py
 python3 tools/plancheck.py
 python3 tools/lint.py
-python3 tools/abi.py --check --baseline docs/ABI/XN_0.1.0-abi.txt
+python3 tools/abi.py --check --baseline docs/ABI/XN_0.2.0-abi.txt
 ```
 
 - **构建目录必须专用**（如 `/tmp/xnW22a`），**不得共用** `/tmp/xn_watch_build` 或他组目录。
@@ -236,6 +236,6 @@ cmake --build <builddir> -j 8
 
 ## 11. 当前阶段（2026-10-19）
 
-**契约期已结束**（63 个公共头 / 1296 条 ABI 契约冻结），现处**实现期**：
+**契约期已结束**（**64 个公共头 / 1332 条 ABI 契约**冻结），现处**实现期**：
 L0/L1/L2/L3 已落地；L4–L8 正在实现（Wave 6）。L9–L12 尚未开工。
 XK 几何**未接入**（`-DXN_WITH_XK=OFF`），重度几何入口只能是诚实桩。

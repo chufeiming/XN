@@ -4,7 +4,7 @@
 > **依据**：全部结论来自 XK / XN 两仓内的代码与仓内文档，**未引用任何外部资料**
 > （AGENTS.md 铁律 9）。
 > **扫描时点**：2026-10-20。XK 版本 `0.11.0`（`XK/include/XK/XK.h:132`），
-> XN ABI 基线 `0.1.0`（`docs/ABI/XN_0.1.0-abi.txt`）。
+> XN ABI 基线 `0.2.0`（`docs/ABI/XN_0.2.0-abi.txt`）。
 > **证据口径**：每条结论附 `文件:行号` 或完整签名；查不到证据的一律在
 > 文末「⑦ 查不到证据的结论」明列，不以推测充数。
 
@@ -624,6 +624,6 @@ cmake --build /tmp/xk_probe_20261020 -j 8      # [250/250] 退出码 0
 # ④ 门禁基线
 cd /mnt/e/MiniMax/XN
 python3 tools/depscan.py ; python3 tools/plancheck.py
-python3 tools/lint.py ; python3 tools/abi.py --check --baseline docs/ABI/XN_0.1.0-abi.txt
+python3 tools/lint.py ; python3 tools/abi.py --check --baseline docs/ABI/XN_0.2.0-abi.txt
 ```
 
