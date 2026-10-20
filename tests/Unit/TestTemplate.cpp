@@ -26,14 +26,23 @@
  *      凭空给一条参数加上一条谁也没声明过的约束。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Handle.h、
- *           XN/Core/Mem.h、XN/Core/Store.h、XN/Core/Thread.h、
- *           XN/Plan/Template.h、XN/Strategy/Strategy.h、XN/Strategy/ZLevel.h
+ *           XN/Core/Mem.h、XN/Core/Store.h、XN/Core/Thread.h、XN/Math/Pos.h、
+ *           XN/Plan/Batch.h、XN/Plan/Probe.h、XN/Plan/Template.h、
+ *           XN/Setup/Setup.h、XN/Setup/StockQuery.h、XN/Strategy/Strategy.h、
+ *           XN/Strategy/ZLevel.h
  *  导出:   用例 Unit.TemplateConstraintSemantics
  *  不变量: 值覆盖不产生约束；区间覆盖逐层取交集；越界报错不钳位；
- *          声明层不携带约束
+ *          声明层不携带约束；结构体入参的浮点字段非有限 ⇒ 拒绝
  *  线程:   单线程（测试工具；模板注册表为引擎级共享，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W92：并入**第三类浮点入参**（D-94）断言（**并入既有用例**，
+ *                    不新增用例名 —— L016 硬阈 12 已满，且用例清单在
+ *                    `tests/Framework/TestMain.cpp`（不在本组路权））：探测采样
+ *                    落地/统计入口拒非有限值（`XN_BAD_PARAM`，出参未改写）、
+ *                    哨兵采样与**不被读取**的字段（`accuracy` / `pt.*`）**不拒**
+ *                    （反向判据）、批处理变量值与替换上下文的既有守卫、
+ *                    合法路径**逐位不变**（D-93：0 容差、位模式硬判据）。
  *      2026-10-20  rev3  W73：覆盖声明的**枚举字段**越界值注入（**并入既有用例**，
  *                    不新增用例名）：用 `memcpy` **按位**注入 99（**不写 `= 99`**
  *                    ——那是第二处 UB）⇒ 读枚举判越界的守卫自身不再触发 UB
@@ -54,7 +63,12 @@
 #include "XN/Core/Status.h"
 #include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
+#include "XN/Math/Pos.h"
+#include "XN/Plan/Batch.h"
+#include "XN/Plan/Probe.h"
 #include "XN/Plan/Template.h"
+#include "XN/Setup/Setup.h"
+#include "XN/Setup/StockQuery.h"
 #include "XN/Strategy/Strategy.h"
 #include "XN/Strategy/ZLevel.h"
 
@@ -461,6 +475,239 @@ XN_TEST(Unit, TemplateConstraintSemantics)
             XN_REQUIRE_TRUE(text != nullptr);
             XN_CHECK_TRUE(strstr(text, "unknown") != nullptr);
         }
+    }
+
+    /* ── W92（D-94 第三类浮点入参）：Plan 层 9 个未审计键的逐条判定 ──────────
+     *
+     * **并入既有用例的理由**：L016 硬阈 12（`tests/Unit` 下的 `.cpp` 已满）⇒ 不得
+     * 新增测试文件；用例清单在 `tests/Framework/TestMain.cpp`（不在本组路权）
+     * ⇒ 不得新增 `XN_TEST` 名 ⇒ 本段并入 `Unit.TemplateConstraintSemantics`。
+     *
+     * 逐条判定（判定依据与实测见交付报告）：
+     *   ① `XnProbe_Result_Create` × `XnProbeSample.measured / .nominal / .pt.x /
+     *      .pt.y / .pt.z` ⇒ **GUARD**（本批补逐字段 isfinite 守卫）；
+     *   ② `XnProbe_Result_Summary` × `XnProbeResult.accuracy` ⇒ **NA**（不读）；
+     *   ③ `XnProbe_ApplyMeasured` × `XnProbeResult.accuracy` ⇒ **NA**（不读）；
+     *   ④ `XnBatch_SetVar` × `XnBatchVar.value` ⇒ **PRE-EXISTING**；
+     *   ⑤ `XnBatch_Substitute` × `XnResolveCtx.stockDim` ⇒ **PRE-EXISTING**
+     *      （经 `XnTemplate_Resolve` 转交 `ctx`，既有守卫覆盖）。
+     *
+     * **合法路径一律用位模式硬判据**（D-93：精确可表示量 ⇒ 0 容差、逐位比）。
+     */
+    {
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+        const double kInf = std::numeric_limits<double>::infinity();
+        const double kAcc = 0.01;               // 设备标称精度（合法值）
+
+        /* ── ① 采样落地入口：5 个浮点字段 × {NaN, +Inf} 共 10 组 ──────────────
+         * 危害：`measured = NaN` 落地后，`XnProbe_Result_Summary` 的偏差
+         * `|measured − nominal|` 为 NaN ⇒ `meanDeviation` 为 NaN 而入口**报成功**
+         * ⇒ **静默答错**。改后：非有限 ⇒ `XN_BAD_PARAM`，`*out` 未改写。 */
+        XnProbeSample sm;
+        memset(&sm, 0, sizeof(sm));
+        sm.kind = XN_PROBE_RESIDUAL;
+        sm.face = -1;
+        sm.group = XN_FACEGRP_NONE;
+        sm.pt = XnVec3{ 1.0, 2.0, 0.0 };
+        sm.measured = 1.5;
+        sm.nominal = 0.5;
+
+        XnProbeResult* const kResSentinel =
+            reinterpret_cast<XnProbeResult*>(0x5A5A5A5A5A5A5A5AULL);
+        auto expectCreateRejects = [&](const XnProbeSample& s) {
+            XnProbeResult* outp = kResSentinel;
+            XN_CHECK_STATUS_EQ(XnProbe_Result_Create(fx.id, &s, 1, "w92_probe", kAcc,
+                                                     arena, &outp),
+                               XN_BAD_PARAM);
+            XN_CHECK_TRUE(outp == kResSentinel);   // 失败路径不改写调用方出参
+        };
+
+        XnProbeSample bad = sm;
+        bad.measured = kNan;      expectCreateRejects(bad);
+        bad = sm; bad.measured = kInf;   expectCreateRejects(bad);
+        bad = sm; bad.nominal = kNan;    expectCreateRejects(bad);
+        bad = sm; bad.nominal = kInf;    expectCreateRejects(bad);
+        bad = sm; bad.pt.x = kNan;        expectCreateRejects(bad);
+        bad = sm; bad.pt.x = kInf;        expectCreateRejects(bad);
+        bad = sm; bad.pt.y = kNan;        expectCreateRejects(bad);
+        bad = sm; bad.pt.y = kInf;        expectCreateRejects(bad);
+        bad = sm; bad.pt.z = kNan;        expectCreateRejects(bad);
+        bad = sm; bad.pt.z = kInf;        expectCreateRejects(bad);
+
+        /* **反向判据**：哨兵采样（`XN_PROBE_NONE`）的浮点字段**不承载语义**且
+         * 无入口读取 ⇒ **不判**（判它属过度校验：会误拒"尚未填写"的占位记录）。 */
+        XnProbeSample sentinel = sm;
+        sentinel.kind = XN_PROBE_NONE;
+        sentinel.measured = kNan;
+        sentinel.nominal = kNan;
+        sentinel.pt = XnVec3{ kNan, kNan, kNan };
+        XnProbeResult* resSentinel = nullptr;
+        XN_CHECK_STATUS(XnProbe_Result_Create(fx.id, &sentinel, 1, "w92_probe", kAcc,
+                                               arena, &resSentinel));
+        XN_REQUIRE_TRUE(resSentinel != nullptr);
+
+        /* **合法路径逐位不变**：落地的采样按字节与入参一致（`memcpy` 落地，
+         * 不夹值、不换缺省）；落地的 `accuracy` 亦逐位一致。 */
+        XnProbeResult* resOk = nullptr;
+        XN_CHECK_STATUS(XnProbe_Result_Create(fx.id, &sm, 1, "w92_probe", kAcc,
+                                               arena, &resOk));
+        XN_REQUIRE_TRUE(resOk != nullptr);
+        XN_CHECK_EQ(resOk->nSamples, 1);
+        XN_CHECK_EQ(memcmp(&resOk->samples[0], &sm, sizeof(sm)), 0);
+        XN_CHECK_EQ(memcmp(&resOk->accuracy, &kAcc, sizeof(kAcc)), 0);
+
+        /* ── ② 偏差统计：非有限 `measured` / `nominal` ⇒ `XN_BAD_PARAM` ─────────
+         * **入口不得假定结果集必来自 `XnProbe_Result_Create`** ⇒ 这里**手工
+         * 构造**结果集（宿主亦可自行构造）⇒ 统计入口必须自己守。 */
+        XnProbeSummary sum;
+        memset(&sum, 0x5A, sizeof(sum));
+        sum.structSize = static_cast<int32_t>(sizeof(XnProbeSummary));
+        const XnProbeSummary sumSnap = sum;
+
+        XnProbeSample hand[1];
+        hand[0] = sm;
+        XnProbeResult handRes;
+        memset(&handRes, 0, sizeof(handRes));
+        handRes.structSize = static_cast<int32_t>(sizeof(XnProbeResult));
+        handRes.nSamples = 1;
+        handRes.samples = hand;
+        handRes.source = "w92_hand";
+        handRes.accuracy = kAcc;
+
+        hand[0].measured = kNan;
+        XN_CHECK_STATUS_EQ(XnProbe_Result_Summary(&handRes, &sum), XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&sum, &sumSnap, sizeof(sum)), 0);   // 出参逐字节未改写
+
+        hand[0] = sm;
+        hand[0].nominal = kInf;
+        XN_CHECK_STATUS_EQ(XnProbe_Result_Summary(&handRes, &sum), XN_BAD_PARAM);
+        XN_CHECK_EQ(memcmp(&sum, &sumSnap, sizeof(sum)), 0);
+
+        /* **合法路径**：偏差 `|1.5 − 0.5| = 1.0` ⇒ 逐位（0 容差）符合预期。 */
+        hand[0] = sm;
+        XnProbeSummary good;
+        memset(&good, 0, sizeof(good));
+        good.structSize = static_cast<int32_t>(sizeof(XnProbeSummary));
+        XN_CHECK_STATUS(XnProbe_Result_Summary(&handRes, &good));
+        const double kExpectDev = 1.0;
+        XN_CHECK_EQ(memcmp(&good.maxDeviation, &kExpectDev, sizeof(kExpectDev)), 0);
+        XN_CHECK_EQ(memcmp(&good.meanDeviation, &kExpectDev, sizeof(kExpectDev)), 0);
+        XN_CHECK_EQ(good.nResidual, 1);
+
+        /* **反向判据（②）**：`XnProbeResult.accuracy` 本入口**不读**（设备标称
+         * 精度是元数据，不参与任何判据与算术）⇒ `NaN` **不拒**，且统计结果
+         * 与有限精度那次**逐字节相同** ⇒ `NA` 的行为证据。 */
+        XnProbeResult accNan = *resOk;
+        accNan.accuracy = kNan;
+        XnProbeSummary sumAcc;
+        memset(&sumAcc, 0, sizeof(sumAcc));
+        sumAcc.structSize = static_cast<int32_t>(sizeof(XnProbeSummary));
+        XN_CHECK_STATUS(XnProbe_Result_Summary(&accNan, &sumAcc));
+        XN_CHECK_EQ(memcmp(&sumAcc, &good, sizeof(sumAcc)), 0);
+
+        /* **反向判据**：`pt.*` 本入口**不读**（偏差只由 `measured` / `nominal`
+         * 决定）⇒ 非有限 `pt` **不拒**（判它属过度校验）。 */
+        hand[0].pt = XnVec3{ kNan, kNan, kNan };
+        XnProbeSummary sumPt;
+        memset(&sumPt, 0, sizeof(sumPt));
+        sumPt.structSize = static_cast<int32_t>(sizeof(XnProbeSummary));
+        XN_CHECK_STATUS(XnProbe_Result_Summary(&handRes, &sumPt));
+
+        /* ── ③ 实测回写：`accuracy` **不读** ⇒ 有限与 NaN 两次回写 ────────────
+         * 两次回写唯一的差别是 `accuracy`（0.01 vs NaN）⇒ 残料模型必须**逐位
+         * 相同** ⇒ 证明该字段未参与本入口的任何判定（`NA` 的行为证据）。 */
+        XnStock stock;
+        memset(&stock, 0, sizeof(stock));
+        stock.type = XN_STOCK_BLOCK;
+        stock.frame.origin = XnVec3{ 0.0, 0.0, 0.0 };
+        stock.frame.z = XnVec3{ 0.0, 0.0, 1.0 };
+        stock.frame.x = XnVec3{ 1.0, 0.0, 0.0 };
+        stock.frame.y = XnVec3{ 0.0, 1.0, 0.0 };
+        stock.size = XnVec3{ 10.0, 20.0, 30.0 };
+        stock.solid = XN_HANDLE_NULL;
+
+        XnStockModel* modelA = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &modelA));
+        XN_REQUIRE_TRUE(modelA != nullptr);
+        XnStockModel* modelB = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &modelB));
+        XN_REQUIRE_TRUE(modelB != nullptr);
+
+        XnProbeResult accNanMeas = *resOk;
+        accNanMeas.accuracy = kNan;
+        XN_CHECK_STATUS(XnProbe_ApplyMeasured(fx.id, modelA, resOk, arena));
+        XN_CHECK_STATUS(XnProbe_ApplyMeasured(fx.id, modelB, &accNanMeas, arena));
+        XN_CHECK_EQ(memcmp(&modelA->residualVol, &modelB->residualVol,
+                           sizeof(double)), 0);
+        XN_CHECK_EQ(memcmp(&modelA->removedVol, &modelB->removedVol,
+                           sizeof(double)), 0);
+        XN_CHECK_EQ(modelA->source, modelB->source);
+        XnStockProbe prA;
+        memset(&prA, 0, sizeof(prA));
+        prA.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+        XN_CHECK_STATUS(XnStockQuery_Probe(modelA, 1.0, 2.0, &prA));
+        XnStockProbe prB;
+        memset(&prB, 0, sizeof(prB));
+        prB.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+        XN_CHECK_STATUS(XnStockQuery_Probe(modelB, 1.0, 2.0, &prB));
+        XN_CHECK_EQ(memcmp(&prA.topZ, &prB.topZ, sizeof(double)), 0);
+        XN_CHECK_EQ(memcmp(&prA.floorZ, &prB.floorZ, sizeof(double)), 0);
+
+        /* ── ④ 批处理变量：非有限 `value` ⇒ `XN_BAD_PARAM`（**既有守卫**）────── */
+        XnBatchOpts bo;
+        memset(&bo, 0, sizeof(bo));
+        bo.structSize = static_cast<int32_t>(sizeof(XnBatchOpts));
+        bo.key = "w92_batch";
+        bo.parentKey = nullptr;
+        XnHandle bh = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnBatch_Create(fx.id, &bo, &bh));
+
+        XnBatchVar var;
+        memset(&var, 0, sizeof(var));
+        var.name = "w92_var";
+        var.unit = nullptr;
+        var.value = kNan;
+        XN_CHECK_STATUS_EQ(XnBatch_SetVar(bh, &var), XN_BAD_PARAM);
+        var.value = kInf;
+        XN_CHECK_STATUS_EQ(XnBatch_SetVar(bh, &var), XN_BAD_PARAM);
+        var.value = 1.25;
+        XN_CHECK_STATUS(XnBatch_SetVar(bh, &var));
+        XnBatch bview;
+        memset(&bview, 0, sizeof(bview));
+        bview.structSize = static_cast<int32_t>(sizeof(XnBatch));
+        XN_CHECK_STATUS(XnBatch_Ask(bh, &bview));
+        XN_CHECK_EQ(bview.nVars, 1);
+        XN_CHECK_EQ(memcmp(&bview.vars[0].value, &var.value, sizeof(var.value)), 0);
+
+        /* ── ⑤ 变量替换：非有限 `stockDim` ⇒ `XN_BAD_PARAM`（**既有守卫**）─────
+         * 本入口**不直接读** `stockDim`，而是把 `ctx` **原样转交**
+         * `XnTemplate_Resolve` ⇒ 由其既有守卫 `sResolveCtxFinite` 拦下 ⇒
+         * 错误码原样透传，失败时 `*out` 未改写。 */
+        XnResolveCtx badCtx;
+        memset(&badCtx, 0, sizeof(badCtx));
+        badCtx.structSize = static_cast<int32_t>(sizeof(XnResolveCtx));
+        badCtx.material = nullptr;
+        badCtx.machine = nullptr;
+        badCtx.stockType = -1;
+        badCtx.stockDim = kNan;
+
+        XnParamSet* const kSetSentinel =
+            reinterpret_cast<XnParamSet*>(0x5A5A5A5A5A5A5A5AULL);
+        XnParamSet* outSet = kSetSentinel;
+        XN_CHECK_STATUS_EQ(XnBatch_Substitute(bh, child, &badCtx, arena, &outSet),
+                           XN_BAD_PARAM);
+        XN_CHECK_TRUE(outSet == kSetSentinel);
+
+        /* **合法路径**：有限 `stockDim` ⇒ 不因有限性被拒 ⇒ 替换照常完成，
+         * 生效值逐位不变（D-93：0 容差、位模式硬判据）。 */
+        badCtx.stockDim = 0.0;
+        outSet = nullptr;
+        XN_CHECK_STATUS(XnBatch_Substitute(bh, child, &badCtx, arena, &outSet));
+        XN_REQUIRE_TRUE(outSet != nullptr);
+        const XnOverride* subRec = FindItem(outSet, key);
+        XN_REQUIRE_TRUE(subRec != nullptr);
+        const double kExpectV = 1.5;
+        XN_CHECK_EQ(memcmp(&subRec->v, &kExpectV, sizeof(kExpectV)), 0);
     }
 
     XnArena_Destroy(arena);

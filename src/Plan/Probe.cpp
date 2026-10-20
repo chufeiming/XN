@@ -96,6 +96,20 @@
  *         已列"空指针 ⇒ `XN_BAD_PARAM`"）⇒ 形参**不再是被忽略的废参数**。待裁
  *         ——下一版公共头宜**删除**该形参，或把角色写死为"残料模型所在 Arena；
  *         本入口不向其分配"（公共头为负责人路权，本组只报不改）。
+ *      ⑨ **第三类浮点入参（D-94）**：本层的浮点入参**全部藏在结构体指针里**
+ *         （`XnProbeSample` 的 5 个 `double`；本层**不涉及** `XnResolveCtx`）
+ *         ⇒ 门禁按 `(入口, 字段)` 枚举本层 9 个键。处置：
+ *         · `XnProbe_Result_Create`（rev4，W92）：**落地入口**逐字段拒非有限值
+ *           ⇒ 非有限 ⇒ `XN_BAD_PARAM`（置于任何分配与落笔之前）；
+ *         · `XnProbe_Result_Summary`（rev4，W92）：**偏差统计**读 `measured` /
+ *           `nominal` ⇒ 非有限 ⇒ `XN_BAD_PARAM`（失败时 `out` 逐字节未改写）；
+ *         · `XnProbe_ApplyMeasured`：**既有守卫已覆盖**（残料类采样的 `pt` /
+ *           `measured` / `nominal`）⇒ 判据与错误码原样保留；
+ *         · `XnProbeResult.accuracy`：**本层两个消费入口都不读它**（设备标称
+ *           精度是元数据，不参与任何判据或算术）⇒ `NA`（不判；对不读的字段
+ *           做非有限校验属**过度校验**）。
+ *         **哨兵记录（`XN_PROBE_NONE`）不判**：其浮点字段不承载语义且无入口
+ *         读取 ⇒ 判它属过度校验（会误拒"尚未填写"的占位记录）。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、core/thread、math/pos、geomprep/geomset、
  *           setup/setup、setup/stockquery（残料列级查询面与写入面）、plan/probe
@@ -107,6 +121,12 @@
  *          关系，不取全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W92：第三类浮点入参（D-94）——`XnProbe_Result_Create`
+ *                    逐字段拒非有限采样值（`measured` / `nominal` / `pt.x` /
+ *                    `pt.y` / `pt.z`，**哨兵记录不判**）⇒ `XN_BAD_PARAM`，置于
+ *                    任何分配与落笔之前；`XnProbe_Result_Summary` 拒非有限
+ *                    `measured` / `nominal` ⇒ `XN_BAD_PARAM`，失败时 `out`
+ *                    逐字节未改写；`XnProbeResult.accuracy` 本层**不读** ⇒ 不判
  *      2026-10-20  rev3  W46：`part` 兑现为**分区校验**（跨区 ⇒
  *                    `XN_WRONG_PARTITION`）；`arena` 按头注兑现为**空指针校验**
  *                    （本入口不分配模型数据 ⇒ 该形参对分配而言是契约冗余）
@@ -182,6 +202,24 @@ XnStatus sCheckPartition(int32_t part)
     return XnThread_CheckPartition(bound, part);
 }
 
+// ── 探测采样的浮点守卫（第三类浮点入参，D-94）──────────────────────────────
+//
+// `XnProbeSample` 的 5 个 `double`：`measured` / `nominal` / `pt.x` / `pt.y` /
+// `pt.z`（头注：实测值 / 名义值 / 测点位置，mm）。
+//
+// **哨兵记录不判**：`XN_PROBE_NONE` = "哨兵：未分类（非有效记录）"⇒ 它的浮点
+// 字段**不承载语义**，且**两个消费入口都不读它**（`XnProbe_Result_Summary`
+// 跳过 `XN_PROBE_NONE`；`XnProbe_ApplyMeasured` 只处理 `XN_PROBE_RESIDUAL`）
+// ⇒ 对哨兵记录做非有限校验属**过度校验**（会误拒"尚未填写"的占位记录）。
+//
+// **只判非有限**（D-107）：`measured = 0`（零残余厚度）、`nominal = 0`（零留量）
+// 都是**合法值** ⇒ 不判 0 / 负值，只判 NaN / ±Inf；不夹值、不换缺省。
+bool sProbeSampleFinite(const XnProbeSample* sm)
+{
+    return isfinite(sm->measured) && isfinite(sm->nominal) &&
+           isfinite(sm->pt.x) && isfinite(sm->pt.y) && isfinite(sm->pt.z);
+}
+
 }  // namespace
 
 // ── 构造一次探测的结果集（纯数据落地，不接设备）──────────────────────────
@@ -206,6 +244,25 @@ extern "C" XnStatus XnProbe_Result_Create(int32_t part, const XnProbeSample* sam
     const XnStatus stPart = sCheckPartition(part);
     if (stPart != XN_OK) {
         return stPart;                        // 失败路径不改写调用方出参
+    }
+
+    /* ── 第三类浮点入参（D-94）：采样的 5 个 double 经**结构体指针**到达 ──────
+     * 本入口是宿主采样数据进入引擎的**唯一入口**（纯数据落地）⇒ 非有限值在此
+     * 拦下，**不夹值、不换缺省、不静默丢弃**：
+     *   · `measured = NaN` 落地后，`XnProbe_Result_Summary` 的偏差
+     *     `|measured − nominal|` 为 NaN ⇒ `meanDeviation` 为 NaN 而入口**报成功**
+     *     ⇒ 下游拿 NaN 与任何值比较恒为 false ⇒ **静默答错**；
+     *   · `pt.x = NaN` 落地后，`XnProbe_ApplyMeasured` 的列坐标算成 NaN ⇒
+     *     列下标不可复算 ⇒ 同列冲突检测失效。
+     * **哨兵记录（`XN_PROBE_NONE`）不判**（见 `sProbeSampleFinite` 的注记）。
+     * 校验置于**任何分配与落笔之前** ⇒ 失败时 `*out` 未改写、Arena 配额未消耗。*/
+    for (int32_t i = 0; i < n; ++i) {
+        if (samples[i].kind == XN_PROBE_NONE) {
+            continue;                         // 哨兵记录：字段不承载语义（不判）
+        }
+        if (!sProbeSampleFinite(&samples[i])) {
+            return XN_BAD_PARAM;              // 形态非法：NaN / ±Inf
+        }
     }
 
     XnProbeSample* copy = nullptr;
@@ -426,6 +483,32 @@ extern "C" XnStatus XnProbe_Result_Summary(const XnProbeResult* meas, XnProbeSum
     if (meas->nSamples < 0 || (meas->samples == nullptr && meas->nSamples > 0)) {
         return XN_BAD_PARAM;
     }
+
+    /* ── 第三类浮点入参（D-94）：本入口真读的采样浮点 ────────────────────────
+     * 偏差 = `|measured − nominal|` ⇒ 这两个字段经 `meas->samples`（**指针
+     * 数组**）**间接**到达 ⇒ 门禁枚举不到 ⇒ 按**族级**登记（见
+     * `tools/structfloat-audit.txt` 的 `XnProbeSample` 族级条目）。
+     *
+     * **危害（实测）**：`measured = NaN` ⇒ 偏差为 NaN ⇒ `dev > maxDev` 恒假 ⇒
+     * `maxDeviation` **停在 0.0**（把"未知"报成"没有偏差"）且 `meanDeviation`
+     * 为 **NaN**，而本入口**返回 `XN_OK`** ⇒ 下游拿 NaN 与任何值比较恒为 false
+     * ⇒ **静默答错**（漏报 ⇒ 过切侧）。非有限 ⇒ `XN_BAD_PARAM`（不夹值、
+     * 不换缺省）。
+     *
+     * **只判本入口真读的字段**：`measured` / `nominal`；`pt.*` 本入口**不读**
+     * ⇒ 不判（对不读的字段做非有限校验属**过度校验**）。
+     * **哨兵记录（`XN_PROBE_NONE`）不计入统计** ⇒ 其浮点字段本入口不读 ⇒ 不判。
+     * 校验置于**任何落笔之前** ⇒ 失败时 `out` 逐字节未改写。*/
+    for (int32_t i = 0; i < meas->nSamples; ++i) {
+        const XnProbeSample& sm = meas->samples[i];
+        if (sm.kind == XN_PROBE_NONE) {
+            continue;                         // 哨兵采样不计入统计（也不判）
+        }
+        if (!isfinite(sm.measured) || !isfinite(sm.nominal)) {
+            return XN_BAD_PARAM;              // 形态非法：NaN / ±Inf
+        }
+    }
+
     int32_t nResidual = 0;
     int32_t nSurface = 0;
     int32_t nCounted = 0;

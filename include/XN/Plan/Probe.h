@@ -59,6 +59,12 @@
  *  线程:   ctx-confined（纯数据头；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W92：补**第三类浮点入参**的契约（D-94，纯注释、零
+ *                    ABI）：`XnProbe_Result_Create` 拒非有限采样浮点字段、
+ *                    `XnProbe_Result_Summary` 拒非有限 `measured` / `nominal`
+ *                    ⇒ `XN_BAD_PARAM`（失败时出参未改写）；哨兵采样
+ *                    （`XN_PROBE_NONE`）不判；`XnProbeResult.accuracy` 两个
+ *                    消费入口都不读 ⇒ 不判
  *      2026-10-19  rev1  初版（阶段一：L11 工艺规划契约冻结；工艺规划组）
  *============================================================================*/
 #ifndef XN_PLAN_PROBE_H
@@ -130,11 +136,18 @@ typedef struct XnProbeSummary {
  * @param[in]  arena    Arena（结果集在其中分配；由调用方持有并释放）。
  * @param[out] out      接收结果集（**借用视图**，随 Arena 生命周期）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法（`source` 为空、`accuracy <= 0`、`n < 0`）。
+ * @retval XN_BAD_PARAM 参数非法（`source` 为空、`accuracy <= 0`、`n < 0`、
+ *         采样的浮点字段**非有限**（`measured` / `nominal` / `pt.x` / `pt.y` /
+ *         `pt.z`））。
  * @retval XN_WRONG_PARTITION `part` 与**本线程绑定的分区**不符（D-86）。
  * @retval XN_OOM Arena 配额不足。
  * @note **本入口是纯数据落地，不接设备**：设备驱动与协议属 MES / 产线层
  *       （12 篇 §6）。宿主从设备读出数据后，用本入口落成统一的结果集。
+ * @note **非有限采样值在此拦下**（D-94 第三类浮点入参，rev2）：本入口是宿主
+ *       采样数据进入引擎的**唯一入口** ⇒ `NaN` / `±Inf` 一律 `XN_BAD_PARAM`
+ *       （**不夹值、不换缺省、不静默丢弃**）；失败时 `out` 未改写、Arena 配额
+ *       未消耗。**哨兵采样（`XN_PROBE_NONE`）不判**：它的浮点字段不承载语义，
+ *       且无入口读取 ⇒ 判它属**过度校验**（会误拒"尚未填写"的占位记录）。
  */
 XnStatus XnProbe_Result_Create(int32_t part, const XnProbeSample* samples, int32_t n,
                                const char* source, double accuracy, XnArena* arena,
@@ -175,9 +188,15 @@ XnStatus XnProbe_ApplyMeasured(int32_t part, XnStockModel* stock,
  * @param[in]  meas 探测结果集。
  * @param[out] out  接收统计（`out->structSize` 必须为 `sizeof(XnProbeSummary)`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 空指针或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 空指针或 `structSize` 不符；采样的 `measured` /
+ *         `nominal` **非有限**（`NaN` / `±Inf`）。
  * @note 偏差 = `measured` 与 `nominal` 之差；统计只覆盖**非哨兵**采样
  *       （`kind` 为 `XN_PROBE_NONE` 的项不计入）。
+ * @note **非有限 ⇒ `XN_BAD_PARAM`**（D-94 第三类浮点入参，rev2）：`NaN` 让偏差
+ *       为 `NaN` ⇒ `maxDeviation` 停在 `0.0`（把"未知"报成"没有偏差"）且
+ *       `meanDeviation` 为 `NaN`，而入口**报成功** ⇒ 下游拿 `NaN` 与任何值比较
+ *       恒为 false ⇒ **静默答错**。失败时 `out` **逐字节未改写**（校验在任何
+ *       落笔之前）。本入口**不读** `pt.*` 与 `XnProbeResult.accuracy` ⇒ 不判。
  */
 XnStatus XnProbe_Result_Summary(const XnProbeResult* meas, XnProbeSummary* out);
 
