@@ -76,6 +76,22 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev9  W110：**多工位经门面的运行期收窄**（D-149 的门面侧）——并入既有用例
+ *                    `Unit.PostNcOutput`（**未新增用例名**；用例声明清单在
+ *                    `tests/Framework/TestMain.cpp`），补 ⑫ 段六条判据：
+ *                    ① **单工位逐字节不变**（硬判据）：门面单工位产出 ≡ 状态机用"只留
+ *                    一档"的副本直跑（**改前面门走的就是这条路径**），且其指纹 ≡
+ *                    **改动前**实测的常量（`0xbe204001acfb290a`，零容差位模式判据）；
+ *                    ② **多工位** ⇒ 依次写出 G54 / G55，**切换行在该工位的第一个刀位
+ *                    之前**；③ 多工位时**程序头不写**基准 WCS 行（基准坐标系由**第一
+ *                    个工位标记**确定）；④ `nStation = 7` ⇒ `XN_POST_DIALECT_UNKNOWN`
+ *                    且**不产出**（**不裁剪、不静默跳过**）；⑤ 多工位 + 非法
+ *                    `wcsIndex` ⇒ `XN_BAD_PARAM`（**不裁剪、不投影、不静默忽略**）；
+ *                    ⑥ **既有单工位**错误码与行为**逐位不变**。
+ *                    **IR 构造**：`XN_LINK_STATION = 5` 是**合法枚举值** ⇒ **直接**
+ *                    `mv.link = XN_LINK_STATION;` 构造（**无 UB**）；IR 写入门**已由
+ *                    W108 放行**（`Toolpath.cpp:341`）⇒ **不**再用"入库后按位改写
+ *                    `link`"的旁门手法（该助手函数已删除，避免误导后来人）。
  *      2026-10-20  rev8  **工位/换面标记 ⇒ 切换工件坐标系**（D-149）——并入既有用例
  *                    `Unit.PostNcOutput`（**未新增用例名**；用例声明清单在
  *                    `tests/Framework/TestMain.cpp`），补 ⑪ 段六条判据：
@@ -89,9 +105,10 @@
  *                    产出与**门面**（本波**未改动**的既有路径）**逐字节相同**
  *                    （**不回归**）。
  *                    **在状态机层实测**：`XnToolpath_Push` 的 `link` 值域清单
- *                    （`src/Motion/Toolpath.cpp`，**他组路权**）尚未收录
- *                    `XN_LINK_STATION` ⇒ 带该标记的 Move **进不了 IR** ⇒ 门面路径
- *                    暂不可达（登记待裁，见 `src/Post/Emitter.cpp` 说明段 ⑭）。
+ *                    （`src/Motion/Toolpath.cpp`）**已由 W108 放行**
+ *                    `XN_LINK_STATION`（`Toolpath.cpp:341` 追加
+ *                    `case XN_LINK_STATION:`）⇒ 带该标记的 Move **进得了 IR** ⇒
+ *                    **门面路径可达**（该路径的判据见本文件 ⑫ 段，W110）。
  *      2026-10-20  rev6  W88：**D-94 第三类浮点入参审计（Post 批）**——并入既有用例，
  *                    **未新增用例名**（用例声明清单在 `tests/Framework/TestMain.cpp`）：
  *                    ① `Unit.PostModalDecide` 补 ⑩⑪：合法入参的判定结果**逐字节
@@ -2704,9 +2721,10 @@ XN_TEST(Unit, PostNcOutput)
      * 用户没指定的坐标系里跑 ⇒ **程序与刀路不一致 ⇒ 实际过切**）。
      *
      * **为什么在状态机层实测**：`XnToolpath_Push` 的 `link` 值域清单
-     * （`src/Motion/Toolpath.cpp`，**他组路权**）尚未收录 `XN_LINK_STATION` ⇒ 带
-     * 该标记的 Move **进不了 IR** ⇒ 门面路径暂不可达（本波的实现落在**状态机
-     * 层**）。登记待裁（见 `src/Post/Emitter.cpp` 说明段 ⑭）。
+     * （`src/Motion/Toolpath.cpp`）**已由 W108 放行** `XN_LINK_STATION`
+     * （`Toolpath.cpp:341` 追加 `case XN_LINK_STATION:`）⇒ 带该标记的 Move **进得了
+     * IR** ⇒ **门面路径可达**（本段仍直接驱动**状态机**，以把"写出器"这一层的判据
+     * 与"门面"那一层分开钉住；**门面路径**的判据见 ⑫ 段，W110）。
      *
      * **"收窄约定"（新）**：运行期副本携带 **0..最大工位号**（**只保留本程序实际
      * 用到的档位**）⇒ 状态机按**工位序号**取档；**单工位**程序（副本至多一个非空
@@ -2990,6 +3008,293 @@ XN_TEST(Unit, PostNcOutput)
             /* 且**不含**任何工位切换行（无标记 ⇒ 不凭空写 G54 族）。 */
             XN_CHECK_TRUE(FindNcLine(tPlain.text, "G54") < 0);
             XN_CHECK_TRUE(FindNcLine(tPlain.text, "G55") < 0);
+        }
+    }
+
+    /* ── ⑫ **多工位经门面的运行期收窄**（W110，D-149 的门面侧）────────────────
+     *
+     * **背景**：写出器（W105）已按**工位序号**切换工件坐标系（工位序号 = 该
+     * `XN_LINK_STATION` 标记在刀路中的**出现序号**，0 起 ⇒ 第 k 个标记 ⇒ 第 k 档），
+     * 但**门面**的运行期副本只留**一档** ⇒ **多工位**程序经门面路径时，工位 1 起就
+     * 取不到档 ⇒ 报 `XN_POST_DIALECT_UNKNOWN`（**改前**的实测行为：证据见
+     * `build/wave/w110_baseline.txt` 的 `multi2-*` 段）。本波把门面放宽。
+     *
+     * **判据**：① **单工位逐字节不变**（硬判据）：门面单工位产出 ≡ 状态机用"只留
+     *   一档"的副本直跑（**改前面门走的就是这条路径**），且其指纹 ≡ **改动前**的
+     *   常量（零容差的位模式判据，D-93）；② **多工位** ⇒ 依次写出 G54 / G55，
+     *   **切换行在该工位的第一个刀位之前**；③ 多工位时**程序头不写**基准 WCS 行
+     *   （基准坐标系由**第一个工位标记**确定）；④ `nStation = 7` ⇒ 报错且**不产出**
+     *   （**不裁剪、不静默跳过**）；⑤ 多工位 + 非法 `wcsIndex` ⇒ `XN_BAD_PARAM`
+     *   （**不裁剪、不投影、不静默忽略**）；⑥ **既有单工位**错误码与行为**逐位不变**。
+     *
+     * **IR 构造说明**：`XnToolpath_Push` 的 `link` 值域清单（`src/Motion/Toolpath.cpp`）
+     * **已由 W108 放行** `XN_LINK_STATION`（`Toolpath.cpp:341` 追加
+     * `case XN_LINK_STATION:`）⇒ 带标记的 Move **进得了 IR** ⇒ 门面路径**可达** ⇒
+     * 本段**直接**用 `mv.link = XN_LINK_STATION;` 构造（`XN_LINK_STATION = 5` 是
+     * **合法枚举值** ⇒ 不涉及越界枚举写入、**无 UB**），**不**再需要"入库后按位
+     * 改写 `link`"的旁门手法。
+     */
+    {
+        /* ── ⑫.1 **单工位逐字节不变**（硬判据）────────────────────────────────
+         * `res` 是本用例**开头**那次门面运行（`MakePostOpts` + `FillSamplePath`，
+         * `wcsIndex = 0`）的产出 ⇒ 其指纹即"改动前"的常量（由改动前的构建实测，
+         * 证据文件 `build/wave/w110_baseline.txt` 的 `baseline-fp` 段）。 */
+        XN_REQUIRE_TRUE(res.text != nullptr);
+        XN_CHECK_EQ(res.bytes, 322);
+        XN_CHECK_TRUE(Fnv1a64(res.text, static_cast<size_t>(res.bytes)) ==
+                       0xbe204001acfb290aULL);
+
+        /* 门面单工位（`wcsIndex = 1`）≡ 状态机用"只留一档"的副本直跑 ⇒
+         * **改前面门就是这条路径** ⇒ 两者**逐字节相同**。 */
+        {
+            XnDialectTable oneSlot = *fanuc;          // 运行期副本：只留第 0 档
+            for (int32_t k = 1; k < 6; ++k) {
+                oneSlot.wcsWords[k] = nullptr;
+            }
+            oneSlot.caps |= static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
+
+            XnPostOpts o1 = MakePostOpts();
+            o1.wcsIndex = 1;
+            XnPostResult r1;
+            memset(&r1, 0, sizeof(r1));
+            r1.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o1, arena, &r1));
+            XN_REQUIRE_TRUE(r1.text != nullptr);
+
+            XnEmitter* emOne = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &emOne));
+            XN_REQUIRE_TRUE(emOne != nullptr);
+            XnEmitterOpts eoOne;
+            memset(&eoOne, 0, sizeof(eoOne));
+            eoOne.structSize = static_cast<int32_t>(sizeof(XnEmitterOpts));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoOne));
+            eoOne.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(emOne, &oneSlot, &eoOne));
+            for (int32_t i = 0; i < XnToolpath_Count(tp); ++i) {
+                const XnMove* mv = nullptr;
+                XN_CHECK_STATUS(XnToolpath_At(tp, i, &mv));
+                XN_REQUIRE_TRUE(mv != nullptr);
+                XN_CHECK_STATUS(XnEmitter_Move(emOne, mv, i));
+            }
+            XnNcText tOne;
+            memset(&tOne, 0, sizeof(tOne));
+            tOne.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnEmitter_End(emOne, nullptr, &tOne));
+            XN_REQUIRE_TRUE(tOne.text != nullptr);
+
+            XN_CHECK_EQ(tOne.bytes, r1.bytes);
+            XN_CHECK_EQ(memcmp(tOne.text, r1.text,
+                               static_cast<size_t>(r1.bytes)), 0);
+            /* 单工位 ⇒ 程序头**照旧**写基准 WCS 行（紧跟安全起始行）。 */
+            const char* safety = "G90 G40 G49 G80";     // FANUC 的安全起始行
+            const int32_t safetyIdx = FindNcLine(r1.text, safety);
+            const int32_t wcsIdx = FindNcLine(r1.text, "G54");
+            XN_REQUIRE_TRUE(safetyIdx > 0);
+            XN_CHECK_TRUE(wcsIdx > 0);
+            XN_CHECK_EQ(wcsIdx, safetyIdx + 1);
+        }
+
+        /* ── ⑫.2 **多工位（两工位）经门面** ⇒ 依次写出 G54 / G55 ──────────────
+         * 刀路：工位 0（快移 + 直线）→ 工位 1（直线 + 直线）。 */
+        {
+            XnToolpath* tpM = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &tpM));
+            XN_REQUIRE_TRUE(tpM != nullptr);
+            XnMove a0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+            a0.link = XN_LINK_STATION;                   // 工位 0 ⇒ 第 0 档（G54）
+            XnMove a1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+            XnMove a2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+            a2.link = XN_LINK_STATION;                   // 工位 1 ⇒ 第 1 档（G55）
+            XnMove a3 = MakeMove(XN_MOVE_FEED, 30.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnToolpath_Push(tpM, &a0));
+            XN_CHECK_STATUS(XnToolpath_Push(tpM, &a1));
+            XN_CHECK_STATUS(XnToolpath_Push(tpM, &a2));
+            XN_CHECK_STATUS(XnToolpath_Push(tpM, &a3));
+
+            XnPostOpts oM = MakePostOpts();
+            oM.wcsIndex = 1;                              // 多工位 ⇒ 必须解析为 slot 0
+            XnPostResult rM;
+            memset(&rM, 0, sizeof(rM));
+            rM.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tpM, &oM, arena, &rM));
+            XN_REQUIRE_TRUE(rM.text != nullptr);
+
+            const int32_t g54Idx = FindNcLine(rM.text, "G54");
+            const int32_t g55Idx = FindNcLine(rM.text, "G55");
+            XN_REQUIRE_TRUE(g54Idx > 0);                  // 工位 0 ⇒ 写出第 0 档
+            XN_REQUIRE_TRUE(g55Idx > 0);                  // 工位 1 ⇒ 写出第 1 档
+            XN_CHECK_TRUE(g54Idx < g55Idx);               // 顺序正确
+            /* **切换行排在该工位的第一个刀位之前**（否则这一刀会在旧坐标系里跑
+             * ⇒ 程序与刀路不一致 ⇒ 实际过切）。 */
+            const int32_t cut0 = FindNcLineContaining(rM.text, "X10");
+            const int32_t cut1 = FindNcLineContaining(rM.text, "X20");
+            XN_REQUIRE_TRUE(cut0 > 0);
+            XN_REQUIRE_TRUE(cut1 > 0);
+            XN_CHECK_TRUE(g54Idx < cut0);                 // 工位 0 的刀位在 G54 之后
+            XN_CHECK_TRUE(cut0 < g55Idx);                 // 工位 0 的刀位在 G55 之前
+            XN_CHECK_TRUE(g55Idx < cut1);                 // 工位 1 的刀位在 G55 之后
+            /* **程序头不写基准 WCS 行**（两档 ⇒ `WcsLiteral` 返回空串 ⇒ 不写）⇒
+             * 基准坐标系由**第一个工位标记**确定（工位 0 ⇒ G54）。 */
+            const int32_t safetyM = FindNcLine(rM.text, "G90 G40 G49 G80");
+            XN_REQUIRE_TRUE(safetyM > 0);
+            XN_CHECK_TRUE(g54Idx != safetyM + 1);         // 安全行之后**不是** G54
+            XN_CHECK_TRUE(g55Idx != safetyM + 1);
+            XN_CHECK_TRUE(g54Idx > safetyM);              // G54 仍在程序头**之后**
+            /* **确定性**（P6）：同一刀路两次运行 ⇒ 文本逐字节相同。 */
+            {
+                XnPostOpts oM2 = MakePostOpts();
+                oM2.wcsIndex = 1;
+                XnPostResult rM2;
+                memset(&rM2, 0, sizeof(rM2));
+                rM2.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tpM, &oM2, arena, &rM2));
+                XN_REQUIRE_TRUE(rM2.text != nullptr);
+                XN_CHECK_EQ(rM2.bytes, rM.bytes);
+                XN_CHECK_EQ(memcmp(rM2.text, rM.text,
+                                   static_cast<size_t>(rM.bytes)), 0);
+            }
+        }
+
+        /* ── ⑫.3 **一工位**（`nStation == 1`）⇒ 程序里出现 G54 ─────────────────
+         * **注**：副本保留 **n 档**（契约）⇒ n = 1 时程序头那行（G54）与工位 0 的
+         * 切换行（G54）**同值** ⇒ 同一坐标系、**无害**（且与**改动前**的产出
+         * **逐字节相同**，见 `build/wave/w110_baseline.txt` 的 `multi1-wcs1` 段）。 */
+        {
+            XnToolpath* tp1 = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &tp1));
+            XN_REQUIRE_TRUE(tp1 != nullptr);
+            XnMove c0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+            c0.link = XN_LINK_STATION;                    // 工位 0 ⇒ 第 0 档
+            XnMove c1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+            XnMove c2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnToolpath_Push(tp1, &c0));
+            XN_CHECK_STATUS(XnToolpath_Push(tp1, &c1));
+            XN_CHECK_STATUS(XnToolpath_Push(tp1, &c2));
+
+            XnPostOpts o1s = MakePostOpts();
+            o1s.wcsIndex = 1;
+            XnPostResult r1s;
+            memset(&r1s, 0, sizeof(r1s));
+            r1s.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp1, &o1s, arena, &r1s));
+            XN_REQUIRE_TRUE(r1s.text != nullptr);
+            const int32_t g54One = FindNcLine(r1s.text, "G54");
+            XN_REQUIRE_TRUE(g54One > 0);                  // 程序里出现 G54
+            const int32_t cutOne = FindNcLineContaining(r1s.text, "X10");
+            XN_REQUIRE_TRUE(cutOne > 0);
+            XN_CHECK_TRUE(g54One < cutOne);               // 且在刀位之前
+        }
+
+        /* ── ⑫.4 **工位数超出 G54 族档数**（`nStation = 7`）⇒ 报错、不产出 ───
+         * **不裁剪、不静默跳过**：跳过 ⇒ 程序落在**用户没指定的坐标系**里跑 ⇒
+         * **程序与刀路不一致 ⇒ 实际过切**。 */
+        {
+            XnToolpath* tp7 = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &tp7));
+            XN_REQUIRE_TRUE(tp7 != nullptr);
+            for (int32_t i = 0; i < 7; ++i) {
+                XnMove mv = MakeMove(XN_MOVE_FEED, 10.0 * static_cast<double>(i),
+                                     0.0, 0.0, 800.0, 1);
+                mv.link = XN_LINK_STATION;                // 7 个工位标记
+                XN_CHECK_STATUS(XnToolpath_Push(tp7, &mv));
+            }
+            XnPostOpts o7 = MakePostOpts();
+            o7.wcsIndex = 1;
+            XnPostResult r7;
+            memset(&r7, 0, sizeof(r7));
+            r7.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            const int32_t kS7 = 0x5A5A5A5A;
+            r7.nBlocks = kS7;
+            r7.nLines = kS7;
+            r7.nModalSaved = kS7;
+            r7.bytes = kS7;
+            XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tp7, &o7, arena, &r7),
+                               XN_POST_DIALECT_UNKNOWN);
+            /* 失败路径**不改写调用方出参** ⇒ 哨兵原样还在；且**没有产出任何 NC**。 */
+            XN_CHECK_EQ(r7.nBlocks, kS7);
+            XN_CHECK_EQ(r7.nLines, kS7);
+            XN_CHECK_EQ(r7.nModalSaved, kS7);
+            XN_CHECK_EQ(r7.bytes, kS7);
+            XN_CHECK_TRUE(r7.text == nullptr);
+        }
+
+        /* ── ⑫.5 **多工位 + 非法 `wcsIndex`** ⇒ `XN_BAD_PARAM` ────────────────
+         * 多工位下工位 0 恒为 G54 ⇒ `wcsIndex` **必须**解析为 slot 0（∈ {1, 54}）：
+         * "`<= 0`（用机床默认）"与"工位 0 = G54"**语义冲突** ⇒ 两种解释都不可表达
+         * ⇒ 报错让调用方自己改（**不裁剪、不投影、不静默忽略**）。 */
+        {
+            XnToolpath* tpW = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &tpW));
+            XN_REQUIRE_TRUE(tpW != nullptr);
+            XnMove w0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+            w0.link = XN_LINK_STATION;                    // 工位 0
+            XnMove w1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+            XnMove w2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+            w2.link = XN_LINK_STATION;                    // 工位 1
+            XN_CHECK_STATUS(XnToolpath_Push(tpW, &w0));
+            XN_CHECK_STATUS(XnToolpath_Push(tpW, &w1));
+            XN_CHECK_STATUS(XnToolpath_Push(tpW, &w2));
+
+            const int32_t badIdx[4] = {0, -1, 2, 55};    // 机床默认 / 负数 / slot≥1
+            for (int32_t k = 0; k < 4; ++k) {
+                XnPostOpts oW = MakePostOpts();
+                oW.wcsIndex = badIdx[k];
+                XnPostResult rW;
+                memset(&rW, 0, sizeof(rW));
+                rW.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                const int32_t kSW = 0x5A5A5A5A;
+                rW.nBlocks = kSW;
+                rW.nLines = kSW;
+                rW.bytes = kSW;
+                XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tpW, &oW, arena, &rW),
+                                   XN_BAD_PARAM);
+                XN_CHECK_EQ(rW.nBlocks, kSW);
+                XN_CHECK_EQ(rW.nLines, kSW);
+                XN_CHECK_EQ(rW.bytes, kSW);
+                XN_CHECK_TRUE(rW.text == nullptr);
+            }
+            /* **`wcsIndex = 54`**（G 代码号写法）⇒ 同解为 slot 0 ⇒ **合法**。 */
+            {
+                XnPostOpts oW = MakePostOpts();
+                oW.wcsIndex = 54;
+                XnPostResult rW;
+                memset(&rW, 0, sizeof(rW));
+                rW.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tpW, &oW, arena, &rW));
+                XN_REQUIRE_TRUE(rW.text != nullptr);
+                XN_CHECK_TRUE(FindNcLine(rW.text, "G54") > 0);
+                XN_CHECK_TRUE(FindNcLine(rW.text, "G55") > 0);
+            }
+        }
+
+        /* ── ⑫.6 **既有单工位错误码与行为逐位不变** ──────────────────────────
+         * 多工位分支是**新增覆盖**：单工位下 `wcsIndex` 的既有语义（`<= 0` = 用机床
+         * 默认 ⇒ **不输出** WCS 行且**不报错**；不可表达的号 ⇒ `XN_BAD_PARAM`）
+         * **一字不变**。 */
+        {
+            XnPostOpts oS = MakePostOpts();
+            oS.wcsIndex = 0;                              // 机床默认
+            XnPostResult rS;
+            memset(&rS, 0, sizeof(rS));
+            rS.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &oS, arena, &rS));
+            XN_REQUIRE_TRUE(rS.text != nullptr);
+            XN_CHECK_TRUE(FindNcLine(rS.text, "G54") < 0); // 不输出 WCS 行
+            XN_CHECK_EQ(rS.bytes, res.bytes);
+            XN_CHECK_EQ(memcmp(rS.text, res.text,
+                               static_cast<size_t>(res.bytes)), 0);
+
+            const int32_t badOne[2] = {7, 1000};          // 不属于 G54 族 / 超上界
+            for (int32_t k = 0; k < 2; ++k) {
+                XnPostOpts oB = MakePostOpts();
+                oB.wcsIndex = badOne[k];
+                XnPostResult rB;
+                memset(&rB, 0, sizeof(rB));
+                rB.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tp, &oB, arena, &rB),
+                                   XN_BAD_PARAM);
+                XN_CHECK_TRUE(rB.text == nullptr);         // 不产出
+            }
         }
     }
 

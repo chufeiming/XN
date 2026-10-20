@@ -70,6 +70,39 @@
  *         1（压缩开）。本层**原样透传**（0 = 关），不替用户假定。登记待裁。
  *         （rev2：透传关系即 D-62 的**恒等映射** `modal ⇒ enableCompress` ⇒
  *         行为零变化，字段由"只写不读"变为真被消费。）
+ *      ④ **多工位下 `opts->wcsIndex` 的取值域被收窄**（W110，负责人裁定）：多工位
+ *         时工位 k ⇒ 第 k 档 ⇒ **工位 0 恒为 G54** ⇒ `wcsIndex` **必须解析为
+ *         slot 0**（∈ {1, 54}）；`<= 0`（"用机床默认"）或解析到 slot ≥ 1 ⇒
+ *         **`XN_BAD_PARAM`**（语义冲突 ⇒ 两种解释都不可表达 ⇒ 报错让调用方自己
+ *         改；**不裁剪、不投影、不静默忽略**，**绝不自动修正运动**）。
+ *         **现象**：公共头 `Post.h` 的 `wcsIndex` @note 写的是"**`<= 0`** = 用机床
+ *         默认（不输出选择命令）"，未提多工位下的收窄。
+ *         **依据**：D-149（换面标记贯通）+ 本波负责人口头裁定；公共头 **ABI 冻结**。
+ *         **处置**：实现按裁定执行（单工位下 `wcsIndex` 行为**一字不变**），此处
+ *         **如实登记**头注缺口。
+ *         **待裁**：公共头解冻时，`Post.h` 的 `wcsIndex` @note 补一句"多工位时
+ *         必须为 1 或 54"。
+ *      ⑤ **方言表的"运行期收窄"约定在多工位下被扩展**（W110）：`Dialect.h` 的
+ *         @note 写的是"只保留**本次选中的那一个**槽位"；多工位下本层保留
+ *         **0..nStation-1 共 n 档**（写出器按工位序号逐档取字面量）。
+ *         **现象**：头注与实现的副本形状不一致。
+ *         **依据**：D-149 的工位序号语义（工位 k ⇒ 第 k 档）+ W110 裁定。
+ *         **处置**：实现按裁定执行（单工位下副本形状**一字不变**），此处**如实
+ *         登记**。
+ *         **待裁**：公共头解冻时，`Dialect.h` 的收窄 @note 补"多工位保留 0..n-1"。
+ *      ⑥ **IR 写入门曾不放行工位标记**（W110 实测确认，**他组文件**）：
+ *         `XnToolpath_Push` 的 `link` 值域清单（`src/Motion/Toolpath.cpp`）原未收录
+ *         `XN_LINK_STATION` ⇒ 带标记的 Move **进不了 IR** ⇒ 门面路径**不可达**。
+ *         **现象**：Motion 层产出的刀路不含工位标记 ⇒ 换面标记**端到端**断链。
+ *         **依据**：`src/Motion/Toolpath.cpp` 的 `sMoveEnumsInDomain`（`link` 的
+ *         `switch` 原只有 5 个 `case`）+ `tests/Unit/TestPost.cpp` 的 ⑪ 段说明。
+ *         **处置**：本波**只登记、不改他组文件**。
+ *         **实测（2026-10-21）**：**W108 已放行**该门（`Toolpath.cpp:341` 追加
+ *         `case XN_LINK_STATION:`）⇒ 实测 `XnToolpath_Push` 直接收下带标记的 Move
+ *         （status = 0）⇒ 门面多工位路径**端到端可达**（证据：
+ *         `build/wave/w110_direct.txt`）⇒ 本缺口**已闭合**。
+ *         **待裁**：公共头解冻时，`XnToolpath.h` 的 `link` 取值域说明补
+ *         `XN_LINK_STATION`（**头注**与实现对齐，零 ABI 变化）。
  *
  *      **用户宏脚本的真实加载路径（rev2）**：`opts->macroPath` 由本层**真消费**
  *      ——在 Arena 里建宏管理器 → `XnMacro_Load`（含脚本字节上限实测）→ 成功则
@@ -115,6 +148,25 @@
  *                    `preRotDeg` 与 `wcsShift[3]` 逐字段 `isfinite`；非有限 ⇒
  *                    `XN_BAD_PARAM`（置于任何落笔之前 ⇒ `res` 逐字节未改写）。
  *                    `wcsIndex` / `station` **未动**（W50 已处理，不重复不回退）。
+ *      2026-10-21  rev7  W110：**多工位经门面的运行期收窄放宽**（D-149 的门面侧）
+ *                    ——门面先**数**刀路里 `XN_LINK_STATION` 的出现次数 `nStation`
+ *                    （`XnToolpath_Count` + `XnToolpath_At`，**按索引升序**遍历）：
+ *                    ① **单工位**（`nStation == 0`）⇒ 副本只留 `wcsIndex` 选中的
+ *                    那一档、能力位规则与程序头 WCS 行行为**一字不改** ⇒ **既有
+ *                    程序逐字节不变**（硬判据）；② **多工位** ⇒ 副本保留 slot
+ *                    **0..nStation-1** 各档（写出器按工位序号逐档取字面量）⇒
+ *                    程序头**不写**基准 WCS 行（`WcsLiteral` 的"恰好一个非空槽
+ *                    才写"判据一字不动 ⇒ 两档及以上 ⇒ 空串），基准坐标系由**第一
+ *                    个工位标记**确定；③ `nStation > 6` ⇒ 不可表达 ⇒
+ *                    `XN_POST_DIALECT_UNKNOWN`（**不裁剪、不静默跳过**：跳过 ⇒ 程序
+ *                    落在用户没指定的坐标系里跑 ⇒ 程序与刀路不一致 ⇒ 实际过切）；
+ *                    ④ 多工位下 `wcsIndex` **必须解析为 slot 0**（∈ {1, 54}），
+ *                    否则 `XN_BAD_PARAM`（"用机床默认"与"工位 0 = G54"语义冲突 ⇒
+ *                    两种解释都不可表达 ⇒ 报错，**不自动修正运动**）；⑤ 多工位下
+ *                    方言缺能力位 / 某档无字面量 ⇒ `XN_POST_DIALECT_UNKNOWN`
+ *                    （不可表达 ⇒ 报错，不静默省略）。
+ *                    **既有守卫的判据与错误码一字不动**（D-102 ①）：本波是**新增
+ *                    覆盖**（此前多工位**一律**报 `XN_POST_DIALECT_UNKNOWN`）。
  *============================================================================*/
 #include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
@@ -364,6 +416,40 @@ extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
             return st;                       // 其余失败（参数非法等）：如实返回
         }
     }
+    // ── **工位/换面标记的计数**（W110，D-149 的门面侧）────────────────────────
+    //
+    // **为什么门面要先数**：写出器（`Emitter.cpp`）按**工位序号**取 G54 族字面量
+    // （工位序号 = 该 `XN_LINK_STATION` 标记在刀路中的**出现序号**，0 起）⇒ 门面
+    // 必须知道**本程序实际用到几档**才能把方言表收窄成运行期副本：
+    //   * **单工位**（`nStation == 0`）⇒ 副本**只留** `wcsIndex` 选中的那一档、
+    //     能力位规则**一字不改**、程序头 WCS 行行为**一字不改** ⇒ **既有程序逐
+    //     字节不变**（硬判据，见 `tests/Unit/TestPost.cpp` 的 ⑫ 段）；
+    //   * **多工位**（`nStation >= 1`）⇒ 副本保留 slot **0..nStation-1** 各档 ⇒
+    //     写出器按工位序号逐档取字面量；程序头的 `WcsLiteral` 因"非空槽 > 1"
+    //     返回空串 ⇒ **不写基准 WCS 行** ⇒ 基准坐标系由**第一个工位标记**决定。
+    //
+    // **数法**：`XnToolpath_Count` + `XnToolpath_At`，**按索引升序**遍历 ⇒ 计数与
+    // 遍历顺序无关（P6 确定性：同一刀路两次运行 ⇒ 计数相同 ⇒ 副本相同 ⇒ 文本
+    // 逐字节相同）。
+    //
+    // **失败路径不改写调用方出参**（不写 `res->fault` / `res->text` …）：取不到
+    // 条目 ⇒ 不可表达 ⇒ 如实返回状态码。
+    int32_t nStation = 0;
+    {
+        const int32_t nProbe = XnToolpath_Count(tp);
+        for (int32_t i = 0; i < nProbe; ++i) {
+            const XnMove* mv = nullptr;
+            const XnStatus ms = XnToolpath_At(tp, i, &mv);
+            if (!XN_SUCCEEDED(ms)) {
+                return ms;                       // 取不到条目 ⇒ 不可表达
+            }
+            /* **按位取值**（D-109 ③）：`link` 是公共枚举、宿主**可以**构造 ⇒ 越界值
+               **一读即 UB** ⇒ 按整数值判（与本文件既有 `kind` 的读法同一条纪律）。*/
+            if (sEnumRaw(mv->link) == XN_LINK_STATION) {
+                ++nStation;
+            }
+        }
+    }
     // ── **工件坐标系号（`opts->wcsIndex`）真被消费并真被写出**（rev3）──────
     //
     // 头注："工件坐标系号（G54 族；<= 0 = 用机床默认）"。此前该字段**只被写、
@@ -392,16 +478,65 @@ extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
     for (int32_t i = 0; i < kWcsSlots; ++i) {
         run.wcsWords[i] = nullptr;
     }
-    if (wcsSlot >= 0) {
-        const char* word = table->wcsWords[wcsSlot];
-        if (((table->caps & XN_DIALECT_CAP_WCS_SELECT) == 0u) ||
-            (word == nullptr) || (word[0] == '\0')) {
-            return XN_BAD_PARAM;             // 该方言不支持这一档 WCS ⇒ 不可表达
+    if (nStation == 0) {
+        /* ── **单工位**：**路径完全不变**（既有逻辑一字不动）──────────────────
+         *
+         * 判据、错误码、能力位规则**与 rev3 逐字相同**（D-102 ①）⇒ 单工位程序
+         * **逐字节不变**（硬判据：改动前后的单工位产出**逐字节相同**）。 */
+        if (wcsSlot >= 0) {
+            const char* word = table->wcsWords[wcsSlot];
+            if (((table->caps & XN_DIALECT_CAP_WCS_SELECT) == 0u) ||
+                (word == nullptr) || (word[0] == '\0')) {
+                return XN_BAD_PARAM;         // 该方言不支持这一档 WCS ⇒ 不可表达
+            }
+            run.wcsWords[wcsSlot] = word;
+            run.caps |= static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
+        } else {
+            run.caps &= ~static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
         }
-        run.wcsWords[wcsSlot] = word;
-        run.caps |= static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
     } else {
-        run.caps &= ~static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
+        /* ── **多工位**（W110，D-149 的门面侧）────────────────────────────────
+         *
+         * **工位序号 = 该标记在刀路中的出现序号**（0 起）⇒ 第 k 个标记 ⇒ 第 k 档
+         * ⇒ **工位 0 恒为 G54** ⇒ 副本必须保留 slot **0..nStation-1** 各档，写出器
+         * 才能逐档取到字面量（**不臆造 G/M 码**：字面量**只**取自方言表）。
+         *
+         * **判据（按序）**：
+         * ① **工位数超出 G54 族档数**（`nStation > 6`）⇒ 不可表达 ⇒
+         *    `XN_POST_DIALECT_UNKNOWN`。**不裁剪、不静默跳过**：跳过 ⇒ 程序落在
+         *    **用户没指定的坐标系**里跑 ⇒ **程序与刀路不一致 ⇒ 实际过切**。
+         * ② **`opts->wcsIndex` 必须解析为 slot 0**（即 `wcsIndex` ∈ {1, 54}）：
+         *    多工位下工位 0 恒为 G54，而 "`<= 0` = 用机床默认"与"工位 0 = G54"
+         *    **语义冲突** ⇒ 两种解释**都不可表达** ⇒ `XN_BAD_PARAM`，**不裁剪、不
+         *    投影、不静默忽略用户的声明**（**绝不自动修正运动**）：报错让调用方
+         *    自己改（单工位下 `wcsIndex` 的行为**一字不变**）。
+         * ③ **方言须声明 `XN_DIALECT_CAP_WCS_SELECT`** ⇒ 否则不可表达 ⇒
+         *    `XN_POST_DIALECT_UNKNOWN`（与写出器 `StationLiteral` 的错误码一致）。
+         * ④ **逐档字面量必须存在且非空串** ⇒ 否则不可表达 ⇒
+         *    `XN_POST_DIALECT_UNKNOWN`（不静默省略 ⇒ 同 ① 的过切风险）。
+         *
+         * **程序头不写基准 WCS 行**：`WcsLiteral` 的"**恰好一个**非空槽才写"判据
+         * **一字不动** ⇒ 两档及以上 ⇒ 它返回空串 ⇒ **不写** ⇒ 基准坐标系由**第一个
+         * 工位标记**确定（工位 0 ⇒ G54）。
+         *
+         * **失败路径不改写调用方出参**（不写 `res->fault` / `res->text` …）。 */
+        if (nStation > kWcsSlots) {
+            return XN_POST_DIALECT_UNKNOWN;  // 超出 G54 族档数 ⇒ 不可表达
+        }
+        if (wcsSlot != 0) {
+            return XN_BAD_PARAM;             // wcsIndex 未解析为 slot 0 ⇒ 语义冲突
+        }
+        if ((table->caps & XN_DIALECT_CAP_WCS_SELECT) == 0u) {
+            return XN_POST_DIALECT_UNKNOWN;  // 方言缺 G54 族选择能力 ⇒ 不可表达
+        }
+        for (int32_t k = 0; k < nStation; ++k) {
+            const char* word = table->wcsWords[k];
+            if ((word == nullptr) || (word[0] == '\0')) {
+                return XN_POST_DIALECT_UNKNOWN;  // 该档无字面量 ⇒ 不可表达
+            }
+            run.wcsWords[k] = word;
+        }
+        run.caps |= static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
     }
     XnEmitterOpts eo;
     memset(&eo, 0, sizeof(eo));
