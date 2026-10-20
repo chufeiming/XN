@@ -314,7 +314,7 @@ int main()
                 machOpts.spindle.rpmMin, machOpts.spindle.rpmMax, machOpts.atc.nStations);
 
     // ── [4] 刀路（IR 写入门）─────────────────────────────────────────────
-    Step(4, 9, "刀路：两层 Z 字（每层 3 条切削线）+ 进退刀 + 连刀");
+    Step(4, 9, "刀路：两层 Z 字（每层 2 条切削线，纯切削）+ 连刀");
     const double kFeed = 800.0;   // mm/min
     XnToolpath* tp = nullptr;
     st = XnToolpath_Create(arena, &tp);
@@ -445,7 +445,7 @@ int main()
             return 2;
         }
     }
-    std::printf("      模态压缩版：%d 块 / %d 行（模态省下 %d 块）\n",
+    std::printf("      模态压缩版：%d 块 / %d 行（引擎统计的模态节省项 = %d）\n",
                 emitStats.nBlocks, emitStats.nLines, emitStats.nModalSaved);
     PrintProgram("NC 程序（模态压缩）", textModal.text, textModal.bytes);
     Check(textModal.bytes > 0 && textModal.text != nullptr, "NC 程序非空");
