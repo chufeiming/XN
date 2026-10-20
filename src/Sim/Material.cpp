@@ -11,34 +11,47 @@
  *      空切不浪费材料（根本没切掉东西），但**浪费工时**——刀具在空气中走完全程。
  *      两者混报时，材料利用率看起来正常而工时成本被低估，报价就错了。
  *
- *      **本层就地模拟"高度场推进"，但不写残料模型**：入参 `stock` 是**只读**
- *      的（L5 拥有残料数据，见 `Sim/Remove.h` 的边界约定），故本层在**本地**
- *      维护一份"有效顶面"场（`effTop`）来推进判读：某列的材料一旦被本刀路切
- *      掉，本地顶面即下降，后续 Move 看到的是**切过之后**的料高。于是：
- *      ① 同一列的材料**只被计一次**（顶面单调下降，天然无重复计数）；
- *      ② 每个 Move 的"切到料 / 空切"判据与它自己的去除量**同源**——不会出现
- *      "判为空切却算了它的去除量"这种自相矛盾的账。
+ *      **本层就地模拟"高度场推进"，但不写残料模型**：入参 `stock` 是**只读**的
+ *      （L5 拥有残料数据，见 `Sim/Remove.h` 的边界约定）⇒ 本层在**本地**维护
+ *      一份"有效顶面"场（`effTop`）推进判读：某列的材料一旦被本刀路切掉，本地
+ *      顶面即下降，后续 Move 看到的是**切过之后**的料高。于是：① 同一列的材料
+ *      **只被计一次**（顶面单调下降，天然无重复计数）；② 每个 Move 的"切到料 /
+ *      空切"判据与它自己的去除量**同源**——不会出现"判为空切却算了它的去除量"
+ *      这种自相矛盾的账。
  *
  *      **网格体素是本层的授权精度**：10 篇 §2 把"残料体积 / 材料利用率 / 工时"
- *      判给"网格体素"，理由是"统计量对离散误差不敏感"；B-Rep 精确那一半留给
+ *      判给"网格体素"（统计量对离散误差不敏感）；B-Rep 精确那一半留给
  *      `Sim/Remove.h` 的残差轮廓。故本层用残料模型**自身的**网格（`cellXY`）
  *      推进，**不另立分辨率**——残料模型的分辨率就是本层的精度下限。
  *
  *      **刀具半径含磨损带**：扫掠半径取 `dia/2 + wearR`。磨损后的实际刃口比
  *      名义刀径大，判空切时不计磨损会把"贴着旧刀走的那一刀"误判成切削。
  *
- *      **刀具寿命是估算，不是测量**：`toolLifePct` = 实际材料去除率与刀具额定
- *      去除率之比，乘磨损系数与材料加工性系数。两个系数由调用方给定——**工艺
- *      知识库属 L11，本层只消费不裁决**。刀具未登记额定上限（`maxVc` /
- *      `maxFz` / 刃数）时本项**不可估算**，此时 `toolLifeValid` 为 0，调用方
- *      **不得**把 `toolLifePct` 读成"刀具未磨损"。
+ *      **刀具寿命是估算，不是测量**：`toolLifePct` = 实际材料去除率与刀具额定去除率
+ *      之比，乘磨损系数与材料加工性系数。两个系数由调用方给定——**工艺知识库属 L11，
+ *      本层只消费不裁决**。刀具未登记额定上限（`maxVc` / `maxFz` / 刃数）时本项**不可
+ *      估算**，此时 `toolLifeValid` 为 0，调用方**不得**把 `toolLifePct` 读成"刀具未磨损"。
  *
- *      **分区校验（rev2，2026-10-20，W46）**：本层入口的 `part` **不是废参数**
- *      ——它是"本入口属于哪个分区"的声明。实现按 `XN/Core/Thread.h` 冻结的**跨区
- *      引用唯一拦截点**（`XnThread_CheckPartition`）把它与**当前线程绑定的分区**
- *      比对：一致 ⇒ 放行；**不一致 ⇒ `XN_WRONG_PARTITION`**（真实病因是**调用方
- *      的分区用错了**，与 D-58 策略引用、D-69 刀具引用同族）。**未绑定分区时不
- *      报**跨区：无分区上下文 ⇒ 不存在跨区串用的事实，报"跨区"是假断言。
+ *      **分区校验（rev2，2026-10-20，W46）**：本层入口的 `part` **不是废参数**——它是
+ *      "本入口属于哪个分区"的声明。实现按 `XN/Core/Thread.h` 冻结的**跨区引用唯一拦截
+ *      点**（`XnThread_CheckPartition`）把它与**当前线程绑定的分区**比对：一致 ⇒ 放行；
+ *      **不一致 ⇒ `XN_WRONG_PARTITION`**（真实病因是**调用方的分区用错了**，与 D-58
+ *      策略引用、D-69 刀具引用同族）。**未绑定分区时不报**跨区：无分区上下文 ⇒ 不存在
+ *      跨区串用的事实，报"跨区"是假断言。
+ *
+ *      **宿主递入的非有限浮点一律拒绝**（D-94 第三类浮点入参，W90）：`tool` /
+ *      `mv` / `stock` / `opts` 都是**宿主递入的结构体指针** ⇒ 浮点藏在签名
+ *      之外 ⇒ `NaN` 与任何值的比较**恒为假** ⇒ 它能穿过 `dia <= 0.0` /
+ *      `maxVc > 0.0` 这类判据 ⇒ 判据**静默失效**（不是"值不准"）。最重的
+ *      后果是**野指针写**：`tool->dia = NaN` ⇒ `radius = NaN` ⇒ 列下标换算得
+ *      `NaN` ⇒ `(int32_t)NaN` 是 **UB**（不是"取 0"）⇒ 野指针写 ⇒ **SIGSEGV**
+ *      （实测改前：`SEGV in sProbeColumn /src/Sim/Material.cpp:289`）；而
+ *      `maxVc = NaN` ⇒ 寿命判据恒假 ⇒ **刀具寿命被静默清零**（D-98：漏报 =
+ *      过切）。处置：非有限 ⇒ **`XN_BAD_PARAM`**，**置于任何落笔之前** ⇒ 失败时
+ *      出参**逐字节未改写**；**绝不夹值**（夹成 0 / 1.0 = 掩盖问题）。**既有判据
+ *      与错误码一字不动**（D-102 ①）⇒ 只**新增**有限性判据；**不读 ⇒ 不判**。⚠️
+ *      `XnStockQuery_Info` **不复检** `model->bbMin` 的有限性（W82 只护了另外五个
+ *      读入口）⇒ 本层**自行**守卫该可写字段（待裁：给 `Info` 补 `@retval`）。
  *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **额定去除率的公式未在冻结头写死**：`Material.h` 只说"由实际材料
@@ -51,32 +64,34 @@
  *         **不同**，勿混用），故 MRR 取 `cutVolume / cutTimeSec × 60`。把空切
  *         时间计入分母会低估去除率，进而低估刀具寿命消耗——那正是"空切浪费
  *         工时"最该被看见的地方被抹平。
- *      ③ **入参残料是"本刀路执行前"还是"执行后"未写死**：`XnMaterialRequest`
- *         的 `stock` 字段只说"提供剩余体积"。本实现取**当前状态**口径：
- *         `stockVolume` 直取残料模型的 `residualVol`，**不**在本层就地推进
- *         残料模型（入参只读）。若调用方要"本刀路执行后"的剩余量，应在推进
- *         残料后再次调用本入口。待裁：写死口径，或给请求结构追加"残料状态"。
- *      ④ **残料模型不带分区标识**（rev2 收窄）：`XnStockModel` 无 `part` 字段 ⇒
- *         "**残料模型**不属本分区"这一句**仍无法校验**。本实现**不伪造**该检查
- *         （伪造一个恒真的检查比不检查更坏：它会让调用方以为分区已被守住），
- *         改为校验**能**校验的那一件：调用方声明的 `part` 与**本线程绑定的分区**
- *         是否一致（`sCheckPartition`）⇒ 跨区串用被拒（`XN_WRONG_PARTITION`）。
- *         待裁：`XnStockModel` 追加 `part` 字段，或提供带句柄的残料访问面。
- *      ⑤ **扫掠体的覆盖判据是"列中心落在刀盘内"**：这是高度场的标准体素
- *         口径，误差量级为 O(周长 × 网格 / 2)（毫米量级），且**无偏**（多报与
- *         少报相抵）。残料模型的网格分辨率是本层体积精度的**下限**。
- *      ⑥ **段长辅助函数与 `Time.cpp` / `Sim.cpp` 重复**：L9 内部无共享私有头
- *         的机制（公共头冻结，私有头不在本组归属内）⇒ 三处各存一份。三者
- *         必须逐位一致；改动其一必须同步其余两处。
- *      ⑦ **材料模块拿不到机床**：请求结构无机床句柄 ⇒ 恒线速段的进给只能
- *         用 `mv->rpmMax` 封顶，**没有**机床主轴上限的二次封顶。工时链模块
- *         取到更低的进给时，两边的切削时间会有差（差额只允许出现在"封顶"这
- *         一项上）。待裁：给 `XnMaterialRequest` 追加机床句柄以对齐口径。
+ *      ③ **入参残料是"本刀路执行前"还是"执行后"未写死**：`XnMaterialRequest` 的
+ *         `stock` 字段只说"提供剩余体积"。本实现取**当前状态**口径：`stockVolume` 直取
+ *         残料模型的 `residualVol`，**不**在本层就地推进残料模型（入参只读）。若调用方
+ *         要"执行后"的剩余量，应在推进残料后再次调用本入口。待裁：写死口径或追加"残料
+ *         状态"。
+ *      ④ **残料模型不带分区标识**（rev2 收窄）：`XnStockModel` 无 `part` 字段 ⇒ "**残料
+ *         模型**不属本分区"这一句**仍无法校验**。本实现**不伪造**该检查（伪造恒真的检查
+ *         比不检查更坏：会让调用方以为分区已被守住），改为校验**能**校验的那一件（声明
+ *         的 `part` vs **本线程绑定的分区**，`sCheckPartition`）⇒ 跨区串用被拒
+ *         （`XN_WRONG_PARTITION`）。待裁：追加 `part` 字段或带句柄的残料访问面。
+ *      ⑤ **扫掠体的覆盖判据是"列中心落在刀盘内"**：高度场的标准体素口径，误差量级
+ *         O(周长 × 网格 / 2)（毫米量级），且**无偏**（多报与少报相抵）。残料模型的网格
+ *         分辨率是本层体积精度的**下限**。
+ *      ⑥ **段长辅助函数与 `Time.cpp` / `Sim.cpp` 重复**：L9 内部无共享私有头的机制（公共
+ *         头冻结，私有头不在本组归属内）⇒ 三处各存一份。三者必须逐位一致；改动其一必须
+ *         同步其余两处。
+ *      ⑦ **材料模块拿不到机床**：请求结构无机床句柄 ⇒ 恒线速段的进给只能用 `mv->rpmMax`
+ *         封顶，**没有**机床主轴上限的二次封顶。两边的切削时间会有差（差额只允许出现在
+ *         "封顶"这一项上）。待裁：给 `XnMaterialRequest` 追加机床句柄以对齐口径。
+ *      ⑧ **`wearR` 的负值未拒**（W90 登记，**不修**）：`wearR < 0`（**有限**）
+ *         会让扫掠半径小于真实刃口 ⇒ 去除量被**少算** ⇒ 漏料。但它是**值域**
+ *         判据而非有限性判据 ⇒ 按 D-102 ①（既有判据与错误码不动）本批
+ *         **不新增** ⇒ 登记为待裁：给 `XnTool.wearR` 定下"非负"不变式，
+ *         或在 `XnTool_Create` 侧拒负磨损。
  *
  *      **`kPi` 是死常量**（rev3 登记）：本文件的圆周率需求由 `kTwoPi`（2π）与
  *      `kRadToDeg` / `kDegToRad`（换算）覆盖 ⇒ 原 `kPi` **全文件无任何使用点**
- *      （clang `-Wunused-const-variable` 判红，gcc 默认不报）⇒ **已删**（零行为
- *      变更）。
+ *      （clang `-Wunused-const-variable` 判红，gcc 默认不报）⇒ **已删**（零行为变更）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、core/thread、tool/tool、motion/toolpath、
  *           setup/setup、setup/stockquery、sim/material、sim/time
@@ -88,15 +103,27 @@
  *  线程:   partition-confined（只读刀路与残料模型；本地场随调用创建与销毁）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W90：补**宿主递入非有限浮点的逐点守卫**（D-94 第三类浮点
+ *                    入参）：`tool->dia` / `wearR`（`sJudge`）、`tool->maxVc` /
+ *                    `maxFz` / `fluteZ` 与 `opts->wearFactor` / `matFactor` /
+ *                    `stockTotal`（`XnMaterial_Account`）、`stock->residualVol` /
+ *                    `removedVol`、残料包围盒 `info.bbMin` / `info.cellXY`、逐 Move
+ *                    的 `mv->pt`（+ 圆弧类的 `center` / `radius`）、以及**有效进给**
+ *                    （源自 `mv->feed` / `rpm` / `rpmMax`）⇒ 非有限一律
+ *                    **`XN_BAD_PARAM`**，**置于任何落笔之前** ⇒ 失败时出参**逐字节未
+ *                    改写**。另在**列下标换算**处加**纵深防御**：换算结果非有限 ⇒
+ *                    **显式拒绝**（不静默钳制）。修掉**野指针写 ⇒ SIGSEGV**
+ *                    （`tool->dia = NaN`）与**刀具寿命被静默清零**（`maxVc = NaN`）
+ *                    两个 P0。**判据与错误码一字不动**（D-102 ①：只新增有限性判据）
+ *                    ⇒ 合法入参**逐位不变**。零 ABI。
  *      2026-10-20  rev4  W73：清掉"读枚举判越界"这一类 UB（D-109 ③）——`mv->kind`
  *                    先**按位**取整数值再判（`memcpy` 只拷对象表示、不做枚举转换 ⇒
- *                    越界值不触发 UB）；`sIsCutKind` 的按值枚举形参改取 **const
- *                    引用** ⇒ 调用点不再触发 lvalue-to-rvalue 转换。
- *                    **`XnMove` 是公共结构体、宿主可构造** ⇒ `mv->kind` 属**引擎外**
- *                    值（并非引擎内部字段）⇒ 按准则**必须改**。判据与错误码**一律
- *                    不动**（D-102 ①）。零 ABI。
- *      2026-10-20  rev3  删死常量 `kPi`（本文件的 π 需求由 `kTwoPi` 覆盖；
- *                    clang 构型暴露，gcc 不报）——零行为变更。
+ *                    越界值不触发 UB）；`sIsCutKind` 的按值枚举形参改取 **const 引用**
+ *                    ⇒ 调用点不再触发 lvalue-to-rvalue 转换。**`XnMove` 是公共结构体、
+ *                    宿主可构造** ⇒ `mv->kind` 属**引擎外**值（并非引擎内部字段）⇒
+ *                    按准则**必须改**。判据与错误码**一律不动**（D-102 ①）。零 ABI。
+ *      2026-10-20  rev3  删死常量 `kPi`（π 需求由 `kTwoPi` 覆盖；clang 构型暴露，
+ *                    gcc 不报）——零行为变更。
  *      2026-10-20  rev2  W46：`part` 兑现为**分区校验**（调用方声明的分区必须
  *                    就是本线程绑定的分区；跨区 ⇒ `XN_WRONG_PARTITION`），
  *                    不再是"读了不用"的形参
@@ -112,6 +139,7 @@
 #include "XN/Sim/Material.h"
 #include "XN/Sim/Time.h"
 
+#include <cmath>
 #include <math.h>
 #include <string.h>
 
@@ -193,6 +221,22 @@ bool sIsCutKind(const XnMoveKind& kind)
     }
 }
 
+// ── 该 Move 是否**带圆弧场**（`center` / `radius` 在此才被读）────────────────
+//
+// **与 `sSegmentLength` 的 switch 同一集合口径**（ARC / HELIX）⇒ 守卫范围
+// 与**实际读取范围**逐字一致（**不读 ⇒ 不判**，避免过度校验）。按位取值
+// （读越界的枚举对象本身即 UB，D-109 ③）。
+bool sHasArcFields(const XnMoveKind& kind)
+{
+    switch (sEnumRaw(kind)) {
+    case XN_MOVE_ARC:
+    case XN_MOVE_HELIX:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // ── 两点距离 ────────────────────────────────────────────────────────────────
 double sDist(const XnVec3& a, const XnVec3& b)
 {
@@ -200,6 +244,22 @@ double sDist(const XnVec3& a, const XnVec3& b)
     const double dy = a.y - b.y;
     const double dz = a.z - b.z;
     return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// ── 有限性守卫（第三类浮点入参，D-94）：**非有限一律拒绝，绝不夹值** ────────
+//
+// **为什么必须显式判**：`NaN` 与任何值的比较**恒为假** ⇒ 它能穿过一切
+// `> 0.0` / `<= 0.0` 判据 ⇒ 判据**静默失效**（不是"值不准"）。本层的判据
+// 大量写成 `<= 0.0` / `> 0.0` 形式 ⇒ 非有限值会**原样进入列下标换算**，
+// 而 `(int32_t)NaN` 是 **UB**（**不是**"取 0"）⇒ 野指针写 ⇒ SIGSEGV。
+//
+// **处置**：非有限 ⇒ `XN_BAD_PARAM`（**参数值非法**），**置于任何落笔之前**
+// ⇒ 失败时调用方出参**逐字节未改写**。**不夹值**（夹成 0 / 1.0 会把坏值
+// 变成"看起来合理的错数"⇒ 掩盖问题）。**既有判据与错误码一字不动**
+// （D-102 ①）⇒ 本守卫**只新增**有限性判据。
+bool sVec3Finite(const XnVec3& v)
+{
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
 // ── 绕圆心的方位角（度）：取值域 [0, 360) ───────────────────────────────────
@@ -352,6 +412,15 @@ XnStatus sSweepMove(XnMaterialField* f, const XnVec3& from, const XnVec3& to,
         const double fx1 = floor((px + radius - f->bbMin.x) / f->cellXY);
         const double fy0 = floor((py - radius - f->bbMin.y) / f->cellXY);
         const double fy1 = floor((py + radius - f->bbMin.y) / f->cellXY);
+        // **下标换算的纵深防御**（W90）：换算结果非有限 ⇒ **显式拒绝**（**不静默
+        // 钳制**成合法值——钳制会把坏值变成"看起来合理的错数"⇒ 掩盖问题）。
+        // 上游已逐点判过有限性（刀具 / Move / 残料包围盒 / 网格边长），此处是
+        // **最后一道**：任何"漏网的非有限量"在此被**拒绝**，而不是被**写坏内存**
+        // ——`(int32_t)NaN` 是 **UB**（不是"取 0"）⇒ 会变成野指针写 ⇒ SIGSEGV。
+        if (!std::isfinite(fx0) || !std::isfinite(fx1) ||
+            !std::isfinite(fy0) || !std::isfinite(fy1)) {
+            return XN_BAD_PARAM;
+        }
         if (fx1 < 0.0 || fx0 >= static_cast<double>(f->nx) ||
             fy1 < 0.0 || fy0 >= static_cast<double>(f->ny)) {
             continue;  // 整片在残料模型之外 ⇒ 无料可切
@@ -442,6 +511,20 @@ XnStatus sJudgeRun(XnMaterialField* field, const XnToolpath* tp, const XnTool* t
         if (stMv != XN_OK || mv == nullptr) {
             return (stMv != XN_OK) ? stMv : XN_BAD_PARAM;
         }
+        // ── 有限性守卫（Move 载荷侧，**逐 Move**）──────────────────────────
+        //
+        // `pt` 进扫掠体的**列下标换算** ⇒ 非有限 ⇒ `(int32_t)NaN`（UB）⇒ 野指针
+        // 写 ⇒ SIGSEGV。`center` / `radius` **只在圆弧类 kind 上被读**
+        // （`sArcLength`）⇒ **不读 ⇒ 不判**（避免过度校验）。
+        // ⚠️ IR 写入门（`XnToolpath_Push`）已拒非有限的 Move ⇒ 本守卫是**读
+        // 边界上的纵深防御**（对绕过写入门、事后改写已入库 Move 的宿主可见）。
+        if (!sVec3Finite(mv->pt)) {
+            return XN_BAD_PARAM;
+        }
+        if (sHasArcFields(mv->kind) &&
+            (!sVec3Finite(mv->center) || !std::isfinite(mv->radius))) {
+            return XN_BAD_PARAM;
+        }
         const double len = sSegmentLength(prev, mv);
         if (!sIsCutKind(mv->kind)) {
             prev = mv;
@@ -451,6 +534,14 @@ XnStatus sJudgeRun(XnMaterialField* field, const XnToolpath* tp, const XnTool* t
         // ── 进给与工时（本模块拿不到机床 ⇒ 无主轴二次封顶，见文件头缺口 ⑦）──
         int32_t capped = 0;
         const double feed = XnSimTime_EffectiveFeed(mv, tool, nullptr, 1.0, &capped);
+        // **有效进给非有限 ⇒ 该段工时未知**（D-89 ③ ⑧：不得夹 0）。旧入口
+        // `XnSimTime_EffectiveFeed` **无状态码通道** ⇒ 非有限时**返回 NaN**
+        // （`src/Sim/Time.cpp` 的既定口径）⇒ 本层若照单全收，`feed > kTimeEps`
+        // 恒假 ⇒ 该段工时被**静默算成 0** ⇒ 切削时间被低估 ⇒ MRR 与刀具寿命
+        // 一并**被静默清零**（D-98：漏报 = 过切）⇒ **显式拒绝**，不静默清零。
+        if (!std::isfinite(feed)) {
+            return XN_BAD_PARAM;
+        }
         const double segTime =
             (feed > kTimeEps && len > kLenEps) ? (len / feed * kMinToSec) : 0.0;
 
@@ -514,6 +605,15 @@ XnStatus sJudge(const XnMaterialRequest* req, const XnMaterialOpts* o,
     if (tool->dia <= 0.0) {
         return XN_BAD_PARAM;  // 扫掠体包络无来源（刀径非法）
     }
+    // **有限性守卫**（W90；**既有判据与错误码一字不动**，D-102 ①）：上面的
+    // `tool->dia <= 0.0` 对 `NaN` **恒假** ⇒ `NaN` 穿过去了（既有判据拦不住，
+    // 但既有判据与错误码**保持原样**）⇒ 这里**新增**有限性判据。
+    // `dia` / `wearR` 进 `radius` ⇒ 进**列下标换算** ⇒ `NaN` ⇒ `(int32_t)NaN`
+    // 是 **UB**（不是"取 0"）⇒ **野指针写 ⇒ SIGSEGV**（实测改前：
+    // `SEGV in sProbeColumn /src/Sim/Material.cpp:289`）。
+    if (!std::isfinite(tool->dia) || !std::isfinite(tool->wearR)) {
+        return XN_BAD_PARAM;
+    }
 
     // ── 残料网格（**用残料模型自身的分辨率**，不另立网格）──────────────────
     XnStockModelInfo info = {};
@@ -524,6 +624,16 @@ XnStatus sJudge(const XnMaterialRequest* req, const XnMaterialOpts* o,
     }
     if (info.nx <= 0 || info.ny <= 0 || info.cellXY <= 0.0) {
         return XN_BAD_PARAM;  // 残料模型无网格 ⇒ 无从判读
+    }
+    // **有限性守卫**（W90）：`info.cellXY` 是**列下标换算的除数**、`info.bbMin`
+    // 是**被减数** ⇒ 任一非有限 ⇒ 换算得 `NaN` ⇒ `(int32_t)NaN`（UB）⇒ 野指针
+    // 写 ⇒ SIGSEGV。上面的 `info.cellXY <= 0.0` 对 `NaN` **恒假** ⇒ 既有判据
+    // 拦不住 ⇒ 这里**新增**有限性判据（既有判据与错误码**一字不动**）。
+    // ⚠️ `info.bbMin` 来自 `model->bbMin`——**公共头里的可写字段** ⇒ 调用方能
+    // 在模型建出后把它改成 `NaN`；`XnStockQuery_Info` **不复检**它（W82 只护了
+    // 另外五个读入口）⇒ 本层**自行**守卫。
+    if (!std::isfinite(info.cellXY) || !sVec3Finite(info.bbMin)) {
+        return XN_BAD_PARAM;
     }
     const int64_t nx = static_cast<int64_t>(info.nx);
     const int64_t ny = static_cast<int64_t>(info.ny);
@@ -680,6 +790,33 @@ XnStatus XnMaterial_Account(int32_t part, const XnMaterialRequest* req,
         return stOpt;
     }
     if (req->tp == nullptr || req->tool == nullptr || req->stock == nullptr) {
+        return XN_BAD_PARAM;
+    }
+
+    // ── 有限性守卫（**置于任何落笔之前**；W90）───────────────────────────────
+    //
+    // ① **刀具寿命域**（`maxVc` / `maxFz` / `fluteZ` / `wearFactor` /
+    //    `matFactor`）：`NaN` 让 `> 0.0` 判据**恒假** ⇒ 寿命**不可估算**
+    //    （`toolLifeValid = 0`）⇒ 实测 `toolLifeValid` **1 → 0**、
+    //    `toolLifePct` **0.92916666666650605 → 0** ⇒ **刀具寿命被静默清零**
+    //    （D-98：漏报 = 过切）。**只在寿命估算被启用时判**（`o.toolLife != 0`）
+    //    ⇒ **不读 ⇒ 不判**。
+    // ② **`stockTotal`**：`NaN` 让 `o.stockTotal > 0.0` **恒假** ⇒ 静默退回
+    //    "由残料模型推导" ⇒ **换一个值**（静默换缺省 ⇒ 掩盖问题）。
+    // ③ **残料体量**（`residualVol` / `removedVol`）：**公共头里的可写字段**
+    //    ⇒ 调用方能改成 `NaN` ⇒ 剩余量 / 利用率 / 毛坯总量**失真**。
+    if (o.toolLife != 0) {
+        if (!std::isfinite(req->tool->maxVc) || !std::isfinite(req->tool->maxFz) ||
+            !std::isfinite(req->tool->fluteZ) ||
+            !std::isfinite(o.wearFactor) || !std::isfinite(o.matFactor)) {
+            return XN_BAD_PARAM;
+        }
+    }
+    if (!std::isfinite(o.stockTotal)) {
+        return XN_BAD_PARAM;
+    }
+    if (!std::isfinite(req->stock->residualVol) ||
+        !std::isfinite(req->stock->removedVol)) {
         return XN_BAD_PARAM;
     }
 

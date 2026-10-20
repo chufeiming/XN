@@ -2151,6 +2151,278 @@ XN_TEST(Unit, ProcessStockModelRuntime)
         XN_CHECK_EQ(stBase.nCutMoves, 1);   // 只有那条 FEED 参与判读
     }
 
+    /* ── W90：宿主递入的**非有限浮点** ⇒ 显式拒绝 + 出参哨兵未改写 ────────────
+     *
+     * 防的回归（**两个 P0**）：
+     *   ① **野指针写 ⇒ SIGSEGV**：`tool->dia = NaN` ⇒ 既有判据 `dia <= 0.0` 对
+     *      NaN **恒假**（NaN 与任何值的比较恒为假）⇒ `radius = NaN` ⇒ 列下标
+     *      换算得 NaN ⇒ `(int32_t)NaN` 是 **UB**（**不是**"取 0"）⇒ 野指针写
+     *      （实测改前：`SEGV in sProbeColumn /src/Sim/Material.cpp:289`）。
+     *   ② **刀具寿命被静默清零**：`maxVc = NaN` ⇒ `maxVc > 0.0` 恒假 ⇒ 寿命
+     *      **不可估算** ⇒ `toolLifeValid` **1 → 0**、`toolLifePct`
+     *      **0.92916666666650605 → 0** ⇒ **漏报**（D-98：漏报 = 过切）。
+     *
+     * 判据：非有限 ⇒ **`XN_BAD_PARAM`**（**既有判据与错误码一字不动**，D-102 ①：
+     * 本批只**新增**有限性判据）⇒ 失败时**出参逐字节未改写**（哨兵 + `memcmp`）。
+     * **不读 ⇒ 不判**：本层**不读**的浮点（`XnTool` 的其余 9 个 double、
+     * `XnMove` 的刀轴 / 关节角、残料包围盒上界…）**不拒**（避免过度校验）。
+     */
+    {
+        /* 合法刀具：额定参数齐备 ⇒ 寿命**可估算**（`toolLifeValid == 1`）。 */
+        XnTool tool;
+        memset(&tool, 0, sizeof(tool));
+        tool.number = 1;
+        tool.kind = XN_TOOL_MILL;
+        tool.geom = XN_GEOM_FLAT;
+        tool.dia = 6.0;
+        tool.fluteLen = 30.0;
+        tool.fluteZ = 3.0;
+        tool.shankDia = 6.0;
+        tool.wearR = 0.0;
+        tool.maxVc = 120.0;        // m/min
+        tool.maxFz = 0.1;          // mm/z
+        tool.maxAe = 2.0;
+        tool.maxAp = 5.0;
+
+        const double kBad[3] = {
+            std::numeric_limits<double>::quiet_NaN(),
+            std::numeric_limits<double>::infinity(),
+            -std::numeric_limits<double>::infinity(),
+        };
+
+        /* 合法刀路：快移 → 切削 → 快移（**只有中间那条参与判读**）。 */
+        XnMove m0;
+        memset(&m0, 0, sizeof(m0));
+        m0.structSize = static_cast<int32_t>(sizeof(XnMove));
+        m0.kind = XN_MOVE_RAPID;
+        m0.pt = XnVec3{ 0.0, 0.0, 28.0 };
+        m0.axis = XnVec3{ 0.0, 0.0, 1.0 };
+        XnMove m1;
+        memset(&m1, 0, sizeof(m1));
+        m1.structSize = static_cast<int32_t>(sizeof(XnMove));
+        m1.kind = XN_MOVE_FEED;
+        m1.pt = XnVec3{ 0.0, 0.0, 20.0 };
+        m1.axis = XnVec3{ 0.0, 0.0, 1.0 };
+        m1.feed = 1000.0;
+        m1.rpm = 3000.0;
+        XnMove m2;
+        memset(&m2, 0, sizeof(m2));
+        m2.structSize = static_cast<int32_t>(sizeof(XnMove));
+        m2.kind = XN_MOVE_RAPID;
+        m2.pt = XnVec3{ 0.0, 0.0, 28.0 };
+        m2.axis = XnVec3{ 0.0, 0.0, 1.0 };
+
+        XnToolpath* tp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+        XN_CHECK_STATUS(XnToolpath_Push(tp, &m0));
+        XN_CHECK_STATUS(XnToolpath_Push(tp, &m1));
+        XN_CHECK_STATUS(XnToolpath_Push(tp, &m2));
+
+        XnMaterialOpts opts;
+        XN_CHECK_STATUS(XnMaterial_DefaultOpts(&opts));
+
+        XnMaterialRequest req;
+        memset(&req, 0, sizeof(req));
+        req.structSize = static_cast<int32_t>(sizeof(XnMaterialRequest));
+        req.tp = tp;
+        req.tool = &tool;
+        req.stock = model;
+        req.opts = &opts;
+
+        /* ── 合法基线：**真的算出账**（否则"逐位不变"是空断言）────────────────
+         * `toolLifePct` 是 **FK 派生量** ⇒ 用**容差 1e-9**（D-93）；`toolLifeValid`
+         * / `nCutMoves` 是**精确可表示量** ⇒ 用**位模式硬判据**（0 容差）。 */
+        XnMaterialStat base;
+        memset(&base, 0, sizeof(base));
+        base.structSize = static_cast<int32_t>(sizeof(XnMaterialStat));
+        XN_CHECK_STATUS(XnMaterial_Account(fx.id, &req, &base));
+        XN_CHECK_EQ(base.nCutMoves, 1);          // 只有那条 FEED 参与判读
+        XN_CHECK_EQ(base.toolLifeValid, 1);      // 额定参数齐备 ⇒ 可估算（硬判据）
+        XN_CHECK_TRUE(base.toolLifePct > 0.0);
+        XN_CHECK_TRUE(base.cutVolume > 0.0);
+        XN_CHECK_TRUE(base.cutTimeSec > 0.0);
+        /* `%.17g` 是 double 的**往返精确**表示 ⇒ 两棵树的这一行**逐字节相同**
+         * 即证"合法入参逐位不变"（跨树 diff 的比对基准）。 */
+        XN_NOTE("W90 合法基线：toolLifeValid=%d toolLifePct=%.17g cutVolume=%.17g "
+                "cutTimeSec=%.17g mrr=%.17g utilization=%.17g",
+                base.toolLifeValid, base.toolLifePct, base.cutVolume,
+                base.cutTimeSec, base.mrr, base.utilization);
+
+        /* 哨兵出参：**失败必须逐字节不改写**。⚠️ `structSize` 须**合法**，否则
+         * 拒绝的理由会变成"结构体尺寸不符"⇒ 断言失真（测的就不是有限性了）。 */
+        XnMaterialStat sentinel;
+        memset(&sentinel, 0xA5, sizeof(sentinel));
+        sentinel.structSize = static_cast<int32_t>(sizeof(XnMaterialStat));
+
+        /* 跑一次"坏值"请求 ⇒ 必须 `XN_BAD_PARAM` 且**出参逐字节未改写**。 */
+        auto expectReject = [&](const char* what) {
+            XnMaterialStat out;
+            memcpy(&out, &sentinel, sizeof(out));
+            XN_CHECK_STATUS_EQ(XnMaterial_Account(fx.id, &req, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(memcmp(&out, &sentinel, sizeof(out)), 0);
+            XN_NOTE("W90 拒绝：%s ⇒ XN_BAD_PARAM 且出参逐字节未改写", what);
+        };
+
+        /* ① **寿命域**（`maxVc` / `maxFz` / `fluteZ`）：改前 ⇒ 寿命判据恒假 ⇒
+         *    `toolLifeValid` 1 → 0、`toolLifePct` → 0（**静默清零**）。 */
+        for (int32_t k = 0; k < 3; ++k) {
+            const double saveVc = tool.maxVc;
+            const double saveFz = tool.maxFz;
+            const double saveZ = tool.fluteZ;
+            tool.maxVc = kBad[k];
+            expectReject("tool->maxVc 非有限");
+            tool.maxVc = saveVc;
+            tool.maxFz = kBad[k];
+            expectReject("tool->maxFz 非有限");
+            tool.maxFz = saveFz;
+            tool.fluteZ = kBad[k];
+            expectReject("tool->fluteZ 非有限");
+            tool.fluteZ = saveZ;
+        }
+
+        /* ② **寿命系数**（`wearFactor` / `matFactor`）：改前 ⇒ 寿命消耗被算坏。 */
+        for (int32_t k = 0; k < 3; ++k) {
+            const double save = opts.wearFactor;
+            opts.wearFactor = kBad[k];
+            expectReject("opts->wearFactor 非有限");
+            opts.wearFactor = save;
+            opts.matFactor = kBad[k];
+            expectReject("opts->matFactor 非有限");
+            opts.matFactor = 1.0;
+        }
+
+        /* ③ **`stockTotal`**：改前 ⇒ `> 0.0` 恒假 ⇒ 静默退回"由残料模型推导"
+         *    ⇒ **换一个值**（静默换缺省 ⇒ 掩盖问题）。 */
+        for (int32_t k = 0; k < 3; ++k) {
+            const double save = opts.stockTotal;
+            opts.stockTotal = kBad[k];
+            expectReject("opts->stockTotal 非有限");
+            opts.stockTotal = save;
+        }
+
+        /* ④ **残料体量**（`residualVol` / `removedVol`）：**公共头里的可写字段**
+         *    ⇒ 调用方能改成 `NaN` ⇒ 剩余量 / 利用率 / 毛坯总量失真。 */
+        for (int32_t k = 0; k < 3; ++k) {
+            const double saveRes = model->residualVol;
+            const double saveRem = model->removedVol;
+            model->residualVol = kBad[k];
+            expectReject("stock->residualVol 非有限");
+            model->residualVol = saveRes;
+            model->removedVol = kBad[k];
+            expectReject("stock->removedVol 非有限");
+            model->removedVol = saveRem;
+        }
+
+        /* ⑤ **残料包围盒下界角**（`model->bbMin`，可写字段）：改前 ⇒ 列下标换算
+         *    得 `NaN` ⇒ `(int32_t)NaN`（UB）⇒ 野指针写（`XnStockQuery_Info`
+         *    **不复检**它 ⇒ 本层必须自行守卫）。 */
+        {
+            const XnVec3 save = model->bbMin;
+            model->bbMin.x = std::numeric_limits<double>::quiet_NaN();
+            expectReject("stock->bbMin.x 非有限");
+            model->bbMin = save;
+        }
+
+        /* ⑥ **圆弧场**（`mv->center` / `mv->radius`）：**只在圆弧类 kind 上被读**
+         *    ⇒ 不读 ⇒ 不判（`center` / `radius` 只在 ARC / HELIX 上被读）。 */
+        {
+            XnMove a;
+            memset(&a, 0, sizeof(a));
+            a.structSize = static_cast<int32_t>(sizeof(XnMove));
+            a.kind = XN_MOVE_FEED;
+            a.pt = XnVec3{ -5.0, 0.0, 20.0 };
+            a.axis = XnVec3{ 0.0, 0.0, 1.0 };
+            a.feed = 1000.0;
+            a.rpm = 3000.0;
+            XnMove b;
+            memset(&b, 0, sizeof(b));
+            b.structSize = static_cast<int32_t>(sizeof(XnMove));
+            b.kind = XN_MOVE_ARC;
+            b.pt = XnVec3{ 5.0, 0.0, 20.0 };
+            b.axis = XnVec3{ 0.0, 0.0, 1.0 };
+            b.feed = 1000.0;
+            b.rpm = 3000.0;
+            b.arcPlane = XN_ARC_XY;
+            b.arcSense = XN_ARC_CCW;
+            b.center = XnVec3{ 0.0, 0.0, 20.0 };
+            b.radius = 5.0;
+            XnToolpath* tpArc = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &tpArc));
+            XN_CHECK_STATUS(XnToolpath_Push(tpArc, &a));
+            XN_CHECK_STATUS(XnToolpath_Push(tpArc, &b));
+            const XnMove* stored = nullptr;
+            XN_CHECK_STATUS(XnToolpath_At(tpArc, 1, &stored));
+            XN_REQUIRE_TRUE(stored != nullptr);
+            const double bad = std::numeric_limits<double>::quiet_NaN();
+            req.tp = tpArc;
+            /* **按位**注入（`memcpy` 不做类型转换 ⇒ 不引入第二处 UB）。 */
+            memcpy(&const_cast<XnMove*>(stored)->center.x, &bad, sizeof(bad));
+            expectReject("mv->center.x 非有限（圆弧类）");
+            memcpy(&const_cast<XnMove*>(stored)->center.x, &b.center.x, sizeof(bad));
+            memcpy(&const_cast<XnMove*>(stored)->radius, &bad, sizeof(bad));
+            expectReject("mv->radius 非有限（圆弧类）");
+            req.tp = tp;
+        }
+
+        /* ⑦ **刀尖位置**（`mv->pt`）：改前 ⇒ `NaN` 直达列下标换算 ⇒ 野指针写
+         *    ⇒ **SIGSEGV**（本批最重的一条）。 */
+        {
+            XnToolpath* tpBad = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &tpBad));
+            XN_CHECK_STATUS(XnToolpath_Push(tpBad, &m0));
+            XN_CHECK_STATUS(XnToolpath_Push(tpBad, &m1));
+            const XnMove* stored = nullptr;
+            XN_CHECK_STATUS(XnToolpath_At(tpBad, 1, &stored));
+            XN_REQUIRE_TRUE(stored != nullptr);
+            const double bad = std::numeric_limits<double>::quiet_NaN();
+            memcpy(&const_cast<XnMove*>(stored)->pt.x, &bad, sizeof(bad));
+            req.tp = tpBad;
+            expectReject("mv->pt.x 非有限");
+            req.tp = tp;
+        }
+
+        /* ⑧ **刀具几何域**（`dia` / `wearR`）：改前 ⇒ `radius = NaN` ⇒ 野指针
+         *    写 ⇒ **SIGSEGV**（实测改前：`SEGV in sProbeColumn`）。 */
+        for (int32_t k = 0; k < 3; ++k) {
+            const double save = tool.dia;
+            tool.dia = kBad[k];
+            expectReject("tool->dia 非有限");
+            tool.dia = save;
+            tool.wearR = kBad[k];
+            expectReject("tool->wearR 非有限");
+            tool.wearR = 0.0;
+        }
+
+        /* ⑨ **另一入口**（`XnMaterial_AskAirRuns`）：失败**不写** `*n` 与 `buf`
+         *    （`Material.h` 的两段式失败契约）。 */
+        {
+            const double save = tool.dia;
+            tool.dia = std::numeric_limits<double>::quiet_NaN();
+            int32_t nRuns = -12345;
+            XnMaterialAirRun runBuf[4];
+            memset(runBuf, 0x5A, sizeof(runBuf));
+            XnMaterialAirRun runSnap[4];
+            memcpy(runSnap, runBuf, sizeof(runBuf));
+            XN_CHECK_STATUS_EQ(XnMaterial_AskAirRuns(fx.id, &req, runBuf, 4, &nRuns),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(nRuns, -12345);
+            XN_CHECK_EQ(memcmp(runBuf, runSnap, sizeof(runBuf)), 0);
+            tool.dia = save;
+        }
+
+        /* ⑩ **坏值调用前后，合法结果逐位相同**（守卫不得留下任何痕迹）。 */
+        {
+            XnMaterialStat again;
+            memset(&again, 0, sizeof(again));
+            again.structSize = static_cast<int32_t>(sizeof(XnMaterialStat));
+            XN_CHECK_STATUS(XnMaterial_Account(fx.id, &req, &again));
+            XN_CHECK_EQ(memcmp(&again, &base, sizeof(again)), 0);
+            XN_CHECK_EQ(again.toolLifeValid, 1);
+            XN_CHECK_NEAR(again.toolLifePct, base.toolLifePct, 1e-9,
+                          "FK 派生量用容差 1e-9（D-93）");
+        }
+    }
+
     XnArena_Destroy(arena);
     TeardownPartition(&fx);
 }

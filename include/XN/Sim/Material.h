@@ -32,6 +32,19 @@
  *      空切判定即"该 Move 的扫掠体在推进时是否遇到材料"。故本层与残料
  *      推进引擎给出的数字**必须一致**——同一个数出现在两份报告里而对不上，
  *      会让用户无法判断该信哪一份。
+ *
+ *      **宿主递入的非有限浮点一律拒绝**（D-94 第三类浮点入参）：`req->tool` /
+ *      `req->stock` / `req->opts` 与刀路 IR 的 Move 载荷都是**宿主递入的结构体
+ *      指针** ⇒ 浮点藏在签名之外 ⇒ `NaN` 与任何值的比较**恒为假** ⇒ 它能穿
+ *      过 `dia <= 0.0` / `maxVc > 0.0` 这类判据 ⇒ 判据**静默失效**（不是"值不
+ *      准"）。最重的后果是**野指针写**：`tool->dia = NaN` ⇒ 扫掠半径为 `NaN`
+ *      ⇒ 残料列下标换算得 `NaN` ⇒ `(int32_t)NaN` 是 **UB**（**不是**"取 0"）
+ *      ⇒ 野指针写 ⇒ **SIGSEGV**；而 `maxVc = NaN` ⇒ 寿命判据恒假 ⇒ **刀具寿命
+ *      被静默清零**（D-98：漏报 = 过切）。⇒ 本头的两个核算入口对**它们读到的
+ *      每一个**宿主浮点做有限性校验 ⇒ 非有限 ⇒ **`XN_BAD_PARAM`**，校验**置于
+ *      任何落笔之前** ⇒ 失败时出参**逐字节未改写**。**绝不夹值**（夹成 0 /
+ *      1.0 会把坏值变成"看起来合理的错数"⇒ 掩盖问题）。**既有判据与错误码一字
+ *      不动**（D-102 ①）——本批只**新增**有限性判据。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、tool/tool、motion/toolpath、setup/setup、
  *           sim/remove
@@ -43,6 +56,11 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  W90：补**宿主递入非有限浮点的拒绝语义**（D-94 第三类
+ *                    浮点入参）——两个核算入口读到的**任一**宿主浮点为 NaN / ±Inf
+ *                    ⇒ `XN_BAD_PARAM`，且**出参逐字节未改写**（校验置于**任何
+ *                    落笔之前**）。**纯注释，零 ABI**（既有判据与错误码**一字不
+ *                    动**，D-102 ①：只**新增**有限性判据）
  *      2026-10-19  rev1  初版（阶段一：L9 材料核算契约冻结；残料模型组）
  *============================================================================*/
 #ifndef XN_SIM_MATERIAL_H
@@ -130,7 +148,9 @@ XnStatus XnMaterial_DefaultOpts(XnMaterialOpts* opts);
  * @param[in]  req  核算请求（刀路 / 刀具 / 残料模型 / 选项）。
  * @param[out] out  接收统计（`out->structSize` 必须为 `sizeof(XnMaterialStat)`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或本入口读到的任一宿主
+ *         递入浮点为非有限**（NaN / ±Inf）——见文件头"宿主递入的非有限浮点一律
+ *         拒绝"（失败时 `*out` **逐字节未改写**）。
  * @retval XN_WRONG_PARTITION 残料模型不属本分区。
  * @note **切削与空切必须分列读**：`cutVolume` 只统计切削；空切不贡献任何
  *       材料去除量，但它的长度与工时计入 `airLength` / `airTimeSec`。
@@ -141,6 +161,14 @@ XnStatus XnMaterial_DefaultOpts(XnMaterialOpts* opts);
  *       与已去除量之和推导。
  * @note `toolLifePct` > 1 表示**刀具过载**，调用方应据此触发换刀或报警
  *       （与刀具段的过载告警联动）。
+ * @note **被读的宿主浮点**（非有限 ⇒ `XN_BAD_PARAM`）：刀具几何域
+ *       （`dia` / `wearR`）、寿命额定域（`maxVc` / `maxFz` / `fluteZ`，**仅在
+ *       `opts->toolLife != 0` 时**才被读）、寿命系数（`wearFactor` /
+ *       `matFactor`，同上）、毛坯体积（`opts->stockTotal`）、残料体量
+ *       （`stock->residualVol` / `removedVol`）、残料包围盒下界角
+ *       （`stock->bbMin`）、刀路 Move 的刀尖位置（`pt`）与**圆弧类** Move 的
+ *       圆心 / 半径（`center` / `radius`）。**不读 ⇒ 不判**（本入口**不读**的
+ *       浮点**不拒**——避免过度校验）。
  * @see XnMaterial_AskAirRuns
  */
 XnStatus XnMaterial_Account(int32_t part, const XnMaterialRequest* req,
@@ -155,7 +183,8 @@ XnStatus XnMaterial_Account(int32_t part, const XnMaterialRequest* req,
  * @param[out] n    接收段数（成功时为已写入数；溢出时为**需求数**）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容**不得依赖**。
- * @retval XN_BAD_PARAM 参数非法或 `cap < 0`。
+ * @retval XN_BAD_PARAM 参数非法或 `cap < 0`；**或本入口读到的任一宿主递入浮点
+ *         为非有限**（NaN / ±Inf）——失败时 `*n` 与 `buf` **均不写**。
  * @retval XN_WRONG_PARTITION 残料模型不属本分区。
  * @note **失败契约**：除 `XN_OVERFLOW` 外的一切失败**必须不**写 `*n` 与
  *       `buf`——写 0 与"没有空切段"不可区分。
