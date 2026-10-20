@@ -54,6 +54,10 @@
  *                    `wcsWords[6]`；能力位追加 `XN_DIALECT_CAP_WCS_SELECT`
  *                    （既有值一个未改）；`XnDialect_Validate` 增"置位 ⇒
  *                    `wcsWords[0]` 非空"规则。
+ *      2026-10-20  rev3  **语义补注**（0.2.0 清单第 4 项）：`feedMax`/`rapidMax` 由
+ *                    "只写不读"改为**可强制**——非有限 ⇒ `XnDialect_Validate` 报
+ *                    `XN_BAD_PARAM`；超限 ⇒ 写出器**告警**并原样写出（**不静默钳位**）。
+ *                    **零 ABI 变化**。
  *============================================================================*/
 #ifndef XN_POST_DIALECT_H
 #define XN_POST_DIALECT_H
@@ -187,8 +191,11 @@ typedef struct XnDialectTable {
     int32_t     blockNoStart;  ///< 块号起始值（<=0 = 用 1）
     int32_t     blockNoStep;   ///< 块号增量（>= 1）
     int32_t     reserved1;     ///< ABI 保留位（必须置 0；保证 8 字节对齐）
-    double      feedMax;       ///< 进给上限（mm/min；<=0 = 不限）
-    double      rapidMax;      ///< 快移上限（mm/min；<=0 = 不限）
+    double      feedMax;       ///< 进给上限（mm/min；<=0 = 不限；**非有限 ⇒ 方言表非法**
+                                ///<   ⇒ `XnDialect_Validate` 报 `XN_BAD_PARAM`**）。
+                                ///<   刀路进给**超出**它 ⇒ 写出器**告警**并**原样写出**
+                                ///<   （**不静默钳位**））
+    double      rapidMax;      ///< 快移上限（mm/min；<=0 = 不限；语义同 `feedMax`）
 
     /* ── 工件坐标系（G54 族）选择命令字 ─────────────────────────────────── */
     const char* wcsWords[6];  ///< G54 族命令字面量（`wcsWords[0]`="G54" … `wcsWords[5]`="G59"；
@@ -224,7 +231,8 @@ XnStatus XnDialect_DefaultOpts(XnDialectOpts* opts);
  * @brief 校验方言表的自洽性。[EVOLVING]
  * @param[in] table 待校验的方言表（`table->structSize` 须为 `sizeof(XnDialectTable)`）。
  * @return XnStatus 合法返回 `XN_OK`。
- * @retval XN_BAD_PARAM `table` 为 NULL、`structSize` 不符或字段取值越界。
+ * @retval XN_BAD_PARAM `table` 为 NULL、`structSize` 不符或字段取值越界，
+ *                    **或上限字段（`feedMax`/`rapidMax`）非有限**。
  * @note 校验项：`decimals`/`decimalsMax` 在 [2, 6] 且 `decimals <= decimalsMax`；
  *       置位的能力位必有对应的命令字面量或字序模板（如置了
  *       `XN_DIALECT_CAP_ARC_XY` 就必须有非空的 `planeXY`；置了

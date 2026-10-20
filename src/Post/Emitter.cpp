@@ -25,6 +25,17 @@
  *      **不自动修正运动**（20 篇 §4.3）：超限、不可表达、关节角缺失，一律**报错**
  *      并停止翻译，绝不裁剪、绝不用近似代替、绝不沿用上一组角度顶替。
  *
+ *      **方言上限由"只写不读"改为"可强制"**（rev8，0.2.0 清单第 4 项）：方言表的
+ *      `feedMax` / `rapidMax` 此前在**全树**无任何读点（W88 / W95 的 **NA** 处置）
+ *      ⇒ 用户设 `feedMax = 5000` 得**零强制**（静默无操作）。现按"**显式拒绝 +
+ *      告警**"落地（AGENTS.md §3.3「不自动修正」）：① 方言表**自身非法**（上限
+ *      非有限）⇒ `XnDialect_Validate` 报 `XN_BAD_PARAM`（**调用方责任**，见
+ *      `src/Post/Dialect.cpp`）；② 刀路进给**超出**上限 ⇒ 本层**发一条告警**
+ *      （`XnDiag_Record` 的 `XN_DIAG_WARN` 通道）⇒ **进给字按原值写出**
+ *      （**绝不静默钳位**——静默钳位会让调用方以为自己的上限生效了）。
+ *      **超限不是失败路径**：程序照常产出（产物与未设上限时**逐字节相同**），
+ *      告警另行披露（诊断是引擎的唯一可观测出口）。
+ *
  *      **确定性（P6）**：同一 IR + 同一方言 + 同一选项 ⇒ **逐字节相同**的 NC。
  *      状态推进只依赖 IR 顺序与方言表；不含时间戳、随机数与哈希序迭代。
  *
@@ -94,6 +105,16 @@
  *      ⑩ **WCS 选择行与自检的 G 码集合不同步**（rev4）：自检的合法 G 码集合由
  *         `NcWriter.cpp` 的 `CollectCodes` 扫描得出，其清单不含 `wcsWords` ⇒ 登记
  *         待裁（全文见 `WcsLiteral` 的 @note）。
+ *      ⑪ **快移上限 `rapidMax` 在写出口没有可比较的值**（rev8）：IR 的
+ *         `XnMove.feed` 对 `XN_MOVE_RAPID` **不参与**（`Toolpath.h` 明写
+ *         "RAPID/DWELL 不参与"；全树造快移段处一律显式置 `feed = 0.0`，见
+ *         `src/Motion/Link.cpp:362` 与 `src/Motion/Entry.cpp:1092`）⇒ 快移段的
+ *         实际速率是**机床参数**，IR **不承载** ⇒ 写出口**无法**把"实际快移速率"
+ *         与上限比较（要比较就得**臆造**一个速率 ⇒ 违反"不臆造"）。
+ *         故本层只对**引擎外构造**的快移 Move（宿主把 `feed` 设成非零）作比较
+ *         ⇒ 内置刀路**永不触发**该告警（实测见 `tests/Unit/TestPost.cpp` ⑩.8）。
+ *         登记待裁（快移上限若要真正强制，须在 IR 或机床侧承载快移速率 ⇒ 属
+ *         0.2.0 的另一批，**不在本批**擅自扩字段）。
  *==============================================================================
  *  依赖:   core/handle、core/mem、core/status、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、post/post、post/dialect、post/modal、
@@ -174,7 +195,24 @@
  *                    **契约缺口（登记待裁）**：公共头 `include/XN/Post/Emitter.h` 的
  *                    `XnEmitter_Move` @retval **未列**本条非有限拒绝 ⇒ 头已冻结、不改，
  *                    交负责人并入 0.2.0 的 @retval 补录。
+ *      2026-10-20  rev8  **方言上限强制语义**（0.2.0 清单第 4 项）——`feedMax` /
+ *                    `rapidMax` 由"只写不读"改为**可强制**（**告警，绝不静默钳位**）：
+ *                    ① 新增 `WarnFeedLimit`（本文件内）：切削 Move 比 `feedMax`、
+ *                    快移 Move 比 `rapidMax`；上限 `<= 0` = "不限" ⇒ **不比较**；
+ *                    判据写成 `!(limit > 0.0)` ⇒ `NaN` 上限天然不比较（**不误报**）。
+ *                    ② **落点在 ③ 与 ④ 之间** ⇒ 块合并（④）吞掉的中间 Move
+ *                    **也**被检查 ⇒ **不漏报**（保守方向）。
+ *                    ③ **只发诊断**（`XnDiag_Record` / `XN_DIAG_WARN`）⇒
+ *                    **不改** `mv->feed`、**不改**字表 ⇒ F 字按**原值**写出
+ *                    （`AddNum(l, XN_DIALECT_WORD_F, mv->feed)` 那两处一字未动）⇒
+ *                    **超限不是失败路径**：产物与未设上限时**逐字节相同**。
+ *                    ④ **逐 Move 一条**（与模态压缩无关）⇒ 同一输入 ⇒ 同一诊断
+ *                    序列（P6）。
+ *                    **既有守卫的判据与错误码一字不动**（D-102 ①）；合法路径
+ *                    **逐位不变**（内置七张方言表上限恒为 0.0 = "不限" ⇒ 全树
+ *                    既有 NC 产物**逐字节不变**）。契约缺口见说明段 ⑪。
  *============================================================================*/
+#include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -1348,6 +1386,43 @@ XnStatus BuildCycle(XnEmitter* em, const XnMove* mv, XnWordList* l) {
     return XN_OK;
 }
 
+/// **方言上限超限 ⇒ 告警**（`feedMax` / `rapidMax`；0.2.0 清单第 4 项）。
+///
+/// @param[in] d       方言表（只读）。
+/// @param[in] mv      待写出的 Move（只读）。
+/// @param[in] isRapid 非 0 = 快移 Move（比 `rapidMax`），否则比 `feedMax`。
+/// @note **绝不钳位**：超限时**只发一条告警**，进给/快移值仍由调用方**原样写出**
+///       （AGENTS.md §3.3「不自动修正」：静默钳位会让调用方以为自己的上限生效了，
+///       实际却是"上限没生效"——比不设上限更危险）。
+/// @note **只判有限**：`<= 0` = "不限" ⇒ **不比较**；判据写成 `!(limit > 0.0)`
+///       ⇒ `NaN` 上限天然**不比较**（`NaN > 0.0` 恒假）⇒ **不会误报**；且
+///       `XnDialect_Validate` 已拒非有限上限（注册路径不可达，见 `Dialect.cpp`）。
+/// @note **逐 Move 一条**（与模态压缩无关）⇒ 同一输入 ⇒ 同一诊断序列（P6），
+///       且**不因压缩开关漏报**：F 字被模态省略时控制器上的进给**仍是超限值**。
+/// @note 消息文本为**静态存储期**（`XnDiag_Record` 的入参约定）⇒ 文本里**不**
+///       内嵌数值（数值随 Move 变，静态文本无法承载 ⇒ 只陈述"超限"这一事实）。
+void WarnFeedLimit(const XnDialectTable* d, const XnMove* mv, int32_t isRapid)
+{
+    const double limit = (isRapid != 0) ? d->rapidMax : d->feedMax;
+    if (!(limit > 0.0)) {
+        return;                                  // "不限"（<= 0）或非有限 ⇒ 不比较
+    }
+    if (!(mv->feed > limit)) {
+        return;                                  // 未超限 ⇒ 不报
+    }
+    if (isRapid != 0) {
+        XnDiag_Record(XN_DIAG_WARN, XN_OK,
+                      "后处理：快移速度超出方言表上限 rapidMax"
+                      "（用户设的上限被突破）⇒ 已发告警；**不静默钳位**"
+                      "（快移速率不由 NC 表达：请下调快移倍率或改机床参数）");
+    } else {
+        XnDiag_Record(XN_DIAG_WARN, XN_OK,
+                      "后处理：刀路进给超出方言表上限 feedMax"
+                      "（用户设的上限被突破）⇒ 已发告警；F 字按**原值**写出"
+                      "（**不静默钳位**）");
+    }
+}
+
 } // namespace
 
 // ── 翻译入口 ────────────────────────────────────────────────────────────
@@ -1480,6 +1555,15 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
         em->fault = XN_POST_OTHER;          // IR 无停留时长字段
         return XN_POST_UNREPRESENTABLE;
     }
+    /* ③' **方言上限超限 ⇒ 告警**（0.2.0 清单第 4 项，`feedMax` / `rapidMax`）。
+     *  **落点**：③（不可表达）与 ④（块合并）**之间** ⇒ ① 合并掉的中间 Move
+     *  **也**被检查（**不漏报**：合并后块的 F 字取自末条 Move，中间段的进给虽
+     *  不出现在 NC 上，控制器上的实际进给仍可能超限）⇒ 保守方向（宁可多报）。
+     *  **不钳位**：本调用**只发诊断**，**不改** `mv->feed`、**不改**字表 ⇒ F 字
+     *  按**原值**写出（写出口见下方 `AddNum(l, XN_DIALECT_WORD_F, mv->feed)`）。
+     *  **不改写出参**：诊断走全局通道，**不是**调用方的出参 ⇒ 状态机与 NC 产物
+     *  **逐字节未改写**（超限**不是**失败路径：程序照常产出，告警另行披露）。 */
+    WarnFeedLimit(d, mv, (kindRaw == XN_MOVE_RAPID) ? 1 : 0);
 
     // ④ 块合并：与待写出的块合并（一步前瞻）
     if ((em->opts.blockJoin != 0) && (em->pendValid != 0) &&

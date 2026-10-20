@@ -67,7 +67,7 @@
  *         处置——本用例钉住**现行实测**并在断言处注明；不改判据求绿。
  *         待裁——词法层区分"数值格式非法"与"非法字符"（或改头的示例）。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Diag,Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Motion/Toolpath.h、XN/Post/{Dialect,Emitter,Modal,NcWriter,Post}.h
  *  导出:   用例 Unit.PostModalDecide、Unit.PostModalJoin、Unit.PostDialectCapability、
  *          Unit.PostNcOutput
@@ -168,7 +168,30 @@
  *                    且 `*joinable` **哨兵逐字节未改写**；其余 12 键（关节角 / `axis` /
  *                    `center` / `radius` / `rpm` / `rpmMax`）**零读点** ⇒ 非有限
  *                    **不拒**；合法路径（有限值与 `feed <= 0`）**逐位不变**。
+ *      2026-10-20  rev10 W101：**方言上限强制语义**（0.2.0 清单第 4 项）——并入
+ *                    既有用例，**未新增用例名**（用例声明清单在
+ *                    `tests/Framework/TestMain.cpp`）：
+ *                    ① `Unit.PostDialectCapability`：**订正 W88 / W95 的 "NA" 结论**
+ *                    （方言上限由"只写不读"改为**可强制** ⇒ 上限字段**成为被读的
+ *                    字段** ⇒ 非有限上限**毫无意义** ⇒ `XnDialect_Validate` 报
+ *                    `XN_BAD_PARAM`；注册路径经 Validate ⇒ **同步拒** ⇒ 名字从未
+ *                    入库 ⇒ `XnDialect_Find` 报 `XN_POST_DIALECT_UNKNOWN` 且
+ *                    **不改写出参**）；**`<= 0` = "不限" 仍合法**（不得改成拒绝）。
+ *                    ② `Unit.PostNcOutput` 补 ⑩.8：**超限 ⇒ 告警 + 原样写出**
+ *                    ——告警走 `XN_DIAG_WARN` 通道（逐 Move 一条）；**F 字仍是原值**
+ *                    （`F8000` 在、`F5000` 不在）⇒ **证明没有静默钳位**；超限
+ *                    **不改变产物**（与"不限表"的同一刀路**逐字节相同**）；不超限
+ *                    ⇒ **无告警**且产物**逐字节不变**；上限 `<= 0` ⇒ **不告警**；
+ *                    **非有限上限 ⇒ 不比较**（`NaN > 0.0` 恒假 ⇒ **不误报**）；
+ *                    **诊断序列确定**（两遍同一输入 ⇒ 条数与文本逐条相同）。
+ *                    另补 ⑤'：**快移上限 `rapidMax`** 的同口径断言（引擎外构造的
+ *                    快移 Move ⇒ 告警 + F 字仍是原值）；内置刀路的快移段 `feed`
+ *                    **恒为 0.0** ⇒ 该支路在真实刀路上永不触发（契约缺口见
+ *                    `src/Post/Emitter.cpp` 说明段 ⑪）。
+ *                    ③ ⑩.4 的**四个下游入口**断言**仍然成立**（它们**不是**方言表的
+ *                    合法性判定入口 ⇒ 不重复校验）。
  *============================================================================*/
+#include "XN/Core/Diag.h"
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
@@ -381,6 +404,75 @@ bool NcLineEquals(const char* line, const char* expect)
         ++i;
     }
     return expect[i] == '\0';
+}
+
+/// 查诊断环形缓冲里**提到**指定关键字的**告警级**（`XN_DIAG_WARN`）记录条数。
+///
+/// @param key 关键字（如 "feedMax"）。
+/// @return 命中条数（0 = 无该关键字的告警）。
+/// @note 诊断缓冲是**进程级**的 ⇒ 用例在测量前先 `XnDiag_Clear()`（见用例正文）
+///       ⇒ 数到的**只**是本用例自己触发的记录。
+int32_t CountDiagWarn(const char* key)
+{
+    XnDiagRecord buf[64];
+    int32_t n = 0;
+    int32_t dropped = 0;
+    if (XnDiag_Read(buf, 64, &n, &dropped) != XN_OK) {
+        return 0;
+    }
+    int32_t hits = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        if ((buf[i].level != XN_DIAG_WARN) || (buf[i].msg == nullptr)) {
+            continue;
+        }
+        if (strstr(buf[i].msg, key) != nullptr) {
+            ++hits;
+        }
+    }
+    return hits;
+}
+
+/// 用给定方言表跑一条"1 段快移 + 1 段直线切削"的刀路，返回产出的 NC 文本。
+///
+/// @param[in]  arena 分配器（发射器与文本都挂在它上面 ⇒ 文本随 arena 有效）。
+/// @param[in]  d     方言表（只读；调用方保证其生命周期覆盖本次调用）。
+/// @param[in]  feed  切削进给（mm/min）。
+/// @param[out] out   接收 NC 文本（借用视图）。
+/// @return 成功返回 true。
+/// @note 用例**自带刀路**（不依赖 `FillSamplePath`）⇒ 段数与进给完全可控 ⇒
+///       "超限 ⇒ 告警"与"程序里的 F 字仍是原值"两个事实都能被**逐条**钉住。
+bool RunOneCut(XnArena* arena, const XnDialectTable* d, double feed,
+               XnNcText* out)
+{
+    XnEmitter* em = nullptr;
+    if (XnEmitter_Create(arena, &em) != XN_OK) {
+        return false;
+    }
+    XnEmitterOpts eo;
+    memset(&eo, 0, sizeof(eo));
+    if (XnEmitter_DefaultOpts(&eo) != XN_OK) {
+        return false;
+    }
+    eo.machine = XN_HANDLE_NULL;
+    if (XnEmitter_Begin(em, d, &eo) != XN_OK) {
+        return false;
+    }
+    XnMove rap = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+    if (XnEmitter_Move(em, &rap, 0) != XN_OK) {
+        return false;
+    }
+    XnMove cut = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, feed, 1);
+    if (XnEmitter_Move(em, &cut, 1) != XN_OK) {
+        return false;
+    }
+    XnNcText txt;
+    memset(&txt, 0, sizeof(txt));
+    txt.structSize = static_cast<int32_t>(sizeof(XnNcText));
+    if (XnEmitter_End(em, nullptr, &txt) != XN_OK) {
+        return false;
+    }
+    *out = txt;
+    return true;
 }
 
 /// 找出与给定文本**逐字节相同**的第一行（1 起）。
@@ -1184,22 +1276,25 @@ XN_TEST(Unit, PostDialectCapability)
     XN_CHECK_STATUS_EQ(XnDialect_Register(nullptr, mine), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnDialect_Register("w31_nofull", nullptr), XN_BAD_PARAM);
 
-    /* ── `XnDialectTable.feedMax` / `rapidMax`：**本入口不读** ⇒ 处置 NA ──────
-     * 审计结论（D-94 第三类，W88）：这两个 double 在**全树**内**只被初始化**
+    /* ── `XnDialectTable.feedMax` / `rapidMax`：**上限字段的有限性由本入口判** ────
+     * 审计结论（D-94 第三类，W88）：这两个 double 此前在**全树**内**只被初始化**
      * （八个内置表一律置 0.0 = "不限"）⇒ **没有任何入口读它们** ⇒ 对它们做
      * 非有限校验属**过度校验**（把不读的字段当入参校验 ⇒ 误拒合法调用方）⇒
-     * 处置 **NA**（逐条见交付报告的判定表）。
-     * **行为证据**：把二者置成 NaN / Inf，方言表**仍然合法**——表自洽性校验与
-     * 能力位判定**全部照旧通过** ⇒ 证明这些入口**不读**它们。
-     * ⚠️ **待裁（本批已登记，未改）**：这两个字段是**只写不读**的"活字段"——
-     * 表里声明了"进给上限 / 快移上限"却**从不执行**（写出层直接写 `mv->feed`）。
-     * 若日后接通上限夹紧，**夹紧属"自动修正"**（`00 篇` §3.3）⇒ 须另立裁决，
-     * 且本断言须同步改写。 */
+     * 当时判 **NA**。
+     * ⚠️ **该结论已被 0.2.0 清单第 4 项推翻**（方言上限由"只写不读"改为**可强制**）：
+     * 上限字段**成为被读的字段**（写出器拿它与刀路进给比较）⇒ **非有限的上限
+     * 毫无意义**（`NaN` 与任何值的比较恒假 ⇒ 判据被架空；`±Inf` 也不是"不限"的
+     * 合法取值——"不限"是 `<= 0`）⇒ **拒绝**（`XN_BAD_PARAM`，**调用方责任**：
+     * 上限值由写表的人给）。
+     * **`<= 0` 仍是合法的"不限"语义** ⇒ **只判非有限**（**不夹值、不换缺省**：
+     * 本入口**不改写**调用方的表 ⇒ NaN/Inf 的位模式原样保留）。
+     * **行为证据**：把二者置成 NaN / Inf ⇒ 本入口报 `XN_BAD_PARAM`；而能力位判定
+     * （`XnDialect_Capable`）**不读**这两个字段 ⇒ 判定照旧通过。 */
     {
         XnDialectTable nanLimits = *fanuc;
         nanLimits.feedMax = std::numeric_limits<double>::quiet_NaN();
         nanLimits.rapidMax = std::numeric_limits<double>::infinity();
-        XN_CHECK_STATUS(XnDialect_Validate(&nanLimits));   // 不读 ⇒ 仍合法
+        XN_CHECK_STATUS_EQ(XnDialect_Validate(&nanLimits), XN_BAD_PARAM);
         int32_t cap = 99;                                   // 哨兵
         XN_CHECK_STATUS(XnDialect_Capable(&nanLimits, XN_DIALECT_CAP_ARC_XY, &cap));
         XN_CHECK_EQ(cap, 1);
@@ -1210,19 +1305,20 @@ XN_TEST(Unit, PostDialectCapability)
         XN_CHECK_EQ(cap, 0);
         /* NaN 的**位模式原样保留**（未被静默换成缺省）：NaN != NaN 恒真。 */
         XN_CHECK_TRUE(nanLimits.feedMax != nanLimits.feedMax);
-        XN_NOTE("W88 dialect-limits: feedMax/rapidMax 为**只写不读**字段（NA）——"
-                "表声明了上限却从不执行，待裁（夹紧属自动修正）");
+        XN_CHECK_TRUE(nanLimits.rapidMax > 0.0);
+        XN_NOTE("W101 dialect-limits：上限字段**非有限 ⇒ XN_BAD_PARAM**（0.2.0 清单"
+                "第 4 项；只判非有限，`<= 0` =「不限」**仍合法**）");
     }
 
-    /* ── W95：`XnDialectTable.feedMax` / `rapidMax` 的**逐入口**处置实测 ────────
+    /* ── W95（**NA 结论已被 0.2.0 清单第 4 项推翻**）：`XnDialectTable.feedMax` /
+     *   `rapidMax` 的**逐入口**处置实测 ────────
      * ① `XnDialect_Builtin`：七张内置表的两个上限**恒为 0.0**（= "不限"）⇒ 该入口
-     *    只交出静态表的**借用视图**，**不读**这两个字段（NA）。
-     * ② `XnDialect_Register` / `XnDialect_Find`：**不读** ⇒ 注册一张"上限为 NaN /
-     *    +Inf"的表**照常成功**，查回来的表里两个字段的**位模式原样保留**（未被
-     *    静默换成缺省、也未被静默清零）⇒ NA 的**行为证据**。
-     *    ⚠️ 本断言同时是**回归哨兵**：若日后有人接通"上限夹紧"（写出口真的读这两
-     *    个字段），注册路径就会开始拒绝这张表 ⇒ 本断言失败 ⇒ 强制重新审计这两个
-     *    字段的有限性处置（而不是让"未审计"悄悄变成"已审计"）。 */
+     *    只交出静态表的**借用视图**（NA，仍成立）。
+     * ② `XnDialect_Register` / `XnDialect_Find`：注册路径**经** `XnDialect_Validate`
+     *    ⇒ 上限非有限的表**被拒**（`XN_BAD_PARAM`）⇒ 该名字**从未注册** ⇒
+     *    `XnDialect_Find` 报 `XN_POST_DIALECT_UNKNOWN` 且**不改写**出参。
+     *    **不静默接受**（否则非有限上限会一路流到写出口 ⇒ 比较判据被架空）、
+     *    **不静默夹值**（调用方的表里 NaN/Inf 原样保留）。 */
     {
         const XnDialectTable* builtin = nullptr;
         XN_CHECK_STATUS(XnDialect_Builtin(XN_DIALECT_FANUC, &builtin));
@@ -1234,19 +1330,21 @@ XN_TEST(Unit, PostDialectCapability)
         nanReg.id = XN_DIALECT_CUSTOM;
         nanReg.feedMax = std::numeric_limits<double>::quiet_NaN();
         nanReg.rapidMax = std::numeric_limits<double>::infinity();
-        XN_CHECK_STATUS(XnDialect_Validate(&nanReg));  // 不读 ⇒ 仍合法
-        XN_CHECK_STATUS(XnDialect_Register("w95_nan_limits", &nanReg));
-        const XnDialectTable* foundNan = nullptr;
-        XN_CHECK_STATUS(XnDialect_Find("w95_nan_limits", &foundNan));
-        XN_REQUIRE_TRUE(foundNan != nullptr);
+        XN_CHECK_STATUS_EQ(XnDialect_Validate(&nanReg), XN_BAD_PARAM);
+        XN_CHECK_STATUS_EQ(XnDialect_Register("w95_nan_limits", &nanReg),
+                           XN_BAD_PARAM);
+        const XnDialectTable* foundNan = builtin;        // 哨兵：失败路径不改写出参
+        XN_CHECK_STATUS_EQ(XnDialect_Find("w95_nan_limits", &foundNan),
+                           XN_POST_DIALECT_UNKNOWN);
+        XN_CHECK_TRUE(foundNan == builtin);
         /* 位模式原样保留（NaN != NaN 恒真；+Inf > 0 恒真）⇒ 未被静默改写。 */
-        XN_CHECK_TRUE(foundNan->feedMax != foundNan->feedMax);
-        XN_CHECK_TRUE(foundNan->rapidMax > 0.0);
+        XN_CHECK_TRUE(nanReg.feedMax != nanReg.feedMax);
+        XN_CHECK_TRUE(nanReg.rapidMax > 0.0);
         int32_t capNan = 99;
-        XN_CHECK_STATUS(XnDialect_Capable(foundNan, XN_DIALECT_CAP_ARC_XY, &capNan));
+        XN_CHECK_STATUS(XnDialect_Capable(&nanReg, XN_DIALECT_CAP_ARC_XY, &capNan));
         XN_CHECK_EQ(capNan, 1);
-        XN_NOTE("W95 dialect-limits NA 实测：Builtin/Register/Find/Capable 均**不读** "
-                "feedMax/rapidMax ⇒ 注册一张上限为 NaN 的表照常成功（不误拒）");
+        XN_NOTE("W101 dialect-limits 实测：Builtin 不读上限；Register 经 Validate ⇒ "
+                "上限非有限 ⇒ **拒绝注册**（名字从未入库 ⇒ Find 报 UNKNOWN）");
     }
 }
 
@@ -2085,13 +2183,15 @@ XN_TEST(Unit, PostNcOutput)
                     "（族内入口的压缩关闭早退曾**绕过**浮点守卫 ⇒ F 字被静默省略）");
         }
 
-        /* ⑩.4 **方言表上限字段的 NA 实测**（W95）：`XnDialectTable.feedMax` /
-         *   `rapidMax` 在**全树**只被初始化、**无任何入口读它们** ⇒ 这四个下游入口
-         *   （`XnEmitter_Begin` / `XnNcWriter_Begin` / `XnNcCheck_Parse` /
-         *   `XnNcNormalize`）把上限置成 NaN / +Inf 仍**照常成功** ⇒ 证明它们
-         *   **不读**该字段（NA ⇒ 不做跨域校验，不误拒合法调用方）。
-         *   ⚠️ 同 `Unit.PostDialectCapability` 的登记：这是**回归哨兵**——若日后
-         *   接通上限夹紧（写出口真的读这两个字段），本断言会失败 ⇒ 强制重新审计。 */
+        /* ⑩.4 **方言表上限字段的逐入口处置实测**（W95；**结论已被 0.2.0 清单第 4
+         *   项修订**）：`XnDialectTable.feedMax` / `rapidMax` 此前在**全树**只被
+         *   初始化、**无任何入口读它们** ⇒ 这四个下游入口（`XnEmitter_Begin` /
+         *   `XnNcWriter_Begin` / `XnNcCheck_Parse` / `XnNcNormalize`）把上限置成
+         *   NaN / +Inf 仍**照常成功** ⇒ 它们**不读**该字段（**不误拒合法调用方**）。
+         *   ⚠️ **修订**：方言表的**合法性**判定归 `XnDialect_Validate`（**唯一**
+         *   判"表是否合法"的入口）⇒ 上限非有限的表在那里被拒；这四个入口**不是**
+         *   合法性判定入口（**不重复校验**）⇒ 本段断言**仍然成立**。
+         *   写出器一侧的"非有限上限 ⇒ 不比较（不误报）"由 ⑩.8 ⑤ 钉住。 */
         {
             XnDialectTable nanLimits2 = *fanuc;
             nanLimits2.feedMax = std::numeric_limits<double>::quiet_NaN();
@@ -2126,8 +2226,168 @@ XN_TEST(Unit, PostNcOutput)
             memset(&norm4, 0, sizeof(norm4));
             norm4.structSize = static_cast<int32_t>(sizeof(XnNcNorm));
             XN_CHECK_STATUS(XnNcNormalize(arena, res.text, res.bytes, &nanLimits2, &norm4));
-            XN_NOTE("W95 dialect-limits NA 实测：Emitter/NcWriter/NcCheck/NcNormalize "
-                    "四个入口**不读** feedMax/rapidMax ⇒ 上限为 NaN 时仍全部成功");
+            XN_NOTE("W95 dialect-limits 实测：Emitter/NcWriter/NcCheck/NcNormalize "
+                    "四个入口**不是**方言表的合法性判定入口 ⇒ 上限为 NaN 时仍全部成功"
+                    "（合法性由 XnDialect_Validate 单独判定，见 ⑩.8 ①）");
+        }
+
+        /* ⑩.8 **方言上限强制语义**（0.2.0 清单第 4 项）：`feedMax` / `rapidMax` 由
+         *   "只写不读"改为**可强制**——**显式拒绝 + 告警**，**绝不静默钳位**
+         *   （AGENTS.md §3.3「不自动修正」）。判据：
+         *   ① **方言表自身非法**（上限**非有限**）⇒ `XnDialect_Validate` 报
+         *      `XN_BAD_PARAM`（**调用方责任**；`<= 0` = "不限" **仍合法** ⇒
+         *      **只判非有限**；**不夹值、不换缺省**）；
+         *   ② 刀路进给**超出**上限 ⇒ 写出器**发一条告警**（`XN_DIAG_WARN`）且
+         *      **F 字按原值写出**（**证明没有钳位**）；
+         *   ③ **不超限** ⇒ **无告警**且程序**逐字节不变**（与"不限表"同一产物）；
+         *   ④ 上限 `<= 0`（不限）⇒ **不告警**；
+         *   ⑤ **非有限上限** ⇒ 写出器**不比较**（`NaN > 0.0` 恒假）⇒ **不误报**；
+         *   ⑥ **诊断序列确定**（P6）：同一输入跑两遍 ⇒ 告警**条数与文本逐条相同**。 */
+        {
+            const XnDialectTable* fanucL = nullptr;
+            XN_CHECK_STATUS(XnDialect_Builtin(XN_DIALECT_FANUC, &fanucL));
+            XN_REQUIRE_TRUE(fanucL != nullptr);
+
+            /* ① 方言表自身非法 ⇒ 拒绝（**不夹值、不换缺省**）。 */
+            XnDialectTable nanL = *fanucL;
+            nanL.feedMax = std::numeric_limits<double>::quiet_NaN();
+            XN_CHECK_STATUS_EQ(XnDialect_Validate(&nanL), XN_BAD_PARAM);
+            XN_CHECK_TRUE(nanL.feedMax != nanL.feedMax);   // 位模式原样（未被夹/未被换缺省）
+            XnDialectTable infL = *fanucL;
+            infL.rapidMax = std::numeric_limits<double>::infinity();
+            XN_CHECK_STATUS_EQ(XnDialect_Validate(&infL), XN_BAD_PARAM);
+            XN_CHECK_TRUE(infL.rapidMax > 0.0);             // +Inf 原样
+            XnDialectTable zeroL = *fanucL;
+            zeroL.feedMax = 0.0;                             // "不限" ⇒ **仍合法**
+            zeroL.rapidMax = -1.0;                          // 同上（负值不是"非法"）
+            XN_CHECK_STATUS(XnDialect_Validate(&zeroL));
+
+            /* ② 超限 ⇒ 告警 + **原样写出**（F 字仍是 8000，不是 5000）。 */
+            XnDialectTable limL = *fanucL;
+            limL.feedMax = 5000.0;
+            XnDiag_Clear();
+            XnNcText tOver;
+            memset(&tOver, 0, sizeof(tOver));
+            XN_REQUIRE_TRUE(RunOneCut(arena, &limL, 8000.0, &tOver));
+            XN_REQUIRE_TRUE(tOver.text != nullptr);
+            XN_CHECK_EQ(CountDiagWarn("feedMax"), 1);
+            XN_CHECK_TRUE(strstr(tOver.text, "F8000") != nullptr);   // **原值**
+            XN_CHECK_TRUE(strstr(tOver.text, "F5000") == nullptr);   // **未被钳位**
+            XN_NOTE("W101 上限超限：feedMax=5000、刀路进给=8000 ⇒ 告警 %d 条；"
+                    "程序里的 F 字仍是原值 8000（未钳位）",
+                    static_cast<int>(CountDiagWarn("feedMax")));
+
+            /* ③ 不超限 ⇒ **无告警**且程序**逐字节不变**（与"不限表"同一产物）。 */
+            XnDialectTable unlimitedL = *fanucL;
+            unlimitedL.feedMax = 0.0;                      // 不限
+            XnDiag_Clear();
+            XnNcText tLegal;
+            memset(&tLegal, 0, sizeof(tLegal));
+            XN_REQUIRE_TRUE(RunOneCut(arena, &limL, 4000.0, &tLegal));
+            XN_CHECK_EQ(CountDiagWarn("feedMax"), 0);
+            XnNcText tUnlimited;
+            memset(&tUnlimited, 0, sizeof(tUnlimited));
+            XN_REQUIRE_TRUE(RunOneCut(arena, &unlimitedL, 4000.0, &tUnlimited));
+            XN_CHECK_EQ(CountDiagWarn("feedMax"), 0);
+            XN_REQUIRE_TRUE(tLegal.text != nullptr);
+            XN_REQUIRE_TRUE(tUnlimited.text != nullptr);
+            XN_CHECK_EQ(tLegal.bytes, tUnlimited.bytes);
+            XN_CHECK_TRUE(memcmp(tLegal.text, tUnlimited.text,
+                                 static_cast<size_t>(tLegal.bytes)) == 0);
+
+            /* ④ 上限 `<= 0`（不限）⇒ **不告警**（合法语义），F 字照旧。 */
+            XnDiag_Clear();
+            XnNcText tNoLimit;
+            memset(&tNoLimit, 0, sizeof(tNoLimit));
+            XN_REQUIRE_TRUE(RunOneCut(arena, &unlimitedL, 8000.0, &tNoLimit));
+            XN_CHECK_EQ(CountDiagWarn("feedMax"), 0);
+            XN_REQUIRE_TRUE(tNoLimit.text != nullptr);
+            XN_CHECK_TRUE(strstr(tNoLimit.text, "F8000") != nullptr);
+
+            /* ④' **超限不改变产物**：与"不限表"的同一刀路**逐字节相同**
+             *   （若被钳位 ⇒ F 字会变成 5000 ⇒ 两份文本**必不同** ⇒ 这是
+             *   "不静默钳位"的**机械**判据，不依赖字符串解析）。 */
+            XN_REQUIRE_TRUE(tOver.text != nullptr);
+            XN_CHECK_EQ(tOver.bytes, tNoLimit.bytes);
+            XN_CHECK_TRUE(memcmp(tOver.text, tNoLimit.text,
+                                 static_cast<size_t>(tOver.bytes)) == 0);
+
+            /* ⑤ **非有限上限** ⇒ 写出器**不比较** ⇒ **不误报**（反向判据：
+             *   防后人把 `NaN` 上限当成"极小上限"从而误报一切进给）。 */
+            XnDiag_Clear();
+            XnNcText tNanLimit;
+            memset(&tNanLimit, 0, sizeof(tNanLimit));
+            XN_REQUIRE_TRUE(RunOneCut(arena, &nanL, 8000.0, &tNanLimit));
+            XN_CHECK_EQ(CountDiagWarn("feedMax"), 0);
+            XN_REQUIRE_TRUE(tNanLimit.text != nullptr);
+            XN_CHECK_TRUE(strstr(tNanLimit.text, "F8000") != nullptr);
+
+            /* ⑤' **快移上限 `rapidMax`**：**引擎外构造**的快移 Move（宿主把
+             *   `feed` 设成非零——IR 对 RAPID 本就"不参与"，故这是唯一的触发口）
+             *   ⇒ 超出 `rapidMax` ⇒ 同样**告警 + 不钳位**（F 字仍是 8000）。
+             *   ⚠️ 内置刀路的快移段 `feed` **恒为 0.0**（`Toolpath.h` 的"RAPID/
+             *   DWELL 不参与"；`src/Motion/Link.cpp:362`、`src/Motion/Entry.cpp:
+             *   1092`）⇒ 这条支路**在真实刀路上永不触发**（见 `src/Post/Emitter.cpp`
+             *   说明段 ⑪ 的契约缺口登记）。 */
+            {
+                XnDialectTable rapL = *fanucL;
+                rapL.rapidMax = 5000.0;
+                XnEmitter* emR = nullptr;
+                XN_CHECK_STATUS(XnEmitter_Create(arena, &emR));
+                XN_REQUIRE_TRUE(emR != nullptr);
+                XnEmitterOpts eoR;
+                memset(&eoR, 0, sizeof(eoR));
+                XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoR));
+                eoR.machine = XN_HANDLE_NULL;
+                XN_CHECK_STATUS(XnEmitter_Begin(emR, &rapL, &eoR));
+                XnMove rap = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 8000.0, 1);
+                XnDiag_Clear();
+                XN_CHECK_STATUS(XnEmitter_Move(emR, &rap, 0));
+                XN_CHECK_EQ(CountDiagWarn("rapidMax"), 1);
+                XN_CHECK_EQ(CountDiagWarn("feedMax"), 0);   // 快移比的是 rapidMax
+                XnNcText tRap;
+                memset(&tRap, 0, sizeof(tRap));
+                tRap.structSize = static_cast<int32_t>(sizeof(XnNcText));
+                XN_CHECK_STATUS(XnEmitter_End(emR, nullptr, &tRap));
+                XN_REQUIRE_TRUE(tRap.text != nullptr);
+                XN_CHECK_TRUE(strstr(tRap.text, "F8000") != nullptr);  // 原值
+                XN_CHECK_TRUE(strstr(tRap.text, "F5000") == nullptr);  // 未钳位
+            }
+
+            /* ⑥ **诊断序列确定**（P6）：同一输入跑两遍 ⇒ 告警**条数与文本逐条
+             *   相同**（`seq` 是进程级单调序号 ⇒ **不**参与比对）。 */
+            XnDiag_Clear();
+            XnNcText tDet1;
+            memset(&tDet1, 0, sizeof(tDet1));
+            XN_REQUIRE_TRUE(RunOneCut(arena, &limL, 8000.0, &tDet1));
+            XnDiagRecord recs1[8];
+            int32_t n1 = 0;
+            int32_t drop1 = 0;
+            XN_CHECK_STATUS(XnDiag_Read(recs1, 8, &n1, &drop1));
+            XnDiag_Clear();
+            XnNcText tDet2;
+            memset(&tDet2, 0, sizeof(tDet2));
+            XN_REQUIRE_TRUE(RunOneCut(arena, &limL, 8000.0, &tDet2));
+            XnDiagRecord recs2[8];
+            int32_t n2 = 0;
+            int32_t drop2 = 0;
+            XN_CHECK_STATUS(XnDiag_Read(recs2, 8, &n2, &drop2));
+            XN_CHECK_EQ(n1, n2);
+            XN_CHECK_EQ(n1, 1);
+            XN_REQUIRE_TRUE(n1 >= 1);
+            XN_REQUIRE_TRUE(recs1[0].msg != nullptr);
+            XN_REQUIRE_TRUE(recs2[0].msg != nullptr);
+            XN_CHECK_TRUE(strcmp(recs1[0].msg, recs2[0].msg) == 0);
+            XN_CHECK_EQ(recs1[0].level, XN_DIAG_WARN);
+            XN_CHECK_EQ(recs1[0].status, XN_OK);
+            /* 同一次翻译的 NC 产物**逐字节相同**（诊断不扰动产出）。 */
+            XN_REQUIRE_TRUE(tDet1.text != nullptr);
+            XN_REQUIRE_TRUE(tDet2.text != nullptr);
+            XN_CHECK_EQ(tDet1.bytes, tDet2.bytes);
+            XN_CHECK_TRUE(memcmp(tDet1.text, tDet2.text,
+                                 static_cast<size_t>(tDet1.bytes)) == 0);
+            XN_NOTE("W101 诊断序列确定：两遍同一输入 ⇒ 告警 %d 条、文本逐条相同",
+                    static_cast<int>(n1));
         }
 
         /* ⑩.2′ **门面层**（`XnPost_Run`）：非有限进给 ⇒ 报错且**不产出任何 NC**。
