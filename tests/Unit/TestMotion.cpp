@@ -87,17 +87,24 @@
  *      ⑥ **第三类浮点入参（结构体指针承载）**（D-94）——四段全文见用例内的断言段注释
  *         （`XnEntryOpts` / `XnSmoothOpts` / **`XnCornerOpts` + `XnTool`** /
  *         **`XnLinkOpts` + `XnLinkBlock`**）。
- *      ⑦ 现象——**连刀层会改写切块首条的 `link` 标记**：`src/Motion/Link.cpp` 的
- *         `XnLink_Connect` 在 `Link.cpp:486`（补打 CUT）把切块首条的 `link`
- *         **覆盖**为 `XN_LINK_CUT`，并在 `Link.cpp:464-467` / `481-484`（下降段
- *         改写 + 跳过原首条）**整体替换**首条 ⇒ 首条若带 `XN_LINK_STATION`，
- *         **工位标记在 L7 内被吞**（进不了写出器）。
- *         依据——D-149（`23 篇` §③ 3）：工位标记必须存活到写出器。
- *         处置——**本波不改 `src/Motion/Link.cpp`**（不在本组路权内）⇒ 本用例
- *         **只在 IR 写入门层**断言 `XN_LINK_STATION` 的放行/收紧，**不断言**
- *         连刀后的标记存活（那是连刀层的契约，待裁决）。
- *         待裁——由负责人裁决连刀层的标记优先级（见 `src/Motion/Toolpath.cpp`
- *         文件头缺口 ⑩）。
+ *      ⑦ **工位标记在 L7 内被吞**（**W119 已关闭**）——四段：
+ *         现象——`src/Motion/Link.cpp` 的 `XnLink_Connect` 与 `src/Motion/Entry.cpp`
+ *         的 `XnEntry_Build` 都会**改写**切块首条的 `link`：① 连刀层补打 CUT
+ *         **覆盖**首条（`Link.cpp` 的 `markCut` 分支）；② 连刀层下降段按"首条是否
+ *         为 CUT"二选一 ⇒ 首条是 STATION 时降为 NONE；③ 连刀层把首条**整体跳过**
+ *         （三段式改写）⇒ 标记所在的 Move **从产出里消失**；④ 进刀层 `emit` 助手里
+ *         `blockFirst` 补打 CUT **无条件覆盖**首条 ⇒ 首条若带 `XN_LINK_STATION`，
+ *         **工位标记在 L7 内被吞**（进不了写出器）⇒ 写出器**不切换工件坐标系** ⇒
+ *         换面处的坐标跳变**不可见** ⇒ **程序与刀路不一致 ⇒ 实际过切**。
+ *         依据——D-149（`23 篇` §③ 3）：工位标记必须存活到写出器；工位序号 = 该标记
+ *         在刀路中的**出现序号**（0 起）⇒ 标记个数一旦变化，工位序号**全体错位**。
+ *         处置——**W119**（本波）：连刀层与进刀层执行**同一套不变量**（**数量守恒 /
+ *         顺序守恒 / 不得后移 / 优先级 STATION > CUT > RETRACT > NONE**），且
+ *         **输入无工位标记 ⇒ 产出逐字节不变**；本用例**并入**既有用例（**未新增
+ *         用例名**）断言两层的标记存活、数量、顺序、不后移与优先级。
+ *         待裁——优先级已由负责人裁定（无）；连带登记：**CUT 让位后"顺延"与"丢弃"**
+ *         的下游差异（`Smooth.cpp` 以 `XN_LINK_CUT` 划分切块 ⇒ 顺延时该切块的首条
+ *         归入上一块）见两层文件头的缺口条。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/{Entry,Smooth,Corner,Link,Toolpath}.h
@@ -109,6 +116,15 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev13 W119：并入 **D-149 / W119** 的**工位标记**断言（用例
+ *                     `Unit.MotionEntryBuildDeterminism` 内，**未新增用例名**）——
+ *                     **连刀层**（`XnLink_Connect`）与**进刀层**（`XnEntry_Build`）
+ *                     各一组：**数量守恒**（1 / 2 个标记 ⇒ 产出**恰好** 1 / 2 个）、
+ *                     **顺序守恒**、**不得后移**（标记下标 <= 该工位首个切削 Move
+ *                     下标）、**优先级**（STATION 胜出、补打的 CUT **顺延**）、
+ *                     标记的**几何位置不变**、**无标记 ⇒ 产出逐字节不变**（黄金参考
+ *                     流 memcmp）；连带把文件头缺口 ⑦（工位标记在 L7 内被吞）登记为
+ *                     **已关闭（W119）**
  *      2026-10-20  rev12 W108：并入 D-149 的 **`link` 值域**断言（用例
  *                     `Unit.MotionIrKindInvariant` 内，**未新增用例名**）：
  *                     `XN_LINK_STATION` 放行（`XN_OK` + 读回**逐位**相等 +
@@ -314,6 +330,90 @@ XnMove MoveAt(const XnToolpath* tp, int32_t i)
         return empty;
     }
     return *mv;
+}
+
+/// 造一个切块描述（**逐字节确定**）：同区域同刀、无壁面爬升、`zTop` 给定。
+///
+/// @note 只填连刀入口**真读**的字段（`first` / `count` / `regionId` / `tool` /
+///       `zTop`）；其余字段给零值（`hasWall = 0` ⇒ 不走壁面爬升）。
+void MakeLinkBlock(XnLinkBlock* blk, int32_t first, int32_t count, double zTop)
+{
+    memset(blk, 0, sizeof(*blk));
+    blk->first = first;
+    blk->count = count;
+    blk->regionId = 1;
+    blk->tool = 1;
+    blk->hasWall = 0;
+    blk->wallNormal = XnVec3{0.0, 0.0, 1.0};
+    blk->zTop = zTop;
+    blk->zBottom = -5.0;
+    blk->bbMin = XnVec3{-100.0, -100.0, -5.0};
+    blk->bbMax = XnVec3{100.0, 100.0, 10.0};
+}
+
+/// 流里 `XN_LINK_STATION` 标记的个数（**按位取值**：不读枚举值）。
+///
+/// @note 工位序号 = 该标记在刀路中的**出现序号**（0 起；`src/Post/Emitter.cpp` 的
+///       `++em->nStation` 与 `src/IK/Inverse.cpp` 的批量解算同口径）⇒ 标记个数
+///       一旦变化，工位序号**全体错位** ⇒ 连刀层与进刀层都必须**数量守恒**。
+int32_t CountStationMarks(const XnToolpath* tp)
+{
+    int32_t n = 0;
+    const int32_t count = XnToolpath_Count(tp);
+    for (int32_t i = 0; i < count; ++i) {
+        const XnMove* mv = nullptr;
+        if (XnToolpath_At(tp, i, &mv) != XN_OK || mv == nullptr) {
+            continue;
+        }
+        int32_t raw = 0;
+        memcpy(&raw, &mv->link, sizeof(raw));
+        if (raw == static_cast<int32_t>(XN_LINK_STATION)) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+/// 流里第 k 个 `XN_LINK_STATION` 标记的**下标**（没有则 -1）。
+int32_t StationMarkIndex(const XnToolpath* tp, int32_t k)
+{
+    int32_t seen = 0;
+    const int32_t count = XnToolpath_Count(tp);
+    for (int32_t i = 0; i < count; ++i) {
+        const XnMove* mv = nullptr;
+        if (XnToolpath_At(tp, i, &mv) != XN_OK || mv == nullptr) {
+            continue;
+        }
+        int32_t raw = 0;
+        memcpy(&raw, &mv->link, sizeof(raw));
+        if (raw == static_cast<int32_t>(XN_LINK_STATION)) {
+            if (seen == k) {
+                return i;
+            }
+            ++seen;
+        }
+    }
+    return -1;
+}
+
+/// 从下标 `from` 起第一条**切削** Move 的下标（没有则 -1）。
+///
+/// @note 切削 = 非 `XN_MOVE_RAPID`（IR 的快移/切削二分）。
+int32_t FirstCutIndexFrom(const XnToolpath* tp, int32_t from)
+{
+    const int32_t count = XnToolpath_Count(tp);
+    for (int32_t i = (from < 0 ? 0 : from); i < count; ++i) {
+        const XnMove* mv = nullptr;
+        if (XnToolpath_At(tp, i, &mv) != XN_OK || mv == nullptr) {
+            continue;
+        }
+        int32_t raw = 0;
+        memcpy(&raw, &mv->kind, sizeof(raw));
+        if (raw != static_cast<int32_t>(XN_MOVE_RAPID)) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 /// 两点距离（3D，mm）。
@@ -2387,6 +2487,505 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
             XN_CHECK_TRUE(SameStream(lout, out));
         }
         XnArena_Destroy(larena);
+    }
+
+    /* ── D-149 / W119：**连刀层**的工位标记（`XN_LINK_STATION`）贯通 ──────────
+     *
+     * 背景——工位序号 = 该标记在刀路中的**出现序号**（0 起；`src/Post/Emitter.cpp`
+     * 的 `++em->nStation` 与 `src/IK/Inverse.cpp` 的批量解算同口径）⇒ **每个工位
+     * 必须恰好一个标记** ⇒ 标记个数一旦变化，工位序号**全体错位**。
+     * 连刀层改前**吞标记**（三处）：① `markCut` 补打 CUT **覆盖**首条的 STATION；
+     * ② 下降段按"首条是否为 CUT"二选一 ⇒ 首条是 STATION 时降为 NONE；③ 首条是
+     * 接近快移时被**整体跳过** ⇒ 标记所在的 Move **从产出里消失** ⇒ 产出里工位
+     * 标记**个数归零** ⇒ 写出器**不切换工件坐标系** ⇒ 换面处坐标跳变**不可见** ⇒
+     * **程序与刀路不一致 ⇒ 实际过切**。
+     *
+     * 契约（负责人裁定）——`link` 是**单值**字段 ⇒ 冲突必须取舍：
+     *   ① **数量守恒**：产出里的标记个数 == 输入里的个数；
+     *   ② **顺序守恒**：标记的相对顺序与输入一致；
+     *   ③ **不得后移**：第 k 个标记落在**该工位几何段的起点**（允许因下降段的
+     *      生成而**前移**；不得后移到下一工位的几何里）；
+     *   ④ **优先级**：STATION > CUT > RETRACT > NONE；
+     *   ⑤ **既有行为逐位不变**：输入无 STATION ⇒ 产出**逐字节**不变。 */
+    {
+        XnLinkOpts lo;
+        memset(&lo, 0, sizeof(lo));
+        XN_CHECK_STATUS(XnLink_Default(&lo));
+        lo.maxGrowFactor = 0.0;                      // 不限预算（隔离预算域）
+        lo.zSafeGlobal = 0.0;                         // <= 0 ⇒ 由块计划 zTop 推得
+        lo.clearance = 2.0;
+        lo.zLocalRise = 2.0;
+        lo.wallClearance = 1.0;
+
+        XnArena* sarena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&sarena, nullptr));
+        XN_REQUIRE_TRUE(sarena != nullptr);
+
+        /* ── ① 一个工位标记：落在**切块首条的接近快移**上 ─────────────────── */
+        {
+            XnLinkBlock lblk[2];
+            MakeLinkBlock(&lblk[0], 0, 2, 0.0);
+            MakeLinkBlock(&lblk[1], 2, 3, 0.0);
+            XnLinkPlan lplan;
+            lplan.blocks = lblk;
+            lplan.nBlocks = 2;
+
+            XnToolpath* lin = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &lin));
+            XN_REQUIRE_TRUE(lin != nullptr);
+            XnMove m0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 100.0);
+            XnMove m1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 0.0, 100.0);
+            XnMove m2 = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0);
+            m2.link = XN_LINK_STATION;                 // 工位 0 的标记（切块 1 的首条）
+            XnMove m3 = MakeMove(XN_MOVE_FEED, 15.0, 0.0, 0.0, 100.0);
+            XnMove m4 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 100.0);
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m0));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m1));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m2));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m3));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m4));
+            XN_CHECK_EQ(XnToolpath_Count(lin), 5);
+
+            XnToolpath* lout = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &lout));
+            XN_REQUIRE_TRUE(lout != nullptr);
+            XnLinkFault lfault = XN_LINK_FAULT_BUDGET; // 哨兵（须被覆盖）
+            XN_CHECK_STATUS_EQ(XnLink_Connect(&lo, &lplan, lin, lout, &lfault), XN_OK);
+            XN_CHECK_EQ(lfault, XN_LINK_FAULT_NONE);
+            XN_CHECK_EQ(XnToolpath_Count(lout), 8);
+
+            /* **数量守恒**：产出里**恰好 1 个**工位标记（改前为 0 个 ⇒ 工位序号全体错位） */
+            XN_CHECK_EQ(CountStationMarks(lout), 1);
+            const int32_t sIdx = StationMarkIndex(lout, 0);
+            XN_CHECK_TRUE(sIdx >= 0);
+            /* 标记骑在**被改写的下降段**上（切块首条被三段式改写 ⇒ 标记随之改挂） */
+            XN_CHECK_EQ(sIdx, 4);
+            XN_CHECK_EQ(MoveAt(lout, sIdx).kind, XN_MOVE_RAPID);
+            /* **几何位置不变**：标记所在 Move 的终点 == 输入里被标记那条 Move 的终点 */
+            XN_CHECK_NEAR(MoveAt(lout, sIdx).pt.x, 10.0, 0.0, "标记的几何位置不变");
+            XN_CHECK_NEAR(MoveAt(lout, sIdx).pt.z, 0.0, 0.0, "标记的几何位置不变");
+            /* **不得后移**：标记下标 <= 该工位首个切削 Move 下标 */
+            const int32_t cutIdx = FirstCutIndexFrom(lout, sIdx);
+            XN_CHECK_TRUE(cutIdx >= 0);
+            XN_CHECK_TRUE(sIdx <= cutIdx);
+            XN_CHECK_EQ(cutIdx, 5);                    // 该工位的首个切削 Move 在标记之后
+            /* 切块 1 的 CUT **顺延**到块内下一条不带工位标记的 Move（既有 CUT 语义未坏） */
+            XN_CHECK_EQ(MoveAt(lout, cutIdx).link, XN_LINK_CUT);
+            /* 输入流未被改写（只读输入） */
+            XN_CHECK_EQ(CountStationMarks(lin), 1);
+        }
+
+        /* ── ② 两个工位标记：**数量守恒** + **顺序守恒** ───────────────────── */
+        {
+            XnLinkBlock lblk[3];
+            MakeLinkBlock(&lblk[0], 0, 2, 0.0);
+            MakeLinkBlock(&lblk[1], 2, 3, 0.0);
+            MakeLinkBlock(&lblk[2], 5, 3, 0.0);
+            XnLinkPlan lplan;
+            lplan.blocks = lblk;
+            lplan.nBlocks = 3;
+
+            XnToolpath* lin = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &lin));
+            XN_REQUIRE_TRUE(lin != nullptr);
+            XnMove m0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 100.0);
+            XnMove m1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 0.0, 100.0);
+            XnMove m2 = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0);
+            m2.link = XN_LINK_STATION;                 // 工位 0
+            XnMove m3 = MakeMove(XN_MOVE_FEED, 15.0, 0.0, 0.0, 100.0);
+            XnMove m4 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 100.0);
+            XnMove m5 = MakeMove(XN_MOVE_RAPID, 30.0, 0.0, 0.0, 0.0);
+            m5.link = XN_LINK_STATION;                 // 工位 1
+            XnMove m6 = MakeMove(XN_MOVE_FEED, 35.0, 0.0, 0.0, 100.0);
+            XnMove m7 = MakeMove(XN_MOVE_FEED, 40.0, 0.0, 0.0, 100.0);
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m0));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m1));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m2));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m3));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m4));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m5));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m6));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m7));
+
+            XnToolpath* lout = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &lout));
+            XN_REQUIRE_TRUE(lout != nullptr);
+            XnLinkFault lfault = XN_LINK_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnLink_Connect(&lo, &lplan, lin, lout, &lfault), XN_OK);
+            XN_CHECK_EQ(lfault, XN_LINK_FAULT_NONE);
+            XN_CHECK_EQ(XnToolpath_Count(lout), 13);
+
+            /* **数量守恒**：产出里**恰好 2 个**工位标记 */
+            XN_CHECK_EQ(CountStationMarks(lout), 2);
+            const int32_t s0 = StationMarkIndex(lout, 0);
+            const int32_t s1 = StationMarkIndex(lout, 1);
+            XN_CHECK_TRUE(s0 >= 0 && s1 >= 0);
+            /* **顺序守恒**：第 0 个标记在第 1 个之前 */
+            XN_CHECK_TRUE(s0 < s1);
+            XN_CHECK_EQ(s0, 4);
+            XN_CHECK_EQ(s1, 9);
+            /* 各自的**几何位置不变**（终点 == 输入里被标记那条 Move 的终点） */
+            XN_CHECK_NEAR(MoveAt(lout, s0).pt.x, 10.0, 0.0, "工位 0 的几何位置");
+            XN_CHECK_NEAR(MoveAt(lout, s1).pt.x, 30.0, 0.0, "工位 1 的几何位置");
+            /* 各自**不得后移**到下一工位的几何里 */
+            XN_CHECK_TRUE(s0 <= FirstCutIndexFrom(lout, s0));
+            XN_CHECK_TRUE(s1 <= FirstCutIndexFrom(lout, s1));
+        }
+
+        /* ── ③ 无工位标记 ⇒ 产出**逐字节不变**（黄金参考流 memcmp）───────────── */
+        {
+            XnLinkBlock lblk[2];
+            MakeLinkBlock(&lblk[0], 0, 2, 0.0);
+            MakeLinkBlock(&lblk[1], 2, 3, 0.0);
+            XnLinkPlan lplan;
+            lplan.blocks = lblk;
+            lplan.nBlocks = 2;
+
+            XnToolpath* lin = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &lin));
+            XN_REQUIRE_TRUE(lin != nullptr);
+            XnMove m0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 100.0);
+            XnMove m1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 0.0, 100.0);
+            XnMove m2 = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0);  // **不带**标记
+            XnMove m3 = MakeMove(XN_MOVE_FEED, 15.0, 0.0, 0.0, 100.0);
+            XnMove m4 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 100.0);
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m0));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m1));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m2));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m3));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m4));
+
+            XnToolpath* lout = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &lout));
+            XN_REQUIRE_TRUE(lout != nullptr);
+            XnLinkFault lfault = XN_LINK_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnLink_Connect(&lo, &lplan, lin, lout, &lfault), XN_OK);
+            XN_CHECK_EQ(lfault, XN_LINK_FAULT_NONE);
+            XN_CHECK_EQ(CountStationMarks(lout), 0);
+
+            /* **黄金参考流**（**逐字节**）：改前实现的产出——改后必须**逐字节相同** */
+            XnToolpath* ref = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &ref));
+            XN_REQUIRE_TRUE(ref != nullptr);
+            XnMove r0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 100.0);
+            r0.link = XN_LINK_CUT;                    // 块 0 首条补打 CUT
+            XnMove r1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 0.0, 100.0);
+            XnMove r2 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 2.0, 0.0);
+            r2.link = XN_LINK_RETRACT;                // 抬刀组首条
+            XnMove r3 = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 2.0, 0.0);
+            XnMove r4 = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0);
+            XnMove r5 = MakeMove(XN_MOVE_FEED, 15.0, 0.0, 0.0, 100.0);
+            r5.link = XN_LINK_CUT;                    // 块 1 的 CUT（首条被改写 ⇒ 落在块内第 2 条）
+            XnMove r6 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 100.0);
+            XnMove r7 = MakeMove(XN_MOVE_RAPID, 20.0, 0.0, 2.0, 0.0);
+            r7.link = XN_LINK_RETRACT;                // 末块之后抬到全局安全高度
+            XN_CHECK_STATUS(XnToolpath_Push(ref, &r0));
+            XN_CHECK_STATUS(XnToolpath_Push(ref, &r1));
+            XN_CHECK_STATUS(XnToolpath_Push(ref, &r2));
+            XN_CHECK_STATUS(XnToolpath_Push(ref, &r3));
+            XN_CHECK_STATUS(XnToolpath_Push(ref, &r4));
+            XN_CHECK_STATUS(XnToolpath_Push(ref, &r5));
+            XN_CHECK_STATUS(XnToolpath_Push(ref, &r6));
+            XN_CHECK_STATUS(XnToolpath_Push(ref, &r7));
+            XN_CHECK_EQ(XnToolpath_Count(ref), 8);
+            /* **逐字节**比对（`SameStream` 逐条 memcmp 整条 Move，含填充字节） */
+            XN_CHECK_TRUE(SameStream(ref, lout));
+        }
+
+        /* ── ④ 优先级：标记落在**切削**首条上 ⇒ STATION 胜出、CUT **顺延** ──── */
+        {
+            XnLinkBlock lblk[2];
+            MakeLinkBlock(&lblk[0], 0, 2, 0.0);
+            MakeLinkBlock(&lblk[1], 2, 2, 0.0);
+            XnLinkPlan lplan;
+            lplan.blocks = lblk;
+            lplan.nBlocks = 2;
+
+            XnToolpath* lin = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &lin));
+            XN_REQUIRE_TRUE(lin != nullptr);
+            XnMove m0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 100.0);
+            XnMove m1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 0.0, 100.0);
+            XnMove m2 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 100.0);
+            m2.link = XN_LINK_STATION;                 // 切块 1 的首条（**切削** Move）带标记
+            XnMove m3 = MakeMove(XN_MOVE_FEED, 15.0, 0.0, 0.0, 100.0);
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m0));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m1));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m2));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m3));
+
+            XnToolpath* lout = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &lout));
+            XN_REQUIRE_TRUE(lout != nullptr);
+            XnLinkFault lfault = XN_LINK_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnLink_Connect(&lo, &lplan, lin, lout, &lfault), XN_OK);
+            XN_CHECK_EQ(lfault, XN_LINK_FAULT_NONE);
+            XN_CHECK_EQ(XnToolpath_Count(lout), 8);
+
+            /* **数量守恒**（改前：补打的 CUT 覆盖 ⇒ 标记**丢失**，个数为 0） */
+            XN_CHECK_EQ(CountStationMarks(lout), 1);
+            const int32_t sIdx = StationMarkIndex(lout, 0);
+            XN_CHECK_TRUE(sIdx >= 0);
+            /* 该首条**未被改写**（不是接近快移）⇒ 标记**原地不动** */
+            XN_CHECK_EQ(sIdx, 5);
+            XN_CHECK_EQ(MoveAt(lout, sIdx).kind, XN_MOVE_FEED);
+            /* **优先级显式断言**：工位标记**胜出**，补打的 CUT **让位** */
+            XN_CHECK_EQ(MoveAt(lout, sIdx).link, XN_LINK_STATION);
+            /* CUT **顺延**到块内下一条不带工位标记的 Move */
+            XN_CHECK_EQ(MoveAt(lout, 6).link, XN_LINK_CUT);
+            /* 下降段**不**承担标记（首条仍单独产出 ⇒ 否则一个工位两个标记） */
+            XN_CHECK_EQ(MoveAt(lout, 4).link, XN_LINK_NONE);
+            /* **不得后移**：标记就在该工位的首个切削 Move 上 */
+            XN_CHECK_EQ(FirstCutIndexFrom(lout, 0), 0);   // 切块 0 的首个切削 Move
+            XN_CHECK_TRUE(sIdx <= FirstCutIndexFrom(lout, sIdx));
+        }
+
+        /* ── ⑤ 标记落在切块**中间** ⇒ 不被补打的 CUT 覆盖 ─────────────────── */
+        {
+            XnLinkBlock lblk[2];
+            MakeLinkBlock(&lblk[0], 0, 2, 0.0);
+            MakeLinkBlock(&lblk[1], 2, 3, 0.0);
+            XnLinkPlan lplan;
+            lplan.blocks = lblk;
+            lplan.nBlocks = 2;
+
+            XnToolpath* lin = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &lin));
+            XN_REQUIRE_TRUE(lin != nullptr);
+            XnMove m0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 100.0);
+            XnMove m1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 0.0, 100.0);
+            XnMove m2 = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0);  // 首条无标记
+            XnMove m3 = MakeMove(XN_MOVE_FEED, 15.0, 0.0, 0.0, 100.0);
+            m3.link = XN_LINK_STATION;                 // 标记落在块内第 2 条
+            XnMove m4 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 100.0);
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m0));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m1));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m2));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m3));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m4));
+
+            XnToolpath* lout = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &lout));
+            XN_REQUIRE_TRUE(lout != nullptr);
+            XnLinkFault lfault = XN_LINK_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnLink_Connect(&lo, &lplan, lin, lout, &lfault), XN_OK);
+            XN_CHECK_EQ(lfault, XN_LINK_FAULT_NONE);
+            XN_CHECK_EQ(XnToolpath_Count(lout), 8);
+
+            /* **数量守恒**（改前：补打的 CUT 正好落在这一条 ⇒ 标记**丢失**） */
+            XN_CHECK_EQ(CountStationMarks(lout), 1);
+            const int32_t sIdx = StationMarkIndex(lout, 0);
+            XN_CHECK_TRUE(sIdx >= 0);
+            XN_CHECK_EQ(sIdx, 5);
+            XN_CHECK_EQ(MoveAt(lout, sIdx).link, XN_LINK_STATION);
+            /* CUT **顺延**到块内下一条不带工位标记的 Move */
+            XN_CHECK_EQ(MoveAt(lout, 6).link, XN_LINK_CUT);
+        }
+
+        /* ── ⑥ 三段式**为空**（下降段未产出）⇒ 首条不被跳过、标记原地保留 ──── */
+        {
+            XnLinkBlock lblk[2];
+            MakeLinkBlock(&lblk[0], 0, 2, 0.0);
+            MakeLinkBlock(&lblk[1], 2, 2, 0.0);
+            XnLinkPlan lplan;
+            lplan.blocks = lblk;
+            lplan.nBlocks = 2;
+
+            XnToolpath* lin = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &lin));
+            XN_REQUIRE_TRUE(lin != nullptr);
+            /* 两块的首点**同高**（Z = 局部安全高度 2.0）且**同 XY** ⇒ 抬刀组为空
+             * （不抬刀、不横移、无下降段）⇒ 切块 1 的首条**并未被改写**。 */
+            XnMove m0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 2.0, 100.0);
+            XnMove m1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 2.0, 100.0);
+            XnMove m2 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 2.0, 0.0);
+            m2.link = XN_LINK_STATION;                 // 切块 1 首条（接近快移）带标记
+            XnMove m3 = MakeMove(XN_MOVE_FEED, 15.0, 0.0, 2.0, 100.0);
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m0));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m1));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m2));
+            XN_CHECK_STATUS(XnToolpath_Push(lin, &m3));
+
+            XnToolpath* lout = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(sarena, &lout));
+            XN_REQUIRE_TRUE(lout != nullptr);
+            XnLinkFault lfault = XN_LINK_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnLink_Connect(&lo, &lplan, lin, lout, &lfault), XN_OK);
+            XN_CHECK_EQ(lfault, XN_LINK_FAULT_NONE);
+            XN_CHECK_EQ(XnToolpath_Count(lout), 4);
+
+            /* **数量守恒**（改前：首条被**整体跳过** ⇒ 标记所在的 Move **消失**） */
+            XN_CHECK_EQ(CountStationMarks(lout), 1);
+            const int32_t sIdx = StationMarkIndex(lout, 0);
+            XN_CHECK_TRUE(sIdx >= 0);
+            XN_CHECK_EQ(sIdx, 2);
+            XN_CHECK_EQ(MoveAt(lout, sIdx).kind, XN_MOVE_RAPID);
+            XN_CHECK_EQ(MoveAt(lout, sIdx).link, XN_LINK_STATION);
+            /* **几何位置不变**（该条原地保留 ⇒ 终点不变） */
+            XN_CHECK_NEAR(MoveAt(lout, sIdx).pt.x, 0.0, 0.0, "标记的几何位置不变");
+            XN_CHECK_NEAR(MoveAt(lout, sIdx).pt.z, 2.0, 0.0, "标记的几何位置不变");
+        }
+
+        XnArena_Destroy(sarena);
+    }
+
+    /* ── D-149 / W119：**进刀层**的工位标记（`XN_LINK_STATION`）贯通 ──────────
+     *
+     * 进刀层与连刀层**同一套不变量**（数量守恒 / 顺序守恒 / 不得后移 / 优先级
+     * STATION > CUT > RETRACT > NONE），但**结构不同** ⇒ **处置方式不同**：
+     *   · 连刀层：切块首条（接近快移）被三段式**改写** ⇒ 标记**骑到下降段**上；
+     *   · 进刀层：切块首条（切削）被进刀段**改写** ⇒ 标记**前移到接近快移**上
+     *     （它是该切块产出流的**第一条** = 该工位几何段的起点）；**合成的退刀段**
+     *     （主体末条的拷贝）**不得携带**标记（否则一个工位两个标记）。
+     * 改前进刀层的吞标记处：`emit` 助手里 `blockFirst` 补打 CUT **无条件覆盖**
+     * 首条的 `link`（首条不是切削 Move 时，标记**直接丢失**）。 */
+    {
+        XnEntryOpts eo;
+        memset(&eo, 0, sizeof(eo));
+        XN_CHECK_STATUS(XnEntry_Default(&eo));
+        eo.kind = XN_ENTRY_RAMP;                     // 真实进刀段（走 `emit` 助手）
+        eo.maxGrowFactor = 0.0;                      // 不限预算
+        const XnTool stool = MakeFlatTool(6.0);      // R = 3mm
+
+        /* ── ① 切块首条**不是**切削 Move 且带工位标记 ⇒ 标记**原地保留** ────── */
+        {
+            XnToolpath* ein = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &ein));
+            XN_REQUIRE_TRUE(ein != nullptr);
+            XnMove e0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 5.0, 0.0);
+            e0.link = XN_LINK_STATION;                // 工位 0 的标记（切块首条 = 快移）
+            XnMove e1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 100.0);
+            XnMove e2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 100.0);
+            XN_CHECK_STATUS(XnToolpath_Push(ein, &e0));
+            XN_CHECK_STATUS(XnToolpath_Push(ein, &e1));
+            XN_CHECK_STATUS(XnToolpath_Push(ein, &e2));
+
+            XnToolpath* eout = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &eout));
+            XN_REQUIRE_TRUE(eout != nullptr);
+            XnEntryFault efault = XN_ENTRY_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnEntry_Build(&eo, &stool, ein, eout, &efault), XN_OK);
+            XN_CHECK_EQ(efault, XN_ENTRY_FAULT_NONE);
+            XN_CHECK_EQ(XnToolpath_Count(eout), 6);
+
+            /* **数量守恒**（改前：补打的 CUT 覆盖 ⇒ 标记**丢失**，个数为 0） */
+            XN_CHECK_EQ(CountStationMarks(eout), 1);
+            const int32_t esIdx = StationMarkIndex(eout, 0);
+            XN_CHECK_TRUE(esIdx >= 0);
+            XN_CHECK_EQ(esIdx, 0);                    // 原地留在切块首条上
+            XN_CHECK_EQ(MoveAt(eout, esIdx).kind, XN_MOVE_RAPID);
+            /* **优先级显式断言**：工位标记**胜出**，补打的 CUT **让位** */
+            XN_CHECK_EQ(MoveAt(eout, esIdx).link, XN_LINK_STATION);
+            /* CUT **顺延**到下一条不带工位标记的 Move */
+            XN_CHECK_EQ(MoveAt(eout, 1).link, XN_LINK_CUT);
+            /* 输入流未被改写（只读输入） */
+            XN_CHECK_EQ(CountStationMarks(ein), 1);
+        }
+
+        /* ── ② 切块首条是**切削** Move 且带工位标记 ⇒ 标记**前移**到接近快移 ── */
+        {
+            XnToolpath* ein = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &ein));
+            XN_REQUIRE_TRUE(ein != nullptr);
+            XnMove e0 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 100.0);
+            e0.link = XN_LINK_STATION;                // 切块首条（**切削**）带标记
+            XnMove e1 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 100.0);
+            XnMove e2 = MakeMove(XN_MOVE_FEED, 30.0, 0.0, 0.0, 100.0);
+            XN_CHECK_STATUS(XnToolpath_Push(ein, &e0));
+            XN_CHECK_STATUS(XnToolpath_Push(ein, &e1));
+            XN_CHECK_STATUS(XnToolpath_Push(ein, &e2));
+
+            XnToolpath* eout = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &eout));
+            XN_REQUIRE_TRUE(eout != nullptr);
+            XnEntryFault efault = XN_ENTRY_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnEntry_Build(&eo, &stool, ein, eout, &efault), XN_OK);
+            XN_CHECK_EQ(efault, XN_ENTRY_FAULT_NONE);
+            XN_CHECK_EQ(XnToolpath_Count(eout), 6);
+
+            /* **数量守恒**（改前：补打的 CUT 落在接近快移上 ⇒ 标记**留在原条**
+             * ⇒ 标记被**后移**到进刀段之后，违反"不得后移"） */
+            XN_CHECK_EQ(CountStationMarks(eout), 1);
+            const int32_t esIdx = StationMarkIndex(eout, 0);
+            XN_CHECK_TRUE(esIdx >= 0);
+            XN_CHECK_EQ(esIdx, 0);                    // 骑在接近快移上（产出流第一条）
+            XN_CHECK_EQ(MoveAt(eout, esIdx).kind, XN_MOVE_RAPID);
+            XN_CHECK_EQ(MoveAt(eout, esIdx).link, XN_LINK_STATION);
+            /* CUT **顺延**到下一条不带工位标记的 Move */
+            XN_CHECK_EQ(MoveAt(eout, 1).link, XN_LINK_CUT);
+            /* 原切块首条**不再**带标记（否则一个工位两个标记 ⇒ 工位序号错位） */
+            XN_CHECK_EQ(MoveAt(eout, 2).link, XN_LINK_NONE);
+            XN_CHECK_EQ(MoveAt(eout, 2).kind, XN_MOVE_FEED);
+        }
+
+        /* ── ③ 标记落在主体末条 ⇒ **合成退刀段**不得携带标记 ──────────────── */
+        {
+            XnToolpath* ein = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &ein));
+            XN_REQUIRE_TRUE(ein != nullptr);
+            XnMove e0 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 100.0);
+            XnMove e1 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 100.0);
+            XnMove e2 = MakeMove(XN_MOVE_FEED, 30.0, 0.0, 0.0, 100.0);
+            e2.link = XN_LINK_STATION;                // 主体末条带标记（退刀段的拷贝源）
+            XN_CHECK_STATUS(XnToolpath_Push(ein, &e0));
+            XN_CHECK_STATUS(XnToolpath_Push(ein, &e1));
+            XN_CHECK_STATUS(XnToolpath_Push(ein, &e2));
+
+            XnToolpath* eout = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &eout));
+            XN_REQUIRE_TRUE(eout != nullptr);
+            XnEntryFault efault = XN_ENTRY_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnEntry_Build(&eo, &stool, ein, eout, &efault), XN_OK);
+            XN_CHECK_EQ(efault, XN_ENTRY_FAULT_NONE);
+            XN_CHECK_EQ(XnToolpath_Count(eout), 6);
+
+            /* **数量守恒**（改前：退刀段拷贝了末条的标记 ⇒ 一个工位**两个**标记） */
+            XN_CHECK_EQ(CountStationMarks(eout), 1);
+            const int32_t esIdx = StationMarkIndex(eout, 0);
+            XN_CHECK_TRUE(esIdx >= 0);
+            XN_CHECK_EQ(esIdx, 4);                    // 标记留在原条上
+            /* **合成退刀段**（末条）**不带**标记 */
+            XN_CHECK_EQ(MoveAt(eout, 5).kind, XN_MOVE_LEAD_OUT);
+            XN_CHECK_EQ(MoveAt(eout, 5).link, XN_LINK_NONE);
+        }
+
+        /* ── ④ 无工位标记 ⇒ 既有行为**逐位不变**（条数/种类/标记口径）───────── */
+        {
+            XnToolpath* ein = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &ein));
+            XN_REQUIRE_TRUE(ein != nullptr);
+            XnMove e0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0);
+            XnMove e1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 100.0);
+            XnMove e2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 100.0);
+            XN_CHECK_STATUS(XnToolpath_Push(ein, &e0));
+            XN_CHECK_STATUS(XnToolpath_Push(ein, &e1));
+            XN_CHECK_STATUS(XnToolpath_Push(ein, &e2));
+
+            XnToolpath* eout = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &eout));
+            XN_REQUIRE_TRUE(eout != nullptr);
+            XnEntryFault efault = XN_ENTRY_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnEntry_Build(&eo, &stool, ein, eout, &efault), XN_OK);
+            XN_CHECK_EQ(efault, XN_ENTRY_FAULT_NONE);
+            XN_CHECK_EQ(XnToolpath_Count(eout), 6);
+            XN_CHECK_EQ(CountStationMarks(eout), 0);
+            /* 既有 CUT 语义未坏：切块首条仍带 CUT（补打） */
+            XN_CHECK_EQ(MoveAt(eout, 0).kind, XN_MOVE_RAPID);
+            XN_CHECK_EQ(MoveAt(eout, 0).link, XN_LINK_CUT);
+            /* 产出结构：首条 → 接近快移 → 进刀段 → 主体 2 条 → 退刀段 */
+            XN_CHECK_EQ(MoveAt(eout, 1).kind, XN_MOVE_RAPID);
+            XN_CHECK_EQ(MoveAt(eout, 2).kind, XN_MOVE_LEAD_IN);
+            XN_CHECK_EQ(MoveAt(eout, 3).kind, XN_MOVE_FEED);
+            XN_CHECK_EQ(MoveAt(eout, 4).kind, XN_MOVE_FEED);
+            XN_CHECK_EQ(MoveAt(eout, 5).kind, XN_MOVE_LEAD_OUT);
+            /* 确定性：同一输入两次构造 ⇒ 产出**逐字节**相同 */
+            XnToolpath* eout2 = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &eout2));
+            XN_REQUIRE_TRUE(eout2 != nullptr);
+            efault = XN_ENTRY_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnEntry_Build(&eo, &stool, ein, eout2, &efault), XN_OK);
+            XN_CHECK_TRUE(SameStream(eout, eout2));
+        }
     }
 
     XnArena_Destroy(arena);

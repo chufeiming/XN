@@ -23,6 +23,28 @@
  *      **只读输入、只写输出**：本层从不改写输入流，故失败不会留下半改的 IR；
  *      但输出流可能已含部分 Move，调用方须按 Arena 整体回滚纪律丢弃它。
  *
+ *      **工位/换面标记的优先级与放置规则**（W119 / D-149）：`XnLinkKind` 是**单值**
+ *      枚举 ⇒ 一条 Move 只能带一个标记 ⇒ 冲突时必须取舍。本层取**工位标记优先**
+ *      （`XN_LINK_STATION` > `XN_LINK_CUT` > `XN_LINK_RETRACT` > `XN_LINK_NONE`）：
+ *      丢失工位标记 ⇒ 写出器**不切换工件坐标系** ⇒ **程序与刀路不一致 ⇒ 实际过切**；
+ *      丢失 CUT 只让模态压缩与仿真分段**略粗**（多写一行 / 分段粗一点）⇒ 两侧代价
+ *      **不对等** ⇒ 工位标记优先。
+ *      **放置规则（标记"骑"在它所标注的那条 Move 的身份上）**：
+ *        ① 切块首条是**切削** Move 且带工位标记 ⇒ 本层把它**改写**成"接近快移 +
+ *           进刀段"⇒ 标记**前移**到**接近快移**——它就是该切块产出流的**第一条**
+ *           = **该工位几何段的起点**（写出器在标记处切工件坐标系 ⇒ **接近路径必须
+ *           落在新坐标系里**）⇒ 原切块首条上的标记**清零**（否则一个工位**两个**
+ *           标记 ⇒ 工位序号全体错位）；
+ *        ② 切块首条**不是**切削 Move（本层未插进刀段）⇒ 该条**原地不动** ⇒ 标记
+ *           留在它身上（它就是该切块产出流的第一条）；
+ *        ③ 标记落在切块**中间** ⇒ 该条**原地不动**（照原样产出）；
+ *        ④ **补打的 CUT 不得覆盖工位标记**（CUT 让位 ⇒ **顺延**到下一条不带工位
+ *           标记的 Move）；**合成的退刀段**（主体末条的拷贝）**不得携带**工位标记。
+ *      **本层对工位标记的承诺**：产出流里 `XN_LINK_STATION` 的个数 **==** 输入流里
+ *      的个数（**不多不少**）⇒ 工位序号（= 标记在刀路中的**出现序号**，0 起）不破；
+ *      标记的**相对顺序**与输入一致；标记落在**该工位几何段的起点**（**不得后移**到
+ *      下一工位的几何里）。**输入里没有工位标记的刀路 ⇒ 产出流逐字节不变**。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **螺旋进刀的终点几何不自洽（仍未关闭）**：`XnMove` 的圆弧字段（center /
  *         radius / arcPlane / arcFull）只能表达**等半径的圆柱面螺旋**——其终点
@@ -96,10 +118,25 @@
  *  依赖:   core/status、math/pos、tool/tool、motion/toolpath、motion/entry
  *  导出:   XnEntry_Default / _Build / _LeadLength / _DeriveDepth
  *  不变量: 产出流满足《08 篇》§2.2 的 R1/R2/R3；进退刀段与切削主体邻接；
- *          `jointValid` 恒为 0；`tool`/`comp`/`rpm` 沿用切削主体
+ *          `jointValid` 恒为 0；`tool`/`comp`/`rpm` 沿用切削主体；
+ *          **产出流里 `XN_LINK_STATION` 的个数 == 输入流里的个数，且其相对顺序
+ *          与输入一致**（工位序号因此不破；标记不后移到下一工位的几何里）
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev8  **W119 / D-149：工位标记（`XN_LINK_STATION`）贯通进刀层**：
+ *                     修"进刀层吞掉工位标记"的三处——① `emit` 助手里 `blockFirst`
+ *                     补打 CUT **无条件覆盖**首条的 `link` ⇒ 切块首条**不是**切削
+ *                     Move 时，该条上的 STATION **被覆盖丢失**；② 补打的 CUT 落在
+ *                     **接近快移**上，而该快移是首条的拷贝（**继承**了首条的
+ *                     STATION）⇒ 一个工位**两个**标记（工位序号全体错位）；③
+ *                     **合成的退刀段**（主体末条的拷贝）**继承** STATION ⇒ 同样
+ *                     一个工位**两个**标记。**处置**——**工位标记优先**（STATION >
+ *                     CUT > RETRACT > NONE）+ "标记骑在其 Move 的身份上"的放置规则
+ *                     （见说明段）：标记**前移**到接近快移、原条清零、退刀段不带
+ *                     标记、补打的 CUT **顺延**；**数量守恒 / 顺序守恒 / 不后移**三条
+ *                     不变量落地；**输入无工位标记 ⇒ 产出逐字节不变**（既有判据与
+ *                     错误码一字未动）
  *      2026-10-20  rev7  **清掉「读枚举判越界」UB（IR 载荷侧 + 刀具侧）**：本文件读
  *                     `XnMove` 的枚举字段（`kind` / `link`）与 `XnTool.geom` 一律改
  *                     **按位取值**（`sEnumRaw`）+ **按整数值**判；按值枚举形参
@@ -989,10 +1026,15 @@ extern "C" XnStatus XnEntry_Build(const XnEntryOpts* opts, const XnTool* tool,
     XnEntryFault degraded = XN_ENTRY_FAULT_NONE;    // 首个降级事实
 
     // 产出一条 Move（首条按需打上 XN_LINK_CUT；并校验膨胀预算）
+    // **工位标记优先**（W119 / D-149）：带 `XN_LINK_STATION` 的 Move **不被补打的
+    // CUT 覆盖**（CUT 让位 ⇒ **顺延**到下一条不带工位标记的 Move）⇒ 工位标记的
+    // **个数与顺序**不破（工位序号 = 标记的出现序号 ⇒ 一旦个数变化即全体错位）。
     auto emit = [&](XnMove& m) -> XnStatus {
         if (blockFirst) {
-            m.link = XN_LINK_CUT;                   // 切块首条 Move 打 CUT（R3）
-            blockFirst = false;
+            if (sEnumRaw(m.link) != XN_LINK_STATION) {        // **按位取值**（不读枚举值）
+                m.link = XN_LINK_CUT;                   // 切块首条 Move 打 CUT（R3）
+                blockFirst = false;
+            }
         }
         const XnStatus pushSt = XnToolpath_Push(out, &m);
         if (pushSt != XN_OK) {
@@ -1025,6 +1067,11 @@ extern "C" XnStatus XnEntry_Build(const XnEntryOpts* opts, const XnTool* tool,
         out2.arcFull = 0;
         out2.center = XnVec3{0.0, 0.0, 0.0};
         out2.radius = 0.0;
+        // **退刀段是合成拷贝** ⇒ **不得携带工位标记**（标记已在原条上产出过 ⇒ 再带
+        // 一个 ⇒ 一个工位**两个**标记 ⇒ 工位序号全体错位）
+        if (sEnumRaw(out2.link) == XN_LINK_STATION) {         // **按位取值**
+            out2.link = XN_LINK_NONE;
+        }
         state = 2;
         return emit(out2);
     };
@@ -1099,6 +1146,14 @@ extern "C" XnStatus XnEntry_Build(const XnEntryOpts* opts, const XnTool* tool,
             rap.arcFull = 0;
             rap.center = XnVec3{0.0, 0.0, 0.0};
             rap.radius = 0.0;
+            /* **工位标记骑在接近快移上**（W119 / D-149）：切块首条（切削）被进刀段
+             * **改写**成"接近快移 + 进刀段"⇒ 标记随之**前移**到接近快移——它就是该
+             * 切块产出流的**第一条** = **该工位几何段的起点**（写出器在标记处切工件
+             * 坐标系 ⇒ 接近路径必须落在**新**坐标系里）⇒ 原切块首条上的标记**清零**
+             * （否则一个工位会有**两个**标记 ⇒ 工位序号全体错位）。 */
+            if (sEnumRaw(mv.link) == XN_LINK_STATION) {         // **按位取值**
+                mv.link = XN_LINK_NONE;
+            }
             st = emit(rap);
             if (st != XN_OK) {
                 return st;

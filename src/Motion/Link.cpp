@@ -22,6 +22,27 @@
  *      下到接近点。**不允许一条斜着的快移**（斜快移会在横移途中蹭到侧壁）。
  *      抬刀组首条打 `XN_LINK_RETRACT`。
  *
+ *      **工位/换面标记的优先级与放置规则**（W119 / D-149）：`XnLinkKind` 是**单值**
+ *      枚举 ⇒ 一条 Move 只能带一个标记 ⇒ 冲突时必须取舍。本层取**工位标记优先**
+ *      （`XN_LINK_STATION` > `XN_LINK_CUT` > `XN_LINK_RETRACT` > `XN_LINK_NONE`）：
+ *      丢失工位标记 ⇒ 写出器**不切换工件坐标系** ⇒ 换面处的坐标跳变不可见 ⇒
+ *      **程序与刀路不一致 ⇒ 实际过切**；丢失 CUT 只让模态压缩与仿真分段**略粗**
+ *      （多写一行 / 分段粗一点）⇒ 两侧代价**不对等**。
+ *      **放置规则（标记"骑"在它所标注的那条 Move 的身份上）**：
+ *        ① 该 Move **未被改写** ⇒ 标记**原地不动**（该 Move 照原样产出）；
+ *        ② 该 Move 是**切块首条**且是**接近快移** ⇒ 本层把它**改写**成三段式的
+ *           **下降段**（终点相同：同为接近点）⇒ 标记**骑到下降段上**——**几何位置
+ *           逐位不变**，只是承载它的 Move 换了身份；
+ *        ③ 该 Move 是切块首条的接近快移、但**下降段未产出**（三段式为空 ⇒ 该首条
+ *           其实**未被改写**）⇒ **不跳过它** ⇒ 标记**原地不动**（它的终点 == 接近
+ *           点 == 本层口径下的当前点 ⇒ 在本层口径下是**零长**快移；见缺口 ⑧：
+ *           本层的 `cur` 取**上一块的首点**而非末点 ⇒ 在 IR 链上该条未必零长）。
+ *      **本层对工位标记的承诺**：产出流里 `XN_LINK_STATION` 的个数 **==** 输入流里
+ *      的个数（**不多不少**）⇒ 工位序号（= 标记在刀路中的**出现序号**，0 起）
+ *      不破；标记的**相对顺序**与输入一致；第 k 个标记落在**该工位几何段的起点**
+ *      （可因下降段的生成而**前移**；**不得后移**到下一工位的几何里）。
+ *      **输入里没有工位标记的刀路 ⇒ 产出流逐字节不变**（既有行为一字未动）。
+ *
  *      **只读输入、只写输出**：本层从不改写输入流；失败时返回非 `XN_OK` 状态
  *      并通过可空的 `XnLinkFault` 出参给出分类；输出流可能已含部分 Move，调用
  *      方按 Arena 整体回滚纪律丢弃它。
@@ -89,15 +110,60 @@
  *         "**`hasWall` 时有效**"**按块判**（无壁不判），末块没有"下一块"⇒
  *         其 `hasWall` 无意义 ⇒ 不判；③ `zBottom` / `bbMin` / `bbMax` 不读
  *         不判。
+ *      ⑦ **工位标记与"切块首条打 CUT"的取舍**（D-149）——四段：
+ *         **现象**——`XnLinkKind` 是**单值**枚举 ⇒ 一条 Move 只能带一个标记 ⇒ 当
+ *         切块首条 Move 该带 `XN_LINK_CUT`（本层 R3）又该带 `XN_LINK_STATION`
+ *         （工位/换面段开始）时二者**不可兼得**；改前本层**无条件覆盖**（补打 CUT
+ *         ⇒ 工位标记丢失；下降段按"首条是否为 CUT"二选一 ⇒ 首条是 STATION 时降为
+ *         NONE；首条是接近快移时被**整体跳过** ⇒ 标记所在的 Move 从产出里消失）
+ *         ⇒ 产出流里工位标记**个数归零** ⇒ 写出器**不切换工件坐标系** ⇒ 换面处
+ *         坐标跳变不可见 ⇒ **程序与刀路不一致 ⇒ 实际过切**。
+ *         **依据**——D-149（工位标记必须存活到写出器；写出器按标记切换工件坐标系）
+ *         与本层"两侧代价不对等"的取舍（工位标记丢失 = 过切；CUT 丢失 = 分段略粗）。
+ *         **处置**——**工位标记优先**（STATION > CUT > RETRACT > NONE）：带
+ *         `XN_LINK_STATION` 的 Move **不被补打的 CUT 覆盖**（CUT 让位）；该切块的
+ *         CUT 标记**顺延到块内下一条不带工位标记的 Move**（若整块都带工位标记则
+ *         该块无 CUT）；被改写的切块首条（接近快移 ⇒ 三段式下降段）由**下降段承担**
+ *         工位标记（终点相同 ⇒ 几何位置逐位不变）。**数量守恒 / 顺序守恒 / 不后移**
+ *         三条不变量落地；**输入无工位标记 ⇒ 产出逐字节不变**。
+ *         **待裁**——"CUT 让位后**顺延**"与"CUT **直接丢弃**"两种处置的下游差异
+ *         （`Smooth.cpp` 以 `XN_LINK_CUT` 划分切块 ⇒ 顺延时该切块的首条 Move 归入
+ *         上一块）尚未裁决；本实现取**顺延**（保住"每个切块都带 CUT"这一既有性质）。
+ *      ⑧ **连接段的起点取"上一块的**首点**"而非末点**（**先于本波存在的口径**，
+ *         本波**未改**，如实登记）——四段：
+ *         **现象**——块循环末尾 `cur = approach;`（`approach` = **该块首条**的 `pt`）
+ *         ⇒ 下一块的连接段（抬刀/横移/下降）**从上一块的首点**起算，而 IR 链上
+ *         刀具此时在上一块的**末点** ⇒ 连接段的首条快移的**起点**与实际刀位不符
+ *         （实测：既有 D-94 连刀用例的产出里，抬刀快移的终点是 (0,0,2)，而 IR 链
+ *         上此时刀位在 (5,0,0)）。
+ *         **依据**——《08 篇》§6.1 的两级安全高度（连接段应自**实际刀位**起算）。
+ *         **处置**——**本波不改**（改它会改动**无工位标记**刀路的产出 ⇒ 违反
+ *         "既有行为逐字节不变"的硬判据）；只在与本波的交互处（放置规则 ③ 的
+ *         "零长"口径）如实标注。
+ *         **待裁**——是否把 `cur` 改为**上一块末点的 `pt`**（并同步既有 D-94 用例的
+ *         黄金断言）；本波**不擅自**改（超出"工位标记贯通"的授权范围）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、motion/toolpath、motion/link
  *  导出:   XnLink_Default / _Connect
  *  不变量: 产出流中横移快移段的终点 Z 不低于其连接的安全高度；
- *          抬刀组首条带 `XN_LINK_RETRACT`；切块首条带 `XN_LINK_CUT`；
+ *          抬刀组首条带 `XN_LINK_RETRACT`；切块首条带 `XN_LINK_CUT`
+ *          （**该首条同时带工位标记时，工位标记优先**——见说明段与缺口 ⑦）；
+ *          **产出流里 `XN_LINK_STATION` 的个数 == 输入流里的个数，且其相对顺序
+ *          与输入一致**（工位序号因此不破；标记不后移到下一工位的几何里）；
  *          `jointValid` 恒为 0
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  **W119 / D-149：工位标记（`XN_LINK_STATION`）贯通连刀层**：
+ *                     修"连刀吞掉工位标记"的三处——① `markCut` 补打 CUT **覆盖**
+ *                     首条的 STATION；② 下降段按"首条是否为 CUT"二选一 ⇒ 首条是
+ *                     STATION 时降为 NONE；③ 首条是接近快移时被**整体跳过** ⇒ 标记
+ *                     所在的 Move 从产出里**消失** ⇒ 产出流里工位标记**个数归零** ⇒
+ *                     写出器**不切换工件坐标系** ⇒ **程序与刀路不一致 ⇒ 实际过切**。
+ *                     **处置**——工位标记优先（STATION > CUT > RETRACT > NONE）+
+ *                     "标记骑在其 Move 的身份上"的放置规则（见说明段）；**数量守恒 /
+ *                     顺序守恒 / 不后移**三条不变量落地；**输入无工位标记 ⇒ 产出
+ *                     逐字节不变**（既有判据与错误码一字未动）
  *      2026-10-20  rev3  **第三类浮点入参（D-94）守卫**：`XnLinkOpts` 的 5 个
  *                     `double` 与**块计划** `XnLinkBlock` 的 `zTop` / `wallNormal`
  *                     补 `isfinite` 守卫（`sLinkFieldsFinite`），置于**任何落笔
@@ -394,6 +460,9 @@ extern "C" XnStatus XnLink_Connect(const XnLinkOpts* opts, const XnLinkPlan* pla
             return XN_BAD_PARAM;
         }
         const XnVec3 approach = first.pt;
+        // 切块首条的 `link`（**按位取值**：读枚举判越界本身是 UB，D-109 ③）
+        const int32_t firstLinkRaw = sEnumRaw(first.link);      // **按位取值**
+        const bool firstIsStation = (firstLinkRaw == XN_LINK_STATION);
         cutMarked = false;
         for (int32_t k = 0; k < blk.count; ++k) {
             XnMove probe = {};
@@ -405,6 +474,8 @@ extern "C" XnStatus XnLink_Connect(const XnLinkOpts* opts, const XnLinkPlan* pla
         }
         // 本块首条 Move 是否会被连接段替代（首条本身是快移 ⇒ 由三段式改写）
         const bool firstIsRapid = (sEnumRaw(first.kind) == XN_MOVE_RAPID);  // **按位取值**
+        // 三段式的**下降段**是否产出（**工位标记是否骑在它上面**据此判定）
+        bool descentEmitted = false;
 
         // ── 连接段（切块之间）：三段式抬刀组 ─────────────────────────────
         if (b > 0) {
@@ -461,28 +532,46 @@ extern "C" XnStatus XnLink_Connect(const XnLinkOpts* opts, const XnLinkPlan* pla
             // ③ 竖直下到接近点
             if (cur.z != approach.z) {
                 // 首条本身是快移时，本段即"改写"它（不再另加一条零长快移）
-                const XnLinkKind link = (sEnumRaw(first.link) == XN_LINK_CUT)  // **按位取值**
-                                            ? XN_LINK_CUT
-                                            : XN_LINK_NONE;
+                // **工位标记优先**（W119 / D-149）：首条带 `XN_LINK_STATION` **且
+                // 该首条将被本段替代**（首条是快移 ⇒ 原条不单独产出）⇒ **下降段**
+                // （= 改写后的替身；终点同为接近点 ⇒ 几何位置逐位不变）**承担**该
+                // 工位标记；首条**不是**快移时原条仍单独产出（仍带该标记）⇒ 下降段
+                // **不**带标记（否则一个工位会有**两个**标记 ⇒ 工位序号全体错位）。
+                const XnLinkKind link = (firstLinkRaw == XN_LINK_STATION)  // **按位取值**
+                                            ? (firstIsRapid ? XN_LINK_STATION : XN_LINK_NONE)
+                                            : ((firstLinkRaw == XN_LINK_CUT)
+                                                   ? XN_LINK_CUT
+                                                   : XN_LINK_NONE);
                 st = emitRapid(approach, link);
                 if (st != XN_OK) {
                     return st;
                 }
+                descentEmitted = true;
                 cur = approach;
             }
         }
 
         // ── 本块内容 ─────────────────────────────────────────────────────
+        // **工位标记原地保留**（W119 / D-149）：切块首条是接近快移、但三段式的
+        // **下降段未产出**（三段式为空 ⇒ 该首条**并未被改写**）⇒ **不跳过它**
+        // ⇒ 否则它连同工位标记一起从产出里**消失**（数量守恒被破）。它的终点 ==
+        // 接近点 == 本层口径下的当前点（`cur`）⇒ 在本层口径下是**零长**快移；
+        // **几何位置不变**（见文件头缺口 ⑧：`cur` 取上一块**首点**⇒ IR 链上未必零长）。
+        const bool keepStationFirst = (firstIsStation && !descentEmitted);
         for (int32_t k = 0; k < blk.count; ++k) {
             XnMove mv = {};
             if (!sGet(in, blk.first + k, &mv)) {
                 return XN_BAD_PARAM;
             }
-            if (b > 0 && k == 0 && firstIsRapid) {
+            if (b > 0 && k == 0 && firstIsRapid && !keepStationFirst) {
                 // 接近快移已被三段式改写（其终点即接近点）⇒ 不再另加
                 continue;
             }
-            if (o->markCut != 0 && !cutMarked) {
+            // **工位标记优先**（W119 / D-149）：带 `XN_LINK_STATION` 的 Move
+            // **不被补打的 CUT 覆盖**（CUT 让位）⇒ 工位标记的个数与顺序不破；
+            // 该切块的 CUT 标记**顺延**到块内下一条不带工位标记的 Move。
+            if (o->markCut != 0 && !cutMarked &&
+                sEnumRaw(mv.link) != XN_LINK_STATION) {      // **按位取值**
                 mv.link = XN_LINK_CUT;                 // 切块首条 Move 打 CUT（R3）
                 cutMarked = true;
             }
