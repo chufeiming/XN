@@ -51,11 +51,42 @@
  *      `stockFrame` / `stockSize` / `fixtureClearance`）与**元信息三容差**之外的
  *      其它族**维持原样**（`ReadVec3` / `ReadFrame` 的 `checkFinite` 开关在装夹
  *      路径上为**关**）——见待裁项 ⑩。
- *      ⚠️ **写端尚未对称**（**待裁项 ⑪**）：本波只补**读回路径**（0.2.0 清单
- *      第 10 项前半的措辞）⇒ `XnProject_Write` 仍会**原样写出**非有限的机床 /
- *      刀具 / 工序浮点 ⇒ 引擎仍能写出"自己读不回来"的工程文件（**往返不变式
- *      的缺口**，与 W74 裁决 ① 同形）——写端补守卫属**另一处**改动（写路径），
+ *      ⚠️ **写端尚未对称**（**待裁项 ⑪**，**rev9 已结案**）：本波只补**读回路径**
+ *      （0.2.0 清单第 10 项前半的措辞）⇒ `XnProject_Write` 仍会**原样写出**非有限
+ *      的机床 / 刀具 / 工序浮点 ⇒ 引擎仍能写出"自己读不回来"的工程文件（**往返
+ *      不变式的缺口**，与 W74 裁决 ① 同形）——写端补守卫属**另一处**改动（写路径），
  *      不在本波授权范围 ⇒ 如实登记，交负责人裁定。
+ *      ⇒ **rev9（W106）结案**：见下方"rev9"段——同一判据搬到**校验入口** ⇒ 写端
+ *      **自动对称**（`XnProject_Write` 写盘前**必先**调 `XnProject_Validate`）。
+ *
+ *      **写端对称 + 装夹族并入**（rev9；W106；0.2.0 清单第 10 项**后半**）：
+ *      W100 已让**读回路径**拒非有限（机床 / 刀具 / 工序三族）⇒ 但**写端仍原样
+ *      写出** ⇒ 引擎仍能写出"**自己读不回来**"的工程文件 ⇒ **写成功却读失败**的
+ *      自相矛盾状态仍在（W74 裁决 ① 同形）。
+ *      ⇒ 处置：把**同一判据**（位级 `IsFiniteF64`，与读回路径**同口径**）搬到
+ *      **校验入口** `XnProject_Validate` ⇒ 因为 `XnProject_Write` **写盘前必先**
+ *      调它 ⇒ **写端自动对称**（"写不进去" ⇒ 不再存在"写成功却读不回来"）。
+ *      **覆盖面 = 四族**：机床（运动链 / 限位四组六元数组 / `spindle.powerKw` /
+ *      `torqueNm` / `wcs.frame` / `wcs.shift` / `wcs.rotary` / `feedOverride` /
+ *      `rapidOverride`）、刀具（**14 个** `double`）、工序（`stockAllow` + 每个
+ *      参数的 `num` / `vec[3]`）、**装夹**（`stockFrame` / `stockSize` /
+ *      `fixtureClearance`）——**装夹族**是 W100 只获授权三族时留下的尾巴，本波
+ *      一并纳入 ⇒ **四族同口径**。
+ *      ⇒ **只判非有限**（`0` / 负值是合法语义 ⇒ 不加值域判据）；**只报错、绝不
+ *      修正**（不夹值、不换缺省、不静默钳制）；码 **`XN_BAD_PARAM`**（D-102 ①：
+ *      与读回路径**同码** ⇒ 调用方"写前"与"读后"看到同一个码）；**校验置于任何
+ *      落笔之前** ⇒ 失败时 `diag` / `*out` **逐字节未改写**、Arena **未分配**。
+ *      ⇒ **覆盖面与读回路径逐字对齐**（否则会留下"校验放行、读端拒绝"的**往返
+ *      缺口**——正是本波要关的那一类）：关节按 **6 个全量**判（写 / 读端都走
+ *      6 个）、四族**全部** `double` 承载逐个判。
+ *      ⇒ **读端同步**：装夹族的 `ReadSetup` 原先**只搬运不判定**
+ *      （`ReadVec3` / `ReadFrame` 的 `checkFinite` 开关为**关**）⇒ 本波**一并
+ *      打开** ⇒ 外来工程文件里的非有限装夹浮点**在解码阶段即被拒**（`XN_BAD_PARAM`
+ *      + 可定位诊断）⇒ **四族在读 / 校验 / 写三条路径上完全同口径**。
+ *      ⇒ **写端不必另加判据**：`XnProject_Write` 在**任何分配与落笔之前**调
+ *      `XnProject_Validate`（本文件"写工程文件"节）⇒ 写端**继承**校验入口的
+ *      拒绝 ⇒ 无需在 `WriteMachine` / `WriteTool` / `WriteOperation` / `WriteSetup`
+ *      里**重复**同一判据（重复即两处口径可能分叉 ⇒ 分叉即"写成功却读失败"）。
  *
  *      **刀路以 CL 二进制形态承载**：单一序列化实现是刻意的——两套编码（工程
  *      文件一套、CL 一套）意味着"同一条刀路有两种字节表示"，而它们迟早会分叉；
@@ -132,21 +163,39 @@
  *         该码 ⇒ **散文与实现本就有偏差**（与同头 `:389-390` 登记的既有偏差
  *         同形）。本波新增的非有限拒绝沿用**同一码**（`@retval` 已覆盖 ⇒ 契约侧
  *         **无需改动**）⇒ **公共头 `@return` 措辞待裁**（公共头**冻结**，不可改）。
- *      ⑩ **装夹族（`XnProjectSetup`）的浮点承载仍未判**（rev8）：`stockFrame` /
- *         `stockSize` / `fixtureClearance` 仍**原样搬运**（`ReadVec3` /
- *         `ReadFrame` 的 `checkFinite` 开关在装夹路径上为**关**）⇒ 外来工程文件
- *         里的非有限装夹浮点仍会进引擎。**本波只授权三族**（机床 / 刀具 /
- *         工序）⇒ 不越权扩面 ⇒ 登记**待裁**（建议与 ⑪ 一并补齐）。
- *      ⑪ **写端未对称**（rev8）：`WriteMachine` / `WriteTool` / `WriteOperation` /
- *         `WriteParam` 仍以 `BinF64` **原样写出**非有限值 ⇒ 引擎能写出"自己读不
- *         回来"的工程文件（**往返不变式的缺口**；与 W74 裁决 ① 同形）。本波只补
- *         **读回路径** ⇒ 登记**待裁**（建议在写端或 `XnProject_Validate` 补同一
- *         判据，使两端同源）。
+ *      ⑩ **装夹族（`XnProjectSetup`）的浮点承载仍未判**（rev8，**rev9 已结案**）：
+ *         `stockFrame` / `stockSize` / `fixtureClearance` 仍**原样搬运**
+ *         （`ReadVec3` / `ReadFrame` 的 `checkFinite` 开关在装夹路径上为**关**）
+ *         ⇒ 外来工程文件里的非有限装夹浮点仍会进引擎。**W100 只授权三族**（机床 /
+ *         刀具 / 工序）⇒ 不越权扩面 ⇒ 登记**待裁**（建议与 ⑪ 一并补齐）。
+ *         ⇒ **rev9（W106）结案**：**装夹族**已并入本波（校验入口四族同判据 +
+ *         `ReadSetup` 的 `checkFinite` 打开）⇒ 外来文件的非有限装夹浮点**在解码
+ *         阶段即被拒**（`XN_BAD_PARAM`）。
+ *      ⑪ **写端未对称**（rev8，**rev9 已结案**）：`WriteMachine` / `WriteTool` /
+ *         `WriteOperation` / `WriteParam` 仍以 `BinF64` **原样写出**非有限值 ⇒
+ *         引擎能写出"自己读不回来"的工程文件（**往返不变式的缺口**；与 W74 裁决 ①
+ *         同形）。W100 只补**读回路径** ⇒ 登记**待裁**（建议在写端或
+ *         `XnProject_Validate` 补同一判据，使两端同源）。
+ *         ⇒ **rev9（W106）结案**：按该建议在 **`XnProject_Validate`** 补同一判据
+ *         （**校验入口** ⇒ 写端**自动对称**，不必在写路径上重复判据）⇒ 往返还
+ *         不变式**闭合**。
  *      ⑫ **`XnProject_Read` 的 `@retval XN_BAD_PARAM` 未列新触发条件**（rev8）：
  *         公共头 `include/XN/IO/Project.h:372` 已列 `XN_BAD_PARAM`（"参数非法或
  *         `structSize` 不符"）⇒ **错误码未新增**（契约侧**不破**），但本波新增
  *         了**触发条件**（记录里的非有限实数）⇒ 与 D-122 ① 同形 ⇒ 公共头**冻结**
  *         ⇒ 登记**待裁**（负责人可在收口批补纯注释：零 ABI）。
+ *      ⑬ **四族非有限拒绝"失败时不填诊断"**（rev9；**本波的裁决点**）：新守卫
+ *         **置于任何落笔之前**（早于 `SetDiag`）⇒ 失败时 `diag` **逐字节未改写**
+ *         （铁律 ①"失败路径不改写调用方出参"的字面口径）⇒ 代价是**调用方拿不到
+ *         "是哪一族 / 哪一条 / 哪个字段"**（错误码 `XN_BAD_PARAM` 是唯一的信号）。
+ *         ⚠️ **与 rev7 的容差守卫不一致**：容差非有限**会**填诊断（消息
+ *         `meta.chordTol 非有限` 等）⇒ 同一入口内两种非有限拒绝的**诊断行为
+ *         不同**。**取舍理由**：本波的任务书明写"失败时 `diag`/出参**逐字节未
+ *         改写**"⇒ 按字面执行 ⇒ 把"要不要填诊断"登记为**待裁**：若负责人要求
+ *         统一为"填诊断"，改法是**一处一行**（在新守卫的 `return XN_BAD_PARAM`
+ *         前加 `SetDiag(diag, XN_IOFAULT_MALFORMED, …, …, 消息)`），四族的族名 /
+ *         记录下标已由 `FirstNonFinite*` 的返回值备好（当前**未使用**，故编译期
+ *         无告警）。零公共头改动、零 ABI 变化。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、math/pos、tool/tool、machine/machine、
  *           setup/setup、io/xnformat、io/cl
@@ -157,6 +206,18 @@
  *  线程:   immutable（纯编解码与校验，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev9  0.2.0 清单第 10 项（后半）：**写端对称**——把 W100 的
+ *                    **读回路径**非有限判据搬到**校验入口** `XnProject_Validate`
+ *                    （**四族**：机床 / 刀具 / 工序 / **装夹**；位级 `IsFiniteF64`，
+ *                    与读回路径**同口径**）⇒ 非有限 ⇒ **`XN_BAD_PARAM`**（与读回
+ *                    路径**同码**）；**只判非有限**（`0` 与负值合法）；**只报错、
+ *                    绝不修正**；**校验置于任何落笔之前** ⇒ 失败时 `diag` / `*out`
+ *                    **逐字节未改写**、Arena **未分配**。`XnProject_Write` 写盘前
+ *                    **必先**调校验入口 ⇒ **写端自动对称** ⇒ "写成功却读不回来"的
+ *                    状态**不再存在**（W100 待裁项 ⑩ / ⑪ **结案**）。**读端同步**：
+ *                    `ReadSetup` 的 `checkFinite` 打开 ⇒ **装夹族**在解码阶段即拒
+ *                    ⇒ 四族在读 / 校验 / 写三条路径上**同口径**。既有守卫的判据
+ *                    与错误码**一字未动**。零公共头改动、零 ABI 变化。
  *      2026-10-20  rev8  0.2.0 清单第 10 项（前半）：**读回路径**补**非有限拒绝**
  *                    ——机床 / 刀具 / 工序三族的浮点承载（`XnProjectMachine` /
  *                    `XnProjectTool` / `XnProjectOperation`）在**读端**一律判
@@ -656,8 +717,10 @@ XnStatus WriteVec3(BinBuf* bb, const XnVec3& v) {
 ///
 /// @note **为什么带这个开关**：`ReadVec3` / `ReadFrame` 被**两类**记录共用——
 ///       **机床族**（`chain` 的关节与参考系、`wcs.frame`）与**装夹族**
-///       （`stockFrame` / `stockSize` / `fixtureClearance`）。本波只给**三族**
-///       （机床 / 刀具 / 工序）补非有限拒绝 ⇒ 装夹族**维持原样**（不越权扩面）。
+///       （`stockFrame` / `stockSize` / `fixtureClearance`）。**W106 起两族都判
+///       非有限**（W100 只授权三族 ⇒ 装夹族**维持原样**；本波把**装夹族**一并
+///       纳入 ⇒ 开关恒为真 ⇒ **四族同口径**：读端拒 ⇒ 写端也拒（校验入口）⇒
+///       "写成功却读不回来"的状态**不再存在**）。
 bool ReadVec3(Rd* r, XnVec3* v, bool checkFinite) {
     if (checkFinite) {
         return RdFiniteF64(r, &v->x) && RdFiniteF64(r, &v->y) && RdFiniteF64(r, &v->z);
@@ -1006,13 +1069,13 @@ bool ReadSetup(Rd* r, XnProjectSetup* s, XnArena* arena) {
         return false;
     }
     s->stockType = static_cast<XnStockType>(stockType);
-    if (!ReadFrame(r, &s->stockFrame, false) || !ReadVec3(r, &s->stockSize, false)) {
+    if (!ReadFrame(r, &s->stockFrame, true) || !ReadVec3(r, &s->stockSize, true)) {
         return false;
     }
     if (!RdI64(r, &s->stockSolidId) || !RdI64(r, &s->fixtureSolidId)) {
         return false;
     }
-    if (!ReadVec3(r, &s->fixtureClearance, false)) {
+    if (!ReadVec3(r, &s->fixtureClearance, true)) {
         return false;
     }
     return RdI32(r, &s->fixtureClampPt) && RdI32(r, &s->fixtureActive);
@@ -1227,6 +1290,159 @@ bool ReadMeta(const uint8_t* data, int64_t size, int32_t maxStringBytes, XnProje
     return RdI64(&r, &m->createdUnixMs);
 }
 
+// ── 四族浮点承载的非有限扫描（**校验入口**用；与读回路径**同判据**）────────
+/// 判 `XnVec3` 的三个分量是否**全部有限**（**位级**判据）。
+///
+/// @note **与读回路径同口径**：位级 `IsFiniteF64`（与 `io/cl` 同源）⇒ **写端放行
+///       ⇒ 读端一定放行**（往返不变式）。
+/// @note **只判非有限**：`0` 与负值是**合法**语义 ⇒ 本判据**不越权**加值域判据
+///       （D-102 ①：既有守卫的判据与错误码一字不动；新增的只判非有限）。
+bool IsFiniteVec3(const XnVec3& v) {
+    return IsFiniteF64(v.x) && IsFiniteF64(v.y) && IsFiniteF64(v.z);
+}
+
+/// 判 `XnFrame` 的十二个分量是否**全部有限**（位级判据；见 `IsFiniteVec3`）。
+bool IsFiniteFrame(const XnFrame& f) {
+    return IsFiniteVec3(f.origin) && IsFiniteVec3(f.z) && IsFiniteVec3(f.x) &&
+           IsFiniteVec3(f.y);
+}
+
+/// 机床族（`XnProjectMachine`）：返回**首个**含非有限浮点承载的记录下标。
+///
+/// @param[in] items 机床表（**可空** ⇒ 不扫描）。
+/// @param[in] n     记录数。
+/// @return 记录下标（>= 0 = 该记录含非有限承载）；-1 = 全部有限。
+///
+/// @note **覆盖面与读回路径逐字对齐**（`ReadMachine` / `ReadChain` / `ReadLimit`）：
+///       运动链（**6 个关节**的 `dir` / `origin` / `minT` / `maxT` + 两个参考系的
+///       十二个分量）、限位（4×6 数组）、主轴 `powerKw` / `torqueNm`、工件坐标系
+///       （`frame` 十二个分量 + `shift[3]` + `rotary`）、`feedOverride` /
+///       `rapidOverride`。
+/// @note ⚠️ **关节按 `kMaxJoints`（6）全量判**，**不是**按 `nJoints`：写端
+///       `WriteChain` 与读端 `ReadChain` 都**写 / 读 6 个**关节 ⇒ 只判前
+///       `nJoints` 个会留下"校验放行、读端拒绝"的**往返缺口**（正是本波要关的
+///       那一类）。
+int32_t FirstNonFiniteMachine(const XnProjectMachine* items, int32_t n) {
+    if (items == nullptr) {
+        return -1;   // 表指针为空 ⇒ 不扫描（表结构问题由既有守卫另行报告）
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        const XnProjectMachine& m = items[i];
+        const XnKinChain& c = m.chain;
+        bool bad = false;
+        for (int32_t j = 0; j < kMaxJoints && !bad; ++j) {
+            const XnJoint& jt = c.joints[j];
+            bad = !IsFiniteVec3(jt.dir) || !IsFiniteVec3(jt.origin) ||
+                  !IsFiniteF64(jt.minT) || !IsFiniteF64(jt.maxT);
+        }
+        if (!bad) {
+            bad = !IsFiniteFrame(c.toolFrame) || !IsFiniteFrame(c.partFrame);
+        }
+        if (!bad) {
+            const XnLimit& l = m.limit;
+            const double* groups[4] = {l.travel, l.feedMax, l.rapidMax, l.accel};
+            for (int32_t g = 0; g < 4 && !bad; ++g) {
+                for (int32_t k = 0; k < 6; ++k) {
+                    if (!IsFiniteF64(groups[g][k])) {
+                        bad = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!bad) {
+            bad = !IsFiniteF64(m.spindle.powerKw) || !IsFiniteF64(m.spindle.torqueNm);
+        }
+        if (!bad) {
+            bad = !IsFiniteFrame(m.wcs.frame);
+            for (int32_t k = 0; k < 3 && !bad; ++k) {
+                if (!IsFiniteF64(m.wcs.shift[k])) {
+                    bad = true;
+                }
+            }
+            if (!bad) {
+                bad = !IsFiniteF64(m.wcs.rotary);
+            }
+        }
+        if (!bad) {
+            bad = !IsFiniteF64(m.feedOverride) || !IsFiniteF64(m.rapidOverride);
+        }
+        if (bad) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/// 刀具族（`XnProjectTool`）：返回**首个**含非有限浮点承载的记录下标。
+///
+/// @note **覆盖面与读回路径逐字对齐**（`ReadTool`）：**14 个** `double` 全部判。
+int32_t FirstNonFiniteTool(const XnProjectTool* items, int32_t n) {
+    if (items == nullptr) {
+        return -1;
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        const XnProjectTool& t = items[i];
+        if (!IsFiniteF64(t.dia) || !IsFiniteF64(t.cornerR) || !IsFiniteF64(t.fluteLen) ||
+            !IsFiniteF64(t.fluteZ) || !IsFiniteF64(t.shankDia) ||
+            !IsFiniteF64(t.fluteToHolder) || !IsFiniteF64(t.fluteRake) ||
+            !IsFiniteF64(t.fluteHelix) || !IsFiniteF64(t.wearR) || !IsFiniteF64(t.maxVc) ||
+            !IsFiniteF64(t.maxFz) || !IsFiniteF64(t.maxAe) || !IsFiniteF64(t.maxAp) ||
+            !IsFiniteF64(t.balance)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/// 工序族（`XnProjectOperation`）：返回**首个**含非有限浮点承载的记录下标。
+///
+/// @note **覆盖面与读回路径逐字对齐**（`ReadOperation` / `ReadParam`）：
+///       `stockAllow` + 每个参数的 `num` 与 `vec[3]`（**对每一种参数类型都被
+///       读出** ⇒ "真读到的字段"）。
+/// @note ⚠️ **参数表为空指针时不扫描参数**：该形态由既有守卫 ⑦ 报"工序参数表
+///       为空指针"（**不越权改它的判据**）⇒ 本扫描**不越权**解引用空指针。
+int32_t FirstNonFiniteOperation(const XnProjectOperation* items, int32_t n) {
+    if (items == nullptr) {
+        return -1;
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        const XnProjectOperation& o = items[i];
+        if (!IsFiniteF64(o.stockAllow)) {
+            return i;
+        }
+        if (o.params == nullptr) {
+            continue;   // 参数表为空指针 ⇒ 既有守卫 ⑦ 报告（判据不越权改写）
+        }
+        for (int32_t k = 0; k < o.nParams; ++k) {
+            const XnProjectParam& p = o.params[k];
+            if (!IsFiniteF64(p.num) || !IsFiniteF64(p.vec[0]) ||
+                !IsFiniteF64(p.vec[1]) || !IsFiniteF64(p.vec[2])) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+/// 装夹族（`XnProjectSetup`）：返回**首个**含非有限浮点承载的记录下标。
+///
+/// @note **覆盖面与读回路径逐字对齐**（`ReadSetup`）：`stockFrame`（十二个分量）
+///       + `stockSize`（三个分量）+ `fixtureClearance`（三个分量）。
+int32_t FirstNonFiniteSetup(const XnProjectSetup* items, int32_t n) {
+    if (items == nullptr) {
+        return -1;
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        const XnProjectSetup& s = items[i];
+        if (!IsFiniteFrame(s.stockFrame) || !IsFiniteVec3(s.stockSize) ||
+            !IsFiniteVec3(s.fixtureClearance)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 // ── 自洽校验的公共件 ─────────────────────────────────────────────────────
 /// 判 id 是否在表中出现（线性扫描；确定性）。
 template <typename T>
@@ -1348,6 +1564,29 @@ XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
                              XnProjectDiag* diag) {
     if (proj == nullptr) {
         return XN_BAD_PARAM;
+    }
+    // ①-3 **四族浮点承载的非有限拒绝**（W106；0.2.0 清单第 10 项后半：**写端
+    //      对称** ⇒ **往返不变式**）：机床 / 刀具 / 工序 / **装夹**四族的浮点
+    //      承载若含 `NaN` / `±Inf`，写端以 `BinF64` **原样持久化**进工程文件 ⇒
+    //      而读端**已拒**（W100）⇒ 引擎能写出"**自己读不回来**"的工程文件
+    //      （**自相矛盾**的状态）。
+    //      ⇒ 把**同一判据**（位级 `IsFiniteF64`，与读回路径**同口径**）搬到
+    //      **校验入口**：`XnProject_Write` 写盘前**必先**调本入口 ⇒ **写端自动
+    //      对称**（"写不进去" ⇒ 不再存在"写成功却读失败"）。
+    //      **只判非有限**（`0` / 负值是合法语义 ⇒ 不加值域判据）；**只报错、绝不
+    //      修正**（不夹值、不换缺省、不静默钳制）；码 **`XN_BAD_PARAM`**（D-102 ①：
+    //      与读回路径**同码** ⇒ 调用方"写前"与"读后"看到同一个码）。
+    //      ⚠️ **置于任何落笔之前**（本段早于下方的 `SetDiag` 与 `ResolveLimits`）
+    //      ⇒ 失败时 `diag` **逐字节未改写**、`*out` **逐字节未改写**、Arena
+    //      **未分配**（见文件头"说明"段的待裁项 ⑬：失败时**不填诊断**）。
+    {
+        const int32_t badMachine = FirstNonFiniteMachine(proj->machines, proj->nMachines);
+        const int32_t badTool = FirstNonFiniteTool(proj->tools, proj->nTools);
+        const int32_t badOper = FirstNonFiniteOperation(proj->operations, proj->nOperations);
+        const int32_t badSetup = FirstNonFiniteSetup(proj->setups, proj->nSetups);
+        if (badMachine >= 0 || badTool >= 0 || badOper >= 0 || badSetup >= 0) {
+            return XN_BAD_PARAM;
+        }
     }
     const XnFormatLimits lim = ResolveLimits(limits);
     SetDiag(diag, XN_IOFAULT_OK, -1, -1, nullptr);

@@ -84,8 +84,25 @@
  *         工序三族的浮点承载此前**只搬运不判定** ⇒ 外来工程文件里的非有限浮点会
  *         **原样进引擎**（零告警）；而建机期 / 建刀期的守卫**不支配**读回路径
  *         ⇒ 读端必须**自守**：非有限 ⇒ **`XN_BAD_PARAM`**、**只报错不修正**、
- *         **出参逐字节未改写**。**反向判据**：本波**不判**的族（装夹族）带 `NaN`
- *         ⇒ **不得被拒**；`0` / 负数等**合法值域**⇒ **不得被拒**。
+ *         **出参逐字节未改写**。**反向判据**：`0` / 负数等**合法值域**⇒ **不得
+ *         被拒**。（rev8：原"装夹族带 `NaN` 不得被拒"一条**已随 ⑫ 过期**——装夹
+ *         族自 rev8 起**也判**。）
+ *      ⑫ **写端对称 + 装夹族并入**（rev8，0.2.0 清单第 10 项后半，W106）：W100 已
+ *         让**读回路径**拒非有限，但**写端仍原样写出** ⇒ 引擎能写出"**自己读不
+ *         回来**"的工程文件 ⇒ **写成功却读失败**的**自相矛盾**状态仍在。
+ *         ⇒ 同一判据（位级 `IsFiniteF64`，与读回路径**同口径**）搬到**校验入口**
+ *         `XnProject_Validate`；`XnProject_Write` 写盘前**必先**调它 ⇒ **写端自动
+ *         对称**。本用例把三条钉成可观察：① **四族**（机床 / 刀具 / 工序 /
+ *         **装夹**）各取若干承载置 `NaN` / `±Inf` ⇒ 校验入口与写入口**各自**报
+ *         **`XN_BAD_PARAM`**（与读回路径**同码**）、`diag` 与出参**逐字节未改写**、
+ *         Arena **未分配**；② **反向判据**：`0` / 负值 ⇒ **不拒**；③ **合法路径
+ *         逐位不变**（D-93）。
+ *         ⇒ **写端拒写 ⇒ 引擎再也造不出"坏文件"** ⇒ 读回路径的覆盖改由**字节
+ *         补丁**造"**外来**"坏文件（写一条合法工程 ⇒ 解析容器 ⇒ 在**段载荷**里
+ *         把一个 `double` 的字节就地改成 `NaN` ⇒ 用 `XnFormat_Build` **重算段 CRC
+ *         与头 CRC**）⇒ 读端仍必须拒，且 `out->project` **逐字节未改写**。
+ *         ⇒ **两族各做一份**外来文件（机床族 / 装夹族）：读端按段序解码 ⇒ 同一
+ *         份文件里两族都坏时**先坏的那族**先被拒 ⇒ 后一族**测不到**。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/IO/{Archive,CL,Project,XNFormat}.h、XN/Motion/Toolpath.h
@@ -98,6 +115,19 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev8  0.2.0 清单第 10 项（后半）：并入**写端对称**与**装夹族
+ *                    并入**的判别性断言（说明段 ⑫）——在既有用例
+ *                    `Unit.IoFormatFailurePaths` 内：① ⑪-b-10 的"写端写得出坏
+ *                    文件"改为"**写端拒写**"（`XN_BAD_PARAM` + 出参逐字节未改写 +
+ *                    Arena 未分配）；② 新增 ⑪-b-11（四族 × 承载 × {`NaN`, `+Inf`,
+ *                    `-Inf`} ⇒ 校验入口与写入口**各自**报 `XN_BAD_PARAM`、`diag`
+ *                    与出参**逐字节未改写**、Arena 未分配；反向判据 `0` / 负值不拒；
+ *                    合法路径逐位不变）；③ 新增 ⑪-b-12（**字节补丁**造两条"外来"
+ *                    坏文件 ⇒ 读端仍拒且 `out->project` 逐字节未改写——**写端拒写
+ *                    后读回路径的覆盖不丢**）；④ ⑪-b-10 的"装夹族带 `NaN` 不得
+ *                    被拒"一条**改写**为"**也被拒**"（装夹族自 rev8 起并入）。
+ *                    **未新增用例名**（用例声明清单在 `tests/Framework/TestMain.cpp`，
+ *                    不在本组独占范围）。
  *      2026-10-20  rev7  0.2.0 清单第 3 项 + 第 10 项（前半）：并入**归档两入口的
  *                    `limits` 参数**（说明段 ⑩）与**读回路径的非有限拒绝**（说明段
  *                    ⑪）的判别性断言——前者：收紧 ⇒ `XN_IO_LIMIT` + 出参未改写 +
@@ -214,6 +244,48 @@ int32_t MakePayload(uint8_t* buf, int32_t n)
 /// 容器内的段标签（与 `src/IO/Archive.cpp` 的 `kTagArchMeta` / `kTagPayload` 对应）。
 constexpr uint32_t kTagArchMeta = 0x4D484341u;   ///< "ARCHM"（小端读）
 constexpr uint32_t kTagPayload  = 0x444C4150u;   ///< "PAYLD"（小端读）
+
+/// 工程文件的段标签（**与 `src/IO/Project.cpp` 的 `TagFromName` 同规则**：每字符
+/// 6 bit，`A`..`Z` → 1..26，**首字符在低位**；5 字符占 30 bit ⇒ 可逆、无碰撞）。
+constexpr uint32_t ProjectTag(const char* name)
+{
+    uint32_t tag = 0;
+    for (int32_t i = 0; i < 5; ++i) {
+        const char ch = name[i];
+        const uint32_t v = (ch >= 'A' && ch <= 'Z')
+                               ? static_cast<uint32_t>(ch - 'A' + 1)
+                               : 0u;
+        tag |= v << (6 * i);
+    }
+    return tag;
+}
+
+/// 写小端 64 位**实数**（IEEE-754 binary64 的字节序）。
+void PutLeF64(uint8_t* p, double v)
+{
+    uint64_t bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    PutLe64(p, bits);
+}
+
+/// 在字节流里找**小端实数**的字节模式（**测试自带的探针**：不依赖被测代码的内部
+/// 布局 ⇒ 字节级定位）。
+///
+/// @param[in] p   字节流。
+/// @param[in] n   字节数。
+/// @param[in] v   目标实数。
+/// @return 首个匹配的下标；-1 = 未找到。
+int64_t FindLeF64(const uint8_t* p, int64_t n, double v)
+{
+    uint8_t pat[8];
+    PutLeF64(pat, v);
+    for (int64_t i = 0; i + 8 <= n; ++i) {
+        if (memcmp(p + i, pat, 8) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
 
 } // namespace
 
@@ -1339,28 +1411,31 @@ XN_TEST(Unit, IoFormatFailurePaths)
                     bad.operations = &o2;
 
                     XnBytes badBytes;
-                    memset(&badBytes, 0, sizeof(badBytes));
+                    memset(&badBytes, 0x5A, sizeof(badBytes));
                     badBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
-                    /* ⚠️ 写端**尚未**对称（待裁项 ⑪）⇒ 这里写得出"坏文件"。 */
-                    XN_CHECK_STATUS(XnProject_Write(&bad, nullptr, arena, &badBytes));
-                    XN_REQUIRE_TRUE(badBytes.bytes > 0);
-
-                    XnProjectLoad load;
-                    memset(&load, 0x5A, sizeof(load));
-                    load.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
-                    const XnProject projBefore = load.project;
-                    XN_CHECK_STATUS_EQ(XnProject_Read(badBytes.data, badBytes.bytes, nullptr,
-                                                       arena, &load),
+                    badBytes.bytes = 777;                       // 哨兵
+                    const XnBytes bytesBefore = badBytes;
+                    const int64_t arenaBefore = XnArena_Bytes(arena);
+                    /* ⚠️ **rev9（W106）起写端对称**：W100 时写端**原样写出** ⇒ 这里
+                     *   写得出"坏文件"（读端随后才拒）；rev9 把同一判据搬到**校验
+                     *   入口** ⇒ `XnProject_Write` 写盘前**必先**调
+                     *   `XnProject_Validate` ⇒ **写不进去** ⇒ "写成功却读不回来"的
+                     *   **自相矛盾**状态**不再存在**。
+                     *   ⇒ 读回路径的覆盖改由**字节补丁**造"外来"坏文件完成
+                     *   （⑪-b-12）。码 `XN_BAD_PARAM`（与读回路径**同码**）、
+                     *   **出参逐字节未改写**、Arena **未分配**。 */
+                    XN_CHECK_STATUS_EQ(XnProject_Write(&bad, nullptr, arena, &badBytes),
                                        XN_BAD_PARAM);
-                    XN_CHECK_TRUE(memcmp(&load.project, &projBefore, sizeof(XnProject)) == 0);
-                    XN_CHECK_EQ(load.diag.fault, XN_IOFAULT_MALFORMED);
+                    XN_CHECK_TRUE(memcmp(&badBytes, &bytesBefore, sizeof(badBytes)) == 0);
+                    XN_CHECK_EQ(XnArena_Bytes(arena), arenaBefore);
                 }
             }
 
             /* ③ **反向判据**（防过度校验 ⇒ 防误拒合法调用方）：
-             *   ① **本波不判的族**（装夹族 `XnProjectSetup` 的 `stockSize`）带
-             *      `NaN` ⇒ **不得被拒**（读得进来）——本波只授权三族 ⇒ 装夹族
-             *      **维持原样**（待裁项 ⑩）；
+             *   ① **装夹族（`XnProjectSetup` 的 `stockSize`）带 `NaN`** ⇒
+             *      **rev9（W106）起也被拒**：W100 只授权三族 ⇒ 装夹族**维持原样**
+             *      （待裁项 ⑩）；本波把**装夹族**一并纳入 ⇒ 读 / 校验 / 写三条
+             *      路径**同口径**（写端**拒写**、读端**解码即拒**）。
              *   ② **合法但"看起来非法"的值域**（`0` / 负数）⇒ **不得被拒**
              *      （只判非有限，不判值域）。 */
             {
@@ -1375,22 +1450,30 @@ XN_TEST(Unit, IoFormatFailurePaths)
                 stp.name = "S1";
                 stp.stockSolidId = -1;
                 stp.fixtureSolidId = -1;
-                stp.stockSize.x = kNan;                     // 装夹族：本波**不判**
+                stp.stockSize.x = kNan;                     // 装夹族：**rev9 起也判**
                 stp.fixtureClearance.y = 0.0;
                 XnProject withSetup = base;
                 withSetup.nSetups = 1;
                 withSetup.setups = &stp;
 
+                /* ① 装夹族带 `NaN` ⇒ 校验入口与写入口**各自**拒（`XN_BAD_PARAM`）。 */
+                XnProjectDiag sdiag;
+                memset(&sdiag, 0x5A, sizeof(sdiag));
+                sdiag.structSize = static_cast<int32_t>(sizeof(XnProjectDiag));
+                const XnProjectDiag sdiagBefore = sdiag;
+                XN_CHECK_STATUS_EQ(XnProject_Validate(&withSetup, nullptr, &sdiag),
+                                   XN_BAD_PARAM);
+                XN_CHECK_TRUE(memcmp(&sdiag, &sdiagBefore, sizeof(sdiag)) == 0);
                 XnBytes sb;
-                memset(&sb, 0, sizeof(sb));
+                memset(&sb, 0x5A, sizeof(sb));
                 sb.structSize = static_cast<int32_t>(sizeof(XnBytes));
-                XN_CHECK_STATUS(XnProject_Write(&withSetup, nullptr, arena, &sb));
-                XN_REQUIRE_TRUE(sb.bytes > 0);
-                XnProjectLoad sload;
-                memset(&sload, 0, sizeof(sload));
-                sload.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
-                XN_CHECK_STATUS(XnProject_Read(sb.data, sb.bytes, nullptr, arena, &sload));
-                XN_CHECK_EQ(sload.project.nSetups, 1);
+                sb.bytes = 777;                              // 哨兵
+                const XnBytes sbBefore = sb;
+                const int64_t arenaBefore = XnArena_Bytes(arena);
+                XN_CHECK_STATUS_EQ(XnProject_Write(&withSetup, nullptr, arena, &sb),
+                                   XN_BAD_PARAM);
+                XN_CHECK_TRUE(memcmp(&sb, &sbBefore, sizeof(sb)) == 0);
+                XN_CHECK_EQ(XnArena_Bytes(arena), arenaBefore);
 
                 /* ② 值域合法（`0` / 负数）⇒ 三族仍读得进来。 */
                 XnProjectMachine m3 = mach;
@@ -1417,9 +1500,434 @@ XN_TEST(Unit, IoFormatFailurePaths)
                 XN_CHECK_EQ(lload.project.nTools, 1);
                 XN_CHECK_EQ(lload.project.nOperations, 1);
             }
-            XN_NOTE("0.2.0 第 10 项实测：机床/刀具/工序三族的浮点承载带 NaN/±Inf ⇒ 读端"
-                    "报 XN_BAD_PARAM 且 out->project 逐字节未改写；装夹族（不判）与合法"
-                    "值域（0/负数）仍读得进来");
+            XN_NOTE("0.2.0 第 10 项（前半）实测：机床/刀具/工序三族的浮点承载带 NaN/±Inf ⇒ "
+                    "写端已对称拒写（XN_BAD_PARAM，出参逐字节未改写、Arena 未分配）；"
+                    "合法值域（0/负数）仍读得进来");
+        }
+
+        /* ⑪-b-11 **0.2.0 第 10 项（后半）：写端对称 + 装夹族并入**（W106）——
+         *   W100 已让**读回路径**拒非有限（机床 / 刀具 / 工序三族），但**写端仍原样
+         *   写出** ⇒ 引擎仍能写出"**自己读不回来**"的工程文件 ⇒ **写成功却读失败**
+         *   的**自相矛盾**状态仍在（W74 裁决 ① 同形）。
+         *   ⇒ 同一判据（位级 `IsFiniteF64`，与读回路径**同口径**）搬到**校验入口**
+         *   `XnProject_Validate`；`XnProject_Write` 写盘前**必先**调它 ⇒ **写端自动
+         *   对称**（"写不进去" ⇒ 不再存在"写成功却读不回来"）。
+         *   ① **四族**（机床 / 刀具 / 工序 / **装夹**）各取若干承载置 `NaN` / `±Inf`
+         *      ⇒ 校验入口与写入口**各自**报 **`XN_BAD_PARAM`**（与读回路径**同码**）、
+         *      `diag` 与出参**逐字节未改写**、Arena **未分配**；
+         *   ② **反向判据**：`0` / 负值 ⇒ **不拒**（只判非有限，不判值域）；
+         *   ③ **合法路径逐位不变**（D-93）：四族全有限的工程照常写 / 照常读，
+         *      浮点**逐位相同**。 */
+        {
+            const double kNan = std::numeric_limits<double>::quiet_NaN();
+            const double kInf = std::numeric_limits<double>::infinity();
+            const double kBad[3] = { kNan, kInf, -kInf };
+
+            /* 造一条**四族齐全**的自洽工程：1 机床 + 1 刀 + 1 装夹 + 1 工序（带 1 参数）。 */
+            XnProjectMachine mach;
+            memset(&mach, 0, sizeof(mach));
+            mach.structSize = static_cast<int32_t>(sizeof(XnProjectMachine));
+            mach.id = 11;
+            mach.settleTimeMs = 100;
+            mach.name = "M1";
+            mach.chain.nJoints = 3;
+            mach.chain.kin = XN_KIN_3AXIS;
+            mach.spindle.rpmMin = 1000;
+            mach.spindle.rpmMax = 8000;
+            mach.spindle.powerKw = 15.0;
+            mach.spindle.torqueNm = 80.0;
+            mach.feedOverride = 1.0;
+            mach.rapidOverride = 1.0;
+
+            XnProjectTool tool;
+            memset(&tool, 0, sizeof(tool));
+            tool.structSize = static_cast<int32_t>(sizeof(XnProjectTool));
+            tool.id = 21;
+            tool.number = 1;
+            tool.gauge = 1;
+            tool.kind = XN_TOOL_MILL;
+            tool.geom = XN_GEOM_FLAT;
+            tool.name = "T1";
+            tool.dia = 10.0;
+            tool.cornerR = 0.5;
+            tool.fluteLen = 20.0;
+            tool.fluteZ = 3.0;
+            tool.shankDia = 6.0;
+            tool.fluteToHolder = 25.0;
+            tool.fluteRake = 0.0;
+            tool.fluteHelix = 30.0;
+            tool.wearR = 0.0;
+            tool.maxVc = 120.0;
+            tool.maxFz = 0.05;
+            tool.maxAe = 2.0;
+            tool.maxAp = 5.0;
+            tool.balance = 0.0;
+
+            XnProjectSetup stp;
+            memset(&stp, 0, sizeof(stp));
+            stp.structSize = static_cast<int32_t>(sizeof(XnProjectSetup));
+            stp.id = 41;
+            stp.machineId = mach.id;                         // 引用闭合
+            stp.partId = -1;
+            stp.seq = 1;
+            stp.stockType = XN_STOCK_BLOCK;
+            stp.name = "S1";
+            stp.stockSolidId = -1;
+            stp.fixtureSolidId = -1;
+            stp.stockSize.x = 100.0;
+            stp.stockSize.y = 80.0;
+            stp.stockSize.z = 40.0;
+            stp.fixtureClearance.x = 2.0;
+            stp.fixtureClearance.y = 2.0;
+            stp.fixtureClearance.z = 2.0;
+
+            XnProjectParam prm;
+            memset(&prm, 0, sizeof(prm));
+            prm.structSize = static_cast<int32_t>(sizeof(XnProjectParam));
+            prm.type = XN_PROJPARAM_REAL;
+            prm.key = "stepdown";
+            prm.text = nullptr;
+            prm.num = 1.5;
+            prm.refId = -1;
+            prm.vec[0] = 0.5;
+            prm.vec[1] = 0.0;
+            prm.vec[2] = 0.0;
+
+            XnProjectOperation op;
+            memset(&op, 0, sizeof(op));
+            op.structSize = static_cast<int32_t>(sizeof(XnProjectOperation));
+            op.id = 31;
+            op.groupId = -1;                                // 无工序组（-1 = 无，合法）
+            op.toolId = tool.id;                            // 引用闭合
+            op.number = 1;
+            op.seq = 1;
+            op.enabled = 1;
+            op.simulated = 0;
+            op.stockAllow = 0.5;
+            op.strategyVersion = 1;
+            op.strategy = "profile";
+            op.comment = nullptr;
+            op.nParams = 1;
+            op.params = &prm;
+
+            XnProject base;
+            memset(&base, 0, sizeof(base));
+            base.structSize = static_cast<int32_t>(sizeof(XnProject));
+            base.meta.structSize = static_cast<int32_t>(sizeof(XnProjectMeta));
+            base.meta.versionMajor = 1;
+            base.meta.versionMinor = 0;
+            base.meta.unit = XN_UNIT_MM;
+            base.meta.feedUnit = XN_UNIT_MM_MIN;
+            base.meta.strategyVersion = 1;
+            base.nMachines = 1;
+            base.machines = &mach;
+            base.nTools = 1;
+            base.tools = &tool;
+            base.nSetups = 1;
+            base.setups = &stp;
+            base.nOperations = 1;
+            base.operations = &op;
+
+            /* ① 四族 × 承载 × {`NaN`, `+Inf`, `-Inf`} ⇒ 校验入口与写入口**各自**拒。 */
+            /* 承载清单（族 → 字段）：机床·主轴功率 / 机床·工件系偏置 / 机床·关节
+             *   行程 / 机床·限位加速度 / 机床·进给倍率 / 机床·工件系原点 /
+             *   刀具·直径 / 工序·留量 / 工序·参数数值 / 工序·参数向量 /
+             *   **装夹·毛坯尺寸** / **装夹·夹具间隙** / **装夹·毛坯坐标系原点**。 */
+            for (int32_t carrier = 0; carrier < 13; ++carrier) {
+                for (int32_t b = 0; b < 3; ++b) {
+                    XnProjectMachine m2 = mach;
+                    XnProjectTool t2 = tool;
+                    XnProjectOperation o2 = op;
+                    XnProjectParam p2 = prm;
+                    XnProjectSetup s2 = stp;
+                    o2.params = &p2;
+                    switch (carrier) {
+                        case 0: m2.spindle.powerKw = kBad[b]; break;      // 机床·主轴功率
+                        case 1: m2.wcs.shift[1] = kBad[b]; break;           // 机床·工件系偏置
+                        case 2: m2.chain.joints[0].minT = kBad[b]; break;  // 机床·关节行程
+                        case 3: m2.limit.accel[3] = kBad[b]; break;        // 机床·限位加速度
+                        case 4: m2.feedOverride = kBad[b]; break;          // 机床·进给倍率
+                        case 5: m2.wcs.frame.origin.x = kBad[b]; break;    // 机床·工件系原点
+                        case 6: t2.dia = kBad[b]; break;                    // 刀具·直径
+                        case 7: o2.stockAllow = kBad[b]; break;            // 工序·留量
+                        case 8: p2.num = kBad[b]; break;                    // 工序·参数数值
+                        case 9: p2.vec[1] = kBad[b]; break;                // 工序·参数向量
+                        case 10: s2.stockSize.x = kBad[b]; break;           // 装夹·毛坯尺寸
+                        case 11: s2.fixtureClearance.y = kBad[b]; break;   // 装夹·夹具间隙
+                        default: s2.stockFrame.origin.z = kBad[b]; break;   // 装夹·毛坯系原点
+                    }
+                    XnProject bad = base;
+                    bad.machines = &m2;
+                    bad.tools = &t2;
+                    bad.operations = &o2;
+                    bad.setups = &s2;
+
+                    /* 校验入口：`XN_BAD_PARAM`（与读回路径**同码**）+ `diag`
+                     *   **逐字节未改写**（铁律 ①：失败路径不改写调用方出参）。 */
+                    XnProjectDiag bDiag;
+                    memset(&bDiag, 0x5A, sizeof(bDiag));
+                    bDiag.structSize = static_cast<int32_t>(sizeof(XnProjectDiag));
+                    const XnProjectDiag diagBefore = bDiag;
+                    XN_CHECK_STATUS_EQ(XnProject_Validate(&bad, nullptr, &bDiag),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_TRUE(memcmp(&bDiag, &diagBefore, sizeof(bDiag)) == 0);
+
+                    /* 写入口：**同一码**、出参**逐字节未改写**、Arena **未分配**
+                     *   （拒绝**早于任何分配与落笔** ⇒ "写不进去"）。 */
+                    XnBytes bBytes;
+                    memset(&bBytes, 0x5A, sizeof(bBytes));
+                    bBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+                    bBytes.bytes = 777;                        // 哨兵
+                    const XnBytes bytesBefore = bBytes;
+                    const int64_t arenaBefore = XnArena_Bytes(arena);
+                    XN_CHECK_STATUS_EQ(XnProject_Write(&bad, nullptr, arena, &bBytes),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_TRUE(memcmp(&bBytes, &bytesBefore, sizeof(bBytes)) == 0);
+                    XN_CHECK_EQ(XnArena_Bytes(arena), arenaBefore);
+                }
+            }
+
+            /* ② **反向判据**（防过度校验 ⇒ 防误拒合法调用方）：`0` 与负值是**合法**
+             *   值域 ⇒ **不得被拒**（只判非有限，不判值域）。 */
+            {
+                XnProjectMachine m3 = mach;
+                m3.feedOverride = 0.0;                       // 0 = 合法
+                m3.rapidOverride = -1.0;                     // 负数 = 合法
+                XnProjectTool t3 = tool;
+                t3.dia = 0.0;                                // 0 = 合法
+                t3.wearR = -0.5;                             // 负数 = 合法
+                XnProjectOperation o3 = op;
+                o3.stockAllow = -0.5;                        // 负数 = 合法
+                XnProjectParam p3 = prm;
+                p3.num = 0.0;                               // 0 = 合法
+                p3.vec[1] = -1.0;                           // 负数 = 合法
+                o3.params = &p3;
+                XnProjectSetup s3 = stp;
+                s3.stockSize.x = 0.0;                       // 0 = 合法
+                s3.fixtureClearance.y = -1.0;               // 负数 = 合法
+                XnProject legal = base;
+                legal.machines = &m3;
+                legal.tools = &t3;
+                legal.operations = &o3;
+                legal.setups = &s3;
+
+                XnProjectDiag oDiag;
+                memset(&oDiag, 0, sizeof(oDiag));
+                oDiag.structSize = static_cast<int32_t>(sizeof(XnProjectDiag));
+                XN_CHECK_STATUS_EQ(XnProject_Validate(&legal, nullptr, &oDiag), XN_OK);
+                XnBytes oBytes;
+                memset(&oBytes, 0, sizeof(oBytes));
+                oBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+                XN_CHECK_STATUS(XnProject_Write(&legal, nullptr, arena, &oBytes));
+                XN_REQUIRE_TRUE(oBytes.bytes > 0);
+                XnProjectLoad oLoad;
+                memset(&oLoad, 0, sizeof(oLoad));
+                oLoad.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+                XN_CHECK_STATUS(XnProject_Read(oBytes.data, oBytes.bytes, nullptr, arena,
+                                               &oLoad));
+                XN_CHECK_EQ(oLoad.project.nSetups, 1);
+            }
+
+            /* ③ **合法路径逐位不变**（D-93）：四族全有限的工程照常写、照常读，
+             *   四族的浮点承载**逐位相同**（守卫是纯判据 ⇒ 不扰动合法写入）。 */
+            {
+                XnBytes good;
+                memset(&good, 0, sizeof(good));
+                good.structSize = static_cast<int32_t>(sizeof(XnBytes));
+                XN_CHECK_STATUS(XnProject_Write(&base, nullptr, arena, &good));
+                XN_REQUIRE_TRUE(good.bytes > 0);
+                XnProjectLoad load;
+                memset(&load, 0, sizeof(load));
+                load.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+                XN_CHECK_STATUS(XnProject_Read(good.data, good.bytes, nullptr, arena, &load));
+                XN_CHECK_EQ(load.project.nMachines, 1);
+                XN_CHECK_EQ(load.project.nTools, 1);
+                XN_CHECK_EQ(load.project.nSetups, 1);
+                XN_CHECK_EQ(load.project.nOperations, 1);
+                XN_REQUIRE_TRUE(load.project.machines != nullptr);
+                XN_REQUIRE_TRUE(load.project.tools != nullptr);
+                XN_REQUIRE_TRUE(load.project.setups != nullptr);
+                XN_REQUIRE_TRUE(load.project.operations != nullptr);
+                {
+                    double got = load.project.machines[0].spindle.powerKw;
+                    double want = 15.0;
+                    XN_CHECK_TRUE(memcmp(&got, &want, sizeof(double)) == 0);
+                    got = load.project.tools[0].dia;
+                    want = 10.0;
+                    XN_CHECK_TRUE(memcmp(&got, &want, sizeof(double)) == 0);
+                    got = load.project.setups[0].stockSize.x;
+                    want = 100.0;
+                    XN_CHECK_TRUE(memcmp(&got, &want, sizeof(double)) == 0);
+                    got = load.project.operations[0].stockAllow;
+                    want = 0.5;
+                    XN_CHECK_TRUE(memcmp(&got, &want, sizeof(double)) == 0);
+                }
+            }
+            XN_NOTE("0.2.0 第 10 项（后半）实测：四族（机床/刀具/工序/装夹）承载带 "
+                    "NaN/±Inf ⇒ 校验入口与写入口均报 XN_BAD_PARAM，diag 与出参逐字节"
+                    "未改写、Arena 未分配；0 与负值仍合法；合法路径逐位不变");
+        }
+
+        /* ⑪-b-12 **读回路径仍然拒**（W100 的成果**不得因写端对称而失去覆盖**）——
+         *   写端拒写 ⇒ 引擎**再也造不出**"自己读不回来"的工程文件 ⇒ 读回路径的
+         *   非有限拒绝**无法**再用 `XnProject_Write` 造坏文件。
+         *   ⇒ 本块用**字节补丁**造一条"**外来**"的坏工程文件（模拟别的工具写出的
+         *   文件）：① 写一条**合法**工程（两个字段放**唯一标记值**）⇒ ② 解析容器、
+         *   取出目标段的**载荷** ⇒ ③ 在载荷里把标记值的**字节**就地改成 `NaN` ⇒
+         *   ④ 用 `XnFormat_Build` **重算段 CRC 与头 CRC** ⇒ ⑤ 读端必须拒
+         *   （`XN_BAD_PARAM`）且 `out->project` **逐字节未改写**。
+         *   两族各来一次：**机床**（W100 已覆盖）与**装夹**（rev9 新纳入）。 */
+        {
+            const double kNan = std::numeric_limits<double>::quiet_NaN();
+            const double kMarkMach = 1234.5678;   // 唯一标记（字节模式唯一）
+            const double kMarkSetup = 321.125;     // 唯一标记
+
+            XnProjectMachine mach;
+            memset(&mach, 0, sizeof(mach));
+            mach.structSize = static_cast<int32_t>(sizeof(XnProjectMachine));
+            mach.id = 11;
+            mach.name = "M1";
+            mach.chain.nJoints = 3;
+            mach.chain.kin = XN_KIN_3AXIS;
+            mach.spindle.rpmMin = 1000;
+            mach.spindle.rpmMax = 8000;
+            mach.spindle.powerKw = kMarkMach;     // ← 标记
+            mach.spindle.torqueNm = 80.0;
+            mach.feedOverride = 1.0;
+            mach.rapidOverride = 1.0;
+
+            XnProjectSetup stp;
+            memset(&stp, 0, sizeof(stp));
+            stp.structSize = static_cast<int32_t>(sizeof(XnProjectSetup));
+            stp.id = 41;
+            stp.machineId = mach.id;
+            stp.partId = -1;
+            stp.seq = 1;
+            stp.stockType = XN_STOCK_BLOCK;
+            stp.name = "S1";
+            stp.stockSolidId = -1;
+            stp.fixtureSolidId = -1;
+            stp.stockSize.x = kMarkSetup;         // ← 标记
+            stp.stockSize.y = 80.0;
+            stp.stockSize.z = 40.0;
+
+            XnProject proj;
+            memset(&proj, 0, sizeof(proj));
+            proj.structSize = static_cast<int32_t>(sizeof(XnProject));
+            proj.meta.structSize = static_cast<int32_t>(sizeof(XnProjectMeta));
+            proj.meta.versionMajor = 1;
+            proj.meta.versionMinor = 0;
+            proj.meta.unit = XN_UNIT_MM;
+            proj.meta.feedUnit = XN_UNIT_MM_MIN;
+            proj.meta.strategyVersion = 1;
+            proj.nMachines = 1;
+            proj.machines = &mach;
+            proj.nSetups = 1;
+            proj.setups = &stp;
+
+            /* ① 写一条**合法**工程（此时一切有限 ⇒ 写端放行）。 */
+            XnBytes good;
+            memset(&good, 0, sizeof(good));
+            good.structSize = static_cast<int32_t>(sizeof(XnBytes));
+            XN_CHECK_STATUS(XnProject_Write(&proj, nullptr, arena, &good));
+            XN_REQUIRE_TRUE(good.bytes > 0);
+
+            /* ② 解析容器 ⇒ 取八段载荷。 */
+            XnFormatView view;
+            memset(&view, 0, sizeof(view));
+            view.structSize = static_cast<int32_t>(sizeof(XnFormatView));
+            XN_CHECK_STATUS(XnFormat_Parse(good.data, good.bytes, nullptr, arena, &view));
+
+            const uint32_t tags[8] = { ProjectTag("META"), ProjectTag("RESRC"),
+                                       ProjectTag("MACH"), ProjectTag("TOOL"),
+                                       ProjectTag("SETUP"), ProjectTag("GROUP"),
+                                       ProjectTag("OPER"), ProjectTag("PATH") };
+            XnFormatSegment segs[8];
+            memset(segs, 0, sizeof(segs));
+            for (int32_t i = 0; i < 8; ++i) {
+                const uint8_t* sec = nullptr;
+                int64_t secBytes = 0;
+                XN_CHECK_STATUS(XnFormat_Section(&view, tags[i], &sec, &secBytes));
+                segs[i].structSize = static_cast<int32_t>(sizeof(XnFormatSegment));
+                segs[i].tag = tags[i];
+                segs[i].flags = 0;
+                segs[i].data = sec;
+                segs[i].bytes = secBytes;
+            }
+
+            /* ③ 打补丁：把目标段里的标记值就地改成 `NaN`（**两族各做一份**——
+             *   读端按段序解码 ⇒ 若同一份文件里两族都坏，**先坏的那族**会先被拒
+             *   ⇒ 后一族**测不到** ⇒ 必须拆成两份独立的外来文件）。 */
+            const int32_t kMachSeg = 2;
+            const int32_t kSetupSeg = 4;
+            const uint8_t* machOrig = segs[kMachSeg].data;
+            const uint8_t* setupOrig = segs[kSetupSeg].data;
+
+            /* ③-a 机床族：标记值 → `NaN`（SETUP 段保持**原样**）。 */
+            XnBytes badMach;
+            {
+                uint8_t* copy = nullptr;
+                XN_CHECK_STATUS(XnArena_Alloc(arena, segs[kMachSeg].bytes, 1,
+                                              reinterpret_cast<void**>(&copy)));
+                XN_REQUIRE_TRUE(copy != nullptr);
+                memcpy(copy, segs[kMachSeg].data, static_cast<size_t>(segs[kMachSeg].bytes));
+                const int64_t off = FindLeF64(copy, segs[kMachSeg].bytes, kMarkMach);
+                XN_REQUIRE_TRUE(off >= 0);
+                PutLeF64(copy + off, kNan);
+                segs[kMachSeg].data = copy;
+                /* ④ 重算段 CRC 与头 CRC ⇒ 得到一条"外来"的坏工程文件。 */
+                memset(&badMach, 0, sizeof(badMach));
+                badMach.structSize = static_cast<int32_t>(sizeof(XnBytes));
+                XN_CHECK_STATUS(XnFormat_Build(segs, 8, nullptr, arena, &badMach));
+                XN_REQUIRE_TRUE(badMach.bytes > 0);
+                segs[kMachSeg].data = machOrig;   // 复位（下一份文件机床段保持原样）
+            }
+
+            /* ③-b 装夹族（rev9 新纳入）：标记值 → `NaN`（MACH 段保持**原样**）。 */
+            XnBytes badSetup;
+            {
+                uint8_t* copy = nullptr;
+                XN_CHECK_STATUS(XnArena_Alloc(arena, segs[kSetupSeg].bytes, 1,
+                                              reinterpret_cast<void**>(&copy)));
+                XN_REQUIRE_TRUE(copy != nullptr);
+                memcpy(copy, segs[kSetupSeg].data, static_cast<size_t>(segs[kSetupSeg].bytes));
+                const int64_t off = FindLeF64(copy, segs[kSetupSeg].bytes, kMarkSetup);
+                XN_REQUIRE_TRUE(off >= 0);
+                PutLeF64(copy + off, kNan);
+                segs[kSetupSeg].data = copy;
+                memset(&badSetup, 0, sizeof(badSetup));
+                badSetup.structSize = static_cast<int32_t>(sizeof(XnBytes));
+                XN_CHECK_STATUS(XnFormat_Build(segs, 8, nullptr, arena, &badSetup));
+                XN_REQUIRE_TRUE(badSetup.bytes > 0);
+                segs[kSetupSeg].data = setupOrig;   // 复位
+            }
+
+            /* ⑤ 读端必须拒（`XN_BAD_PARAM`）+ `out->project` **逐字节未改写**
+             *   + 诊断分类 = 记录非法。 */
+            {
+                XnProjectLoad load;
+                memset(&load, 0x5A, sizeof(load));
+                load.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+                const XnProject projBefore = load.project;
+                XN_CHECK_STATUS_EQ(XnProject_Read(badMach.data, badMach.bytes, nullptr, arena,
+                                                   &load),
+                                   XN_BAD_PARAM);
+                XN_CHECK_TRUE(memcmp(&load.project, &projBefore, sizeof(XnProject)) == 0);
+                XN_CHECK_EQ(load.diag.fault, XN_IOFAULT_MALFORMED);
+            }
+            {
+                XnProjectLoad load;
+                memset(&load, 0x5A, sizeof(load));
+                load.structSize = static_cast<int32_t>(sizeof(XnProjectLoad));
+                const XnProject projBefore = load.project;
+                XN_CHECK_STATUS_EQ(XnProject_Read(badSetup.data, badSetup.bytes, nullptr, arena,
+                                                   &load),
+                                   XN_BAD_PARAM);
+                XN_CHECK_TRUE(memcmp(&load.project, &projBefore, sizeof(XnProject)) == 0);
+                XN_CHECK_EQ(load.diag.fault, XN_IOFAULT_MALFORMED);
+            }
+            XN_NOTE("字节补丁造出的两条外来坏文件（机床族 / 装夹族各一份）⇒ 读端均报 "
+                    "XN_BAD_PARAM，out->project 逐字节未改写");
         }
 
         /* ⑪-c CL 文本导入：宿主收紧 `maxBytes = 16` ⇒ 必须被拒。 */
