@@ -86,6 +86,17 @@
  *  线程:   ctx-confined（写入器与导入结果均驻留调用方提供的 Arena）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W83：清掉"读枚举判越界"这一类 UB 的**残余读点**（D-109 ③）
+ *                    ——`XnMove` 是**公共结构体**、宿主**可以**构造 ⇒ 其枚举字段属
+ *                    **引擎外**的值 ⇒ 越界值**一读即 UB**（UBSan：`load of value 99,
+ *                    which is not a valid value for type 'XnMoveKind'`）⇒ "先读再判"
+ *                    的守卫**自身**成了缺陷。处置：新增 `sEnumRaw`（`memcpy` 只拷
+ *                    **对象表示**、**不做**枚举转换 ⇒ 越界值不触发 UB）⇒
+ *                    `HasArcFields` 形参取 **const 引用**（调用点不触发
+ *                    lvalue-to-rvalue 转换）⇒ `ValidateMove` / `SameMove` /
+ *                    文本导出 / 二进制导出**一律按整数值**判。
+ *                    **值域集合与错误码一字不动**（D-102 ①：仍报 `XN_CLFIELD_KIND`
+ *                    等，判据先后次序不变 ⇒ "首个违规字段"口径不变）。
  *      2026-10-20  rev5  **兑现** `CL.h:177` 的"输入数据"那一半（文件头 ⑤ 的
  *                    残留待裁）：`ImportText` **分配前**施加归一化后的
  *                    `opts->maxBytes`（超限 ⇒ `XN_IO_LIMIT` +
@@ -141,9 +152,29 @@ constexpr int32_t kNumBufBytes = 64;                 ///< 数值格式化缓冲�
 constexpr int32_t kTokenBufBytes = 64;               ///< 解析记号缓冲字节数
 constexpr double kAxisLenTol = 1e-9;                 ///< 单位向量长度判等容差
 
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
 /// 圆弧类 kind 集合（与 IR 实现一致，见文件头缺口 ①）。
-bool HasArcFields(XnMoveKind kind) {
-    return kind == XN_MOVE_ARC || kind == XN_MOVE_HELIX || kind == XN_MOVE_TROCHOID;
+///
+/// @note **按整数值判**（D-109 ③）：`kind` 是**公共结构体**的字段 ⇒ 宿主可构造
+///       ⇒ 属**引擎外**的值 ⇒ 越界值一读即 UB。形参取 **const 引用** ⇒ 调用点
+///       不触发 lvalue-to-rvalue 转换；体内按位取值后**按整数值**比。
+bool HasArcFields(const XnMoveKind& kind) {
+    const int32_t k = sEnumRaw(kind);                // **按位取值**（不读枚举值）
+    return k == XN_MOVE_ARC || k == XN_MOVE_HELIX || k == XN_MOVE_TROCHOID;
 }
 
 /// 归一化 `XnClOpts`（**返回局部副本**；绝不改写调用方的结构体）。
@@ -609,30 +640,41 @@ bool TextNextLine(TextParser* p, LineCursor* c) {
 // ── 记录校验（IR 不变量 + 字段取值域）────────────────────────────────────
 /// 校验一条 Move；返回**首个**违规字段（`XN_CLFIELD_NONE` = 合法）。
 XnClField ValidateMove(const XnMove& mv) {
-    if (mv.kind < XN_MOVE_RAPID || mv.kind > XN_MOVE_ARC_MORPH) {
+    /* **按位取值**（D-109 ③）：`XnMove` 是**公共结构体**、宿主**可以**构造 ⇒ 其
+       枚举字段属**引擎外**的值 ⇒ 越界值**一读即 UB** ⇒ "先读再判"的守卫**自身**
+       成了缺陷。故下面**按整数值**判 ⇒ **值域集合与错误码一字不动**（D-102 ①：
+       仍报 `XN_CLFIELD_KIND` / `_SPEEDMODE` / `_ARCPLANE` / `_ARCSENSE` / `_COMP` /
+       `_LINK`，且**判据的先后次序**不变 ⇒ "首个违规字段"的口径不变）。*/
+    const int32_t kindRaw = sEnumRaw(mv.kind);        // **按位取值**（不读枚举值）
+    if (kindRaw < XN_MOVE_RAPID || kindRaw > XN_MOVE_ARC_MORPH) {
         return XN_CLFIELD_KIND;
     }
     if (mv.tool < 0) {
         return XN_CLFIELD_TOOL;
     }
-    if (mv.speedMode != XN_SPEED_RPM && mv.speedMode != XN_SPEED_SURFACE) {
+    const int32_t speedRaw = sEnumRaw(mv.speedMode);  // **按位取值**（不读枚举值）
+    if (speedRaw != XN_SPEED_RPM && speedRaw != XN_SPEED_SURFACE) {
         return XN_CLFIELD_SPEEDMODE;
     }
-    if (mv.arcPlane != XN_ARC_NONE && mv.arcPlane != XN_ARC_XY &&
-        mv.arcPlane != XN_ARC_XZ && mv.arcPlane != XN_ARC_YZ) {
+    const int32_t planeRaw = sEnumRaw(mv.arcPlane);   // **按位取值**（不读枚举值）
+    if (planeRaw != XN_ARC_NONE && planeRaw != XN_ARC_XY &&
+        planeRaw != XN_ARC_XZ && planeRaw != XN_ARC_YZ) {
         return XN_CLFIELD_ARCPLANE;
     }
-    if (mv.arcSense != XN_ARC_CCW && mv.arcSense != XN_ARC_CW) {
+    const int32_t senseRaw = sEnumRaw(mv.arcSense);   // **按位取值**（不读枚举值）
+    if (senseRaw != XN_ARC_CCW && senseRaw != XN_ARC_CW) {
         return XN_CLFIELD_ARCSENSE;
     }
     if (mv.arcFull != 0 && mv.arcFull != 1) {
         return XN_CLFIELD_ARCFULL;
     }
-    if (mv.comp != XN_COMP_OFF && mv.comp != XN_COMP_LEFT && mv.comp != XN_COMP_RIGHT) {
+    const int32_t compRaw = sEnumRaw(mv.comp);        // **按位取值**（不读枚举值）
+    if (compRaw != XN_COMP_OFF && compRaw != XN_COMP_LEFT && compRaw != XN_COMP_RIGHT) {
         return XN_CLFIELD_COMP;
     }
-    if (mv.link != XN_LINK_NONE && mv.link != XN_LINK_CUT && mv.link != XN_LINK_RETRACT &&
-        mv.link != XN_LINK_SUB_BEGIN && mv.link != XN_LINK_SUB_END) {
+    const int32_t linkRaw = sEnumRaw(mv.link);        // **按位取值**（不读枚举值）
+    if (linkRaw != XN_LINK_NONE && linkRaw != XN_LINK_CUT && linkRaw != XN_LINK_RETRACT &&
+        linkRaw != XN_LINK_SUB_BEGIN && linkRaw != XN_LINK_SUB_END) {
         return XN_CLFIELD_LINK;
     }
     if (mv.jointValid != 0 && mv.jointValid != 1) {
@@ -681,7 +723,7 @@ XnClField ValidateMove(const XnMove& mv) {
 
 /// 逐位比较两条记录（**排除** `structSize` 与保留位 `pad0`）。
 bool SameMove(const XnMove& l, const XnMove& r, XnClField* field) {
-    if (l.kind != r.kind) { *field = XN_CLFIELD_KIND; return false; }
+    if (sEnumRaw(l.kind) != sEnumRaw(r.kind)) { *field = XN_CLFIELD_KIND; return false; }
     if (l.tool != r.tool) { *field = XN_CLFIELD_TOOL; return false; }
     if (!SameF64(l.pt.x, r.pt.x) || !SameF64(l.pt.y, r.pt.y) ||
         !SameF64(l.pt.z, r.pt.z)) {
@@ -694,11 +736,20 @@ bool SameMove(const XnMove& l, const XnMove& r, XnClField* field) {
         return false;
     }
     if (!SameF64(l.feed, r.feed)) { *field = XN_CLFIELD_FEED; return false; }
-    if (l.speedMode != r.speedMode) { *field = XN_CLFIELD_SPEEDMODE; return false; }
+    if (sEnumRaw(l.speedMode) != sEnumRaw(r.speedMode)) {
+        *field = XN_CLFIELD_SPEEDMODE;
+        return false;
+    }
     if (!SameF64(l.rpm, r.rpm)) { *field = XN_CLFIELD_RPM; return false; }
     if (!SameF64(l.rpmMax, r.rpmMax)) { *field = XN_CLFIELD_RPMMAX; return false; }
-    if (l.arcPlane != r.arcPlane) { *field = XN_CLFIELD_ARCPLANE; return false; }
-    if (l.arcSense != r.arcSense) { *field = XN_CLFIELD_ARCSENSE; return false; }
+    if (sEnumRaw(l.arcPlane) != sEnumRaw(r.arcPlane)) {
+        *field = XN_CLFIELD_ARCPLANE;
+        return false;
+    }
+    if (sEnumRaw(l.arcSense) != sEnumRaw(r.arcSense)) {
+        *field = XN_CLFIELD_ARCSENSE;
+        return false;
+    }
     if (l.arcFull != r.arcFull) { *field = XN_CLFIELD_ARCFULL; return false; }
     if (!SameF64(l.center.x, r.center.x) || !SameF64(l.center.y, r.center.y) ||
         !SameF64(l.center.z, r.center.z)) {
@@ -706,8 +757,8 @@ bool SameMove(const XnMove& l, const XnMove& r, XnClField* field) {
         return false;
     }
     if (!SameF64(l.radius, r.radius)) { *field = XN_CLFIELD_RADIUS; return false; }
-    if (l.comp != r.comp) { *field = XN_CLFIELD_COMP; return false; }
-    if (l.link != r.link) { *field = XN_CLFIELD_LINK; return false; }
+    if (sEnumRaw(l.comp) != sEnumRaw(r.comp)) { *field = XN_CLFIELD_COMP; return false; }
+    if (sEnumRaw(l.link) != sEnumRaw(r.link)) { *field = XN_CLFIELD_LINK; return false; }
     if (l.jointValid != r.jointValid) { *field = XN_CLFIELD_JOINTVALID; return false; }
     if (!SameF64(l.a, r.a)) { *field = XN_CLFIELD_A; return false; }
     if (!SameF64(l.b, r.b)) { *field = XN_CLFIELD_B; return false; }
@@ -782,7 +833,7 @@ XnStatus ExportText(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena,
         }
         st = TextAppendLit(&tb, "M kind=");
         if (XN_SUCCEEDED(st)) {
-            st = TextAppendLit(&tb, kKindNames[static_cast<int32_t>(mv->kind)]);
+            st = TextAppendLit(&tb, kKindNames[sEnumRaw(mv->kind)]);
         }
         if (XN_SUCCEEDED(st)) {
             st = TextAppendLit(&tb, " tool=");
@@ -973,13 +1024,16 @@ XnStatus ExportBinary(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena
             out->moveIndex = i;
             return XN_IO_MALFORMED;
         }
-        const uint32_t kind = static_cast<uint32_t>(mv->kind);
+        /* **按位取值**（D-109 ③）：枚举字段**一读即 UB** ⇒ 越界值一读即 UB ⇒ 改
+           按位取整数值再转 `uint32_t`（**不做枚举转换**）⇒ 写出的字节与改前
+           **逐位相同**（域内取值本就非负 ⇒ 两种写法同值）。*/
+        const uint32_t kind = static_cast<uint32_t>(sEnumRaw(mv->kind));
         const int32_t tool = mv->tool;
-        const uint32_t spd = static_cast<uint32_t>(mv->speedMode);
-        const uint32_t plane = static_cast<uint32_t>(mv->arcPlane);
-        const uint32_t sense = static_cast<uint32_t>(mv->arcSense);
-        const uint32_t comp = static_cast<uint32_t>(mv->comp);
-        const uint32_t link = static_cast<uint32_t>(mv->link);
+        const uint32_t spd = static_cast<uint32_t>(sEnumRaw(mv->speedMode));
+        const uint32_t plane = static_cast<uint32_t>(sEnumRaw(mv->arcPlane));
+        const uint32_t sense = static_cast<uint32_t>(sEnumRaw(mv->arcSense));
+        const uint32_t comp = static_cast<uint32_t>(sEnumRaw(mv->comp));
+        const uint32_t link = static_cast<uint32_t>(sEnumRaw(mv->link));
         const uint32_t jv = static_cast<uint32_t>(mv->jointValid);
         const uint32_t full = static_cast<uint32_t>(mv->arcFull);
         const uint32_t pad = 0u;

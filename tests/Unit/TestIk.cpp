@@ -1416,8 +1416,129 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
         XN_CHECK_STATUS(XnIk_Solve(mach, &tipR, &axR, &mism, &rOk));
     }
 
+    // ═══ ⑫ 刀尖 / 刀轴的**三分量**（W81 组 P0：12 个无守卫键）════════════
+    //
+    // `tip` / `axis` 是 `XnVec3`（`XnAxis` 是它的**类型别名** ⇒ 同一组三分量）。
+    // 改前这 12 键**实现读了却没有非有限守卫** ⇒ 危害实测（W80 探针）：
+    // ① `XnSingular_Detect(axis=NaN)` ⇒ `XN_OK`、cause=**0**（`XN_SING_NONE`）、
+    //    mask=**0**、singDist=**90** ⇒ 奇异位形被**静默漏报**（D-98：漏报 = 过切）；
+    //    `axis=+Inf` ⇒ cause=1 但 mask=**0x2**（错轴）＝ **误报**。
+    // ② `XnIk_Solve` / `XnIk_SolveDetail`（tip=NaN）⇒ `XN_MACH_LIMIT(196611)`
+    //    ⇒ 误分类成"超行程"而非"参数非法"。
+    // ③ `XnIk_SolveIncremental`（tip=NaN）⇒ `XN_OK` 且 `det.joints[2..4]=NaN`
+    //    ⇒ **报成功却写出 NaN 关节角**（最严重 ⇒ NaN 进 NC）。
+    // 处置：非有限 ⇒ `XN_BAD_PARAM`，**置于任何落笔之前** ⇒ 出参逐字节未改写。
+    {
+        XnVec3 tipR;
+        XnAxis axR;
+        MakeReachablePose(mach, 0, &tipR, &axR);
+
+        /* ⑫a `XnSingular_Detect`：刀轴三分量非有限 ⇒ 拒 + **三个出参都未被改写**。
+         *
+         * 基线取**合法值**（而非哨兵）⇒ 断言"出参一字未动"时**不读非法枚举**
+         * （`cause` 若填哨兵 0x5A5A5A5A 则其枚举值越界 ⇒ 读它即 UB，D-109 ③）。
+         * 合法基线：T-T 链首关节零位轴 = (0,1,0) ⇒ axis = (0,1,0) 恰共线 ⇒
+         * cause = `XN_SING_AXIS_COLLINEAR`(1)、mask = 0x1、lockedAxis = 0、
+         * singDist = +0.0。 */
+        const XnAxis axSing = XnVec3{ 0.0, 1.0, 0.0 };
+        XnSingularReport repOk;
+        memset(&repOk, 0, sizeof(repOk));
+        repOk.structSize = static_cast<int32_t>(sizeof(XnSingularReport));
+        XN_CHECK_STATUS(XnSingular_Detect(mach, &axSing, &repOk));
+        XN_CHECK_EQ(static_cast<long long>(repOk.cause),
+                    static_cast<long long>(XN_SING_AXIS_COLLINEAR));
+        XN_CHECK_EQ(static_cast<long long>(repOk.lockedMask), 1LL);
+        XN_CHECK_EQ(static_cast<long long>(repOk.lockedAxis), 0LL);
+        XN_CHECK_EQ(BitsOf(repOk.singDist), static_cast<long long>(0x0000000000000000ULL));
+
+        for (int comp = 0; comp < 3; ++comp) {
+            for (int b = 0; b < 3; ++b) {
+                XnAxis axBad = axSing;
+                if (comp == 0) { axBad.x = bad[b].value; }
+                if (comp == 1) { axBad.y = bad[b].value; }
+                if (comp == 2) { axBad.z = bad[b].value; }
+
+                XnSingularReport rep;
+                memset(&rep, 0, sizeof(rep));
+                rep.structSize = static_cast<int32_t>(sizeof(XnSingularReport));
+                rep.cause = XN_SING_AXIS_COLLINEAR;      // 合法基线值
+                rep.lockedMask = 0x11;
+                rep.lockedAxis = 3;
+                rep.singDist = 12.5;
+                XN_CHECK_STATUS_EQ(XnSingular_Detect(mach, &axBad, &rep), XN_BAD_PARAM);
+                /* 三个出参**逐个**未被改写（失败路径不改写调用方出参）。 */
+                XN_CHECK_EQ(static_cast<long long>(rep.cause),
+                            static_cast<long long>(XN_SING_AXIS_COLLINEAR));
+                XN_CHECK_EQ(static_cast<long long>(rep.lockedMask), 0x11LL);
+                XN_CHECK_EQ(static_cast<long long>(rep.lockedAxis), 3LL);
+                XN_CHECK_EQ(BitsOf(rep.singDist), BitsOf(12.5));
+            }
+        }
+
+        /* ⑫b `XnIk_Solve` / `XnIk_SolveDetail` / `XnIk_SolveIncremental`：
+         * 刀尖与刀轴的**三分量**逐个取非有限值 ⇒ 拒 + 出参**载荷区**未改写。
+         * （改前：`XnIk_Solve`/`SolveDetail` 报 `XN_MACH_LIMIT`（误分类）、
+         *   `SolveIncremental` 报 `XN_OK` 且写出 NaN 关节角 ⇒ 本段的判别性就在
+         *   这三处返回值与出参上。） */
+        for (int slot = 0; slot < 2; ++slot) {         // 0 = tip, 1 = axis
+            for (int comp = 0; comp < 3; ++comp) {
+                for (int b = 0; b < 3; ++b) {
+                    XnVec3 tipBad = tipR;
+                    XnAxis axBad = axR;
+                    if (slot == 0) {
+                        if (comp == 0) { tipBad.x = bad[b].value; }
+                        if (comp == 1) { tipBad.y = bad[b].value; }
+                        if (comp == 2) { tipBad.z = bad[b].value; }
+                    } else {
+                        if (comp == 0) { axBad.x = bad[b].value; }
+                        if (comp == 1) { axBad.y = bad[b].value; }
+                        if (comp == 2) { axBad.z = bad[b].value; }
+                    }
+
+                    XnIkOpts ok = BaseIkOpts();
+
+                    XnIkResult rs;
+                    FillSentinel(&rs, sizeof(rs));
+                    rs.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+                    XN_CHECK_STATUS_EQ(XnIk_Solve(mach, &tipBad, &axBad, &ok, &rs),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_TRUE(AllSentinelAfterHead(&rs, sizeof(rs)));
+
+                    XnIkSolveDetail det;
+                    FillSentinel(&det, sizeof(det));
+                    det.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+                    XN_CHECK_STATUS_EQ(XnIk_SolveDetail(mach, &tipBad, &axBad, &ok, &det),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_TRUE(AllSentinelAfterHead(&det, sizeof(det)));
+
+                    XnIkSolveDetail inc;
+                    FillSentinel(&inc, sizeof(inc));
+                    inc.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+                    XN_CHECK_STATUS_EQ(XnIk_SolveIncremental(mach, &tipBad, &axBad, &ok, &inc),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_TRUE(AllSentinelAfterHead(&inc, sizeof(inc)));
+                }
+            }
+        }
+
+        /* ⑫c **零值 / 正常值路径逐位不变**（D-93：精确可表示量用位模式硬判据）：
+         * 零分量**不是**非法值（三轴机基线的 `axis = {0,0,1}` 已有两个零分量）
+         * ⇒ 本段只补一条"含零分量的刀尖照样解得出"的正向断言。 */
+        {
+            XnVec3 tipZero = tipR;
+            tipZero.x = 0.0;                           // 零分量：合法
+            XnIkResult rz;
+            memset(&rz, 0, sizeof(rz));
+            rz.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+            const XnIkOpts ok = BaseIkOpts();
+            XN_CHECK_STATUS(XnIk_Solve(mach, &tipZero, &axR, &ok, &rz));
+        }
+    }
+
     /* 覆盖矩阵如实披露（非有限样例 = %s / %s / %s；11 入口 × 各浮点槽位）。 */
     XN_NOTE("D-88/D-94 非有限入参矩阵：%s / %s / %s", bad[0].name, bad[1].name, bad[2].name);
+    XN_NOTE("W81 P0：刀尖/刀轴三分量守卫（XnSingular_Detect / XnIk_Solve / "
+            "XnIk_SolveDetail / XnIk_SolveIncremental）已补，12 键");
 }
 
 }  // namespace

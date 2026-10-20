@@ -89,6 +89,12 @@
  *  线程:   ctx-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W83：清掉"读枚举判越界"这一类 UB 的**残余读点**（D-109 ③）
+ *                    ——门面把 IR 的 Move 拷成局部副本 `t` 后，原先 `t.kind` 是
+ *                    **直读枚举**（`t.kind == XN_MOVE_ARC`）⇒ 越界值**一读即 UB**
+ *                    ⇒ 改 `sEnumRaw(t.kind)` **按位取值** + **按整数值**判 ⇒
+ *                    **判据集合一字不动**（D-102 ①：仍是"ARC / HELIX 才变换圆心"），
+ *                    合法值路径**逐位不变**。
  *      2026-10-20  rev5  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
  *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（W23a 实现组：门面编排 + WCS 变换 + 方言登记）
@@ -429,7 +435,12 @@ extern "C" XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp,
         XnMove t = *mv;
         TransformPos(&t.pt, opts);
         TransformDir(&t.axis, opts);
-        if ((t.kind == XN_MOVE_ARC) || (t.kind == XN_MOVE_HELIX)) {
+        /* **按位取值**（D-109 ③）：`t` 是 IR 里的 Move 的**局部副本**，而 `XnMove`
+           是**公共结构体**、宿主**可以**构造 ⇒ `kind` 属**引擎外**的值 ⇒ 越界值
+           **一读即 UB** ⇒ "先读再判"的守卫**自身**成了缺陷。故按整数值判 ⇒
+           **判据集合一字不动**（D-102 ①：仍是"ARC / HELIX 才变换圆心"）。*/
+        const int32_t kindRaw = sEnumRaw(t.kind);      // **按位取值**（不读枚举值）
+        if ((kindRaw == XN_MOVE_ARC) || (kindRaw == XN_MOVE_HELIX)) {
             TransformPos(&t.center, opts);
         }
         XnStatus es = XnEmitter_Move(em, &t, i);

@@ -74,6 +74,11 @@
  *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W83：清掉 `sEffectiveCornerRadius` 的**残余读点**——`tool.geom`
+ *                    原为 `switch (tool.geom)` **直读**枚举 ⇒ 越界值一读即 UB
+ *                    （D-109 ③）⇒ 改 `switch (sEnumRaw(tool.geom))`（**按位取值**，
+ *                    不做枚举转换）⇒ **按整数值**派发，**判据集合与错误码一字
+ *                    不动**（D-102 ①：`default` 分支照旧兜住域外值，行为逐位不变）。
  *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——枚举对象的
  *                    值域只含它列出的那几个值，**读取**越界枚举即 UB ⇒ "先读再判"
  *                    的守卫本身成了缺陷。`sEnumRaw` 以 `memcpy` 按位取整数值（不做
@@ -391,7 +396,7 @@ double sCapLimit(double want, double rated)
 double sEffectiveCornerRadius(const XnTool& tool)
 {
     double r = 0.0;
-    switch (tool.geom) {
+    switch (sEnumRaw(tool.geom)) {                    // **按位取值**（不读枚举值）
     case XN_GEOM_BULL:
         r = tool.cornerR;                          // 角球段
         break;

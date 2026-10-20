@@ -654,6 +654,12 @@ XN_TEST(Unit, ToolEntityRoundTrip)
     XN_CHECK_STATUS(XnStockQuery_Region(model, &region, &statAfter));
     XN_CHECK_TRUE(memcmp(&statAfter, &statGood, sizeof(statAfter)) == 0);
 
+    /* 释放本用例自建的 Arena（**必须**：否则 ASan/LSan 会报 142472 B 泄漏
+     * ——3 次分配：Arena 本体 56 B + 两个 chunk（76848 B + 65568 B，
+     * 其中 76848 B 来自 `XnStockModel_Create` 的 `XnArena_AllocArray`））。
+     * `model` 指向 Arena 内部 ⇒ 必须在最后一次使用 `model` **之后**才释放。 */
+    XnArena_Destroy(arena);
+
     TeardownPartition(&fx);
 }
 

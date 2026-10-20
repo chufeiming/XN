@@ -39,9 +39,11 @@
  *         段码：`XN_MACH_AXIS_LOCK`（≥2 轴锁死）、`XN_BAD_PARAM`（入参非法）。
  *         段码缺失已登记（见 `Status.h` 的段码表）。
  *
- *      **非有限浮点入参（D-88 / D-64 全树审计；rev2 已兑现）**：
+ *      **非有限浮点入参（D-88 / D-64 全树审计；rev2 已兑现，rev3 补齐）**：
  *      ① `XnSingular_Distance` 的 `axis`（刀轴）三分量须有限；②
- *      `XnSingular_Resolve` 的 `prevJoints[]` **逐元素**须有限——非有限 ⇒
+ *      `XnSingular_Resolve` 的 `prevJoints[]` **逐元素**须有限；③
+ *      **rev3 补齐** `XnSingular_Detect` 的 `axis` 三分量（**rev2 漏了它** ⇒
+ *      NaN 刀轴让共线判据恒假 ⇒ 奇异位形被**静默漏报**）。非有限 ⇒
  *      `XN_BAD_PARAM`。**为什么**——NaN 与任何值的比较恒为 false ⇒ NaN 刀轴
  *      穿过 `acos(|dot|)` 得 NaN 奇异距离（而"距离恒非负"的不变量随即失效，
  *      离奇优化器会拿 NaN 参与比较）；NaN 上一刀位角则被**原样回填**进
@@ -71,6 +73,10 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（L8 运动学实现组：奇异判别 / 奇异距离 / 锁轴回填）
+ *      2026-10-20  rev3  D-88（W81 组）：补 `XnSingular_Detect` 的**刀轴三分量**
+ *                    非有限守卫——NaN / ±Inf ⇒ `XN_BAD_PARAM`；失败时出参
+ *                    （`cause` / `lockedMask` / `lockedAxis` / `singDist`）逐字节
+ *                    未改写（哨兵实测）；合法入参逐位不变。
  *      2026-10-20  rev2  D-88：奇异距离与锁轴回填拒非有限浮点入参
  *                    （`XN_BAD_PARAM`；失败不改写出参；合法入参逐位不变）
  *============================================================================*/
@@ -104,6 +110,23 @@ extern "C" XnStatus XnSingular_Detect(XnHandle mach, const XnAxis* axis,
         return XN_BAD_PARAM;
     }
     if (rep->structSize != static_cast<int32_t>(sizeof(XnSingularReport))) {
+        return XN_BAD_PARAM;
+    }
+    // **D-88：刀轴三分量须有限**（NaN / ±Inf ⇒ 参数值非法 ⇒ `XN_BAD_PARAM`）。
+    //
+    // **为什么必须判**（与同文件 `XnSingular_Distance` 的守卫同源，但**本入口
+    // 漏了它** ⇒ 改前的实测危害）：
+    // ① `NaN` 刀轴穿过 `Dot` / `AxisAngleDegAbs` 得 NaN ⇒
+    //    `c > 1 − sinTol` 恒为 false ⇒ **共线判据恒不成立** ⇒ 奇异位形被
+    //    **静默漏报**（`cause = XN_SING_NONE`、`lockedMask = 0`、`singDist = 90`）
+    //    ⇒ D-98 口径下"漏报 = 过切"（本该锁死的轴被当成可动轴 ⇒ 角速度跳变）。
+    // ② `+Inf` 刀轴让 `c` 变成 Inf ⇒ `c > 1` 后被夹到 1 ⇒ 判据恒真 ⇒
+    //    **误报**为共线（实测 `lockedMask = 0x2`，错轴）。
+    // **处置**——只报错、**绝不修正**（不夹 0、不换缺省：`00 篇` §3.3 禁"自动
+    // 修正"）；校验在**任何落笔之前**（本入口的 `rep` 只在末尾写 ⇒ 失败路径
+    // **不改写调用方出参**：`cause` / `lockedMask` / `lockedAxis` / `singDist`
+    // 四者均保持调用方原值）；合法入参的返回值与出参**逐位不变**。
+    if (!std::isfinite(axis->x) || !std::isfinite(axis->y) || !std::isfinite(axis->z)) {
         return XN_BAD_PARAM;
     }
     XnMachine machInfo;

@@ -90,6 +90,17 @@
  *      （头注：`<= 0` 用默认 0.01）⇒ 不得把 0 判成非法；`work` 全零是
  *      "未给工件系"的合法写法。**覆盖 `work.z.*`**：枚举器因嵌套深度上限 2
  *      未把它列入清单，但本层**确实读它** ⇒ 漏判它就是漏判一条真实读点。
+ *
+ *      **刀尖 / 刀轴的三分量守卫（rev5 补齐，D-88 / D-94）**：`XnIk_Solve` /
+ *      `XnIk_SolveDetail` / `XnIk_SolveIncremental` 的 `tip` 与 `axis`
+ *      （`XnAxis` 是 `XnVec3` 的**类型别名** ⇒ 同一组三分量）须有限；非有限 ⇒
+ *      `XN_BAD_PARAM`，**失败路径不改写调用方出参**，**合法入参逐位不变**。
+ *      **为什么**——`NaN` 与任何值的比较恒为 false ⇒ `axisErr > tol` 恒不成立
+ *      ⇒ **FK 往返校核被架空** ⇒ 未校核的解被写进刀路（过切 / 撞刀风险）；且
+ *      `tip` 的 NaN 让**解出的关节角本身是 NaN** ⇒ **NaN 进 NC**（NC 只写角度
+ *      ⇒ 该跳变在程序里不可见 ⇒ 现场表现为莫名抖动甚至撞刀）；`+Inf` 让同一
+ *      比较恒真 ⇒ 校核同样被架空。**处置**——只报错、**绝不修正**（不夹 0、
+ *      不换缺省）；校验在**任何落笔之前** ⇒ 失败不改写出参。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、ik/singular、ik/inverse
@@ -106,6 +117,10 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  D-88 / D-94（W81 组）：补**刀尖 / 刀轴三分量**的非有限
+ *                    守卫（`XnIk_Solve` / `XnIk_SolveDetail` /
+ *                    `XnIk_SolveIncremental`）——非有限 ⇒ `XN_BAD_PARAM`；失败时
+ *                    出参逐字节未改写（哨兵实测）；合法入参逐位不变。
  *      2026-10-20  rev4  D-94：补 `XnIkOpts` 的浮点入参守卫（`tolDeg` + `work` 帧十二
  *                    分量）——非有限 ⇒ `XN_BAD_PARAM`；失败不改写出参；合法入参逐位不变。
  *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
@@ -1103,6 +1118,20 @@ inline XnMove* AtMutable(XnToolpath* tp, int32_t i)
     return const_cast<XnMove*>(view);
 }
 
+/// `XnVec3`（刀尖 / 刀轴）的**三分量**是否有限（NaN / ±Inf ⇒ 否）。
+///
+/// @param v 向量（刀尖或刀轴；`XnAxis` 是 `XnVec3` 的**类型别名** ⇒ 同一组分量）。
+/// @return 真 iff `x` / `y` / `z` 三者均有限。
+/// @note **为什么必须逐分量判**：`NaN` 与任何值的比较恒为 false ⇒ NaN 刀轴穿过
+///       `acos(|dot|)` 得 NaN 夹角 ⇒ 一切"夹角 <= 容差"的校核**恒不成立** ⇒
+///       **未校核的解被当成合法解**（过切 / 撞刀风险）；`+Inf` 让比较恒真 ⇒
+///       校核被**架空**。**只报错、绝不修正**（不夹 0、不换缺省：`00 篇` §3.3
+///       禁"自动修正"）；校验在**任何落笔之前** ⇒ 失败路径不改写调用方出参。
+bool Vec3Finite(const XnVec3& v)
+{
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
 /// `XnIkOpts` 的**全部浮点字段**是否有限（NaN / ±Inf ⇒ 否）。
 ///
 /// @param opts IK 选项（可空 ⇒ 无浮点入参 ⇒ 恒为真）。
@@ -1965,6 +1994,25 @@ extern "C" XnStatus XnIk_SolveDetail(XnHandle mach, const XnVec3* tip, const XnA
     if (!xn_ik::OptsFinite(opts)) {
         return XN_BAD_PARAM;
     }
+    // **D-88 / D-94：刀尖与刀轴的**三分量**须有限**（NaN / ±Inf ⇒ 参数值非法
+    // ⇒ `XN_BAD_PARAM`）。
+    //
+    // **为什么必须判**——`tip` / `axis` 经 `ApplyPoint` / `ApplyAxis` 进入
+    // 坐标变换，再进入 FK 与"夹角 <= 容差"的一致性校核：
+    // ① `NaN` 与任何值的比较恒为 false ⇒ `axisErr > tol` 恒不成立 ⇒ **FK 往返
+    //    校核被架空** ⇒ 未校核的解被写进刀路（过切 / 撞刀风险）；`tip` 的 NaN
+    //    还会让解出的**关节角本身是 NaN** ⇒ **NaN 进 NC**（NC 只写角度 ⇒ 该
+    //    跳变在程序里不可见 ⇒ 现场表现为莫名抖动甚至撞刀）。
+    // ② `+Inf` 让同一比较恒真 ⇒ 校核同样被架空。
+    // **为什么报 `XN_BAD_PARAM` 而不是别的**——非有限是"**参数值非法**"（D-88
+    // 口径），不是"数学上退化"（D-102 ①：既有错误码一律不动，本条是**新增**的
+    // 非有限拒绝 ⇒ 统一报 `XN_BAD_PARAM`）。
+    // **处置**——只报错、**绝不修正**（不夹 0、不换缺省：`00 篇` §3.3 禁"自动
+    // 修正"）；校验在**任何落笔之前** ⇒ 失败路径**不改写调用方出参**（`res`
+    // 保持调用方原值，哨兵 0x5A5A5A5A 实测未被改写）；合法入参逐位不变。
+    if (!xn_ik::Vec3Finite(*tip) || !xn_ik::Vec3Finite(*axis)) {
+        return XN_BAD_PARAM;
+    }
     XnMachine machInfo;
     XnStatus st = XnMachine_Ask(mach, &machInfo);
     if (st != XN_OK) {
@@ -2065,6 +2113,14 @@ extern "C" XnStatus XnIk_SolveIncremental(XnHandle mach, const XnVec3* tip, cons
     // 本入口是**增量预览**（伪逆投影），其残差校核同样以 `tolDeg` 为门槛 ⇒
     // `+Inf` 会把校核架空；`NaN` 会让校核恒假（比较恒不成立）⇒ 回落直解。
     if (!xn_ik::OptsFinite(opts)) {
+        return XN_BAD_PARAM;
+    }
+    // **D-88 / D-94：刀尖与刀轴的**三分量**须有限**（NaN / ±Inf ⇒ `XN_BAD_PARAM`）。
+    // 理由见 `XnIk_SolveDetail` 处的同款注释（逐分量判、只报错不修正、置于任何
+    // 落笔之前 ⇒ 失败路径不改写调用方出参）。
+    // ⚠️ 本入口的危害**最重**：改前 `tip` 含 NaN 时返回 `XN_OK` 且
+    // `res->joints[2..4]` 是 **NaN**（**报成功却写出 NaN 关节角** ⇒ NaN 进 NC）。
+    if (!xn_ik::Vec3Finite(*tip) || !xn_ik::Vec3Finite(*axis)) {
         return XN_BAD_PARAM;
     }
     XnMachine machInfo;

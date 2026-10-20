@@ -80,6 +80,16 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W83：并入 **CL 枚举字段越界**的**判别性断言**（D-109 ③）
+ *                    ——在既有用例 `Unit.IoFormatFailurePaths` 内新增 ⑬：CL 二进制
+ *                    形态的记录是**定长字节** ⇒ **改字节**（**不写 `= 99`**——把越界
+ *                    的整数转成枚举**本身就是第二处 UB**）注入越界值 ⇒ 六个枚举
+ *                    字段（`kind` / `speedMode` / `arcPlane` / `arcSense` / `comp` /
+ *                    `link`）逐一越界 ⇒ `XN_IO_MALFORMED`（**既有错误码，未变**）+
+ *                    定位通道给出下标与偏移 + **内容通道未交出**（`toolpath` /
+ *                    `data` / `text` 仍为空）；另含等价性路径（`SameMove` 的枚举
+ *                    比较 ⇒ 首个不等字段 = `XN_CLFIELD_KIND`）与合法路径基线。
+ *                    **未新增用例名**（用例声明清单在 `tests/Framework/TestMain.cpp`）。
  *      2026-10-20  rev4  W74 裁决①②：并入**工程文件往返不变式**与**超限错误码**
  *                    的判别性断言（说明段 ⑧）——在既有用例
  *                    `Unit.IoFormatFailurePaths` 内改写 ⑪-b-2（超长串的错误码
@@ -1283,6 +1293,123 @@ XN_TEST(Unit, IoFormatFailurePaths)
         XN_CHECK_EQ(looseImp.nMoves, 1);
         XN_CHECK_EQ(looseOpts.maxBytes, 1048576);          // 入参未被改写
         XN_CHECK_EQ(defOpts.maxBytes, 0);                  // 入参未被改写
+    }
+
+    /* ── ⑬ W83（D-109 ③）：CL 的**枚举字段越界** ⇒ 报错 + 内容通道未交出 ─────
+     *   防的回归：`XnMove` 是**公共结构体**、宿主**可以**构造 ⇒ `kind` /
+     *   `speedMode` / `arcPlane` / `arcSense` / `comp` / `link` 属**引擎外**的值
+     *   ⇒ 引擎读它时编译器假定取值**必在枚举域内** ⇒ 越界值**一读即 UB**
+     *   （UBSan：`load of value 99, which is not a valid value for type
+     *   'XnMoveKind'`）⇒ "先读再判"的守卫**自身**成了缺陷（`ValidateMove` 判的
+     *   正是这些字段 ⇒ 守卫自己就是第一个读越界值的地方）。
+     *   **注入手法**：CL 二进制形态的记录是**定长字节** ⇒ 直接改字节（**不写
+     *   `= 99`**——把越界的整数转成枚举**本身就是第二处 UB**）⇒ 造得出"货真价实
+     *   的越界枚举对象"。
+     *   **判据**：越界 ⇒ `XN_IO_MALFORMED`（**既有错误码，未变**）+ 定位通道给出
+     *   记录下标与字节偏移 + **内容通道未交出**（`toolpath` / `data` / `text` 仍
+     *   为空、`nMoves` / `bytes` 仍为 0 ⇒ 畸形记录**没有被静默收下**）。
+     *   ⚠️ CL 的失败契约是"**入口先把结果清零**"（见 ⑪-c-2 的注记）⇒ 内容通道
+     *   的断言是"**仍为空**"，不是"哨兵原样还在"。 */
+    {
+        /* 基线：一条合法的 FEED Move ⇒ 导出二进制（记录定长 ⇒ 偏移可算）。 */
+        XnToolpath* clTp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &clTp));
+        XnMove mv;
+        memset(&mv, 0, sizeof(mv));
+        mv.structSize = static_cast<int32_t>(sizeof(XnMove));
+        mv.kind = XN_MOVE_FEED;
+        mv.tool = 1;
+        mv.pt = XnVec3{ 0.0, 0.0, 10.0 };
+        mv.axis = XnVec3{ 0.0, 0.0, 1.0 };
+        mv.feed = 100.0;
+        mv.speedMode = XN_SPEED_RPM;
+        mv.rpm = 3000.0;
+        mv.comp = XN_COMP_OFF;
+        mv.link = XN_LINK_NONE;
+        XN_CHECK_STATUS(XnToolpath_Push(clTp, &mv));
+
+        XnClOpts binOpts;
+        memset(&binOpts, 0, sizeof(binOpts));
+        binOpts.structSize = static_cast<int32_t>(sizeof(XnClOpts));
+        binOpts.form = XN_CL_FORM_BINARY;
+        XnClResult binRes;
+        memset(&binRes, 0, sizeof(binRes));
+        binRes.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(clTp, &binOpts, arena, &binRes));
+        XN_REQUIRE_TRUE(binRes.bytes > 16);
+        XN_REQUIRE_TRUE(binRes.data != nullptr);
+
+        /* 头部 16 字节；记录 168 字节；记录内 u[0..8] 为小端 u32。
+         * 六个枚举字段在**记录内**的字节偏移：kind 0 / speedMode 8 / arcPlane 12 /
+         * arcSense 16 / comp 20 / link 24。 */
+        const int32_t kRecOff = 16;
+        const int32_t kFieldOff[6] = { 0, 8, 12, 16, 20, 24 };
+        const char* kFieldName[6] = { "kind", "speedMode", "arcPlane", "arcSense",
+                                      "comp", "link" };
+        const int32_t kBufMax = 512;
+
+        /* ⑬-a **合法路径**：未改动的字节 ⇒ 导入成功（**逐位不变**的基线）。 */
+        {
+            XnClResult ok;
+            memset(&ok, 0, sizeof(ok));
+            ok.structSize = static_cast<int32_t>(sizeof(XnClResult));
+            XN_CHECK_STATUS(XnCl_Import(binRes.data, binRes.bytes, &binOpts, arena, &ok));
+            XN_CHECK_EQ(ok.nMoves, 1);
+            XN_CHECK_TRUE(ok.toolpath != nullptr);
+            XN_CHECK_EQ(ok.fault, XN_IOFAULT_OK);
+        }
+
+        /* ⑬-b 六个枚举字段逐一越界 ⇒ 同一错误码、同一失败路径（**不静默收下**）。 */
+        for (int32_t f = 0; f < 6; ++f) {
+            uint8_t bad[kBufMax];
+            XN_REQUIRE_TRUE(binRes.bytes <= kBufMax);
+            memcpy(bad, binRes.data, static_cast<size_t>(binRes.bytes));
+            const uint32_t oob = 99u;          // 越界值（不在任何枚举的值域内）
+            PutLe32(bad + kRecOff + kFieldOff[f], oob);   // **改字节**（不写 `= 99`）
+            XnClResult res;
+            memset(&res, 0, sizeof(res));
+            res.structSize = static_cast<int32_t>(sizeof(XnClResult));
+            const int32_t kSentinel = 0x5A5A5A5A;
+            res.nMoves = kSentinel;            // 哨兵（入口会清零内容通道）
+            res.bytes = kSentinel;
+            XN_CHECK_STATUS_EQ(XnCl_Import(bad, binRes.bytes, &binOpts, arena, &res),
+                               XN_IO_MALFORMED);
+            XN_CHECK_EQ(res.fault, XN_IOFAULT_MALFORMED);
+            XN_CHECK_EQ(res.moveIndex, 0);
+            XN_CHECK_EQ(res.offset, kRecOff);
+            XN_CHECK_EQ(res.nMoves, 0);       // 内容通道被清零 ⇒ 未交出刀路
+            XN_CHECK_EQ(res.bytes, 0);
+            XN_CHECK_TRUE(res.toolpath == nullptr);
+            XN_CHECK_TRUE(res.data == nullptr);
+            XN_CHECK_TRUE(res.text == nullptr);
+            XN_NOTE("CL 枚举字段 %s 越界(99) ⇒ XN_IO_MALFORMED，内容通道未交出",
+                    kFieldName[f]);
+        }
+
+        /* ⑬-c 等价性路径（`SameMove` 的枚举比较）：越界 kind ⇒ 逐字段不等，
+         *   首个不等字段 = `XN_CLFIELD_KIND`（**定位单位不变**）。
+         *   ⚠️ `diff.left` / `diff.right` 里带着**越界的枚举对象** ⇒ **不得直接读**
+         *   `diff.left.kind`（那本身就是第二处 UB）⇒ 此处只断言定位字段。 */
+        {
+            uint8_t bad[kBufMax];
+            XN_REQUIRE_TRUE(binRes.bytes <= kBufMax);
+            memcpy(bad, binRes.data, static_cast<size_t>(binRes.bytes));
+            PutLe32(bad + kRecOff, 99u);      // **改字节**（不写 `= 99`）
+            XnClBlob a;
+            memset(&a, 0, sizeof(a));
+            a.structSize = static_cast<int32_t>(sizeof(XnClBlob));
+            a.data = binRes.data;
+            a.bytes = binRes.bytes;
+            XnClBlob b = a;
+            b.data = bad;
+            XnClDiff diff;
+            memset(&diff, 0, sizeof(diff));
+            diff.structSize = static_cast<int32_t>(sizeof(XnClDiff));
+            XN_CHECK_STATUS(XnCl_Equivalent(&a, &b, &binOpts, &diff));
+            XN_CHECK_EQ(diff.equal, 0);
+            XN_CHECK_EQ(diff.moveIndex, 0);
+            XN_CHECK_EQ(diff.field, XN_CLFIELD_KIND);
+        }
     }
 
     XnArena_Destroy(arena);

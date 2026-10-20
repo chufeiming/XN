@@ -117,6 +117,19 @@
  *                     映射落在此处（判定层以 `enableCompress` 为权威开关）
  *      2026-10-20  rev4  **WCS（G54 族）选择命令写出**（D-89 ④）：安全行之后、
  *                     首个运动块之前独占一行写出方言表 `wcsWords` 的字面量
+ *      2026-10-20  rev5  W83：清掉"读枚举判越界"这一类 UB 的**残余读点**（D-109 ③）
+ *                    ——`XnMove` 是**公共结构体**、宿主**可以**构造 ⇒ 其枚举字段属
+ *                    **引擎外**的值 ⇒ 越界值**一读即 UB** ⇒ "先读再判"的守卫**自身**
+ *                    成了缺陷。处置：① 形参（`MotionLiteral` / `PlaneLiteral` /
+ *                    `CompLiteral` / `AdvanceMove`）取 **const 引用** ⇒ 调用点不触发
+ *                    lvalue-to-rvalue 转换；② 读点一律 `sEnumRaw` **按位取值** +
+ *                    **按整数值**判；③ **新增覆盖**：入口按**枚举字段值域**拒绝越界
+ *                    Move（`XN_BAD_PARAM`，置于**任何落笔之前** ⇒ 状态机逐字节未改写）
+ *                    ——越界 `kind` 原先被**静默当成切削段**、越界 `comp` 被**静默当成
+ *                    取消补偿**、越界 `arcPlane` 被**静默当成未选平面** ⇒ 全部落在
+ *                    "漏报 ⇒ 过切"的方向（D-98）⇒ 必须报错。
+ *                    既有守卫的判据与错误码**一字不动**（D-102 ①）；合法值路径
+ *                    **逐位不变**。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
@@ -142,6 +155,82 @@
 // D-62 明令"禁止为此新增公共入口" ⇒ 公共头零改动、既有 NC 输出逐字节不变。
 extern "C" XnStatus xn_modal_decide_with_opts(const XnModalOpts* opts, const XnModalState* st,
                                               const XnModalEvent* mev, XnModalDecision* dec);
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
+/// Move 的**枚举字段**是否全部落在值域内（**按整数值判**；D-109 ③）。
+///
+/// @note **值域集合与 `src/IO/CL.cpp` 的 `ValidateMove`、以及
+///       `src/Motion/Toolpath.cpp` 的 `sMoveEnumsInDomain` **完全一致**（同一族
+///       判据、同一份清单）⇒ 三处口径不分叉。
+/// @note **新增覆盖**：既有守卫（`structSize` / 索引 / 生命周期）的判据与错误码
+///       **一字不动**（D-102 ①）；本守卫只接手"既有守卫都放行、但枚举字段越界"
+///       的那一类——越界的 `kind` 原先被**静默当成 `XN_MOVE_FEED`**（切削段）、
+///       越界的 `comp` 被**静默当成"取消补偿"**、越界的 `arcPlane` 被**静默当成
+///       "未选平面"** ⇒ 全部落在"漏报 ⇒ 过切"的方向（D-98）⇒ 必须在**任何
+///       落笔之前**拒绝。
+bool sMoveEnumsInDomain(const XnMove& mv)
+{
+    const int32_t kind = sEnumRaw(mv.kind);           // **按位取值**（不读枚举值）
+    if (kind < XN_MOVE_RAPID || kind > XN_MOVE_ARC_MORPH) {
+        return false;
+    }
+    switch (sEnumRaw(mv.speedMode)) {
+    case XN_SPEED_RPM:
+    case XN_SPEED_SURFACE:
+        break;
+    default:
+        return false;
+    }
+    switch (sEnumRaw(mv.arcPlane)) {
+    case XN_ARC_NONE:
+    case XN_ARC_XY:
+    case XN_ARC_XZ:
+    case XN_ARC_YZ:
+        break;
+    default:
+        return false;
+    }
+    switch (sEnumRaw(mv.arcSense)) {
+    case XN_ARC_CCW:
+    case XN_ARC_CW:
+        break;
+    default:
+        return false;
+    }
+    switch (sEnumRaw(mv.comp)) {
+    case XN_COMP_OFF:
+    case XN_COMP_LEFT:
+    case XN_COMP_RIGHT:
+        break;
+    default:
+        return false;
+    }
+    switch (sEnumRaw(mv.link)) {
+    case XN_LINK_NONE:
+    case XN_LINK_CUT:
+    case XN_LINK_RETRACT:
+    case XN_LINK_SUB_BEGIN:
+    case XN_LINK_SUB_END:
+        break;
+    default:
+        return false;
+    }
+    return true;
+}
 
 /// 模态组栈的**最大嵌套深度**（子程序嵌套层数上限；超出即报不可表达）。
 ///
@@ -236,9 +325,12 @@ int32_t IsVertical(const XnAxis* axis) {
 
 /// 取运动模态对应的命令字面量。
 /// @return 字面量；无对应字面量时返回空串。
-const char* MotionLiteral(const XnDialectTable* d, XnMoveKind kind,
-                          XnArcSense sense) {
-    switch (kind) {
+/// @note **按整数值判**（D-109 ③）：形参取 **const 引用** ⇒ 调用点不触发
+///       lvalue-to-rvalue 转换；域外值落到 `default` 分支（返回空串）⇒ 与改前
+///       **逐位同结果**。
+const char* MotionLiteral(const XnDialectTable* d, const XnMoveKind& kind,
+                          const XnArcSense& sense) {
+    switch (sEnumRaw(kind)) {                          // **按位取值**（不读枚举值）
         case XN_MOVE_RAPID:
             return (d->modalRapid != nullptr) ? d->modalRapid : "";
         case XN_MOVE_FEED:
@@ -247,7 +339,7 @@ const char* MotionLiteral(const XnDialectTable* d, XnMoveKind kind,
             return (d->modalFeed != nullptr) ? d->modalFeed : "";
         case XN_MOVE_ARC:
         case XN_MOVE_HELIX:
-            if (sense == XN_ARC_CW) {
+            if (sEnumRaw(sense) == XN_ARC_CW) {        // **按位取值**（不读枚举值）
                 return (d->arcCW != nullptr) ? d->arcCW : "";
             }
             return (d->arcCCW != nullptr) ? d->arcCCW : "";
@@ -258,8 +350,10 @@ const char* MotionLiteral(const XnDialectTable* d, XnMoveKind kind,
 
 /// 取平面选择字面量。
 /// @return 字面量；无对应字面量时返回空串。
-const char* PlaneLiteral(const XnDialectTable* d, XnArcPlane plane) {
-    switch (plane) {
+/// @note **按整数值判**（D-109 ③）：形参取 **const 引用**；域外值落到 `default`
+///       分支（返回空串）⇒ 与改前**逐位同结果**。
+const char* PlaneLiteral(const XnDialectTable* d, const XnArcPlane& plane) {
+    switch (sEnumRaw(plane)) {                         // **按位取值**（不读枚举值）
         case XN_ARC_XY:
             return (d->planeXY != nullptr) ? d->planeXY : "";
         case XN_ARC_XZ:
@@ -273,8 +367,10 @@ const char* PlaneLiteral(const XnDialectTable* d, XnArcPlane plane) {
 
 /// 取补偿字面量。
 /// @return 字面量；无对应字面量时返回空串。
-const char* CompLiteral(const XnDialectTable* d, XnCompMode comp) {
-    switch (comp) {
+/// @note **按整数值判**（D-109 ③）：形参取 **const 引用**；域外值落到 `default`
+///       分支（= "取消补偿"字面量）⇒ 与改前**逐位同结果**。
+const char* CompLiteral(const XnDialectTable* d, const XnCompMode& comp) {
+    switch (sEnumRaw(comp)) {                         // **按位取值**（不读枚举值）
         case XN_COMP_LEFT:
             return (d->compLeft != nullptr) ? d->compLeft : "";
         case XN_COMP_RIGHT:
@@ -385,8 +481,10 @@ XnStatus Decide(XnEmitter* em, const XnModalEvent* mev, XnModalDecision* dec) {
 /// 推进模态状态（**状态迁移的唯一入口**）。
 /// @param motion 该 Move 之后的运动模态。
 /// @param plane  该 Move 之后的平面模态。
-void AdvanceMove(XnEmitter* em, const XnMove* mv, XnMoveKind motion,
-                 XnArcPlane plane) {
+/// @note **按整数值判**（D-109 ③）：枚举形参取 **const 引用** ⇒ 调用点不触发
+///       lvalue-to-rvalue 转换（越界值按位传下去，不在调用点炸）。
+void AdvanceMove(XnEmitter* em, const XnMove* mv, const XnMoveKind& motion,
+                 const XnArcPlane& plane) {
     em->st.plane = plane;
     em->st.motion = motion;
     em->st.comp = mv->comp;
@@ -394,7 +492,7 @@ void AdvanceMove(XnEmitter* em, const XnMove* mv, XnMoveKind motion,
         em->st.tool = mv->tool;
         em->tool = mv->tool;
     }
-    if (mv->kind != XN_MOVE_RAPID) {
+    if (sEnumRaw(mv->kind) != XN_MOVE_RAPID) {         // **按位取值**（不读枚举值）
         em->st.feed = mv->feed;
         em->st.rpm = mv->rpm;
     }
@@ -573,7 +671,7 @@ int32_t FormatPaddedInt(char* buf, int32_t cap, int32_t value, int32_t digits) {
 ///       直线运动块（段首/段内 = `XN_EV_CUT_BEGIN`，段末 = `XN_EV_CUT_END`），
 ///       切削段外的定位快移记为 `XN_EV_LEAD`。
 XnPostEvent EventOf(const XnMove* mv, int32_t* inCut) {
-    switch (mv->kind) {
+    switch (sEnumRaw(mv->kind)) {                      // **按位取值**（不读枚举值）
         case XN_MOVE_ARC:
         case XN_MOVE_HELIX:
             return XN_EV_ARC;
@@ -587,11 +685,12 @@ XnPostEvent EventOf(const XnMove* mv, int32_t* inCut) {
         default:
             break;
     }
-    if (mv->link == XN_LINK_CUT) {
+    const int32_t linkRaw = sEnumRaw(mv->link);       // **按位取值**（不读枚举值）
+    if (linkRaw == XN_LINK_CUT) {
         *inCut = 1;
         return XN_EV_CUT_BEGIN;
     }
-    if (mv->link == XN_LINK_RETRACT) {
+    if (linkRaw == XN_LINK_RETRACT) {
         *inCut = 0;
         return XN_EV_CUT_END;
     }
@@ -1021,6 +1120,9 @@ XnStatus DispatchMacro(XnEmitter* em, const XnMove* mv, XnPostEvent ev,
     ctx.event = ev;
     ctx.moveIndex = index;
     ctx.tool = mv->tool;
+    /* 三个枚举字段承载 Move 的枚举值：`XnEmitter_Move` 入口已按
+       `sMoveEnumsInDomain` **拒掉域外值** ⇒ 此处的取值**必在域内** ⇒ 拷贝
+       本身不构成越界读（D-109 ③）。*/
     ctx.kind = mv->kind;
     ctx.plane = mv->arcPlane;
     ctx.comp = mv->comp;
@@ -1045,13 +1147,13 @@ XnStatus DispatchMacro(XnEmitter* em, const XnMove* mv, XnPostEvent ev,
 XnStatus BuildArc(XnEmitter* em, const XnMove* mv, XnWordList* l,
                   const XnModalDecision* dec) {
     const XnDialectTable* d = em->dialect;
-    XnArcPlane plane = mv->arcPlane;
+    const int32_t planeRaw = sEnumRaw(mv->arcPlane);  // **按位取值**（不读枚举值）
     uint32_t need = 0;
-    if (plane == XN_ARC_XY) {
+    if (planeRaw == XN_ARC_XY) {
         need = XN_DIALECT_CAP_ARC_XY;
-    } else if (plane == XN_ARC_XZ) {
+    } else if (planeRaw == XN_ARC_XZ) {
         need = XN_DIALECT_CAP_ARC_XZ;
-    } else if (plane == XN_ARC_YZ) {
+    } else if (planeRaw == XN_ARC_YZ) {
         need = XN_DIALECT_CAP_ARC_YZ;
     } else {
         em->fault = XN_POST_ARC;
@@ -1095,10 +1197,10 @@ XnStatus BuildArc(XnEmitter* em, const XnMove* mv, XnWordList* l,
     }
     // 圆心偏移（平面决定轴向；ISO 的 I/J 在各平面下的含义）
     double di = 0.0, dj = 0.0;
-    if (plane == XN_ARC_XY) {
+    if (planeRaw == XN_ARC_XY) {
         di = mv->center.x - sx;
         dj = mv->center.y - sy;
-    } else if (plane == XN_ARC_XZ) {
+    } else if (planeRaw == XN_ARC_XZ) {
         di = mv->center.x - sx;
         dj = mv->center.z - sz;
     } else {
@@ -1106,10 +1208,10 @@ XnStatus BuildArc(XnEmitter* em, const XnMove* mv, XnWordList* l,
         dj = mv->center.z - sz;
     }
     if ((mv->arcFull != 0) && ((d->caps & XN_DIALECT_CAP_ARC_FULL_ABS_IJK) != 0)) {
-        if (plane == XN_ARC_XY) {
+        if (planeRaw == XN_ARC_XY) {
             di = mv->center.x;
             dj = mv->center.y;
-        } else if (plane == XN_ARC_XZ) {
+        } else if (planeRaw == XN_ARC_XZ) {
             di = mv->center.x;
             dj = mv->center.z;
         } else {
@@ -1117,7 +1219,7 @@ XnStatus BuildArc(XnEmitter* em, const XnMove* mv, XnWordList* l,
             dj = mv->center.z;
         }
     }
-    const char* p = PlaneLiteral(d, plane);
+    const char* p = PlaneLiteral(d, mv->arcPlane);
     if (p[0] != '\0') {
         AddText(l, p);                     // 圆弧恒显式平面
     }
@@ -1129,7 +1231,7 @@ XnStatus BuildArc(XnEmitter* em, const XnMove* mv, XnWordList* l,
         const char* c = CompLiteral(d, mv->comp);
         if (c[0] != '\0') {
             AddText(l, c);
-            if (mv->comp != XN_COMP_OFF) {
+            if (sEnumRaw(mv->comp) != XN_COMP_OFF) {    // **按位取值**（不读枚举值）
                 AddNum(l, XN_DIALECT_WORD_D, static_cast<double>(em->tool));
             }
         }
@@ -1220,6 +1322,23 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
     if ((em->begun == 0) || (em->ended != 0)) {
         return XN_BAD_PARAM;
     }
+    /* **枚举字段的值域**（**新增覆盖**；D-109 ③ / D-98）：`XnMove` 是**公共
+       结构体**、宿主**可以**构造 ⇒ 其枚举字段属**引擎外**的值 ⇒ 越界值
+       **一读即 UB**（UBSan：`load of value 99, which is not a valid value for
+       type 'XnMoveKind'`）⇒ "先读再判"的守卫**自身**成了缺陷。
+       越界的 `kind` 原先被**静默当成 `XN_MOVE_FEED`**（= 切削段 ⇒ 过切）、
+       越界的 `comp` 被**静默当成"取消补偿"**（⇒ 少补偿 ⇒ 过切）、越界的
+       `arcPlane` 被**静默当成"未选平面"**（⇒ 平面不对 ⇒ 过切）⇒ 全部落在
+       "漏报 ⇒ 过切"的方向（D-98）⇒ **必须报错**，不得静默按缺省值翻译。
+       置于**任何落笔之前**（程序头、模态态、写出器一律未动）⇒ 失败时状态机
+       **逐字节未改写**。既有守卫（`structSize` / 索引 / 生命周期）的判据与
+       错误码**一字不动**（D-102 ①）。*/
+    if (!sMoveEnumsInDomain(*mv)) {
+        return XN_BAD_PARAM;                     // 枚举字段越界（形态非法）
+    }
+    const int32_t kindRaw = sEnumRaw(mv->kind);  // **按位取值**（不读枚举值）
+    const int32_t linkRaw = sEnumRaw(mv->link);  // **按位取值**（不读枚举值）
+    const int32_t compRaw = sEnumRaw(mv->comp);  // **按位取值**（不读枚举值）
     const XnDialectTable* d = em->dialect;
     XnStatus st;
 
@@ -1235,7 +1354,7 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
     XnPostEvent ev = EventOf(mv, &em->inCut);
 
     // ③ 不可表达的 Move（先判：不在半截程序上继续）
-    if (mv->kind == XN_MOVE_TROCHOID) {
+    if (kindRaw == XN_MOVE_TROCHOID) {
         int32_t capable = 0;
         XnStatus cs = XnDialect_Capable(d, XN_DIALECT_CAP_TROCHOID, &capable);
         if (XN_SUCCEEDED(cs) && (capable != 0)) {
@@ -1245,15 +1364,15 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
         }
         return XN_POST_UNREPRESENTABLE;
     }
-    if (mv->kind == XN_MOVE_DWELL) {
+    if (kindRaw == XN_MOVE_DWELL) {
         em->fault = XN_POST_OTHER;          // IR 无停留时长字段
         return XN_POST_UNREPRESENTABLE;
     }
 
     // ④ 块合并：与待写出的块合并（一步前瞻）
     if ((em->opts.blockJoin != 0) && (em->pendValid != 0) &&
-        (mv->kind == XN_MOVE_FEED) &&
-        (mv->link != XN_LINK_SUB_BEGIN) && (mv->link != XN_LINK_SUB_END) &&
+        (kindRaw == XN_MOVE_FEED) &&
+        (linkRaw != XN_LINK_SUB_BEGIN) && (linkRaw != XN_LINK_SUB_END) &&
         ((mv->tool == 0) || (mv->tool == em->tool))) {
         int32_t joinable = 0;
         // 模态选项用状态机持有的那一份（`em->mopts`）：`enableCompress` 已是
@@ -1287,19 +1406,19 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
         return st;
     }
     // ⑥ 固定循环取消（循环组结束）
-    if ((em->st.inCycle != 0) && (mv->kind != XN_MOVE_DRILL)) {
+    if ((em->st.inCycle != 0) && (kindRaw != XN_MOVE_DRILL)) {
         st = EmitCycleCancel(em);
         if (!XN_SUCCEEDED(st)) {
             return st;
         }
     }
     // ⑦ 子程序边界
-    if (mv->link == XN_LINK_SUB_BEGIN) {
+    if (linkRaw == XN_LINK_SUB_BEGIN) {
         st = EmitSubBegin(em);
         if (!XN_SUCCEEDED(st)) {
             return st;
         }
-    } else if (mv->link == XN_LINK_SUB_END) {
+    } else if (linkRaw == XN_LINK_SUB_END) {
         st = EmitSubEnd(em);
         if (!XN_SUCCEEDED(st)) {
             return st;
@@ -1328,8 +1447,8 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
     mev.comp = mv->comp;
     mev.tool = (mv->tool != 0) ? mv->tool : em->st.tool;
     mev.arcFull = mv->arcFull;
-    mev.feed = (mv->kind != XN_MOVE_RAPID) ? mv->feed : em->st.feed;
-    mev.rpm = (mv->kind != XN_MOVE_RAPID) ? mv->rpm : em->st.rpm;
+    mev.feed = (kindRaw != XN_MOVE_RAPID) ? mv->feed : em->st.feed;
+    mev.rpm = (kindRaw != XN_MOVE_RAPID) ? mv->rpm : em->st.rpm;
     mev.reserved0 = 0;
     XnModalDecision dec;
     st = Decide(em, &mev, &dec);
@@ -1364,28 +1483,28 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
     // ⑪ 字表
     XnWordList l;
     memset(&l, 0, sizeof(l));
-    int32_t isCut = (mv->kind != XN_MOVE_RAPID) ? 1 : 0;
+    int32_t isCut = (kindRaw != XN_MOVE_RAPID) ? 1 : 0;
     XnMoveKind motion = em->st.motion;
     XnArcPlane plane = em->st.plane;
-    if ((mv->kind == XN_MOVE_ARC) || (mv->kind == XN_MOVE_HELIX)) {
+    if ((kindRaw == XN_MOVE_ARC) || (kindRaw == XN_MOVE_HELIX)) {
         motion = XN_MOVE_ARC;
         plane = mv->arcPlane;
         st = BuildArc(em, mv, &l, &dec);
         if (!XN_SUCCEEDED(st)) {
             return st;
         }
-    } else if (mv->kind == XN_MOVE_DRILL) {
+    } else if (kindRaw == XN_MOVE_DRILL) {
         st = BuildCycle(em, mv, &l);
         if (!XN_SUCCEEDED(st)) {
             return st;
         }
-    } else if (mv->kind == XN_MOVE_ARC_MORPH) {
+    } else if (kindRaw == XN_MOVE_ARC_MORPH) {
         st = AddRotary(em, &l, mv);
         if (!XN_SUCCEEDED(st)) {
             return st;
         }
     } else {
-        motion = (mv->kind == XN_MOVE_RAPID) ? XN_MOVE_RAPID : XN_MOVE_FEED;
+        motion = (kindRaw == XN_MOVE_RAPID) ? XN_MOVE_RAPID : XN_MOVE_FEED;
         if (dec.needPlane != 0) {
             const char* p = PlaneLiteral(d, em->st.plane);
             if (p[0] != '\0') {
@@ -1402,7 +1521,7 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
             const char* c = CompLiteral(d, mv->comp);
             if (c[0] != '\0') {
                 AddText(&l, c);
-                if (mv->comp != XN_COMP_OFF) {
+                if (compRaw != XN_COMP_OFF) {
                     AddNum(&l, XN_DIALECT_WORD_D, static_cast<double>(em->tool));
                 }
             }
@@ -1427,15 +1546,15 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
     if (dec.full != 0) {
         flags |= XN_NC_BLOCK_MODAL_FULL;
     }
-    if ((mv->kind == XN_MOVE_ARC) || (mv->kind == XN_MOVE_HELIX)) {
+    if ((kindRaw == XN_MOVE_ARC) || (kindRaw == XN_MOVE_HELIX)) {
         flags |= XN_NC_BLOCK_ARC;
         ++em->nArcs;
     }
-    if (mv->kind == XN_MOVE_DRILL) {
+    if (kindRaw == XN_MOVE_DRILL) {
         flags |= XN_NC_BLOCK_CYCLE;
         ++em->nCycles;
     }
-    if ((em->opts.blockJoin != 0) && (mv->kind == XN_MOVE_FEED) &&
+    if ((em->opts.blockJoin != 0) && (kindRaw == XN_MOVE_FEED) &&
         (l.n <= (kMaxWords - 3))) {
         em->pendValid = 1;
         em->pendMove = *mv;

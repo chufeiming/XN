@@ -76,6 +76,16 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W83：并入 **Move 枚举字段越界**的**判别性断言**（D-109 ③）
+ *                    ——在既有用例 `Unit.PostNcOutput` 内新增 ⑨：按**字节偏移**
+ *                    **按位**注入越界值（`memcpy`，**不写 `= 99`**——把越界的整数
+ *                    转成枚举**本身就是第二处 UB**）⇒ 六个枚举字段（`kind` /
+ *                    `speedMode` / `arcPlane` / `arcSense` / `comp` / `link`）逐一
+ *                    越界 ⇒ `XN_BAD_PARAM`（**明确错误码**）且**状态机逐字节未改写**
+ *                    （拒绝在**任何落笔之前** ⇒ 随后喂合法 Move 得到的 NC 与"全新
+ *                    状态机"**逐字节相同**）；另含门面层（`XnPost_Run` 读**已入库**
+ *                    的 Move ⇒ 越界 ⇒ 报错且**出参哨兵原样还在**、**未产出 NC**）。
+ *                    **未新增用例名**（用例声明清单在 `tests/Framework/TestMain.cpp`）。
  *      2026-10-20  rev4  W66：并入越界枚举值的**判别性断言**（D-109 ③）——按位注入越界值 ⇒ 期望 `XN_BAD_PARAM`、**不崩**、出参未被改写。
  *      2026-10-20  rev1  初版（W31 测试组：L10 后处理覆盖）
  *      2026-10-20  rev2  **WCS（G54 族）选择命令的写出口判据**（D-89 ④）：在
@@ -99,6 +109,7 @@
 #include "XN/Post/Post.h"
 
 #include <limits>
+#include <stddef.h>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -1267,6 +1278,133 @@ XN_TEST(Unit, PostNcOutput)
                 ++linesB;
             }
             XN_CHECK_EQ(linesA, linesB + 1);
+        }
+    }
+
+    /* ── ⑨ W83（D-109 ③）：Move 的**枚举字段越界** ⇒ 报错 + 状态机未改写 ─────
+     *   防的回归：`XnMove` 是**公共结构体**、宿主**可以**构造 ⇒ 其枚举字段属
+     *   **引擎外**的值 ⇒ 引擎读它时编译器假定取值**必在枚举域内** ⇒ 越界值
+     *   **一读即 UB**（UBSan：`load of value 99, which is not a valid value for
+     *   type 'XnMoveKind'`）⇒ "先读再判"的守卫**自身**成了缺陷。
+     *   **注入手法**：**按位**改写（`memcpy`，**不写 `= 99`**——把越界的整数转成
+     *   枚举**本身就是第二处 UB**）⇒ 造得出"货真价实的越界枚举对象"。
+     *   **改前的错行为**（实测，见交付报告）：越界 `kind` 被**静默当成
+     *   `XN_MOVE_FEED`**（切削段）⇒ 产出一条**切削**运动块（漏报 ⇒ 过切，D-98）；
+     *   越界 `comp` 被**静默当成"取消补偿"** ⇒ 补偿字写 `G40`（少补偿 ⇒ 过切）；
+     *   越界 `arcPlane` 被**静默当成"未选平面"** ⇒ 平面字**不写**（控制器沿用
+     *   上一平面 ⇒ 平面错 ⇒ 过切）。三者都落在"漏报"方向 ⇒ 必须**报错**，不得
+     *   静默按缺省值翻译（D-98）。
+     *   **判据**：越界 ⇒ `XN_BAD_PARAM`（**明确错误码**；既有守卫的判据与错误码
+     *   **未变**）且拒绝发生在**任何落笔之前** ⇒ 状态机（程序头 / 模态态 /
+     *   写出器）**逐字节未改写** ⇒ 随后喂合法 Move 得到的 NC 与"全新状态机"
+     *   **逐字节相同**。 */
+    {
+        const XnDialectTable* fanuc = nullptr;
+        XN_CHECK_STATUS(XnDialect_Builtin(XN_DIALECT_FANUC, &fanuc));
+        XN_REQUIRE_TRUE(fanuc != nullptr);
+
+        /* 六个枚举字段在 `XnMove` 内的**字节偏移**（按位注入 ⇒ 与布局无关）。 */
+        const size_t kFieldOff[6] = {
+            offsetof(XnMove, kind),      offsetof(XnMove, speedMode),
+            offsetof(XnMove, arcPlane),  offsetof(XnMove, arcSense),
+            offsetof(XnMove, comp),      offsetof(XnMove, link) };
+        const char* kFieldName[6] = { "kind", "speedMode", "arcPlane", "arcSense",
+                                      "comp", "link" };
+
+        for (int32_t f = 0; f < 6; ++f) {
+            XnEmitter* em = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &em));
+            XN_REQUIRE_TRUE(em != nullptr);
+            XnEmitterOpts eo;
+            memset(&eo, 0, sizeof(eo));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eo));
+            eo.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(em, fanuc, &eo));
+
+            XnMove bad = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 800.0, 1);
+            const int32_t oob = 99;                 // 越界值（不在任何枚举的值域内）
+            memcpy(reinterpret_cast<uint8_t*>(&bad) + kFieldOff[f], &oob, sizeof(oob));
+            /* 确认注入到位：**按位**读回（**不读枚举值**——那本身就是第二处 UB）。 */
+            int32_t raw = 0;
+            memcpy(&raw, reinterpret_cast<const uint8_t*>(&bad) + kFieldOff[f],
+                   sizeof(raw));
+            XN_CHECK_EQ(raw, 99);
+
+            XN_CHECK_STATUS_EQ(XnEmitter_Move(em, &bad, 0), XN_BAD_PARAM);
+            XN_NOTE("Move 枚举字段 %s 越界(99) ⇒ XN_BAD_PARAM（改前：被静默当成"
+                    "合法值翻译 ⇒ 漏报 ⇒ 过切）", kFieldName[f]);
+
+            /* 状态机**未改写**：拒绝在**任何落笔之前** ⇒ 随后喂一条合法 Move，
+             * 得到的 NC 与"全新状态机"**逐字节相同**。 */
+            XnEmitter* ref = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &ref));
+            XN_REQUIRE_TRUE(ref != nullptr);
+            XnEmitterOpts eoRef;
+            memset(&eoRef, 0, sizeof(eoRef));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoRef));
+            eoRef.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(ref, fanuc, &eoRef));
+            XnMove good = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnEmitter_Move(ref, &good, 0));
+            XnNcText refText;
+            memset(&refText, 0, sizeof(refText));
+            refText.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XnEmitterStats refStats;
+            memset(&refStats, 0, sizeof(refStats));
+            refStats.structSize = static_cast<int32_t>(sizeof(XnEmitterStats));
+            XN_CHECK_STATUS(XnEmitter_End(ref, &refStats, &refText));
+
+            XN_CHECK_STATUS(XnEmitter_Move(em, &good, 0));
+            XnNcText gotText;
+            memset(&gotText, 0, sizeof(gotText));
+            gotText.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XnEmitterStats gotStats;
+            memset(&gotStats, 0, sizeof(gotStats));
+            gotStats.structSize = static_cast<int32_t>(sizeof(XnEmitterStats));
+            XN_CHECK_STATUS(XnEmitter_End(em, &gotStats, &gotText));
+            XN_CHECK_EQ(gotStats.nBlocks, refStats.nBlocks);
+            XN_CHECK_EQ(gotText.bytes, refText.bytes);
+            XN_REQUIRE_TRUE(refText.text != nullptr);
+            XN_REQUIRE_TRUE(gotText.text != nullptr);
+            XN_CHECK_EQ(memcmp(gotText.text, refText.text,
+                               static_cast<size_t>(refText.bytes)), 0);
+        }
+
+        /* ⑨-b 门面层（`XnPost_Run`）：**已入库**的 Move 被按位改写 ⇒ 报错。
+         *   注入位置：**已入库**的 Move（IR 写入门自身要读 `kind` ⇒ 不能在入库
+         *   前注入）⇒ 越界值只被**门面**与**发射器**读到。 */
+        {
+            XnToolpath* tpBad = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &tpBad));
+            XnMove m0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 10.0, 0.0, 1);
+            XN_CHECK_STATUS(XnToolpath_Push(tpBad, &m0));
+            const XnMove* stored = nullptr;
+            XN_CHECK_STATUS(XnToolpath_At(tpBad, 0, &stored));
+            XN_REQUIRE_TRUE(stored != nullptr);
+            const int32_t oob = 99;
+            memcpy(&const_cast<XnMove*>(stored)->kind, &oob, sizeof(oob));
+            int32_t raw = 0;
+            memcpy(&raw, &stored->kind, sizeof(raw));
+            XN_CHECK_EQ(raw, 99);
+
+            XnPostOpts o = MakePostOpts();
+            XnPostResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            const int32_t kSentinel = 0x5A5A5A5A;
+            r.nBlocks = kSentinel;
+            r.nLines = kSentinel;
+            r.nModalSaved = kSentinel;
+            r.bytes = kSentinel;
+            XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tpBad, &o, arena, &r),
+                               XN_BAD_PARAM);
+            /* 失败路径**不改写调用方出参**（`XnPost_Run` 的出参在失败时不动）⇒
+             * 哨兵原样还在；且**没有产出任何 NC**（`text` 仍为空）。 */
+            XN_CHECK_EQ(r.nBlocks, kSentinel);
+            XN_CHECK_EQ(r.nLines, kSentinel);
+            XN_CHECK_EQ(r.nModalSaved, kSentinel);
+            XN_CHECK_EQ(r.bytes, kSentinel);
+            XN_CHECK_TRUE(r.text == nullptr);
         }
     }
 
