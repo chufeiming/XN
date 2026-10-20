@@ -115,6 +115,24 @@
  *      不判**（`joints[].minT/maxT`、`toolFrame.z/x/y`、`partFrame.*` 本入口不读
  *      ⇒ 判它们属**过度校验**）。另补**链关节数越界**守卫（`nJoints` 由调用方
  *      给出 ⇒ 越界会越界读 `joints[6]`）。
+ *
+ *      **rev7：两处"直调路径"的非有限守卫（W89；D-98 / D-102 ① / D-94）**——
+ *      ① **七个 `XnIk_Rot*` 旋转核**（共用前置 `sRotCtxCheck` **一处**覆盖七核）：
+ *      它们读 `ctx->target` 与 `ctx->rot[i].dir` 却**自身无非有限守卫**——树内
+ *      `ctx` 来自机床链（建机期已校验）⇒ 树内无危害，但**外部直调**可喂 NaN ⇒
+ *      候选角变 NaN 而 `status` 仍报 `XN_IK_OK` ⇒ **又一处假安全**（D-98：
+ *      漏报 = 过切）。改前实测（W89 离屏探针）：`ctx->target.x = NaN` ⇒ `XN_OK`
+ *      + `out->status = XN_IK_OK` + `out->angle[0][0]` = NaN（0x7ff8000000000000）
+ *      ⇒ **NaN 进刀路 ⇒ NaN 进 NC**；`ctx->rot[0].dir.x = NaN` ⇒ 同。处置：非有限
+ *      ⇒ `XN_BAD_PARAM`（**置于任何落笔之前** ⇒ `out` 逐字节未改写）；**不读 ⇒
+ *      不判**（`prev[]` / `tolDeg` / `rot[i].origin` / `minT` / `maxT` 不读；
+ *      `nRot < 2` 时两个字段都不读 ⇒ 既有错误码 `XN_MACH_TOPO_BAD` 一字不动）。
+ *      ② **`XnIk_VerifyFk`**（FK 往返校核，本层唯一自检）：读 `vf->joints[0..
+ *      nJoints-1]` / `vf->tip` / `vf->axis` ⇒ 非有限 ⇒ `axisErr` / `posErr` 变
+ *      NaN ⇒ 调用方"误差 <= 容差"恒假 ⇒ **假安全**（树内无调用者，但它是**公共
+ *      导出入口** ⇒ 宿主可直调）。改前实测：`vf->tip.x = NaN` ⇒ `XN_OK` +
+ *      `posErr` = NaN。处置：非有限 ⇒ `XN_BAD_PARAM`（**失败不改写 `axisErr` /
+ *      `posErr`**）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、ik/singular、ik/inverse
@@ -131,6 +149,14 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev7  W89（D-98 / D-102 ① / D-94）：两处"直调路径"补**非有限
+ *                    浮点入参**守卫——① 七个 `XnIk_Rot*` 旋转核（共用前置
+ *                    `sRotCtxCheck` **一处**覆盖七核：`ctx->target` 三分量 +
+ *                    `ctx->rot[i].dir` 三分量，i < `nRot` 且 `nRot >= 2`）；
+ *                    ② `XnIk_VerifyFk`（`vf->joints[0..nJoints-1]` /
+ *                    `vf->tip` / `vf->axis` 各三分量）。非有限 ⇒
+ *                    `XN_BAD_PARAM`，**置于任何落笔之前** ⇒ 出参逐字节未改写
+ *                    （哨兵实测）；**不读 ⇒ 不判**；合法入参逐位不变。
  *      2026-10-20  rev6  W86 P0（D-94 / D-123）：`XnIk_LinSolve` 补**非有限浮点
  *                    入参**守卫（`ctx->rotAngle[0..2]` / `ctx->target` 三分量 /
  *                    链 `joints[].dir` / `joints[].origin` 各三分量 /
@@ -1545,7 +1571,16 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
 
 namespace {
 
-/// 公共前置校验（入参 / 版本头 / 关节数）。
+/// 公共前置校验（入参 / 版本头 / 关节数 / 被读浮点的有限性）。
+///
+/// @note **有限性判据是新增的**（W89；D-102 ①：既有判据与错误码**一字不动**，
+///       本条只是**追加**一道拒绝 ⇒ 统一 `XN_BAD_PARAM`）。
+/// @note **口径：不读 ⇒ 不判**（D-94）。七个核真正读到的浮点只有 `ctx->target`
+///       与 `ctx->rot[i].dir`（i < `nRot`）；`prev[]` / `tolDeg` / `rot[i].origin` /
+///       `rot[i].minT` / `rot[i].maxT` **一个字节都不读** ⇒ **不判**。
+/// @note `nRot < 2` 时（3AXIS 的 `nRot = 0`、构型不符的 `nRot = 1`）求解与锁死
+///       判据**都在构型校验之后**⇒ 两个字段**一个都不读** ⇒ **不判**（顺带保证
+///       既有错误码 `XN_MACH_TOPO_BAD` 一字不动）。
 XnStatus sRotCtxCheck(const XnIkRotCtx* ctx, const XnIkRotBranches* out)
 {
     if (ctx == nullptr || out == nullptr) {
@@ -1559,6 +1594,30 @@ XnStatus sRotCtxCheck(const XnIkRotCtx* ctx, const XnIkRotBranches* out)
     }
     if (ctx->nRot < 0 || ctx->nRot > 3) {
         return XN_BAD_PARAM;
+    }
+    // **W89：非有限浮点入参守卫**（新增判据；既有判据与错误码**一字不动**，
+    // D-102 ①）。非有限（NaN / ±Inf）⇒ `XN_BAD_PARAM`。
+    //
+    // **为什么必须判**——`ctx->target` 与 `ctx->rot[i].dir` 穿进闭式解与锁死
+    // 判据：① `NaN` 与任何值的比较恒为 false ⇒ 锁死判据 `c > 1 − sinTol` 恒不
+    //    成立 ⇒ 掩码恒为 0 ⇒ `out->status` 报 `XN_IK_OK`（**假安全**：D-98
+    //    **漏报 = 过切**）；候选角同时变 NaN ⇒ **NaN 进刀路 ⇒ NaN 进 NC**。
+    //    ② `+Inf` 让同一比较恒真 ⇒ 锁死判据被**架空**（误报轴锁死）。
+    //    改前实测（W89 离屏探针）：`ctx->target.x = NaN` ⇒ 返回 `XN_OK`、
+    //    `out->status = XN_IK_OK`、`out->angle[0][0]` = NaN（0x7ff8000000000000）。
+    //
+    // **处置**——只报错、**绝不修正**（不夹 0、不换缺省：`00 篇` §3.3 禁"自动
+    // 修正"）；校验在**任何落笔之前**（`sRotBranchesClear` 之前）⇒ 失败路径
+    // **不改写调用方出参**（`out` 逐字节未改写，哨兵实测）；合法入参逐位不变。
+    if (ctx->nRot >= 2) {
+        if (!xn_ik::Vec3Finite(ctx->target)) {
+            return XN_BAD_PARAM;
+        }
+        for (int32_t i = 0; i < ctx->nRot && i < 3; ++i) {
+            if (!xn_ik::Vec3Finite(ctx->rot[i].dir)) {
+                return XN_BAD_PARAM;
+            }
+        }
     }
     return XN_OK;
 }
@@ -2025,6 +2084,40 @@ extern "C" XnStatus XnIk_VerifyFk(XnHandle mach, XnIkVerify* vf)
         return st;
     }
     if (vf->nJoints != machInfo.chain.nJoints) {
+        return XN_BAD_PARAM;
+    }
+    // **W89：非有限浮点入参守卫**（新增判据；既有判据与错误码**一字不动**，
+    // D-102 ①）。非有限（NaN / ±Inf）⇒ `XN_BAD_PARAM`。
+    //
+    // **为什么必须判**——本入口是本层**唯一的自检**（每个 IK 解都必须过它）：
+    // ① `NaN` 与任何值的比较恒为 false ⇒ **调用方**的"误差 <= 容差"判据恒不
+    //    成立（既不报错也不通过）⇒ **FK 往返校核被架空** ⇒ 未校核的解被写进
+    //    刀路（过切 / 撞刀风险；D-98：**漏报 = 过切**）；改前实测（W89 离屏
+    //    探针）：`vf->tip.x = NaN` ⇒ 返回 `XN_OK` 且 `posErr` = NaN
+    //    （0x7ff8000000000000）⇒ 调用方的"位置误差 <= 容差"**恒假**。
+    // ② `vf->joints[0]` = NaN 时 NaN 穿进 FK 链连乘 ⇒ 刀轴归一化被
+    //    `len > kTiny` 的**取 +Z 兜底**吞掉 ⇒ `axisErr` 报出一个**貌似正常**的
+    //    17.963860129831343°（实测）⇒ NaN **连诊断位都看不见**；而 `posErr`
+    //    仍是 NaN ⇒ 校核照样被架空。
+    // ③ `+Inf` 让同一比较恒真 ⇒ 校核同样被架空。
+    //
+    // **口径：不读 ⇒ 不判**（D-94）。本入口读 `vf->joints[0..nJoints-1]`
+    // （`FkChain` 只读 `chain.nJoints` 个）与 `vf->tip` / `vf->axis` 各三分量
+    // ⇒ **只判这些**；`joints[nJoints..5]`（`nJoints` 之外的槽位）**不被读**
+    // ⇒ **不判**（判它属**过度校验**）。
+    // **次序**：本守卫排在 `nJoints` 一致性校验**之后**——读点集合
+    // （`joints[0..nJoints-1]`）须先知道 `nJoints` ⇒ 句柄非法时先报句柄错误
+    // （既有判据与错误码不变）。
+    //
+    // **处置**——只报错、**绝不修正**（不夹 0、不换缺省：`00 篇` §3.3 禁"自动
+    // 修正"）；校验在**任何落笔之前**（`axisErr` / `posErr` 的写之前）⇒ 失败
+    // 路径**不改写调用方出参**（哨兵实测）；合法入参逐位不变。
+    for (int32_t j = 0; j < vf->nJoints; ++j) {
+        if (!std::isfinite(vf->joints[j])) {
+            return XN_BAD_PARAM;
+        }
+    }
+    if (!xn_ik::Vec3Finite(vf->tip) || !xn_ik::Vec3Finite(vf->axis)) {
         return XN_BAD_PARAM;
     }
     XnVec3 tip;

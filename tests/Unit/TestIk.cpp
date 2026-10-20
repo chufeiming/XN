@@ -55,6 +55,22 @@
  *      合法路径**逐位不变**（精确可表示量用**位模式**硬判据）；**不读 ⇒ 不判**
  *      （`minT` / `maxT` / 平移关节的 `dir` 等）⇒ 不误拒。
  *
+ *      **W89 P0：两条"直调路径"的非有限守卫**——① **七个 `XnIk_Rot*` 旋转核**
+ *      （共用前置 `sRotCtxCheck` **一处**覆盖七核）：树内 `ctx` 来自机床链
+ *      （建机期已校验）⇒ 树内无危害，但**外部直调**可喂 NaN ⇒ 候选角变 NaN 而
+ *      `status` 仍报 `XN_IK_OK` ⇒ **又一处假安全**（D-98：漏报 = 过切）。改前
+ *      实测：`target.x = NaN` ⇒ `XN_OK` + `out->status = XN_IK_OK` +
+ *      `out->angle[0][0]` = NaN（0x7ff8000000000000）⇒ **NaN 进刀路 ⇒
+ *      NaN 进 NC**；② **`XnIk_VerifyFk`**（FK 往返校核，本层唯一自检）：非有限
+ *      ⇒ `axisErr` / `posErr` 变 NaN ⇒ 调用方"误差 <= 容差"比较恒假 ⇒
+ *      **假安全**（改前实测：`tip.x = NaN` ⇒ `XN_OK` + `posErr` = NaN；且
+ *      `joints[0] = NaN` 时 NaN 被 FK 的 `len > kTiny` 取 +Z 兜底吞掉 ⇒
+ *      `axisErr` 报出貌似正常的 17.963860129831343° ⇒ **连诊断位都看不见**）。
+ *      处置：非有限 ⇒ `XN_BAD_PARAM`，**置于任何落笔之前** ⇒ 出参逐字节未改写
+ *      （哨兵）；**不读 ⇒ 不判**（反向判据：`rot[2].dir` / `prev[]` / `tolDeg` /
+ *      `joints[nJoints..]` 等不被读的浮点 ⇒ 非有限**不拒**；构型不符时既有错误码
+ *      `XN_MACH_TOPO_BAD` **一字不动**）。
+ *
  *      **判据是加强不是放松**：除"非有限被拒"外，本组还断言 **① 失败时出参
  *      逐字节未改写**（哨兵）、**② 合法入参的返回值与出参逐位等于修复前实测
  *      基线**（位模式常量，见文件末尾 `RunNonFiniteInputRejected` 内的登记）——
@@ -79,6 +95,11 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W89 P0：并入七个 `XnIk_Rot*` 旋转核（共用前置**一处**
+ *                    覆盖七核）与 `XnIk_VerifyFk` 的非有限守卫断言——坏值 ⇒
+ *                    `XN_BAD_PARAM` + 出参哨兵逐字节未改写；合法路径**逐位不变**
+ *                    （旋转角用容差 1e-9、精确量用位模式）+ **反向判据**（不读 ⇒
+ *                    不判）+ 既有错误码 `XN_MACH_TOPO_BAD` 一字不动。
  *      2026-10-20  rev5  W86 P0：并入 `XnIk_LinSolve`（`ctx` + 链侧浮点）与
  *                    `XnSingular_Distance`（链侧 `dir`）的非有限守卫断言——坏值
  *                    ⇒ `XN_BAD_PARAM` + 出参哨兵逐字节未改写；合法路径**逐位不变**
@@ -998,6 +1019,35 @@ XnIkXf BaseXf()
     return xf;
 }
 
+/// 构造**合法**的旋转求解上下文（两轴闭式：基座轴 Y、次轴 X）。
+///
+/// @param nRot 旋转关节数（0..3；决定哪些 `rot[i].dir` 真被读）。
+/// @note 字段取值与离屏探针（W89）**逐字段同值** ⇒ 探针实测的基线可直接用作
+///       "合法路径逐位不变"的判据。
+/// @note `rot[2].dir` = (0, 0, 1) 仅为**填充**：两轴构型下 `rot[2]` 不被读
+///       （反向判据用）；`prev[]` / `tolDeg` 同样不被读。
+XnIkRotCtx ProbeRotCtx(int32_t nRot)
+{
+    XnIkRotCtx c;
+    memset(&c, 0, sizeof(c));
+    c.structSize = static_cast<int32_t>(sizeof(XnIkRotCtx));
+    c.nRot = nRot;
+    c.mode = XN_IK_NEAREST;
+    c.lockAxis = -1;
+    c.idx[0] = 0;
+    c.idx[1] = 1;
+    c.idx[2] = 2;
+    c.target = XnVec3{ 0.3, 0.4, 0.8660254037844386 };
+    c.prev[0] = 0.0;
+    c.prev[1] = 0.0;
+    c.prev[2] = 0.0;
+    c.tolDeg = 0.01;
+    c.rot[0].dir = XnVec3{ 0.0, 1.0, 0.0 };
+    c.rot[1].dir = XnVec3{ 1.0, 0.0, 0.0 };
+    c.rot[2].dir = XnVec3{ 0.0, 0.0, 1.0 };
+    return c;
+}
+
 /// D-88 非有限浮点入参矩阵的断言体（由 `Unit.IkFailureContract` 调用）。
 /// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
 void RunNonFiniteInputRejected(XnTestPartition& fx)
@@ -1724,12 +1774,250 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
         }
     }
 
+    // ═══ ⑭ W89：七个 `XnIk_Rot*` 旋转核的非有限守卫（共用前置一处覆盖七核）══
+    //
+    // **为什么这条要单独钉**——七个核**自身没有非有限守卫**：`ctx` 在树内由
+    // `MakeSolveCtx` 从**机床链**拷贝而来（建机期已逐字段校验）⇒ 树内无危害；
+    // 但它们是**公共导出入口** ⇒ 宿主可直调 ⇒ 可喂 NaN。
+    // **改前实测（W89 离屏探针）**：`ctx->target.x = NaN` ⇒ 返回 `XN_OK`、
+    // `out->status = XN_IK_OK`、`out->angle[0][0]` = NaN（0x7ff8000000000000）
+    // ⇒ **报"成功"却给出 NaN 角**（D-98：漏报 = 过切）⇒ **假安全**；
+    // `ctx->rot[0].dir.x = NaN` ⇒ 同；`ctx->rot[1].dir.z = +Inf` ⇒
+    // `out->status = XN_IK_AXIS_LOCKED`（**误报**轴锁死）+ 角 = −NaN。
+    // **处置**：非有限 ⇒ `XN_BAD_PARAM`，**置于任何落笔之前** ⇒ `out` 逐字节
+    // 未改写（哨兵实测）；**不读 ⇒ 不判**（反向判据见 ⑭c）。
+    {
+        // ⑭a **合法路径逐位不变**（D-93：旋转角经 libm asin/atan2 ⇒ 用**容差**
+        // 1e-9；`n` / `status` / `lockedMask` / 第三根角（恒 0.0）⇒ **位模式**
+        // 硬判据）。基线取**离屏探针实测**（改前 / 改后**逐位相同**：
+        // 0x40331b4a7cff8fb6 / 0xc0379403813720c0 / 0xc0641c96b0600e09 /
+        // 0xc0638d7f8fd91be8）。
+        XnIkRotCtx ctxOK = ProbeRotCtx(2);
+        XnIkRotBranches brOK;
+        memset(&brOK, 0, sizeof(brOK));
+        brOK.structSize = static_cast<int32_t>(sizeof(XnIkRotBranches));
+        XN_CHECK_STATUS(XnIk_RotTableTable(&ctxOK, &brOK));
+        XN_CHECK_EQ(static_cast<long long>(brOK.n), 2LL);
+        XN_CHECK_EQ(static_cast<long long>(brOK.status), static_cast<long long>(XN_IK_OK));
+        XN_CHECK_EQ(static_cast<long long>(brOK.lockedMask), 0LL);
+        XN_CHECK_NEAR(brOK.angle[0][0], 19.106605350869096, 1e-9,
+                      "TT 主支角 0：与离屏探针基线一致（libm 末位容差）");
+        XN_CHECK_NEAR(brOK.angle[0][1], -23.578178478201835, 1e-9,
+                      "TT 主支角 1：与离屏探针基线一致（libm 末位容差）");
+        XN_CHECK_EQ(BitsOf(brOK.angle[0][2]), static_cast<long long>(0x0000000000000000ULL));
+        XN_CHECK_NEAR(brOK.angle[1][0], -160.8933946491309, 1e-9,
+                      "TT 补支角 0：与离屏探针基线一致（libm 末位容差）");
+        XN_CHECK_NEAR(brOK.angle[1][1], -156.42182152179817, 1e-9,
+                      "TT 补支角 1：与离屏探针基线一致（libm 末位容差）");
+        XN_CHECK_EQ(BitsOf(brOK.angle[1][2]), static_cast<long long>(0x0000000000000000ULL));
+
+        // ⑭b **坏值 ⇒ 拒**：六个"真读浮点"的核逐个喂非有限 ⇒ `XN_BAD_PARAM` +
+        // `out` **逐字节未改写**（整块哨兵，只放行版本头）。
+        struct RotKernel {
+            const char* name;                                   ///< 核名（诊断披露用）
+            XnStatus (*fn)(const XnIkRotCtx*, XnIkRotBranches*); ///< 核入口
+            int32_t nRot;                                       ///< 该核要求的旋转关节数
+        };
+        const RotKernel kernels[6] = {
+            { "RotTableTable", &XnIk_RotTableTable, 2 },
+            { "RotTableHead",  &XnIk_RotTableHead,  2 },
+            { "RotHeadTable",  &XnIk_RotHeadTable,  2 },
+            { "RotHeadHead",   &XnIk_RotHeadHead,   2 },
+            { "RotMillTurn",   &XnIk_RotMillTurn,   2 },
+            { "RotMixed",      &XnIk_RotMixed,      3 },
+        };
+        for (int k = 0; k < 6; ++k) {
+            for (int bi = 0; bi < 3; ++bi) {
+                XnIkRotCtx ctxBad = ProbeRotCtx(kernels[k].nRot);
+                ctxBad.target.x = bad[bi].value;
+                XnIkRotBranches brBad;
+                FillSentinel(&brBad, sizeof(brBad));
+                brBad.structSize = static_cast<int32_t>(sizeof(XnIkRotBranches));
+                XN_CHECK_STATUS_EQ(kernels[k].fn(&ctxBad, &brBad), XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinelAfterHead(&brBad, sizeof(brBad)));
+            }
+        }
+
+        // ⑭b′ **逐分量扫**（守卫机制的覆盖面）：T-T（读 `target` 三分量 +
+        // `rot[0..1].dir` 各三分量）与 MIXED（再加 `rot[2].dir` 三分量）⇒
+        // 每个被读槽位 × 每个非有限值 ⇒ 拒 + `out` 逐字节未改写。
+        for (int which = 0; which < 2; ++which) {
+            const int32_t nRot = (which == 0) ? 2 : 3;
+            for (int slot = 0; slot <= nRot; ++slot) {   // 0 = target，1..nRot = rot[i].dir
+                for (int comp = 0; comp < 3; ++comp) {
+                    for (int bi = 0; bi < 3; ++bi) {
+                        XnIkRotCtx ctxBad = ProbeRotCtx(nRot);
+                        if (slot == 0) {
+                            if (comp == 0) { ctxBad.target.x = bad[bi].value; }
+                            if (comp == 1) { ctxBad.target.y = bad[bi].value; }
+                            if (comp == 2) { ctxBad.target.z = bad[bi].value; }
+                        } else {
+                            if (comp == 0) { ctxBad.rot[slot - 1].dir.x = bad[bi].value; }
+                            if (comp == 1) { ctxBad.rot[slot - 1].dir.y = bad[bi].value; }
+                            if (comp == 2) { ctxBad.rot[slot - 1].dir.z = bad[bi].value; }
+                        }
+                        XnIkRotBranches brBad;
+                        FillSentinel(&brBad, sizeof(brBad));
+                        brBad.structSize = static_cast<int32_t>(sizeof(XnIkRotBranches));
+                        const XnStatus st = (nRot == 2) ? XnIk_RotTableTable(&ctxBad, &brBad)
+                                                       : XnIk_RotMixed(&ctxBad, &brBad);
+                        XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+                        XN_CHECK_TRUE(AllSentinelAfterHead(&brBad, sizeof(brBad)));
+                    }
+                }
+            }
+        }
+
+        // ⑭c **反向判据（不误拒）**：
+        // ① 3AXIS（`nRot = 0`）：`target` 与 `rot[0].dir` **一个都不读** ⇒ 非有限
+        //    **不判** ⇒ 仍返回 `XN_OK`、候选集恒空。
+        // ② 两轴构型（`nRot = 2`）：`rot[2].dir` **不被读** ⇒ 非有限 **不判**。
+        // ③ `prev[]` / `tolDeg` **不被读** ⇒ 非有限 **不判**。
+        // ④ 构型不符（`nRot = 1`）：两字段都不读 ⇒ 既有错误码
+        //    `XN_MACH_TOPO_BAD` **一字不动**（不误报 `XN_BAD_PARAM`）。
+        {
+            XnIkRotCtx ctx3 = ProbeRotCtx(0);
+            ctx3.target.x = std::nan("");
+            ctx3.rot[0].dir.y = std::nan("");
+            XnIkRotBranches br3;
+            memset(&br3, 0, sizeof(br3));
+            br3.structSize = static_cast<int32_t>(sizeof(XnIkRotBranches));
+            XN_CHECK_STATUS(XnIk_Rot3Axis(&ctx3, &br3));
+            XN_CHECK_EQ(static_cast<long long>(br3.n), 0LL);
+            XN_CHECK_EQ(static_cast<long long>(br3.status), static_cast<long long>(XN_IK_OK));
+        }
+        for (int bi = 0; bi < 3; ++bi) {
+            XnIkRotCtx ctxU = ProbeRotCtx(2);
+            ctxU.rot[2].dir.x = bad[bi].value;
+            XnIkRotBranches brU;
+            memset(&brU, 0, sizeof(brU));
+            brU.structSize = static_cast<int32_t>(sizeof(XnIkRotBranches));
+            XN_CHECK_STATUS(XnIk_RotTableTable(&ctxU, &brU));
+            /* **逐位**等于合法路径（不被读的槽位改了也不影响结果）。 */
+            XN_CHECK_TRUE(memcmp(&brU.angle, &brOK.angle, sizeof(brU.angle)) == 0);
+            XN_CHECK_EQ(static_cast<long long>(brU.n), static_cast<long long>(brOK.n));
+        }
+        for (int bi = 0; bi < 3; ++bi) {
+            XnIkRotCtx ctxU = ProbeRotCtx(2);
+            ctxU.prev[0] = bad[bi].value;
+            ctxU.tolDeg = bad[bi].value;
+            XnIkRotBranches brU;
+            memset(&brU, 0, sizeof(brU));
+            brU.structSize = static_cast<int32_t>(sizeof(XnIkRotBranches));
+            XN_CHECK_STATUS(XnIk_RotTableTable(&ctxU, &brU));
+            XN_CHECK_TRUE(memcmp(&brU.angle, &brOK.angle, sizeof(brU.angle)) == 0);
+        }
+        {
+            XnIkRotCtx ctxBad = ProbeRotCtx(1);        // 构型不符
+            ctxBad.target.x = std::nan("");
+            XnIkRotBranches brBad;
+            memset(&brBad, 0, sizeof(brBad));
+            brBad.structSize = static_cast<int32_t>(sizeof(XnIkRotBranches));
+            XN_CHECK_STATUS_EQ(XnIk_RotTableTable(&ctxBad, &brBad), XN_MACH_TOPO_BAD);
+        }
+    }
+
+    // ═══ ⑮ W89：`XnIk_VerifyFk` 的非有限守卫（FK 往返校核）══════════════════
+    //
+    // **为什么这条要单独钉**——`XnIk_VerifyFk` 是本层**唯一的自检**（每个 IK 解
+    // 都必须过它），但它**自身没有非有限守卫** ⇒ `vf->joints[]` / `tip` / `axis`
+    // 里的 NaN 会让 `axisErr` / `posErr` 变 NaN ⇒ **调用方**的"误差 <= 容差"
+    // 比较恒假 ⇒ **FK 往返校核被架空**（D-98：漏报 = 过切）⇒ **假安全**。
+    // 树内虽无调用者，但它是**公共导出入口** ⇒ 宿主可直调。
+    // **改前实测（W89 离屏探针）**：`vf->tip.x = NaN` ⇒ 返回 `XN_OK` 且
+    // `posErr` = NaN（0x7ff8000000000000）；`vf->axis.z = NaN` ⇒ `axisErr` = NaN；
+    // `vf->joints[0] = NaN` ⇒ `posErr` = NaN，而 `axisErr` 报出貌似正常的
+    // 17.963860129831343°（NaN 被 FK 的 `len > kTiny` 取 +Z 兜底吞掉 ⇒
+    // **连诊断位都看不见**）。
+    // **处置**：非有限 ⇒ `XN_BAD_PARAM`，**失败不改写 `axisErr` / `posErr`**。
+    {
+        const double q5[5] = { 10.0, 15.0, 100.0, 200.0, -50.0 };
+        XnVec3 tipFK;
+        XnAxis axisFK;
+        memset(&tipFK, 0, sizeof(tipFK));
+        memset(&axisFK, 0, sizeof(axisFK));
+        XN_CHECK_STATUS(XnIk_Forward(mach, q5, 5, &tipFK, &axisFK));
+
+        // ⑮a **合法路径逐位不变**（D-93）：`XnIk_Forward` 与 `XnIk_VerifyFk`
+        // 内部走**同一个** `FkChain` ⇒ 同一关节角 ⇒ **同一个 double** ⇒ 差向量
+        // **精确**为零（同一个 double 自减必为 0）⇒ `posErr` 恒 +0.0 ⇒ **位
+        // 模式**硬判据成立；`axisErr` 是 FK 派生量（`acos` 在 1 附近把点积的
+        // 1 ULP 放大成 ~8.5e-7°）⇒ 用**容差**（1e-6°，比任何工程容差 0.01°
+        // 严 4 个数量级；本工具链实测为**精确 0.0**）。
+        XnIkVerify vfOK;
+        memset(&vfOK, 0, sizeof(vfOK));
+        vfOK.structSize = static_cast<int32_t>(sizeof(XnIkVerify));
+        vfOK.nJoints = 5;
+        for (int j = 0; j < 5; ++j) {
+            vfOK.joints[j] = q5[j];
+        }
+        vfOK.tip = tipFK;
+        vfOK.axis = axisFK;
+        XN_CHECK_STATUS(XnIk_VerifyFk(mach, &vfOK));
+        XN_CHECK_EQ(BitsOf(vfOK.posErr), static_cast<long long>(0x0000000000000000ULL));
+        XN_CHECK_NEAR(vfOK.axisErr, 0.0, 1e-6,
+                      "FK 往返校核：刀轴夹角误差与离屏探针基线一致（0°）");
+
+        // ⑮b **坏值 ⇒ 拒**：`joints[0..4]`（**被读**槽位）/ `tip` 三分量 /
+        // `axis` 三分量逐个喂非有限 ⇒ `XN_BAD_PARAM` + `axisErr` / `posErr`
+        // **未被改写**（哨兵 12345.0 / −6789.0 的位模式）。
+        for (int slot = 0; slot < 5; ++slot) {
+            for (int bi = 0; bi < 3; ++bi) {
+                XnIkVerify vfBad = vfOK;
+                vfBad.joints[slot] = bad[bi].value;
+                vfBad.axisErr = 12345.0;
+                vfBad.posErr = -6789.0;
+                XN_CHECK_STATUS_EQ(XnIk_VerifyFk(mach, &vfBad), XN_BAD_PARAM);
+                XN_CHECK_EQ(BitsOf(vfBad.axisErr), BitsOf(12345.0));
+                XN_CHECK_EQ(BitsOf(vfBad.posErr), BitsOf(-6789.0));
+            }
+        }
+        for (int comp = 0; comp < 3; ++comp) {
+            for (int bi = 0; bi < 3; ++bi) {
+                XnIkVerify vfBad = vfOK;
+                if (comp == 0) { vfBad.tip.x = bad[bi].value; }
+                if (comp == 1) { vfBad.tip.y = bad[bi].value; }
+                if (comp == 2) { vfBad.tip.z = bad[bi].value; }
+                vfBad.axisErr = 12345.0;
+                vfBad.posErr = -6789.0;
+                XN_CHECK_STATUS_EQ(XnIk_VerifyFk(mach, &vfBad), XN_BAD_PARAM);
+                XN_CHECK_EQ(BitsOf(vfBad.axisErr), BitsOf(12345.0));
+                XN_CHECK_EQ(BitsOf(vfBad.posErr), BitsOf(-6789.0));
+            }
+        }
+        for (int comp = 0; comp < 3; ++comp) {
+            for (int bi = 0; bi < 3; ++bi) {
+                XnIkVerify vfBad = vfOK;
+                if (comp == 0) { vfBad.axis.x = bad[bi].value; }
+                if (comp == 1) { vfBad.axis.y = bad[bi].value; }
+                if (comp == 2) { vfBad.axis.z = bad[bi].value; }
+                vfBad.axisErr = 12345.0;
+                vfBad.posErr = -6789.0;
+                XN_CHECK_STATUS_EQ(XnIk_VerifyFk(mach, &vfBad), XN_BAD_PARAM);
+                XN_CHECK_EQ(BitsOf(vfBad.axisErr), BitsOf(12345.0));
+                XN_CHECK_EQ(BitsOf(vfBad.posErr), BitsOf(-6789.0));
+            }
+        }
+
+        // ⑮c **反向判据（不误拒）**：`joints[5]`（`nJoints = 5` ⇒ **不被读**）
+        // 里的非有限值**不判** ⇒ 仍返回 `XN_OK`，且两个误差**逐位不变**。
+        for (int bi = 0; bi < 3; ++bi) {
+            XnIkVerify vfOk = vfOK;
+            vfOk.joints[5] = bad[bi].value;
+            XN_CHECK_STATUS(XnIk_VerifyFk(mach, &vfOk));
+            XN_CHECK_EQ(BitsOf(vfOk.axisErr), BitsOf(vfOK.axisErr));
+            XN_CHECK_EQ(BitsOf(vfOk.posErr), BitsOf(vfOK.posErr));
+        }
+    }
+
     /* 覆盖矩阵如实披露（非有限样例 = %s / %s / %s；11 入口 × 各浮点槽位）。 */
     XN_NOTE("D-88/D-94 非有限入参矩阵：%s / %s / %s", bad[0].name, bad[1].name, bad[2].name);
     XN_NOTE("W81 P0：刀尖/刀轴三分量守卫（XnSingular_Detect / XnIk_Solve / "
             "XnIk_SolveDetail / XnIk_SolveIncremental）已补，12 键");
     XN_NOTE("W86 P0：XnIk_LinSolve（ctx + 链）与 XnSingular_Distance（链侧 dir）"
             "的非有限守卫已补，出参哨兵未改写");
+    XN_NOTE("W89 P0：七个 XnIk_Rot* 核（共用前置一处覆盖）与 XnIk_VerifyFk 的"
+            "非有限守卫已补，出参哨兵未改写");
 }
 
 }  // namespace

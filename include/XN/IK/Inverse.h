@@ -43,13 +43,14 @@
  *      `joints[].origin` 各三分量、`toolFrame.origin` 三分量 ⇒ 非有限 ⇒
  *      `XN_BAD_PARAM`，**失败路径不改写 `ctx->value[]`**；
  *      ② 七个 `XnIk_Rot*` 旋转核只读 `ctx->target` 与 `ctx->rot[i].dir`
- *      （**不读** `prev[]` / `tolDeg` / `rot[i].origin`）⇒ 其有限性由**层内**
- *      调用方保证（见下方共同契约 ⑥）；
+ *      （**不读** `prev[]` / `tolDeg` / `rot[i].origin`）⇒ **自带**非有限守卫
+ *      （共用前置**一处**覆盖七核；非有限 ⇒ `XN_BAD_PARAM`，见共同契约 ⑥）；
  *      ③ `XnIk_SolveDetail` / `XnIk_SolvePathDetail` / `XnIk_SolveIncremental`
  *      拒 `XnIkOpts` 的 `tolDeg`、`work` 十二分量、`prev[]` 被读槽位与
  *      `tip` / `axis` 三分量；
- *      ④ `XnIk_VerifyFk` 的 `joints[]` / `tip` / `axis` 的有限性**由调用方
- *      保证**（本入口**不自带**非有限守卫）。
+ *      ④ `XnIk_VerifyFk` 的 `joints[0..nJoints-1]` / `tip` / `axis` 的有限性
+ *      **自带守卫**（非有限 ⇒ `XN_BAD_PARAM`，**失败不改写 `axisErr` /
+ *      `posErr`**）。
  *      **只报错、绝不修正**（不夹 0、不换缺省）；**`<= 0` 与全零仍是合法值**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、machine/machine、
@@ -67,6 +68,11 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W89：补两处"直调路径"的**非有限浮点入参** `@note`
+ *                    （七个 `XnIk_Rot*` 旋转核：共用前置**一处**覆盖七核；
+ *                    `XnIk_VerifyFk`：`joints[0..nJoints-1]` / `tip` /
+ *                    `axis`）——**只补注释**，零 ABI 变化（未动任何字段 / 类型 /
+ *                    签名）。
  *      2026-10-20  rev2  D-123 ⑦：补**非有限浮点入参**的 `@note`（本层各入口
  *                    按自己实际读取的字段划定口径；字段清单与实现一致）——
  *                    **只补注释**，零 ABI 变化（未动任何字段 / 类型 / 签名）。
@@ -191,9 +197,14 @@ typedef struct XnIkVerify {
  *  ⑥ **浮点入参的有限性**：七个核**只读** `ctx->target`（目标刀轴三分量）
  *     与 `ctx->rot[i].dir`（旋转轴零位轴向三分量）；`prev[]` / `tolDeg` /
  *     `rot[i].origin` / `rot[i].minT` / `rot[i].maxT` **一个字节都不读**。
- *     这两个字段的有限性由**层内**调用方（`MakeSolveCtx`）保证：链来自机床
- *     句柄（建机期已逐字段校验），刀轴在 `XnIk_SolveDetail` 层已拒非有限。
- *     ⇒ **直调本核**的调用方须自行保证（登记为待裁项）。
+ *     ⇒ **只判这两个字段**（**不读 ⇒ 不判**），非有限 ⇒ `XN_BAD_PARAM`
+ *     （共用前置**一处**覆盖七核；**置于任何落笔之前** ⇒ `out` 逐字节未改写）。
+ *     **只判被读的槽位**：`nRot >= 2` 时两字段被读（`nRot = 2` ⇒ 读
+ *     `rot[0..1].dir`；`nRot = 3` ⇒ 读 `rot[0..2].dir`）；`nRot < 2` 时
+ *     （3AXIS 的 0、构型不符的 1）两字段**一个都不读** ⇒ **不判**。
+ *     **为什么必须自己守**：`NaN` 与任何值的比较恒为 false ⇒ 锁死判据恒不
+ *     成立 ⇒ 掩码恒为 0 ⇒ `out->status` 报 `XN_IK_OK`（**假安全**：D-98
+ *     漏报 = 过切），而候选角同时变 NaN ⇒ **NaN 进刀路 ⇒ NaN 进 NC**。
  * ──────────────────────────────────────────────────────────────────────── */
 
 /**
@@ -450,10 +461,15 @@ XnStatus XnIk_SolveIncremental(XnHandle mach, const XnVec3* tip, const XnAxis* a
  *       （`|FK(IK(tip, axis)) − (tip, axis)| <= opts.tolDeg`）。不满足 ⇒
  *       不得把结果写进刀路——静默输出未校核的解会产生上机才暴露的错位。
  * @note 校核不通过**不是**"误差可接受"：它就是求解失败。
- * @note **浮点入参的有限性由调用方保证**：本入口**不自带**非有限守卫——
- *       `vf->joints[]` / `vf->tip` / `vf->axis` 出现 NaN 时 `axisErr` /
- *       `posErr` 会是 NaN，而"NaN 与任何值的比较恒为 false"会让**调用方**的
- *       "误差 <= 容差"判据**恒不成立**（既不报错也不通过）⇒ 调用方须先自检。
+ * @note **非有限浮点入参一律拒**（D-94 / D-98）：`vf->joints[0..nJoints-1]`、
+ *       `vf->tip` 与 `vf->axis` 的三分量出现 NaN 或 ±Inf ⇒ `XN_BAD_PARAM`，
+ *       且**失败路径不改写** `axisErr` / `posErr`。
+ * @note **为什么必须自己守**：非有限时 `axisErr` / `posErr` 会是 NaN，而
+ *       "NaN 与任何值的比较恒为 false"会让**调用方**的"误差 <= 容差"判据
+ *       **恒不成立**（既不报错也不通过）⇒ FK 往返校核被架空 ⇒ 未校核的解被
+ *       写进刀路（过切 / 撞刀风险；D-98：**漏报 = 过切**）。
+ * @note **口径：不读 ⇒ 不判**——只判 `joints[0..nJoints-1]`（`FkChain` 只读
+ *       `chain.nJoints` 个）；`joints[nJoints..5]` **不被读** ⇒ 不判。
  */
 XnStatus XnIk_VerifyFk(XnHandle mach, XnIkVerify* vf);
 
