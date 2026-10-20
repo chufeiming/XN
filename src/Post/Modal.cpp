@@ -151,6 +151,27 @@
  *                         `opts->joinTolMm` 与 `fit->center`；`XnModal_Join` 不读
  *                         `opts->fitTolMm`/`fitTolDeg` ⇒ 这些字段**非有限也不拒**
  *                         （对不读的字段做非有限校验属**过度校验** ⇒ 会误拒合法调用方）。
+ *      2026-10-20  rev7  **W103：D-94 第三类浮点入参审计（Move 键 16 条）**——
+ *                      `XnModal_Join` 增**新增覆盖**的浮点守卫：`a` / `b` 的 `pt` 三分量
+ *                      与 `feed` 任一非有限 ⇒ `XN_BAD_PARAM`（既有守卫 `joinTolMm` 的
+ *                      判据与错误码**一字不动**，D-102 ①），**置于 `*joinable = 0;`
+ *                      之前** ⇒ 失败时出参哨兵**逐字节未改写**。
+ *                      **为什么必须判（本入口真的读它们）**：① `a->feed != b->feed`
+ *                      （"两块进给相同"判据）；② `b->pt - a->pt` 的三分量（段长判据）。
+ *                      **要害**：**NaN 与任何值的比较恒为 false** ⇒ 非有限值让这两条
+ *                      判据**静默失效** ⇒ 判据被架空而调用方**收不到任何告警**
+ *                      （改前：非有限 `pt` ⇒ `segLen` 为 NaN ⇒ `!(segLen > tolMm)` 恒真
+ *                      ⇒ 静默判"不可合并"；非有限 `feed` ⇒ 静默判"进给不同"）。当前
+ *                      实现因"共线判据不可证明"（缺口 ③）而**恒判不可合并**，故今日的
+ *                      后果是**保守侧**（不合并 = 不改几何）；但那是**实现的偶然**，不是
+ *                      **判据的自证**——一旦缺口 ③ 按最小修法补上"段起点"，同样的 NaN
+ *                      就会直接流进共线判据 ⇒ 必须**在边界拒**，不能靠下游兜。
+ *                      **NA 处置（不读 ⇒ 不判）**：`a` / `b` 的 `a`/`b`/`c` 关节角、
+ *                      `axis`、`center`、`radius`、`rpm`、`rpmMax` 在本入口**零读点**
+ *                      ⇒ 非有限**不拒**（过度校验会误拒合法调用方）。
+ *                      **契约缺口（登记待裁）**：公共头 `include/XN/Post/Modal.h` 的
+ *                      `XnModal_Join` @retval **未列**本条非有限拒绝（只列了
+ *                      `opts->joinTolMm`）⇒ 头已冻结、不改，交负责人并入 0.2.0。
  *============================================================================*/
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
@@ -462,6 +483,28 @@ extern "C" XnStatus XnModal_Join(const XnModalOpts* opts, const XnMove* a,
     // 失败路径**不改写** `*joinable`（守卫在 `*joinable = 0;` **之前** ⇒ 出参
     // 哨兵原样还在）。
     if (!isfinite(opts->joinTolMm)) {
+        return XN_BAD_PARAM;
+    }
+    /* **Move 侧浮点入参非有限 ⇒ 报 `XN_BAD_PARAM`**（D-94 第三类，W103 补齐；
+     * **新增覆盖** ⇒ 错误码取 `XN_BAD_PARAM`；既有守卫 `joinTolMm` 的判据与错误码
+     * **一字不动**，D-102 ①）：
+     * **本入口真的读这些字段**——① `a->feed != b->feed`（"两块进给相同"判据）；
+     * ② `b->pt.x/y/z - a->pt.x/y/z`（段长判据，`segLen`）。
+     * **要害**：**NaN 与任何值的比较恒为 false** ⇒ 非有限值让上述两条判据**静默失效**
+     * ⇒ 判据被架空而调用方**收不到任何告警**（改前：非有限 `pt` ⇒ `segLen` 为 NaN ⇒
+     * `!(segLen > tolMm)` 恒真 ⇒ 静默判"不可合并"；非有限 `feed` ⇒ 静默判"进给不同"）。
+     * 今日的后果落在**保守侧**（不合并 = 不改几何），但那是**实现的偶然**（缺口 ③：
+     * "共线判据所需的段起点在冻结签名内不可得 ⇒ 恒判不可合并"），**不是判据的自证**
+     * ——一旦缺口 ③ 按最小修法补上"段起点"，同样的 NaN 就会直接流进共线判据 ⇒ 必须
+     * **在边界拒**，不能靠下游兜。与同文件 `XnModal_FitArcCheck` 的 `fit->radius`
+     * （同族：参数值非法 ⇒ `XN_BAD_PARAM`）**同口径**。
+     * **`<= 0` 是合法值**（`feed <= 0` 合法、"不假定进给"）⇒ 守卫**只判非有限**。
+     * **置于 `*joinable = 0;` 之前** ⇒ 失败路径**不改写调用方出参**（哨兵原样还在）。
+     * **不读 ⇒ 不判**：`a` / `b` 的关节角 / `axis` / `center` / `radius` / `rpm` /
+     * `rpmMax` 在本入口**零读点** ⇒ 非有限**不拒**（过度校验会误拒合法调用方）。 */
+    if (!isfinite(a->pt.x) || !isfinite(a->pt.y) || !isfinite(a->pt.z) ||
+        !isfinite(b->pt.x) || !isfinite(b->pt.y) || !isfinite(b->pt.z) ||
+        !isfinite(a->feed) || !isfinite(b->feed)) {
         return XN_BAD_PARAM;
     }
     *joinable = 0;

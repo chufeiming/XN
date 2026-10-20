@@ -68,6 +68,14 @@
  *            配的上限却被告知"文件损坏"会**误诊**。记录层读函数是**内部**
  *            函数 ⇒ 内部可区分"超限"与"格式错"，公共入口把"超限"映射成
  *            `XN_IO_LIMIT`，**其余解析失败仍逐字保持 `XN_IO_MALFORMED`**。
+ *      ⑨ **三个容差的非有限拒绝**（rev6，W97 第三类浮点入参审计）：`meta.chordTol`
+ *         / `meta.surfTol` / `meta.geomTol` 是**冻结头里的可写字段** ⇒ 调用方能
+ *         在写盘前把它们改成 `NaN` / `±Inf`，而写端 `WriteMeta` **原样写入** ⇒
+ *         非有限容差被**持久化**进"工艺资产的交付物"、读端再**原样读回** ⇒ 一颗
+ *         "打开时才炸"的雷 ⇒ 校验入口与写入口**各自**拒（非有限 ⇒ `XN_BAD_PARAM`，
+ *         **只报错、绝不修正**；拒绝**早于任何分配与落笔** ⇒ 出参**逐字节未改写**
+ *         + Arena **未分配**）。**反向判据**：`0` 与负值是**合法**容差 ⇒ 不得
+ *         被拒（防过度校验 ⇒ 防误拒合法调用方）。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/IO/{Archive,CL,Project,XNFormat}.h、XN/Motion/Toolpath.h
@@ -80,6 +88,14 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W97（第三类浮点入参审计）：并入**三个容差的非有限拒绝**
+ *                    的判别性断言（说明段 ⑨）——在既有用例
+ *                    `Unit.IoFormatFailurePaths` 内新增 ⑪-b-9：三个容差 ×
+ *                    {`NaN`, `+Inf`, `-Inf`} ⇒ 校验入口与写入口**各自**报
+ *                    `XN_BAD_PARAM`、出参**逐字节未改写**、Arena **未分配**；
+ *                    另含**反向判据**（`0` / 负值 / 正常值仍合法 ⇒ 不误拒）。
+ *                    **未新增用例名**（用例声明清单在 `tests/Framework/TestMain.cpp`，
+ *                    不在本组独占范围）。
  *      2026-10-20  rev5  W83：并入 **CL 枚举字段越界**的**判别性断言**（D-109 ③）
  *                    ——在既有用例 `Unit.IoFormatFailurePaths` 内新增 ⑬：CL 二进制
  *                    形态的记录是**定长字节** ⇒ **改字节**（**不写 `= 99`**——把越界
@@ -122,6 +138,7 @@
 #include "XN/IO/XNFormat.h"
 #include "XN/Motion/Toolpath.h"
 
+#include <limits>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -1074,6 +1091,74 @@ XN_TEST(Unit, IoFormatFailurePaths)
             XN_CHECK_EQ(tDiag.index, 0);
             XN_REQUIRE_TRUE(tDiag.message != nullptr);
             XN_CHECK_TRUE(strstr(tDiag.message, "资源表") != nullptr);
+        }
+
+        /* ⑪-b-9 **W97：三个容差的非有限拒绝**（D-94 第三类浮点入参审计）——
+         *   `meta.chordTol` / `meta.surfTol` / `meta.geomTol` 是**冻结头里的可写
+         *   字段** ⇒ 调用方能在写盘前把它们改成 `NaN` / `±Inf`；而写端
+         *   `WriteMeta` **原样写入** ⇒ 非有限容差会被**持久化**进"工艺资产的交付
+         *   物"、读端再**原样读回** ⇒ 一颗"打开时才炸"的雷 ⇒ 校验入口与写入口
+         *   **各自**拒。**只报错、绝不修正**（不夹值、不换缺省）⇒ 码
+         *   `XN_BAD_PARAM`（D-102 ①：新增的非有限拒绝统一报该码；既有守卫的判据
+         *   与错误码**一字未动**）；拒绝**发生在任何分配与落笔之前** ⇒ 出参**逐
+         *   字节未改写**（哨兵）、Arena **未分配**。
+         *   **反向判据**（防过度校验）：`0` 与负值是**合法**容差 ⇒ 不得被拒。 */
+        {
+            const double kNan = std::numeric_limits<double>::quiet_NaN();
+            const double kInf = std::numeric_limits<double>::infinity();
+            const double kBadTol[3] = { kNan, kInf, -kInf };
+
+            /* ① 三个字段 × 三种非有限值 ⇒ 校验入口与写入口**各自**拒。 */
+            for (int32_t field = 0; field < 3; ++field) {
+                for (int32_t which = 0; which < 3; ++which) {
+                    XnProject bad = proj;
+                    double* target = (field == 0) ? &bad.meta.chordTol
+                                   : ((field == 1) ? &bad.meta.surfTol
+                                                   : &bad.meta.geomTol);
+                    *target = kBadTol[which];
+
+                    XnProjectDiag bDiag;
+                    memset(&bDiag, 0, sizeof(bDiag));
+                    bDiag.structSize = static_cast<int32_t>(sizeof(XnProjectDiag));
+                    XN_CHECK_STATUS_EQ(XnProject_Validate(&bad, nullptr, &bDiag),
+                                       XN_BAD_PARAM);
+                    XN_REQUIRE_TRUE(bDiag.message != nullptr);
+                    XN_CHECK_TRUE(strstr(bDiag.message, "meta.") != nullptr);
+
+                    XnBytes bBytes;
+                    memset(&bBytes, 0x5A, sizeof(bBytes));
+                    bBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+                    bBytes.bytes = 777;                        // 哨兵
+                    const XnBytes bBefore = bBytes;
+                    const int64_t arenaBefore = XnArena_Bytes(arena);
+                    XN_CHECK_STATUS_EQ(XnProject_Write(&bad, nullptr, arena, &bBytes),
+                                       XN_BAD_PARAM);
+                    XN_CHECK_TRUE(memcmp(&bBytes, &bBefore, sizeof(bBytes)) == 0);
+                    XN_CHECK_EQ(XnArena_Bytes(arena), arenaBefore);
+                }
+            }
+
+            /* ② 反向判据：`0` / 负值 / 正常值都是**合法**容差 ⇒ 不得被拒。 */
+            {
+                const double kLegalTol[3] = { 0.0, -0.01, 0.01 };
+                for (int32_t i = 0; i < 3; ++i) {
+                    XnProject ok = proj;
+                    ok.meta.chordTol = kLegalTol[i];
+                    ok.meta.surfTol = kLegalTol[i];
+                    ok.meta.geomTol = kLegalTol[i];
+                    XnProjectDiag oDiag;
+                    memset(&oDiag, 0, sizeof(oDiag));
+                    oDiag.structSize = static_cast<int32_t>(sizeof(XnProjectDiag));
+                    XN_CHECK_STATUS_EQ(XnProject_Validate(&ok, nullptr, &oDiag), XN_OK);
+                    XnBytes oBytes;
+                    memset(&oBytes, 0, sizeof(oBytes));
+                    oBytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+                    XN_CHECK_STATUS(XnProject_Write(&ok, nullptr, arena, &oBytes));
+                    XN_CHECK_TRUE(oBytes.bytes > 0);
+                }
+            }
+            XN_NOTE("W97 实测：三个容差任一为 NaN/±Inf ⇒ 校验入口与写入口均报 "
+                    "XN_BAD_PARAM，出参逐字节未改写、Arena 未分配；0 与负值仍合法");
         }
 
         /* ⑪-c CL 文本导入：宿主收紧 `maxBytes = 16` ⇒ 必须被拒。 */

@@ -115,6 +115,20 @@
  *                    批量 vs 逐点**逐位一致**、统计自洽；坏点失败契约
  *      2026-10-20  rev3  D-88：NaN / ±Inf 入参必被拒（`XN_BAD_PARAM`）+ 失败
  *                    不改写出参（哨兵）+ 合法路径逐位等于修复前基线
+ *      2026-10-20  rev6  W103：**D-94 第三类浮点入参审计（`XnMove` 承载，IK 侧
+ *                    16 键：`XnIkXf_SolveMove`）**——并入既有用例
+ *                    （`Unit.IkFailureContract` 的断言体 `RunNonFiniteInputRejected`），
+ *                    **未新增用例名**：
+ *                    ① `pt` 三分量 + `axis` 三分量 ⇒ **PRE-EXISTING**：本入口**只**
+ *                    把这两个字段交给 `XnIk_SolveDetail`，而该被委派入口**既有**守卫
+ *                    `xn_ik::Vec3Finite(*tip)` / `Vec3Finite(*axis)`
+ *                    （`src/IK/Inverse.cpp`）逐分量拒非有限 ⇒ `XN_BAD_PARAM`；本入口
+ *                    **原样透传**状态码且在写 `*out` **之前**返回 ⇒ 出参哨兵**逐字节
+ *                    未改写**（实测）。**既有守卫的判据与错误码一字不动**（D-102 ①）
+ *                    ⇒ **不加**冗余守卫（无收益）。
+ *                    ② 其余 10 键（关节角 `a`/`b`/`c`、`center` 三分量、`feed`、
+ *                    `rpm`、`rpmMax`、`radius`）**零读点** ⇒ **NA**：非有限**不拒**
+ *                    （**反向判据**：仍 `XN_OK` 且出参与合法基线**逐字节相同**）。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -1337,6 +1351,79 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
             XN_CHECK_STATUS_EQ(XnIkXf_SolveMove(mach, &mv, &badOpts, &ms), XN_BAD_PARAM);
             XN_CHECK_TRUE(AllSentinelAfterHead(&ms, sizeof(ms)));
         }
+    }
+
+    // ═══ ⑦′ XnIkXf_SolveMove：`XnMove` 承载的浮点（**W103 逐键核完**）════════
+    //
+    // **PRE-EXISTING**（6 键：`pt` 三分量 + `axis` 三分量）：本入口**只**把这两个
+    // 字段交给 `XnIk_SolveDetail`（`src/IK/PostXf.cpp` 的
+    // `XnIk_SolveDetail(mach, &mv->pt, &mv->axis, opts, &det)`），而该被委派入口
+    // **既有**守卫 `xn_ik::Vec3Finite(*tip)` / `Vec3Finite(*axis)`
+    // （`src/IK/Inverse.cpp`）逐分量拒非有限 ⇒ `XN_BAD_PARAM`；本入口**原样透传**
+    // 该状态码且在写 `*out` **之前**返回 ⇒ 失败时出参**逐字节未改写**（哨兵实测）。
+    // **既有守卫的判据与错误码一字不动**（D-102 ①）⇒ 本批**不加**冗余守卫
+    // （冗余守卫只会把"机床句柄非法 + 非有限入参"的报错次序从 `XN_STALE_HANDLE`
+    // 改成 `XN_BAD_PARAM`，**无收益**）。
+    // **NA**（10 键：关节角 `a`/`b`/`c`、`center` 三分量、`feed`、`rpm`、`rpmMax`、
+    // `radius`）：本入口**零读点** ⇒ D-94「不读 ⇒ 不判」⇒ 非有限**不拒**
+    // （**反向判据**：喂 NaN 仍 `XN_OK` 且出参与合法基线**逐字节相同** ⇒ 防后人
+    // 误加守卫、误拒合法调用方）。
+    {
+        XnVec3 tipW;
+        XnAxis axisW;
+        MakeReachablePose(mach, 0, &tipW, &axisW);          // 可达位姿（保证能解）
+        const XnMove goodMv = MakeFeedMove(tipW, axisW);
+        const XnIkOpts okOpts = BaseIkOpts();
+
+        /* 合法基线（NA 反向判据的比对基准）。 */
+        XnIkMoveSolve baseMs;
+        memset(&baseMs, 0, sizeof(baseMs));
+        baseMs.structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+        XN_CHECK_STATUS(XnIkXf_SolveMove(mach, &goodMv, &okOpts, &baseMs));
+
+        /* ① PRE-EXISTING：`pt` / `axis` 逐分量非有限 ⇒ 拒 + 出参逐字节未改写。 */
+        for (int slot = 0; slot < 6; ++slot) {
+            for (int b = 0; b < 3; ++b) {
+                XnMove mvW = goodMv;
+                if (slot == 0) { mvW.pt.x = bad[b].value; }
+                if (slot == 1) { mvW.pt.y = bad[b].value; }
+                if (slot == 2) { mvW.pt.z = bad[b].value; }
+                if (slot == 3) { mvW.axis.x = bad[b].value; }
+                if (slot == 4) { mvW.axis.y = bad[b].value; }
+                if (slot == 5) { mvW.axis.z = bad[b].value; }
+                XnIkMoveSolve ms;
+                FillSentinel(&ms, sizeof(ms));
+                ms.structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+                XN_CHECK_STATUS_EQ(XnIkXf_SolveMove(mach, &mvW, &okOpts, &ms),
+                                   XN_BAD_PARAM);
+                XN_CHECK_TRUE(AllSentinelAfterHead(&ms, sizeof(ms)));
+            }
+        }
+
+        /* ② NA：其余字段非有限 ⇒ **不拒**，且出参与合法基线**逐字节相同**。 */
+        for (int slot = 0; slot < 10; ++slot) {
+            for (int b = 0; b < 3; ++b) {
+                XnMove mvW = goodMv;
+                if (slot == 0) { mvW.a = bad[b].value; }
+                if (slot == 1) { mvW.b = bad[b].value; }
+                if (slot == 2) { mvW.c = bad[b].value; }
+                if (slot == 3) { mvW.center.x = bad[b].value; }
+                if (slot == 4) { mvW.center.y = bad[b].value; }
+                if (slot == 5) { mvW.center.z = bad[b].value; }
+                if (slot == 6) { mvW.feed = bad[b].value; }
+                if (slot == 7) { mvW.rpm = bad[b].value; }
+                if (slot == 8) { mvW.rpmMax = bad[b].value; }
+                if (slot == 9) { mvW.radius = bad[b].value; }
+                XnIkMoveSolve ms;
+                memset(&ms, 0, sizeof(ms));
+                ms.structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+                XN_CHECK_STATUS(XnIkXf_SolveMove(mach, &mvW, &okOpts, &ms));
+                XN_CHECK_EQ(memcmp(&ms, &baseMs, sizeof(ms)), 0);
+            }
+        }
+        XN_NOTE("W103 IkXf_SolveMove：pt/axis 非有限 ⇒ 既有守卫（Inverse.cpp 的 "
+                "Vec3Finite）拒（XN_BAD_PARAM）+ 出参哨兵未改写；其余 10 键零读点 ⇒ "
+                "非有限不拒且出参逐字节不变");
     }
 
     // ═══ ⑧ XnIkXf_ApplyPoint：XnIkXf 的浮点入参 ══════════════════════════

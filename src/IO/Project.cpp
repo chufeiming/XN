@@ -15,6 +15,18 @@
  *      **写前先自洽校验**：引用不闭合或 id 重复的工程文件写出去就是一颗"打开
  *      时才炸"的雷，故 `XnProject_Write` 在写盘前先跑一遍 `XnProject_Validate`。
  *
+ *      **容差字段必须有限**（rev7；W97 第三类浮点入参审计）：`meta.chordTol` /
+ *      `meta.surfTol` / `meta.geomTol` 是**冻结头里的可写字段** ⇒ 调用方**能**在
+ *      写盘前把它们改成 `NaN` / `±Inf`；而 `WriteMeta` 以 `BinF64` **原样写入**
+ *      ⇒ 非有限容差被**持久化**进"工艺资产的交付物"，`ReadMeta` 再**原样读回**
+ *      ⇒ 又一颗"打开时才炸"的雷。故 `XnProject_Validate` 与 `XnProject_Write`
+ *      **各自**拒非有限 ⇒ 报 **`XN_BAD_PARAM`**（D-102 ①：新增的非有限拒绝统一
+ *      报该码；既有守卫的判据与错误码**一字未动**），**只报错、绝不修正**（不夹
+ *      值、不换缺省、不静默钳制），且校验**置于任何分配与落笔之前** ⇒ 失败时
+ *      `*out`（`XnBytes`）**逐字节未改写**、Arena **未分配**。⚠️ **只判非有限，
+ *      不判值域**：容差为 `0` 或负值是**合法**输入（"继承缺省"由上游按 `<= 0`
+ *      口径处理）⇒ 守卫**不越权**加值域判据。
+ *
  *      **刀路以 CL 二进制形态承载**：单一序列化实现是刻意的——两套编码（工程
  *      文件一套、CL 一套）意味着"同一条刀路有两种字节表示"，而它们迟早会分叉；
  *      分叉之后"文件里的刀路"与"导出的 CL"就不再是同一条。
@@ -83,6 +95,13 @@
  *         录下标在 `diag.index`、记录 id 在 `diag.objectId`），错误码
  *         **`XN_IO_LIMIT`**（与 ⑨ 同口径：超限不是格式错）。⚠️ **读端仍拿不到**
  *         该定位（解码阶段就拒了超长串 ⇒ **解码先于校验**）⇒ 读端粒度不变。
+ *      ⑨ **`XnProject_Validate` 的 `@return` 散文未列 `XN_BAD_PARAM`**（rev7）：
+ *         `include/XN/IO/Project.h:382-383` 的 `@return` 只写"自洽返回 `XN_OK`；
+ *         否则返回 `XN_IO_MALFORMED` 或 `XN_IO_LIMIT`"，而同一块的 `@retval`
+ *         （`:384`）**已列** `XN_BAD_PARAM`；实现自骨架期起就在入口判空时返回
+ *         该码 ⇒ **散文与实现本就有偏差**（与同头 `:389-390` 登记的既有偏差
+ *         同形）。本波新增的非有限拒绝沿用**同一码**（`@retval` 已覆盖 ⇒ 契约侧
+ *         **无需改动**）⇒ **公共头 `@return` 措辞待裁**（公共头**冻结**，不可改）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、math/pos、tool/tool、machine/machine、
  *           setup/setup、io/xnformat、io/cl
@@ -93,6 +112,14 @@
  *  线程:   immutable（纯编解码与校验，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev7  W97（第三类浮点入参审计）：`meta.chordTol` /
+ *                    `meta.surfTol` / `meta.geomTol` 补**非有限拒绝**——校验
+ *                    入口与写入口**各自独立**调用同一判据（`FirstNonFiniteTol`，
+ *                    位级 `IsFiniteF64`，与 `io/cl` 同口径）⇒ 非有限 ⇒
+ *                    **`XN_BAD_PARAM`**（D-102 ①）；**只报错、绝不修正**；
+ *                    **只判非有限**（`0` 与负值合法）；校验**置于任何分配与落笔
+ *                    之前** ⇒ 失败时出参**逐字节未改写**、Arena **未分配**。
+ *                    零公共头改动、零 ABI 变化。
  *      2026-10-20  rev6  W77（D-122 ② 的"能做的部分"）：`XnProject_Validate`
  *                    施加 `maxStringBytes` ⇒ 串超长**可定位**；码 **`XN_IO_LIMIT`**。
  *      2026-10-20  rev5  W74 裁决①②：① **写端施加 `maxStringBytes`**（往返
@@ -202,6 +229,42 @@ double GetLeF64(const uint8_t* src) {
     memcpy(&v, &bits, sizeof(v));
     return v;
 }
+
+/// 位级有限性判据（**不依赖数学库**：按 IEEE-754 指数位判，与 `io/cl` 同口径）。
+///
+/// @param[in] v 待判实数。
+/// @return 非 0 = 有限（`NaN` / `±Inf` 返回 0）。
+///
+/// @note **为什么不写 `v == v` 或与无穷比较**：前者对 `NaN` 为假但对 `±Inf` 为真，
+///       后者要引入无穷常量 ⇒ 两条都判不准"有限"；按指数位判是**唯一**同时正确
+///       覆盖 `NaN` 与 `±Inf` 的口径（指数全 1 ⇒ `NaN` 或无穷）。
+bool IsFiniteF64(double v) {
+    uint64_t bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    return ((bits >> 52) & 0x7FFu) != 0x7FFu;
+}
+
+/// 取"第一个非有限容差"的下标（`chordTol` / `surfTol` / `geomTol`）。
+///
+/// @param[in] m 工程元信息（**只读**）。
+/// @return 0 = `chordTol`、1 = `surfTol`、2 = `geomTol`、-1 = 三个**全部有限**。
+///
+/// @note **只判非有限**：容差为 `0` 或负值是**合法**输入（"继承缺省"由上游按
+///       `<= 0` 口径处理）⇒ 本判据**不越权**加值域判据（D-102 ①：既有守卫的判据
+///       一字不动；新增的只判非有限）。
+int32_t FirstNonFiniteTol(const XnProjectMeta* m) {
+    if (!IsFiniteF64(m->chordTol)) { return 0; }
+    if (!IsFiniteF64(m->surfTol)) { return 1; }
+    if (!IsFiniteF64(m->geomTol)) { return 2; }
+    return -1;
+}
+
+/// 三个容差的诊断消息（**静态字面量**；下标与 FirstNonFiniteTol 的返回值对应）。
+const char* const kNonFiniteTolMsg[3] = {
+    "meta.chordTol 非有限",   ///< `chordTol`（离散公差，mm）
+    "meta.surfTol 非有限",    ///< `surfTol`（表面质量公差，mm）
+    "meta.geomTol 非有限",    ///< `geomTol`（几何容差，mm）
+};
 
 /// 引擎默认上限（宿主只能收紧）。
 XnFormatLimits DefaultLimits() {
@@ -1173,6 +1236,21 @@ XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
         SetDiag(diag, XN_IOFAULT_MALFORMED, -1, -1, "单位必须是毫米与毫米/分钟");
         return XN_IO_MALFORMED;
     }
+    // ①-2 三个容差必须有限（W97 第三类浮点入参审计）：`meta.chordTol` /
+    //      `surfTol` / `geomTol` 是**冻结头里的可写字段** ⇒ 调用方**能**在写盘前
+    //      把它们改成 `NaN` / `±Inf`，而写端 `WriteMeta` **原样写入** ⇒ 非有限
+    //      容差被**持久化**进"工艺资产的交付物"、读端再**原样读回** ⇒ 一颗
+    //      "打开时才炸"的雷 ⇒ 在**校验入口**就拒。
+    //      **只报错、绝不修正**（不夹值、不换缺省、不静默钳制）；**只判非有限**。
+    //      码 `XN_BAD_PARAM`（D-102 ①：新增的非有限拒绝统一报该码；既有守卫的
+    //      判据与错误码**一字未动**）。
+    {
+        const int32_t badTol = FirstNonFiniteTol(&proj->meta);
+        if (badTol >= 0) {
+            SetDiag(diag, XN_IOFAULT_MALFORMED, -1, -1, kNonFiniteTolMsg[badTol]);
+            return XN_BAD_PARAM;
+        }
+    }
     // ② 资源：id 唯一 + 相对路径合法
     {
         const int32_t dup = FindDuplicateId(proj->resources, proj->nResources);
@@ -1400,6 +1478,13 @@ XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
 XnStatus XnProject_Write(const XnProject* proj, const XnFormatLimits* limits,
                           XnArena* arena, XnBytes* out) {
     if (proj == nullptr || arena == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    // 写前拒非有限容差（W97）：判据与校验入口**同一处**定义、两处各调一次 ⇒ 两个
+    // 入口**各自独立**拒（不依赖对方是否被调用）。**置于任何分配与落笔之前**
+    // （本行早于下方的 `BinInit` 分配与 `WriteMeta` 落笔）⇒ 失败时 `*out`
+    // **逐字节未改写**、Arena **未分配**。码 `XN_BAD_PARAM`（D-102 ①）。
+    if (FirstNonFiniteTol(&proj->meta) >= 0) {
         return XN_BAD_PARAM;
     }
     const XnFormatLimits lim = ResolveLimits(limits);

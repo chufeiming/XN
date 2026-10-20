@@ -146,6 +146,34 @@
  *                    ⑨ 宏事件派发**先于**⑩ 模态判定 ⇒ 判定层的守卫覆盖不到宏/固定循环
  *                    支路；且 `XnMove` 是**公共结构体**、宿主**可以**构造 ⇒ 其浮点字段
  *                    属**引擎外**的值（与本函数既有的"枚举域外"守卫同一条纪律）。
+ *      2026-10-20  rev7  **W103：D-94 第三类浮点入参审计（Move 键 16 条）**——补
+ *                    **新增覆盖**的浮点守卫（既有 rev6 的 `feed` / `rpm` 守卫**一字
+ *                    不动**，D-102 ①）：`mv->pt` 三分量（**恒判**）、`mv->center`
+ *                    三分量（**仅** `kind ∈ {ARC, HELIX}`）、`mv->axis` 三分量（**仅**
+ *                    `jointValid == 0`）、`mv->a` / `b` / `c`（**仅**
+ *                    `jointValid != 0`）任一非有限 ⇒ `XN_BAD_PARAM`，**置于任何落笔
+ *                    之前**（程序头 / 模态态 / 宏派发 / 写出器一律未动）⇒ 失败时状态机
+ *                    **逐字节未改写**。
+ *                    **逐键读点（实测）**：`pt` 恒读（直线字 1566-1568 / 圆弧终点
+ *                    1256-1258 / 圆弧起点与半径自洽 1194-1208 / 固定循环 1300-1308 /
+ *                    块合并 1425-1427 / 位置推进 515）；`center` **只**在 `BuildArc`
+ *                    读（1206-1236）；`axis` **只**在 `AddRotary` 的 `jointValid == 0`
+ *                    分支读（`IsVertical` 1038 / `XnIk_Solve` 1059）；`a`/`b`/`c`
+ *                    **只**在 `jointValid != 0` 时承载语义（`AddRotary` 1033-1035）。
+ *                    `radius` / `rpmMax` 在本入口**零读点** ⇒ NA（D-94 不读即不判）。
+ *                    **要害**：① 非有限 `pt` / `center` 让写出层的 `FormatValue`
+ *                    （`src/Post/NcWriter.cpp:270`）返回 0 ⇒ 报 `XN_POST_UNREPRESENTABLE`
+ *                    （**诊断误导**：那是"参数值非法"不是"不可表达"），且该拒绝发生在
+ *                    **程序头已写出之后** ⇒ 失败路径**改写了调用方的状态机**；② 非有限
+ *                    `center` 让圆弧自洽判据 `fabs(r1 - r2) > tol`（1210）**恒假**
+ *                    （NaN 与任何值的比较恒为 false）⇒ **判据被架空** ⇒ 半径不一致的圆弧
+ *                    被写出（漏报 ⇒ 过切，D-98）；③ 非有限 `axis` 让 `IsVertical` 的
+ *                    `fabs(axis->z - 1.0) <= kAxisTol`（339）恒假 ⇒ "非竖直"被静默采用
+ *                    ⇒ 随后被 `XnIk_Solve` 兜住但报的是 `XN_POST_UNREPRESENTABLE`。
+ *                    **作用域按读点分档**（不读即不判，避免误拒合法调用方）。
+ *                    **契约缺口（登记待裁）**：公共头 `include/XN/Post/Emitter.h` 的
+ *                    `XnEmitter_Move` @retval **未列**本条非有限拒绝 ⇒ 头已冻结、不改，
+ *                    交负责人并入 0.2.0 的 @retval 补录。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
@@ -1376,6 +1404,53 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
     const int32_t kindRaw = sEnumRaw(mv->kind);  // **按位取值**（不读枚举值）
     const int32_t linkRaw = sEnumRaw(mv->link);  // **按位取值**（不读枚举值）
     const int32_t compRaw = sEnumRaw(mv->comp);  // **按位取值**（不读枚举值）
+    /* **非有限浮点入参一律拒绝**（D-94 第三类，W103 补齐；**新增覆盖**）：`XnMove`
+     * 是**公共结构体**、宿主**可以**构造 ⇒ 其浮点字段属**引擎外**的值 ⇒ 与本函数
+     * 既有的"枚举域外"守卫同一条纪律（**拒绝在引擎外，不静默按缺省值翻译**）。
+     * **既有守卫（rev6 / W95 的 `feed` / `rpm`）的判据与错误码一字不动**（D-102 ①）；
+     * 本块是**另一条**守卫（新增覆盖的字段 ⇒ 错误码取 `XN_BAD_PARAM`）。
+     *
+     * **作用域按"本入口真的读它"分档**（D-94 的"不读 ⇒ 不判" ⇒ 不做过度校验、
+     * 不误拒合法调用方）：
+     * ① `pt`：**恒判**——它被**所有能产出运动块的 kind** 读（直线字 / 圆弧终点 /
+     *    圆弧起点与半径自洽 / 固定循环字 / 块合并的中间点 / 位置推进 `em->pos`）。
+     *    **要害**：非有限 `pt` 走到写出层 ⇒ `FormatValue`（`src/Post/NcWriter.cpp:270`）
+     *    返回 0 ⇒ 报 `XN_POST_UNREPRESENTABLE`（**诊断误导**：那是"参数值非法"，不是
+     *    "不可表达"），且该拒绝发生在**程序头已写出之后** ⇒ 失败路径**改写了调用方的
+     *    状态机**。
+     * ② `center`：**只在** `kind ∈ {ARC, HELIX}` 判（`BuildArc` 是它在本入口的**唯一**
+     *    读点）。**要害**：非有限 `center` 让圆弧自洽判据 `fabs(r1 - r2) > tol` **恒假**
+     *    （NaN 与任何值的比较恒为 false）⇒ **判据被架空** ⇒ 半径与圆心不一致的圆弧
+     *    被照样写出（**漏报 ⇒ 过切**，D-98）。
+     * ③ `axis`：**只在** `jointValid == 0` 判（`AddRotary` 的 IK 分支是它在本入口的
+     *    **唯一**读点：`IsVertical` / `XnIk_Solve`）。**要害**：非有限 `axis` 让
+     *    `IsVertical` 的 `fabs(axis->z - 1.0) <= kAxisTol` **恒假** ⇒ "非竖直"被静默
+     *    采用 ⇒ 随后虽被 `XnIk_Solve` 兜住，报的却是 `XN_POST_UNREPRESENTABLE`。
+     * ④ `a` / `b` / `c`：**只在** `jointValid != 0` 判（契约：`jointValid` 非 0 时
+     *    A/B/C 才承载语义 ⇒ 与 `src/Motion/Toolpath.cpp` 的 `sMoveFinite` **同口径**）。
+     *    **要害**：非有限关节角会被 `AddRotary` **原样写进 NC 的 A/B/C 字** ⇒ 程序里的
+     *    角度是 NaN/Inf ⇒ 现场表现为莫名抖动甚至撞刀。
+     * **置于任何落笔之前**（程序头、模态态、宏派发、写出器一律未动）⇒ 失败时状态机
+     * **逐字节未改写**；合法路径**逐位不变**（本块只在 `isfinite` 失败时返回）。 */
+    if (!isfinite(mv->pt.x) || !isfinite(mv->pt.y) || !isfinite(mv->pt.z)) {
+        return XN_BAD_PARAM;                     // 刀尖位置非有限（形态非法）
+    }
+    if ((kindRaw == XN_MOVE_ARC) || (kindRaw == XN_MOVE_HELIX)) {
+        if (!isfinite(mv->center.x) || !isfinite(mv->center.y) ||
+            !isfinite(mv->center.z)) {
+            return XN_BAD_PARAM;                 // 圆心非有限（形态非法；仅圆弧支路读它）
+        }
+    }
+    if (mv->jointValid == 0) {
+        if (!isfinite(mv->axis.x) || !isfinite(mv->axis.y) ||
+            !isfinite(mv->axis.z)) {
+            return XN_BAD_PARAM;                 // 刀轴非有限（形态非法；仅无关节角时读它）
+        }
+    } else {
+        if (!isfinite(mv->a) || !isfinite(mv->b) || !isfinite(mv->c)) {
+            return XN_BAD_PARAM;                 // 关节角非有限（形态非法；仅 jointValid 时读它）
+        }
+    }
     const XnDialectTable* d = em->dialect;
     XnStatus st;
 

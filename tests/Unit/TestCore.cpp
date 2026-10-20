@@ -45,11 +45,23 @@
  *      **建议**：负责人在 `TestMain.cpp` 登记专用用例名
  *      `Unit.CoreThreadSlotChannel` 后，把 `sThreadSlotChannel()` 的调用搬进去
  *      （纯搬迁，断言内容一字不改）。
+ *
+ *      **宿主进度转发面（W97 第三类浮点入参审计）**：`XnHost_ReportProgress`
+ *      **不读** `XnHostProgress.fraction`（只查 `NULL` 与 `structSize`，随后把
+ *      **整个结构体指针**原样透传给宿主回调）⇒ 引擎侧对该字段**零读点** ⇒ 按
+ *      台账的 `NA` 口径（"该入口**不读**该字段 ⇒ 不适用"）**不拒**非有限
+ *      （D-131 ③ 不扩大覆盖；D-94 的 `NA` 口径：不做过度校验 ⇒ 会误拒合法调用
+ *      方）。本组断言把它**钉住**：① `fraction = NaN` **不被拒**；② 载荷**原样
+ *      透传**（位模式逐位不变 ⇒ 引擎既不读、也不改写它）；③ 该入口的两个可能
+ *      返回码**恒属 CORE 段**（与本用例主题"实现入口 → 层序"同口径）。
+ *      ⚠️ **若将来该字段被接上读点**（例如按 D-131 改为拒非有限）⇒ 本组断言
+ *      会**红** ⇒ 那时必须同步改台账处置与 `tools/deadopts-bless.txt` 的豁免
+ *      条目（其前提正是"引擎不读该字段"）。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Status.h、
- *           XN/Core/Thread.h 及 MOTION/PLAN 段的错误码宏所在头
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Host.h、
+ *           XN/Core/Status.h、XN/Core/Thread.h 及 MOTION/PLAN 段的错误码宏所在头
  *  导出:   用例 Unit.CoreStatusText / Unit.CoreStatusSeverity /
- *          Unit.CoreStatusLayer（后者附带 L0 带槽并行断言）
+ *          Unit.CoreStatusLayer（后者附带 L0 带槽并行断言与宿主进度转发断言）
  *  不变量: 每个已登记码的文本恒等于其登记短名；未登记码恒返回
  *          "XN_UNKNOWN" 且严重级为 SERIOUS；段号恒等于其定义层层序；
  *          带槽并行中每块只写自己的槽，并行度 1 与 N 的槽内容逐位一致
@@ -61,7 +73,14 @@
  *      2026-10-20  rev2  增补 L0 带槽并行断言（`XnThread_RunChunksInto`，
  *                    D-89 ①）：专属槽不互相覆盖 / 并行度 1 vs N 逐位一致 /
  *                    `XN_OVERFLOW` 三条要求 / 失败不改写出参
+ *      2026-10-20  rev3  W97（第三类浮点入参审计）：并入**宿主进度转发面**的
+ *                    `NA` 钉桩（说明段）——在既有用例 `Unit.CoreStatusLayer` 内
+ *                    断言：`XnHost_ReportProgress` **不读** `XnHostProgress.fraction`
+ *                    ⇒ 非有限**不被拒**、载荷**原样透传**（位模式逐位不变）、该
+ *                    入口的返回码**恒属 CORE 段**。**未新增用例名**（用例声明
+ *                    清单在 `tests/Framework/TestMain.cpp`，不在本组独占范围）。
  *============================================================================*/
+#include "XN/Core/Host.h"
 #include "XN/Core/Status.h"
 #include "XN/Core/Thread.h"
 #include "XN/Motion/Corner.h"
@@ -70,6 +89,7 @@
 #include "XN/Motion/Smooth.h"
 #include "XN/Plan/Template.h"
 
+#include <limits>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -287,6 +307,19 @@ void sLegacyTask(int32_t chunkIndex, int32_t begin, int32_t end, void* user)
     ctx->slotPtr[chunkIndex] = bytes;
 }
 
+// ── 宿主进度回调的**记录器**（W97：钉住"引擎不读 `fraction`"这一事实）────────
+uint64_t g_progressFractionBits = 0;  ///< 宿主回调收到的 `fraction` 的位模式
+int32_t  g_progressCalls = 0;         ///< 宿主进度回调被调次数
+
+void sProgressRecorder(const XnHostProgress* progress, void* user)
+{
+    (void)user;
+    g_progressCalls += 1;
+    if (progress != nullptr) {
+        memcpy(&g_progressFractionBits, &progress->fraction, sizeof(g_progressFractionBits));
+    }
+}
+
 } // namespace
 
 // ── 槽位数据通道的断言体（详见文件内"带槽并行"说明块）──────────────────────
@@ -493,6 +526,51 @@ static void sThreadSlotChannel()
     }
 }
 
+// ── 宿主进度转发面的断言体（W97 第三类浮点入参审计；详见文件内说明块）────────
+static void sHostProgressForwarding()
+{
+    const double kNan = std::numeric_limits<double>::quiet_NaN();
+
+    XnHostProgress pg;
+    memset(&pg, 0, sizeof(pg));
+    pg.structSize = static_cast<int32_t>(sizeof(XnHostProgress));
+    pg.stage = 1;
+    pg.stageCount = 3;
+    pg.done = 2;
+    pg.total = 10;
+    pg.fraction = kNan;
+
+    /* ① 引擎**不读** `fraction` ⇒ 非有限**不被拒**（台账 `NA` 处置：该入口
+     *    **不读**该字段 ⇒ 不适用 ⇒ 不做过度校验 ⇒ 不误拒合法调用方）。 */
+    XN_CHECK_STATUS(XnHost_ReportProgress(&pg));
+
+    /* ② 载荷**原样透传**给宿主回调（`fraction` 的位模式**逐位不变** ⇒ 引擎既
+     *    不读、也不改写它）。 */
+    XnHostCallbacks cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.structSize = static_cast<int32_t>(sizeof(XnHostCallbacks));
+    cb.progress = sProgressRecorder;
+    XN_CHECK_STATUS(XnHost_SetCallbacks(&cb));
+    g_progressCalls = 0;
+    g_progressFractionBits = 0;
+    XN_CHECK_STATUS(XnHost_ReportProgress(&pg));
+    XN_CHECK_EQ(g_progressCalls, 1);                // 回调确实被调
+    uint64_t expectBits = 0;
+    memcpy(&expectBits, &kNan, sizeof(expectBits));
+    XN_CHECK_EQ(g_progressFractionBits, expectBits); // 原样透传：位模式逐位不变
+    XN_CHECK_STATUS(XnHost_SetCallbacks(nullptr));   // 解绑（绑定是**进程级**的）
+
+    /* ③ 该入口的两个可能返回码**恒属 CORE 段**（本用例主题：实现入口 → 层序）。 */
+    const XnStatus stOk = XnHost_ReportProgress(&pg);
+    const XnStatus stBad = XnHost_ReportProgress(nullptr);
+    XN_CHECK_EQ(static_cast<long long>(XnStatus_Layer(stOk)),
+                static_cast<long long>(XN_SEG_CORE));
+    XN_CHECK_EQ(static_cast<long long>(XnStatus_Layer(stBad)),
+                static_cast<long long>(XN_SEG_CORE));
+    XN_NOTE("W97 NA 实测：XnHost_ReportProgress 不读 fraction ⇒ NaN 不被拒、"
+            "载荷原样透传 ⇒ 处置 NA（不做过度校验）");
+}
+
 // ── 文本化：已登记码必须逐字命中；未登记码必须"响"地失败 ───────────────────
 XN_TEST(Unit, CoreStatusText)
 {
@@ -619,6 +697,11 @@ XN_TEST(Unit, CoreStatusLayer)
     /* 未登记码的段号仍确定（取高 16 位），不得越界或返回垃圾。 */
     XN_CHECK_EQ(static_cast<long long>(XnStatus_Layer(XN_MAKE_STATUS(XN_SEG_MATH, 99))),
                 static_cast<long long>(XN_SEG_MATH));
+
+    /* 宿主进度转发面（W97 第三类浮点入参审计）：该入口**不读** `fraction` ⇒ 非
+     *   有限**不被拒**（台账 `NA` 处置：零读点 ⇒ 不做过度校验 ⇒ 不误拒合法调用
+     *   方）；同时钉住它的两个可能返回码**恒属 CORE 段**（本用例主题）。 */
+    sHostProgressForwarding();
 }
 
 /// 槽位数据通道（L0 Core 并行槽，D-89 ① / D-99）

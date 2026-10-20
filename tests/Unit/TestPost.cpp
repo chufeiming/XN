@@ -153,6 +153,21 @@
  *                    的 `end.x` = `+Inf` ⇒ **垃圾从产出端就交给调用方**（消费端
  *                    `OpFinite` 只兜住 `XnNcCompare` 一条路）；改后 `XN_BAD_PARAM`
  *                    且 `*out` 逐字节未改写（哨兵）。
+ *      2026-10-20  rev9  W103：**D-94 第三类浮点入参审计（`XnMove` 承载，Post 侧
+ *                    32 键：`XnEmitter_Move` 16 + `XnModal_Join` 16）**——并入既有用例，
+ *                    **未新增用例名**（用例声明清单在 `tests/Framework/TestMain.cpp`）：
+ *                    ① `Unit.PostNcOutput` 补 ⑩.7：`XnEmitter_Move` 的**逐字段实测**
+ *                    ——**恒读**的 `pt`（三分量）、**仅圆弧支路读**的 `center`、
+ *                    **仅 `jointValid == 0` 时读**的 `axis`、**仅 `jointValid != 0` 时
+ *                    承载语义**的 `a`/`b`/`c`：非有限 ⇒ 拒（`XN_BAD_PARAM`）且**状态机
+ *                    逐字节未改写**（随后喂合法 Move ⇒ NC 与"全新状态机"**逐字节
+ *                    相同**）；**不读**的 `radius` / `rpmMax` ⇒ 非有限**不拒**
+ *                    （**反向判据** ⇒ 防后人误加守卫、误拒合法调用方）。
+ *                    ② `Unit.PostModalJoin` 补 ⑬：`XnModal_Join` **真的读**的
+ *                    `a`/`b` 的 `pt` 三分量与 `feed`：非有限 ⇒ 拒（`XN_BAD_PARAM`）
+ *                    且 `*joinable` **哨兵逐字节未改写**；其余 12 键（关节角 / `axis` /
+ *                    `center` / `radius` / `rpm` / `rpmMax`）**零读点** ⇒ 非有限
+ *                    **不拒**；合法路径（有限值与 `feed <= 0`）**逐位不变**。
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -958,6 +973,105 @@ XN_TEST(Unit, PostModalJoin)
         XN_CHECK_EQ(join4, 0);                      // 判定照旧（不可合并，理由不变）
         XN_NOTE("W95 NA 实测：FitArcCheck 不读 joinTolMm/center、Join 不读 "
                 "fitTolMm/fitTolDeg ⇒ 不拒（非有限）⇒ 处置 NA（非过度校验）");
+    }
+
+    /* ── ⑬ **W103：`XnModal_Join` 的 `XnMove` 浮点入参**（D-94 第三类；本波 16 键
+     *   逐条核完）——本入口**真的读**的浮点字段非有限 ⇒ 拒（`XN_BAD_PARAM`），且拒绝
+     *   发生在 `*joinable = 0;` **之前** ⇒ **出参哨兵逐字节未改写**；**不读**的字段
+     *   非有限**不拒**（**反向判据** ⇒ 防后人误加守卫、误拒合法调用方）。
+     *   **真的读**：`a` / `b` 的 `pt` 三分量（段长判据 `b->pt - a->pt`）与 `feed`
+     *   （"两块进给相同"判据 `a->feed != b->feed`）。
+     *   **要害**：**NaN 与任何值的比较恒为 false** ⇒ 非有限值让这两条判据**静默失效**
+     *   ⇒ 判据被架空而调用方**收不到任何告警**（改前：非有限 `pt` ⇒ `segLen` 为 NaN
+     *   ⇒ `!(segLen > tolMm)` 恒真 ⇒ 静默判"不可合并"；非有限 `feed` ⇒ 静默判"进给
+     *   不同"）。今日的后果落在**保守侧**（不合并 = 不改几何），但那是**实现的偶然**
+     *   （缺口 ③："共线判据所需的段起点在冻结签名内不可得 ⇒ 恒判不可合并"），**不是
+     *   判据的自证** ⇒ 必须在**边界**拒。
+     *   **NA（不读 ⇒ 不判）**：关节角 `a`/`b`/`c`、`axis`、`center`、`radius`、
+     *   `rpm`、`rpmMax` 在本入口**零读点** ⇒ 非有限**不拒**。 */
+    {
+        const double kNanM = std::numeric_limits<double>::quiet_NaN();
+        const double kInfM = std::numeric_limits<double>::infinity();
+        const double kBadM[3] = { kNanM, kInfM, -kInfM };
+        const int32_t kSentinelM = 0x5A5A5A5A;
+
+        /* 注入表：字段名 / 在 `XnMove` 内的字节偏移 / 打在 `a` 还是 `b` 上 /
+         * 是否必须被拒。 */
+        struct JoinCase {
+            const char* field;  ///< 字段名（诊断用）
+            size_t      off;    ///< 字段在 `XnMove` 内的字节偏移
+            int32_t     onB;    ///< 非 0 = 打在 `b` 上；0 = 打在 `a` 上
+            int32_t     expectRej; ///< 1 = 必须拒（`XN_BAD_PARAM`）；0 = 不得拒
+        };
+        static const JoinCase kJoinCases[] = {
+            /* ① `pt`（三分量，两块都读）⇒ 必须拒。 */
+            { "pt.x", offsetof(XnMove, pt.x), 0, 1 },
+            { "pt.y", offsetof(XnMove, pt.y), 0, 1 },
+            { "pt.z", offsetof(XnMove, pt.z), 0, 1 },
+            { "pt.x", offsetof(XnMove, pt.x), 1, 1 },
+            { "pt.y", offsetof(XnMove, pt.y), 1, 1 },
+            { "pt.z", offsetof(XnMove, pt.z), 1, 1 },
+            /* ② `feed`（"两块进给相同"判据）⇒ 必须拒。 */
+            { "feed", offsetof(XnMove, feed), 0, 1 },
+            { "feed", offsetof(XnMove, feed), 1, 1 },
+            /* ③ NA：关节角 / `axis` / `center` / `radius` / `rpm` / `rpmMax`
+             *    在本入口零读点 ⇒ 非有限**不得**被拒。 */
+            { "a",      offsetof(XnMove, a),      0, 0 },
+            { "b",      offsetof(XnMove, b),      0, 0 },
+            { "c",      offsetof(XnMove, c),      0, 0 },
+            { "axis.x", offsetof(XnMove, axis.x), 0, 0 },
+            { "axis.y", offsetof(XnMove, axis.y), 0, 0 },
+            { "axis.z", offsetof(XnMove, axis.z), 0, 0 },
+            { "center.x", offsetof(XnMove, center.x), 0, 0 },
+            { "center.y", offsetof(XnMove, center.y), 0, 0 },
+            { "center.z", offsetof(XnMove, center.z), 0, 0 },
+            { "radius", offsetof(XnMove, radius), 0, 0 },
+            { "rpm",    offsetof(XnMove, rpm),    0, 0 },
+            { "rpmMax", offsetof(XnMove, rpmMax), 0, 0 }
+        };
+
+        XnModalOpts joinOpts = opts;
+        joinOpts.enableBlockJoin = 1;
+
+        for (size_t ci = 0; ci < (sizeof(kJoinCases) / sizeof(kJoinCases[0])); ++ci) {
+            const JoinCase& c = kJoinCases[ci];
+            for (int32_t bi = 0; bi < 3; ++bi) {
+                XnMove ma = a;
+                XnMove mb = b;
+                XnMove* target = (c.onB != 0) ? &mb : &ma;
+                memcpy(reinterpret_cast<uint8_t*>(target) + c.off,
+                       &kBadM[bi], sizeof(double));
+
+                int32_t joinS = kSentinelM;
+                const XnStatus stM = XnModal_Join(&joinOpts, &ma, &mb, &joinS);
+                if (c.expectRej != 0) {
+                    XN_CHECK_STATUS_EQ(stM, XN_BAD_PARAM);
+                    /* 出参哨兵**逐字节未改写**（守卫在 `*joinable = 0;` 之前）。 */
+                    XN_CHECK_EQ(joinS, kSentinelM);
+                } else {
+                    /* **反向判据**：不读该字段 ⇒ 非有限**不得**被拒。 */
+                    XN_CHECK_STATUS_EQ(stM, XN_OK);
+                    XN_CHECK_EQ(joinS, 0);         // 判定照旧（不可合并，理由不变）
+                }
+                XN_NOTE("W103 Join 字段 %s（%s 侧）注入第 %d 个非有限值 ⇒ %s", c.field,
+                        (c.onB != 0) ? "b" : "a", static_cast<int>(bi),
+                        (c.expectRej != 0) ? "拒（XN_BAD_PARAM）+ 出参哨兵未改写"
+                                           : "不拒（不读该字段）");
+            }
+        }
+
+        /* **合法路径逐位不变**：有限值（`feed <= 0` 也是合法值）⇒ 判定照旧。 */
+        {
+            int32_t legalJoin = kSentinelM;
+            XN_CHECK_STATUS(XnModal_Join(&joinOpts, &a, &b, &legalJoin));
+            XN_CHECK_EQ(legalJoin, 0);
+            XnMove zeroFeed = b;
+            zeroFeed.feed = 0.0;                  // `<= 0` 合法（不假定进给）⇒ 不拒
+            legalJoin = kSentinelM;
+            XN_CHECK_STATUS(XnModal_Join(&joinOpts, &a, &zeroFeed, &legalJoin));
+            XN_CHECK_EQ(legalJoin, 0);
+            XN_NOTE("W103 Join 合法路径逐位不变：有限值与 feed<=0 均照旧判不可合并");
+        }
     }
 }
 
@@ -2150,6 +2264,157 @@ XN_TEST(Unit, PostNcOutput)
             XN_NOTE("W98 查实：归一产出端守卫 ⇒ 400 位数字（词法层可累成 +Inf）"
                     "报 XN_BAD_PARAM 且 *out 逐字节未改写（改前：XN_OK + "
                     "op.end.x = +Inf）");
+        }
+
+        /* ⑩.7 **W103：`XnEmitter_Move` 的 `XnMove` 浮点入参**（D-94 第三类；本波
+         *   16 键逐条核完）——本入口**真的读**的浮点字段非有限 ⇒ 拒（`XN_BAD_PARAM`），
+         *   且拒绝发生在**任何落笔之前** ⇒ 状态机**逐字节未改写**；**不读**的字段非
+         *   有限**不拒**（**反向判据** ⇒ 防后人误加守卫、误拒合法调用方）。
+         *   ① **`pt`（三分量，恒读）**：非有限 ⇒ 拒。**要害**：改前它一路流到写出层
+         *      ⇒ `FormatValue`（`src/Post/NcWriter.cpp:270`）返回 0 ⇒ 报的是
+         *      `XN_POST_UNREPRESENTABLE`（**诊断误导**：那是"参数值非法"不是"不可表达"），
+         *      且那时**程序头已写出** ⇒ 失败路径**改写了调用方的状态机**。
+         *   ② **`center`（三分量，仅圆弧支路读）**：圆弧 + 非有限 ⇒ 拒；**直线 +
+         *      非有限 ⇒ 不拒**（不读即不判）。**要害**：非有限圆心让圆弧自洽判据
+         *      `fabs(r1 - r2) > tol` **恒假**（NaN 与任何值的比较恒为 false）⇒ 判据被
+         *      架空 ⇒ 半径与圆心不一致的圆弧被照样写出（**漏报 ⇒ 过切**，D-98）。
+         *   ③ **`axis`（三分量，仅 `jointValid == 0` 时读）**：`jointValid == 0` +
+         *      非有限 ⇒ 拒；`jointValid != 0` + 非有限 ⇒ **不拒**（不读）。
+         *   ④ **`a` / `b` / `c`（仅 `jointValid != 0` 时承载语义）**：`jointValid != 0`
+         *      + 非有限 ⇒ 拒（**否则 NaN 会被原样写进 NC 的 A/B/C 字** ⇒ 程序里的角度
+         *      是 NaN/Inf ⇒ 现场表现为莫名抖动甚至撞刀）；`jointValid == 0` + 非有限 ⇒
+         *      **不拒**（约定：此时 A/B/C 不承载语义）。
+         *   ⑤ **NA（`radius` / `rpmMax`）**：本入口**零读点** ⇒ 非有限**不拒**（含
+         *      **圆弧支路**也不拒 ⇒ 证明它们确实不被读）。 */
+        {
+            const double kBadW[3] = {
+                std::numeric_limits<double>::quiet_NaN(),
+                std::numeric_limits<double>::infinity(),
+                -std::numeric_limits<double>::infinity()
+            };
+
+            /* 注入表：字段名 / 字节偏移 / Move 类型 / `jointValid` / 是否需要
+             * **前置快移**（圆弧的起点取上一条 Move 的终点）/ 是否必须被拒。 */
+            struct FloatCase {
+                const char* field;   ///< 字段名（诊断用）
+                size_t      off;     ///< 字段在 `XnMove` 内的字节偏移
+                XnMoveKind  kind;    ///< Move 类型（决定本入口读不读该字段）
+                int32_t     joint;   ///< `jointValid`（决定本入口读不读 axis / a,b,c）
+                int32_t     prelude; ///< 非 0 = 先喂一条快移（给圆弧一个起点）
+                int32_t     expectRej; ///< 1 = 必须拒（`XN_BAD_PARAM`）；0 = 不得拒
+            };
+            static const FloatCase kCases[] = {
+                /* ① `pt`：恒读 ⇒ 必须拒。 */
+                { "pt.x",     offsetof(XnMove, pt.x),     XN_MOVE_FEED, 0, 0, 1 },
+                { "pt.y",     offsetof(XnMove, pt.y),     XN_MOVE_FEED, 0, 0, 1 },
+                { "pt.z",     offsetof(XnMove, pt.z),     XN_MOVE_FEED, 0, 0, 1 },
+                /* ② `center`：圆弧 ⇒ 必须拒；直线 ⇒ 不拒（不读）。 */
+                { "center.x", offsetof(XnMove, center.x), XN_MOVE_ARC,  0, 0, 1 },
+                { "center.y", offsetof(XnMove, center.y), XN_MOVE_ARC,  0, 0, 1 },
+                { "center.z", offsetof(XnMove, center.z), XN_MOVE_ARC,  0, 0, 1 },
+                { "center.x", offsetof(XnMove, center.x), XN_MOVE_FEED, 0, 0, 0 },
+                { "center.y", offsetof(XnMove, center.y), XN_MOVE_FEED, 0, 0, 0 },
+                { "center.z", offsetof(XnMove, center.z), XN_MOVE_FEED, 0, 0, 0 },
+                /* ③ `axis`：仅 `jointValid == 0` 时读。 */
+                { "axis.x",   offsetof(XnMove, axis.x),   XN_MOVE_FEED, 0, 0, 1 },
+                { "axis.y",   offsetof(XnMove, axis.y),   XN_MOVE_FEED, 0, 0, 1 },
+                { "axis.z",   offsetof(XnMove, axis.z),   XN_MOVE_FEED, 0, 0, 1 },
+                { "axis.x",   offsetof(XnMove, axis.x),   XN_MOVE_FEED, 1, 0, 0 },
+                { "axis.y",   offsetof(XnMove, axis.y),   XN_MOVE_FEED, 1, 0, 0 },
+                { "axis.z",   offsetof(XnMove, axis.z),   XN_MOVE_FEED, 1, 0, 0 },
+                /* ④ `a` / `b` / `c`：仅 `jointValid != 0` 时承载语义。 */
+                { "a",        offsetof(XnMove, a),        XN_MOVE_FEED, 1, 0, 1 },
+                { "b",        offsetof(XnMove, b),        XN_MOVE_FEED, 1, 0, 1 },
+                { "c",        offsetof(XnMove, c),        XN_MOVE_FEED, 1, 0, 1 },
+                { "a",        offsetof(XnMove, a),        XN_MOVE_FEED, 0, 0, 0 },
+                { "b",        offsetof(XnMove, b),        XN_MOVE_FEED, 0, 0, 0 },
+                { "c",        offsetof(XnMove, c),        XN_MOVE_FEED, 0, 0, 0 },
+                /* ⑤ NA：`radius` / `rpmMax` 在本入口零读点（含圆弧支路）。 */
+                { "radius",   offsetof(XnMove, radius),   XN_MOVE_FEED, 0, 0, 0 },
+                { "radius",   offsetof(XnMove, radius),   XN_MOVE_ARC,  0, 1, 0 },
+                { "rpmMax",   offsetof(XnMove, rpmMax),   XN_MOVE_FEED, 0, 0, 0 }
+            };
+
+            /* 基线：**全新**状态机喂同一条合法 Move 后的 NC（用于"状态机未改写"）。 */
+            XnEmitter* refW = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &refW));
+            XN_REQUIRE_TRUE(refW != nullptr);
+            XnEmitterOpts eoRefW;
+            memset(&eoRefW, 0, sizeof(eoRefW));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoRefW));
+            eoRefW.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(refW, fanuc, &eoRefW));
+            XnMove goodW = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnEmitter_Move(refW, &goodW, 0));
+            XnNcText refTextW;
+            memset(&refTextW, 0, sizeof(refTextW));
+            refTextW.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XnEmitterStats refStatsW;
+            memset(&refStatsW, 0, sizeof(refStatsW));
+            refStatsW.structSize = static_cast<int32_t>(sizeof(XnEmitterStats));
+            XN_CHECK_STATUS(XnEmitter_End(refW, &refStatsW, &refTextW));
+            XN_REQUIRE_TRUE(refTextW.text != nullptr);
+
+            for (size_t ci = 0; ci < (sizeof(kCases) / sizeof(kCases[0])); ++ci) {
+                const FloatCase& c = kCases[ci];
+                for (int32_t bi = 0; bi < 3; ++bi) {
+                    XnEmitter* emW = nullptr;
+                    XN_CHECK_STATUS(XnEmitter_Create(arena, &emW));
+                    XN_REQUIRE_TRUE(emW != nullptr);
+                    XnEmitterOpts eoW;
+                    memset(&eoW, 0, sizeof(eoW));
+                    XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoW));
+                    eoW.machine = XN_HANDLE_NULL;
+                    XN_CHECK_STATUS(XnEmitter_Begin(emW, fanuc, &eoW));
+
+                    if (c.prelude != 0) {
+                        /* 圆弧的起点 = 上一条 Move 的终点 ⇒ 先给一条快移。 */
+                        XnMove rapW = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+                        XN_CHECK_STATUS(XnEmitter_Move(emW, &rapW, 0));
+                    }
+
+                    XnMove badW = MakeMove(c.kind, 20.0, 0.0, 0.0, 800.0, 1);
+                    badW.jointValid = c.joint;
+                    if (c.kind == XN_MOVE_ARC) {
+                        badW.arcPlane = XN_ARC_XY;
+                        badW.arcSense = XN_ARC_CCW;
+                        badW.center = XnVec3{10.0, 0.0, 0.0};
+                        badW.radius = 10.0;
+                        badW.pt = XnVec3{20.0, 0.0, 0.0};
+                    }
+                    /* **按位**注入（与 ⑨ 段同形：不写 `= NaN` 之外的东西）。 */
+                    memcpy(reinterpret_cast<uint8_t*>(&badW) + c.off,
+                           &kBadW[bi], sizeof(double));
+
+                    const XnStatus stW = XnEmitter_Move(emW, &badW, 0);
+                    if (c.expectRej != 0) {
+                        XN_CHECK_STATUS_EQ(stW, XN_BAD_PARAM);
+                        /* 状态机**未改写**：拒绝在**任何落笔之前** ⇒ 随后喂一条合法
+                         * Move，得到的 NC 与"全新状态机"**逐字节相同**。 */
+                        XN_CHECK_STATUS(XnEmitter_Move(emW, &goodW, 0));
+                        XnNcText gotW;
+                        memset(&gotW, 0, sizeof(gotW));
+                        gotW.structSize = static_cast<int32_t>(sizeof(XnNcText));
+                        XnEmitterStats gotStatsW;
+                        memset(&gotStatsW, 0, sizeof(gotStatsW));
+                        gotStatsW.structSize = static_cast<int32_t>(sizeof(XnEmitterStats));
+                        XN_CHECK_STATUS(XnEmitter_End(emW, &gotStatsW, &gotW));
+                        XN_REQUIRE_TRUE(gotW.text != nullptr);
+                        XN_CHECK_EQ(gotStatsW.nBlocks, refStatsW.nBlocks);
+                        XN_CHECK_EQ(gotW.bytes, refTextW.bytes);
+                        XN_CHECK_EQ(memcmp(gotW.text, refTextW.text,
+                                           static_cast<size_t>(refTextW.bytes)), 0);
+                    } else {
+                        /* **反向判据**：本入口**不读**该字段 ⇒ 非有限**不得**被拒。 */
+                        XN_CHECK_STATUS_EQ(stW, XN_OK);
+                    }
+                    XN_NOTE("W103 Emitter Move 字段 %s（kind=%d jointValid=%d）注入第 %d 个"
+                            "非有限值 ⇒ %s", c.field, static_cast<int>(c.kind),
+                            static_cast<int>(c.joint), static_cast<int>(bi),
+                            (c.expectRej != 0) ? "拒（XN_BAD_PARAM）+ 状态机未改写"
+                                               : "不拒（不读该字段）");
+                }
+            }
         }
     }
 
