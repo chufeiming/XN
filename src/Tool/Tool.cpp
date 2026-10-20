@@ -55,6 +55,17 @@
  *      `XnToolLibEntry.offX/offY/offZ`（经 `XnToolLib.entries`）本文件**已逐字段
  *      校验**，但键不在清单里 ⇒ **无法登记**（见 `tools/structfloat-audit.txt`）。
  *
+ *      **借出视图的"事后写入"洞（rev5 补）**：`XnToolLib.entries` 是**借用视图**
+ *      （库实体只持引用、不拷贝内容）⇒ 调用方**可以**在建库**之后**改写那条数组
+ *      ⇒ **建库时**的有限性校验拦不住事后写入的 NaN / ±Inf ⇒ 补偿偏置会**原样**
+ *      进 NC 坐标（程序里出现 `nan` 坐标）。`XnToolLib_FindByStation` 是本层唯一
+ *      把条目**物化**进出参的出口 ⇒ 引擎在这里是"**交出这个值**"的一方 ⇒ 交出
+ *      的值必须满足建库时立下的不变式 ⇒ 该出口**复检**补偿偏置的有限性（非有限
+ *      ⇒ `XN_BAD_PARAM`，与建库路径**同码**），校验置于**任何落笔之前** ⇒ 失败时
+ *      `*out` 逐字节未改写。**`XnToolLib_Ask` 不复检**：它交出的是**指针**，而那个
+ *      数组本来就是调用方自己递进来的 ⇒ 调用方随时可直接读，引擎无从拦截（见
+ *      `Tool.h` 的 @note）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① 实体表类别表没有"刀具库"一类（`Store.h` 的 `XnStoreClass` 只有
  *         `XN_STORE_TOOL`），故刀具库与刀具同槽位，载荷自带判别标签；代价是
@@ -74,6 +85,16 @@
  *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W87：L2 刀具层的浮点入参**审计复核**（D-94）——本层
+ *                    **全部**浮点承载（`XnToolOpts` 的 6 个 double、`XnToolLibEntry`
+ *                    的 3 个 double、直接入参的 5 个 `double` 形参：
+ *                    `XnTool_AskLimits` 的 4 个 + `XnTool_CheckFeature` 的 1 个）
+ *                    **逐字段**判读完毕：建库路径的有限性判据**一字不动**
+ *                    （D-102 ①：既有守卫的判据与错误码一律不动）⇒ 本批**只补一处**：
+ *                    读出口 `XnToolLib_FindByStation` 复检**借出视图被事后改写**的
+ *                    补偿偏置（非有限 ⇒ `XN_BAD_PARAM`，与建库路径同码；置于任何
+ *                    落笔之前 ⇒ `*out` 逐字节未改写）。**零 ABI 变化**（公共头只改
+ *                    注释）。
  *      2026-10-20  rev4  W83：清掉 `sEffectiveCornerRadius` 的**残余读点**——`tool.geom`
  *                    原为 `switch (tool.geom)` **直读**枚举 ⇒ 越界值一读即 UB
  *                    （D-109 ③）⇒ 改 `switch (sEnumRaw(tool.geom))`（**按位取值**，
@@ -738,6 +759,16 @@ extern "C" XnStatus XnToolLib_FindByStation(XnHandle h, int32_t station,
     const XnToolLib& lib = payload->lib;
     for (int32_t i = 0; i < lib.nEntries; ++i) {     // 按索引升序，确定性遍历
         if (lib.entries[i].station == station) {
+            /* **第三类浮点入参（D-94）·读出口**：本出口把条目**物化**进调用方的
+               出参 ⇒ 引擎是"**交出这个值**"的一方 ⇒ 交出的值必须满足建库时立下的
+               不变式（补偿偏置有限）。`entries` 是**借用视图**（`Tool.h` 的 @note）
+               ⇒ 调用方**可以**在建库后改写它 ⇒ 建库时的有限性校验拦不住**事后**
+               写入的 NaN / ±Inf ⇒ 非有限偏置会**原样**进 NC 坐标。
+               ⇒ 非有限 ⇒ `XN_BAD_PARAM`（形态非法，与建库路径**同码**）；校验置于
+               **任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。*/
+            if (!sToolLibEntryFinite(&lib.entries[i])) {
+                return XN_BAD_PARAM;
+            }
             *out = lib.entries[i];
             return XN_OK;
         }

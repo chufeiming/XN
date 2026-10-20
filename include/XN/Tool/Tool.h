@@ -48,6 +48,15 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev9  W87：L2 刀具层的浮点入参**审计复核**（D-94）——**只改
+ *                    注释、零 ABI 变化**：① 补写**非有限拒绝的精确语义**：
+ *                    `fluteToHolder` 的 NaN / +Inf ⇒ `XN_BAD_PARAM`（形态非法），
+ *                    而 `-Inf` 被**既有**守卫（`fluteToHolder < 0`）先拦 ⇒
+ *                    `XN_TOOL_FAULT`（D-102 ①：既有守卫的判据与错误码**不动**）；
+ *                    ② `XnToolLib_FindByStation` 新增 `XN_BAD_PARAM` 一支
+ *                    （**读出口复检**补偿偏置的有限性——`entries` 是借用视图，
+ *                    调用方可在建库后改写它），并写明 `XnToolLib_Ask` **不复检**
+ *                    的理由（它交出的是调用方自己递进来的那个数组的指针）。
  *      2026-10-12  rev1  初版（阶段一：L2 刀具契约冻结）
  *============================================================================*/
 #ifndef XN_TOOL_TOOL_H
@@ -169,8 +178,9 @@ typedef struct XnToolLib {
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或 `entries` 的任一条目
  *         的补偿偏置（`offX` / `offY` / `offZ`）或 `presets` 的任一条规格的
- *         **本批新增覆盖**字段为 NaN / ±Inf**——**形态非法**。
- * @retval XN_TOOL_FAULT  条目自相矛盾（如刀位号 <= 0、刀号 <= 0、刀具句柄悬空）。
+ *         **本批新增覆盖**字段为 NaN / +Inf**——**形态非法**。
+ * @retval XN_TOOL_FAULT  条目自相矛盾（如刀位号 <= 0、刀号 <= 0、刀具句柄悬空）；
+ *         **或** `presets` 里 `fluteToHolder < 0`（**含 `-Inf`**——既有守卫先拦）。
  * @note **刀具库 = ATC 刀位表**：它把"机床刀位"与"刀具实体"绑定，
  *       是换刀时间估算（W10 组）与换刀路径优化（L11 `Plan/Schedule.h`）的共同输入。
  * @note `entries` / `presets` 数组是**借用视图**，生命周期随实体表；
@@ -178,6 +188,11 @@ typedef struct XnToolLib {
  * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：补偿偏置会直接进
  *       NC 坐标，非有限值会让程序里出现 `nan` 坐标。校验置于**任何落笔之前**
  *       ⇒ 失败时 `*out` 逐字节未改写。
+ * @note **借出视图可被事后改写**：调用方在建库**之后**改写 `entries` 数组 ⇒
+ *       建库时的有限性校验拦不住。`XnToolLib_FindByStation`（唯一把条目**物化**
+ *       进出参的出口）在**读出口复检** ⇒ 非有限 ⇒ `XN_BAD_PARAM`；
+ *       `XnToolLib_Ask` 交出的是**指针**（那个数组本就是调用方递进来的）⇒
+ *       调用方仍可直接读自己那份数组，引擎无从拦截。
  */
 XnStatus XnToolLib_Create(int32_t part, const XnToolLib* opts, XnHandle* out);
 
@@ -197,10 +212,15 @@ XnStatus XnToolLib_Ask(XnHandle h, XnToolLib* out);
  * @param[in]  station 刀位号（>= 1）。
  * @param[out] out     接收条目拷贝（借用视图字段按值拷贝）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法。
+ * @retval XN_BAD_PARAM 参数非法；**或该条目的补偿偏置（`offX` / `offY` /
+ *         `offZ`）非有限**（NaN / ±Inf）——**形态非法**，与建库路径同码。
  * @retval XN_STALE_HANDLE 句柄悬空。
  * @retval XN_TOOL_FAULT 该刀位号在库中不存在（**不静默返回"无刀"**——
  *         调用方必须能区分"没有这把刀"与"查错了库"）。
+ * @note **读出口复检**：`entries` 是**借用视图** ⇒ 调用方可在建库后改写它 ⇒
+ *       本出口是唯一把条目**物化**进出参的地方 ⇒ 交出的值必须满足建库时立下
+ *       的不变式（偏置有限）⇒ 非有限 ⇒ `XN_BAD_PARAM`，校验置于**任何落笔之前**
+ *       ⇒ 失败时 `*out` 逐字节未改写。
  */
 XnStatus XnToolLib_FindByStation(XnHandle h, int32_t station, XnToolLibEntry* out);
 
@@ -220,11 +240,12 @@ XnStatus XnToolLib_Delete(XnHandle h);
  * @param[out] out  接收刀具句柄。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或本批新增覆盖的浮点
- *         字段为 NaN / ±Inf**（`fluteToHolder`）——**形态非法**。
+ *         字段为 NaN / +Inf**（`fluteToHolder`）——**形态非法**。
  * @retval XN_TOOL_FAULT 几何不自洽（如 BULL 给了 cornerR > dia/2）——**值非法**
  *         （有限但越界）；**既有守卫已覆盖的浮点字段非有限也归此码**
  *         （`dia` / `cornerR` / `shankDia` / `maxVc` / `maxFz`——判据与错误码
  *         **原样保留**，D-102 ①：全树统一到 `XN_BAD_PARAM` 是下一版本的专门动作）。
+ *         `fluteToHolder < 0`（**含 `-Inf`**）亦归此码——既有守卫先拦，不改判据。
  * @note 引擎**不替调用方修正**非法几何：一把 cornerR 超界的刀柄在几何上是
  *       可表达的，但它会让包络计算静默出错，故此处显式拒绝。
  * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：入参是结构体指针

@@ -45,6 +45,21 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev9  W87：并入 **L2 刀具层**的 D-94 第三类浮点入参**逐字段
+ *                    审计复核**（并入既有用例 `Unit.ProcessFailureContract`，**不
+ *                    新增用例名**）：⑰-a `XnTool_Create` 的 6 个 double ×
+ *                    {NaN, +Inf, -Inf} ⇒ **实际**错误码（既有守卫仍报
+ *                    `XN_TOOL_FAULT`，D-102 ①；`fluteToHolder` 的 NaN / +Inf ⇒
+ *                    `XN_BAD_PARAM`，`-Inf` 被既有守卫先拦 ⇒ `XN_TOOL_FAULT`）
+ *                    + 句柄哨兵原样还在；⑰-b 合法路径 14 个 double **逐位不变**
+ *                    （位模式硬判据，0 容差）；⑰-c `XnToolLib_Create` 的
+ *                    `offX/offY/offZ` × 3 种非有限值 ⇒ `XN_BAD_PARAM` + 库句柄
+ *                    哨兵未改写；⑰-d 合法条目回读**逐位不变**；⑰-e **读出口
+ *                    复检**（借出视图被事后改写 ⇒ `FindByStation` ⇒
+ *                    `XN_BAD_PARAM` + 出参逐字节未改写）；⑰-f
+ *                    `XnTool_CheckFeature` 非有限入参 ⇒ `XN_BAD_PARAM`（既有
+ *                    守卫，此前无测试钉住）；⑰-g 坏值调用前后合法结果**逐位
+ *                    相同**。
  *      2026-10-20  rev8  W83：并入 **刀具枚举字段越界**的**判别性断言**（D-109 ③）
  *                    ——在既有用例 `Unit.ProcessFailureContract` 内新增 ⑯：① 合法
  *                    路径**逐位不变**——六种刀刃剖面的**有效角半径**判据（本批改动
@@ -1174,6 +1189,171 @@ XN_TEST(Unit, ProcessFailureContract)
             XnHandle h = kHandleSentinel;
             XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &o, &h), XN_BAD_PARAM);
             XN_CHECK_EQ(h, kHandleSentinel);   // 出参哨兵原样还在
+        }
+    }
+
+    /* ── ⑰ W87（D-94 第三类浮点入参）：L2 刀具层**逐字段**审计复核 ────────────
+     *   面：`XnTool_Create`（`XnToolOpts` 的 6 个 double）、`XnToolLib_Create`
+     *   （`XnToolLibEntry` 的 3 个 double）、`XnTool_CheckFeature`（直接 double
+     *   入参）、`XnToolLib_FindByStation`（**读出口复检**，本批新增）。
+     *   判据：① 坏值 ⇒ **实际**错误码（既有守卫的错误码**一律不动**，D-102 ①）
+     *   + 出参哨兵**逐字节**未改写；② 合法入参**逐位不变**（D-93：精确可表示的
+     *   量用**位模式**硬判据，0 容差）；③ 非有限 ⇒ 拒绝（不夹值、不换缺省）。 */
+    {
+        const double kNan = NAN;
+        const double kPInf = INFINITY;
+        const double kNInf = -INFINITY;
+
+        /* 合法夹具：一把刀（下列各段共用）。 */
+        XnToolOpts baseOpts = BaseToolOpts();
+        XnHandle toolH = kHandleSentinel;
+        XN_CHECK_STATUS(XnTool_Create(fx.id, &baseOpts, &toolH));
+        XnTool baseTool;
+        memset(&baseTool, 0, sizeof(baseTool));
+        XN_CHECK_STATUS(XnTool_Ask(toolH, &baseTool));
+
+        /* ⑰-a `XnTool_Create` 的 6 个 double × 3 种非有限值 ⇒ **实际**错误码。
+         *   `dia` / `cornerR` / `shankDia` / `maxVc` / `maxFz` 被**既有**守卫
+         *   覆盖 ⇒ 仍报 `XN_TOOL_FAULT`（D-102 ①：判据与错误码原样保留）；
+         *   `fluteToHolder` 是**新增覆盖**的字段 ⇒ NaN / +Inf ⇒ `XN_BAD_PARAM`；
+         *   但 `-Inf` 被**既有**守卫（`fluteToHolder < 0`）**先拦** ⇒
+         *   `XN_TOOL_FAULT`（既有判据不动 ⇒ 错误码也不动）。 */
+        for (int32_t field = 0; field < 6; ++field) {
+            for (int32_t which = 0; which < 3; ++which) {
+                const double bad = (which == 0) ? kNan : ((which == 1) ? kPInf : kNInf);
+                XnToolOpts o = BaseToolOpts();
+                XnStatus want = XN_BAD_PARAM;        // 新增覆盖 ⇒ 形态非法
+                switch (field) {
+                case 0:  o.dia = bad; want = XN_TOOL_FAULT; break;
+                case 1:  o.cornerR = bad; want = XN_TOOL_FAULT; break;
+                case 2:  o.shankDia = bad; want = XN_TOOL_FAULT; break;
+                case 3:  o.fluteToHolder = bad;
+                         want = (which == 2) ? XN_TOOL_FAULT : XN_BAD_PARAM; break;
+                case 4:  o.maxVc = bad; want = XN_TOOL_FAULT; break;
+                default: o.maxFz = bad; want = XN_TOOL_FAULT; break;
+                }
+                XnHandle h = kHandleSentinel;
+                XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &o, &h), want);
+                XN_CHECK_EQ(h, kHandleSentinel);     // 出参哨兵原样还在
+            }
+        }
+
+        /* ⑰-b 合法路径**逐位不变**（D-93：位模式硬判据，0 容差）：14 个 double
+         *   逐个与期望**逐字节**相同 ⇒ 守卫没夹值、没换缺省、没改精度。 */
+        {
+            const double kWant[14] = {
+                10.0,  /* dia */         0.0,   /* cornerR */
+                30.0,  /* fluteLen */    3.0,   /* fluteZ */
+                10.0,  /* shankDia */    30.0,  /* fluteToHolder */
+                0.0,   /* fluteRake */   0.0,   /* fluteHelix */
+                0.0,   /* wearR */       0.0,   /* maxVc */
+                0.0,   /* maxFz */       0.0,   /* maxAe */
+                0.0,   /* maxAp */       0.0    /* balance */
+            };
+            const double* kGot[14] = {
+                &baseTool.dia, &baseTool.cornerR, &baseTool.fluteLen, &baseTool.fluteZ,
+                &baseTool.shankDia, &baseTool.fluteToHolder, &baseTool.fluteRake,
+                &baseTool.fluteHelix, &baseTool.wearR, &baseTool.maxVc,
+                &baseTool.maxFz, &baseTool.maxAe, &baseTool.maxAp, &baseTool.balance
+            };
+            for (int32_t i = 0; i < 14; ++i) {
+                XN_CHECK_EQ(memcmp(kGot[i], &kWant[i], sizeof(double)), 0);
+            }
+        }
+
+        /* ⑰-c `XnToolLib_Create`：`XnToolLibEntry` 的 3 个 double × 3 种非有限值
+         *   ⇒ `XN_BAD_PARAM`（形态非法；这三个字段此前**无任何守卫** ⇒ NaN /
+         *   ±Inf 被静默存进条目 ⇒ 直接进 NC 坐标）+ 库句柄哨兵逐字节未改写。 */
+        XnToolLibEntry ent;
+        memset(&ent, 0, sizeof(ent));
+        ent.station = 1;
+        ent.toolNumber = 1;
+        ent.tool = toolH;
+        ent.offX = 1.5;
+        ent.offY = -2.5;
+        ent.offZ = 0.25;
+        for (int32_t f = 0; f < 3; ++f) {
+            for (int32_t which = 0; which < 3; ++which) {
+                const double bad = (which == 0) ? kNan : ((which == 1) ? kPInf : kNInf);
+                XnToolLibEntry badEnt = ent;
+                if (f == 0) {
+                    badEnt.offX = bad;
+                } else if (f == 1) {
+                    badEnt.offY = bad;
+                } else {
+                    badEnt.offZ = bad;
+                }
+                XnToolLib lib;
+                memset(&lib, 0, sizeof(lib));
+                lib.structSize = static_cast<int32_t>(sizeof(XnToolLib));
+                lib.name = "W87_LIB";
+                lib.nEntries = 1;
+                lib.entries = &badEnt;
+                lib.nPresets = 0;
+                lib.presets = nullptr;
+                XnHandle libH = kHandleSentinel;
+                XN_CHECK_STATUS_EQ(XnToolLib_Create(fx.id, &lib, &libH), XN_BAD_PARAM);
+                XN_CHECK_EQ(libH, kHandleSentinel);  // 出参哨兵原样还在
+            }
+        }
+
+        /* ⑰-d 合法路径**逐位不变**：库建成 ⇒ 按刀位号查回 ⇒ 三个补偿偏置与
+         *   递进去的**逐字节**相同（借用视图**按值拷贝**，不夹值、不换缺省）。 */
+        XnToolLib lib;
+        memset(&lib, 0, sizeof(lib));
+        lib.structSize = static_cast<int32_t>(sizeof(XnToolLib));
+        lib.name = "W87_LIB";
+        lib.nEntries = 1;
+        lib.entries = &ent;
+        lib.nPresets = 0;
+        lib.presets = nullptr;
+        XnHandle libH = kHandleSentinel;
+        XN_CHECK_STATUS(XnToolLib_Create(fx.id, &lib, &libH));
+        {
+            XnToolLibEntry got;
+            memset(&got, 0, sizeof(got));
+            XN_CHECK_STATUS(XnToolLib_FindByStation(libH, 1, &got));
+            XN_CHECK_EQ(memcmp(&got.offX, &ent.offX, sizeof(double)), 0);
+            XN_CHECK_EQ(memcmp(&got.offY, &ent.offY, sizeof(double)), 0);
+            XN_CHECK_EQ(memcmp(&got.offZ, &ent.offZ, sizeof(double)), 0);
+            XN_CHECK_EQ(got.station, ent.station);
+            XN_CHECK_EQ(got.toolNumber, ent.toolNumber);
+        }
+
+        /* ⑰-e **读出口复检**（本批新增）：`entries` 是**借用视图** ⇒ 调用方可以
+         *   **在建库之后**改写它 ⇒ 建库时的有限性校验拦不住 ⇒ `FindByStation`
+         *   （唯一把条目**物化**进出参的出口）必须复检 ⇒ 非有限 ⇒
+         *   `XN_BAD_PARAM` + 出参**逐字节**未改写。 */
+        {
+            ent.offX = kNan;                        // 调用方事后改写借用视图
+            XnToolLibEntry sentinel;
+            memset(&sentinel, 0x5A, sizeof(sentinel));
+            XnToolLibEntry got = sentinel;
+            XN_CHECK_STATUS_EQ(XnToolLib_FindByStation(libH, 1, &got), XN_BAD_PARAM);
+            XN_CHECK_EQ(memcmp(&got, &sentinel, sizeof(got)), 0);
+            ent.offX = 1.5;                         // 复原
+        }
+
+        /* ⑰-f `XnTool_CheckFeature` 的直接 double 入参：非有限 ⇒ `XN_BAD_PARAM`
+         *   （既有守卫；此前**无测试**钉住 ⇒ 改代码可静默丢掉它）。危害：`NaN`
+         *   让 `minFeatRadius <= 0.0` 与 `R > minFeatRadius` **双双恒假** ⇒
+         *   "刀具进得去"被静默判成可加工 ⇒ **漏报 = 过切**方向（D-98）。 */
+        XN_CHECK_STATUS_EQ(XnTool_CheckFeature(toolH, kNan), XN_BAD_PARAM);
+        XN_CHECK_STATUS_EQ(XnTool_CheckFeature(toolH, kPInf), XN_BAD_PARAM);
+        XN_CHECK_STATUS_EQ(XnTool_CheckFeature(toolH, kNInf), XN_BAD_PARAM);
+
+        /* ⑰-g 坏值调用**前后**的合法结果**逐位相同**：非有限入参被拒 ⇒ 实体
+         *   状态不受影响（守卫写在任何落笔之前）。 */
+        {
+            XnToolOpts o = BaseToolOpts();
+            o.fluteToHolder = kNan;
+            XnHandle h = kHandleSentinel;
+            XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &o, &h), XN_BAD_PARAM);
+            XN_CHECK_EQ(h, kHandleSentinel);
+            XnTool after;
+            memset(&after, 0, sizeof(after));
+            XN_CHECK_STATUS(XnTool_Ask(toolH, &after));
+            XN_CHECK_EQ(memcmp(&after, &baseTool, sizeof(after)), 0);
         }
     }
 
