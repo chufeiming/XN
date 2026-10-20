@@ -45,6 +45,15 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev10 W122：并入 **L11 工位分段计划**（`XnWorkflow_PlanStations`）
+ *                    的断言（**并入既有用例**：`Unit.ProcessTreeRoundTrip` 放**语义**
+ *                    ——两装夹工位号 0/1、**反序输入仍按装夹序**、同装夹同号、
+ *                    只有第一道 `isNewStation = 1`、两次运行**逐字节相同**（P6）；
+ *                    `Unit.ProcessFailureContract` 放**失败契约**——容量不足 ⇒
+ *                    `XN_OVERFLOW` + `nOut` 写**需求数** + `out` 逐字节未改写、
+ *                    空输入 ⇒ `XN_OK`/`nOut = 0`、非法入参 ⇒ `XN_BAD_PARAM` 且
+ *                    出参逐字节未改写）。**未新增用例名**（用例声明清单在
+ *                    `tests/Framework/TestMain.cpp`）。
  *      2026-10-20  rev9  W87：并入 **L2 刀具层**的 D-94 第三类浮点入参**逐字段
  *                    审计复核**（并入既有用例 `Unit.ProcessFailureContract`，**不
  *                    新增用例名**）：⑰-a `XnTool_Create` 的 6 个 double ×
@@ -367,6 +376,23 @@ bool BuildChain(int32_t part, XnProcessChain* c)
     return XnGroup_Create(part, c->setup, XN_HANDLE_NULL, &c->group) == XN_OK;
 }
 
+/// 建一个"装夹（**给定装夹序**）→ 工序组"的最小链（**W122 工位计划用例用**）。
+///
+/// @note **装夹序（`Setup.seq`）是工位编号的权威来源**（12 篇 §3.1 排序键首键）
+///       ⇒ 用例必须能**显式**指定它，不能靠创建顺序（`BaseSetupOpts` 固定 `seq = 3`）。
+/// @note 装夹名是**借用视图**（L5 不拷贝字符串）⇒ 传**常量字面量**。
+bool BuildSetupWithSeq(int32_t part, XnHandle machine, int32_t seq, const char* name,
+                       XnHandle* setupOut, XnHandle* groupOut)
+{
+    XnSetup opts = BaseSetupOpts(machine);
+    opts.seq = seq;
+    opts.name = name;
+    if (XnSetup_Create(part, &opts, setupOut) != XN_OK) {
+        return false;
+    }
+    return XnGroup_Create(part, *setupOut, XN_HANDLE_NULL, groupOut) == XN_OK;
+}
+
 /// 构造一条用于"同名重复登记"探针的参数表（以 name == NULL 结尾）。
 const XnParamDesc* DummyParams()
 {
@@ -582,6 +608,111 @@ XN_TEST(Unit, ProcessTreeRoundTrip)
     XnSetup sview2;
     memset(&sview2, 0, sizeof(sview2));
     XN_CHECK_STATUS_EQ(XnSetup_Ask(chain.setup, &sview2), XN_STALE_HANDLE);
+
+    /* ── W122：工位分段计划（**工位号由引擎按装夹顺序算**） ─────────────────
+     *
+     * 危害实例（W118 §2.5）：装夹#1 原点 (0,0,0)、装夹#2 原点 (120,0,0)；宿主若
+     * 按**刀具号**排序 ⇒ 标记序 = [#2,#1] 而工位表序 = [#1,#2] ⇒ 写出器在 Move 0
+     * 切 G54（应是 G55）⇒ **NC 坐标系与实际装夹反过来** ⇒ 偏 120.0 mm ⇒ 过切 /
+     * 撞夹具。⇒ 本段的**核心**断言：**调用方把工序数组反序传入，工位号仍按装夹
+     * 序给出**（宿主无法把工位编号反）。 */
+    {
+        XnHandle setupA = XN_HANDLE_NULL;   // 装夹序 0
+        XnHandle groupA = XN_HANDLE_NULL;
+        XnHandle setupB = XN_HANDLE_NULL;   // 装夹序 1
+        XnHandle groupB = XN_HANDLE_NULL;
+        XN_REQUIRE_TRUE(BuildSetupWithSeq(fx.id, chain.machine, 0, "W122_SETUP_A",
+                                          &setupA, &groupA));
+        XN_REQUIRE_TRUE(BuildSetupWithSeq(fx.id, chain.machine, 1, "W122_SETUP_B",
+                                          &setupB, &groupB));
+
+        /* 装夹 A：两道工序（第一道 / 第二道）；装夹 B：一道工序。 */
+        XnHandle ophA = XN_HANDLE_NULL;
+        XnHandle ophA2 = XN_HANDLE_NULL;
+        XnHandle ophB = XN_HANDLE_NULL;
+        {
+            XnOperation op = BaseOperation(strat, chain.tool);
+            XN_CHECK_STATUS(XnOperation_Create(fx.id, groupA, &op, &ophA));
+            XnOperation op2 = BaseOperation(strat, chain.tool);
+            XN_CHECK_STATUS(XnOperation_Create(fx.id, groupA, &op2, &ophA2));
+            XnOperation op3 = BaseOperation(strat, chain.tool);
+            XN_CHECK_STATUS(XnOperation_Create(fx.id, groupB, &op3, &ophB));
+        }
+
+        /* ① 两个装夹各一道工序 ⇒ 工位号 0 / 1；各自的第一道 isNewStation = 1。 */
+        XnHandle ops1[2] = { ophA, ophB };
+        XnStationPlanEntry plan1[2];
+        memset(plan1, 0x5A, sizeof(plan1));
+        int32_t nOut1 = kCountSentinel;
+        XN_CHECK_STATUS(XnWorkflow_PlanStations(fx.id, ops1, 2, plan1, 2, &nOut1));
+        XN_CHECK_EQ(nOut1, 2);
+        XN_CHECK_EQ(plan1[0].structSize, static_cast<long long>(sizeof(XnStationPlanEntry)));
+        XN_CHECK_EQ(plan1[0].opIndex, 0);
+        XN_CHECK_EQ(plan1[0].station, 0);
+        XN_CHECK_EQ(plan1[0].isNewStation, 1);
+        XN_CHECK_EQ(plan1[1].opIndex, 1);
+        XN_CHECK_EQ(plan1[1].station, 1);
+        XN_CHECK_EQ(plan1[1].isNewStation, 1);
+
+        /* ② **顺序无关（硬判据）**：调用方把数组**反序**传入 ⇒ 工位号仍按装夹
+         *    序给出（装夹序小的 = 0）⇒ 宿主无法把工位编号反。 */
+        XnHandle ops2[2] = { ophB, ophA };
+        XnStationPlanEntry plan2[2];
+        memset(plan2, 0x5A, sizeof(plan2));
+        int32_t nOut2 = kCountSentinel;
+        XN_CHECK_STATUS(XnWorkflow_PlanStations(fx.id, ops2, 2, plan2, 2, &nOut2));
+        XN_CHECK_EQ(nOut2, 2);
+        XN_CHECK_EQ(plan2[0].opIndex, 1);        // 计划按**工位顺序**排列
+        XN_CHECK_EQ(plan2[0].station, 0);
+        XN_CHECK_EQ(plan2[0].isNewStation, 1);
+        XN_CHECK_EQ(plan2[1].opIndex, 0);
+        XN_CHECK_EQ(plan2[1].station, 1);
+        XN_CHECK_EQ(plan2[1].isNewStation, 1);
+
+        /* ③ 同一装夹两道工序 ⇒ 两条**同** `station`，只有第一道 isNewStation = 1。 */
+        XnHandle ops3[3] = { ophA, ophA2, ophB };
+        XnStationPlanEntry plan3[3];
+        memset(plan3, 0x5A, sizeof(plan3));
+        int32_t nOut3 = kCountSentinel;
+        XN_CHECK_STATUS(XnWorkflow_PlanStations(fx.id, ops3, 3, plan3, 3, &nOut3));
+        XN_CHECK_EQ(nOut3, 3);
+        XN_CHECK_EQ(plan3[0].opIndex, 0);
+        XN_CHECK_EQ(plan3[0].station, 0);
+        XN_CHECK_EQ(plan3[0].isNewStation, 1);
+        XN_CHECK_EQ(plan3[1].opIndex, 1);
+        XN_CHECK_EQ(plan3[1].station, 0);        // 同一装夹 ⇒ **同号**
+        XN_CHECK_EQ(plan3[1].isNewStation, 0);   // 不是第一道 ⇒ 不打标记
+        XN_CHECK_EQ(plan3[2].opIndex, 2);
+        XN_CHECK_EQ(plan3[2].station, 1);
+        XN_CHECK_EQ(plan3[2].isNewStation, 1);
+
+        /* ③-b 同一装夹内**反序**传入 ⇒ "第一道"仍由**装夹内的既有排序口径**
+         *      决定（`Operation.seq` → 工序号），**不由调用方数组顺序**决定。 */
+        XnHandle ops4[3] = { ophA2, ophA, ophB };
+        XnStationPlanEntry plan4[3];
+        memset(plan4, 0x5A, sizeof(plan4));
+        int32_t nOut4 = kCountSentinel;
+        XN_CHECK_STATUS(XnWorkflow_PlanStations(fx.id, ops4, 3, plan4, 3, &nOut4));
+        XN_CHECK_EQ(nOut4, 3);
+        XN_CHECK_EQ(plan4[0].opIndex, 1);        // 仍是装夹 A 的**第一道**
+        XN_CHECK_EQ(plan4[0].station, 0);
+        XN_CHECK_EQ(plan4[0].isNewStation, 1);
+        XN_CHECK_EQ(plan4[1].opIndex, 0);
+        XN_CHECK_EQ(plan4[1].station, 0);
+        XN_CHECK_EQ(plan4[1].isNewStation, 0);
+
+        /* ⑦ 确定性（P6）：同一输入连跑两次 ⇒ 计划**逐字节相同**。 */
+        XnStationPlanEntry plan5[3];
+        XnStationPlanEntry plan6[3];
+        memset(plan5, 0x5A, sizeof(plan5));
+        memset(plan6, 0x5A, sizeof(plan6));
+        int32_t nOut5 = kCountSentinel;
+        int32_t nOut6 = kCountSentinel;
+        XN_CHECK_STATUS(XnWorkflow_PlanStations(fx.id, ops3, 3, plan5, 3, &nOut5));
+        XN_CHECK_STATUS(XnWorkflow_PlanStations(fx.id, ops3, 3, plan6, 3, &nOut6));
+        XN_CHECK_EQ(nOut5, nOut6);
+        XN_CHECK_EQ(memcmp(plan5, plan6, sizeof(plan5)), 0);
+    }
 
     TeardownPartition(&fx);
 }
@@ -1355,6 +1486,88 @@ XN_TEST(Unit, ProcessFailureContract)
             XN_CHECK_STATUS(XnTool_Ask(toolH, &after));
             XN_CHECK_EQ(memcmp(&after, &baseTool, sizeof(after)), 0);
         }
+    }
+
+    /* ── W122：工位计划的**失败契约**（错误码 + **不改写调用方出参**） ───────
+     *
+     * 失败契约是本文件的主轴 ⇒ 工位计划的两段式失败契约也钉在这里。
+     * ⑱-a **容量不足** ⇒ `XN_OVERFLOW` 且 `nOut` 写**需求数**（两段式契约：
+     *      `XN_OVERFLOW` 是**唯一**允许写出参的失败码，且只写需求数）；
+     *      `out` 的内容**逐字节未改写**（失败路径不写调用方出参）。
+     * ⑱-b **空输入**（`nOps == 0`）⇒ `XN_OK` + `nOut = 0`（空程序是**合法状态**，
+     *      不是失败 ⇒ 不报错）。
+     * ⑱-c **非法入参**（`part < 0` / `nOps < 0` / `out == NULL` 而 `cap > 0` /
+     *      句柄悬空）⇒ `XN_BAD_PARAM`，出参**逐字节未改写**。 */
+    {
+        /* 两个装夹各一道工序（装夹序大小与失败判定无关，只用于造"需求数 = 2"）。 */
+        XnHandle setupB = XN_HANDLE_NULL;
+        XnHandle groupB = XN_HANDLE_NULL;
+        XN_REQUIRE_TRUE(BuildSetupWithSeq(fx.id, chain.machine, 1, "W122_FAIL_SETUP_B",
+                                          &setupB, &groupB));
+        XnHandle ophB = XN_HANDLE_NULL;
+        {
+            XnOperation opB = BaseOperation(strat, chain.tool);
+            XN_CHECK_STATUS(XnOperation_Create(fx.id, groupB, &opB, &ophB));
+        }
+        XnHandle ops[2] = { oph, ophB };
+
+        XnStationPlanEntry plan[2];
+        memset(plan, 0x5A, sizeof(plan));
+        XnStationPlanEntry planSentinel[2];
+        memcpy(planSentinel, plan, sizeof(plan));
+
+        /* ⑱-a 容量不足 ⇒ `XN_OVERFLOW` + **需求数**；`out` 逐字节未改写。 */
+        int32_t nOut = kCountSentinel;
+        XN_CHECK_STATUS_EQ(XnWorkflow_PlanStations(fx.id, ops, 2, plan, 1, &nOut),
+                           XN_OVERFLOW);
+        XN_CHECK_EQ(nOut, 2);                       // **需求数**（不是写入数）
+        XN_CHECK_EQ(memcmp(plan, planSentinel, sizeof(plan)), 0);
+
+        /* ⑱-a2 两段式**问需求数**（`out == NULL` 且 `cap == 0`）⇒ 同样是
+         *      `XN_OVERFLOW` + 需求数（与 L5 的 `XnSetup_EnumerateGroups` 同口径：
+         *      仓内既有"先问需求数、再取数组"的两段式用法）。 */
+        int32_t nNeed = kCountSentinel;
+        XN_CHECK_STATUS_EQ(XnWorkflow_PlanStations(fx.id, ops, 2, nullptr, 0, &nNeed),
+                           XN_OVERFLOW);
+        XN_CHECK_EQ(nNeed, 2);
+
+        /* ⑱-b 空输入 ⇒ `XN_OK` + `nOut = 0`（空程序是合法状态）。 */
+        int32_t nEmpty = kCountSentinel;
+        XN_CHECK_STATUS(XnWorkflow_PlanStations(fx.id, nullptr, 0, plan, 2, &nEmpty));
+        XN_CHECK_EQ(nEmpty, 0);
+        XN_CHECK_EQ(memcmp(plan, planSentinel, sizeof(plan)), 0);
+        int32_t nEmpty2 = kCountSentinel;
+        XN_CHECK_STATUS(XnWorkflow_PlanStations(fx.id, nullptr, 0, nullptr, 0, &nEmpty2));
+        XN_CHECK_EQ(nEmpty2, 0);
+
+        /* ⑱-c 非法入参 ⇒ `XN_BAD_PARAM`，出参**逐字节未改写**。 */
+        int32_t nBad = kCountSentinel;
+        XN_CHECK_STATUS_EQ(XnWorkflow_PlanStations(-1, ops, 2, plan, 2, &nBad),
+                           XN_BAD_PARAM);              // `part < 0`
+        XN_CHECK_EQ(nBad, kCountSentinel);
+        XN_CHECK_EQ(memcmp(plan, planSentinel, sizeof(plan)), 0);
+
+        XN_CHECK_STATUS_EQ(XnWorkflow_PlanStations(fx.id, ops, -1, plan, 2, &nBad),
+                           XN_BAD_PARAM);              // `nOps < 0`
+        XN_CHECK_EQ(nBad, kCountSentinel);
+        XN_CHECK_EQ(memcmp(plan, planSentinel, sizeof(plan)), 0);
+
+        XN_CHECK_STATUS_EQ(XnWorkflow_PlanStations(fx.id, ops, 2, nullptr, 2, &nBad),
+                           XN_BAD_PARAM);              // `out == NULL` 而 `cap > 0`
+        XN_CHECK_EQ(nBad, kCountSentinel);
+
+        XN_CHECK_STATUS_EQ(XnWorkflow_PlanStations(fx.id, ops, 2, plan, -1, &nBad),
+                           XN_BAD_PARAM);              // `cap < 0`
+        XN_CHECK_EQ(nBad, kCountSentinel);
+        XN_CHECK_EQ(memcmp(plan, planSentinel, sizeof(plan)), 0);
+
+        /* 句柄悬空 ⇒ `XN_BAD_PARAM`（"句柄悬空"是**参数非法**，不是"没查"）。 */
+        const XnHandle stale = oph ^ static_cast<XnHandle>(0x1000000);
+        XnHandle staleOps[1] = { stale };
+        XN_CHECK_STATUS_EQ(XnWorkflow_PlanStations(fx.id, staleOps, 1, plan, 1, &nBad),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(nBad, kCountSentinel);
+        XN_CHECK_EQ(memcmp(plan, planSentinel, sizeof(plan)), 0);
     }
 
     TeardownPartition(&fx);

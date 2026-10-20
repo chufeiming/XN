@@ -56,6 +56,19 @@
  *      **自动落库只升不降**：已记录的更强原因不被后来的弱原因覆盖（见
  *      `sSkipRank`）；`XnWorkflow_SetSkip` 本身是**显式**入口，无条件写入。
  *
+ *      **工位分段计划（rev5，W122）**：IR 侧已有 `XN_LINK_STATION`（段级标记），
+ *      写出器 / IK / 仿真都认识它，但**引擎内没有任何生产者**（W116 缺口 ⑥）
+ *      ⇒ "自动换面"不存在。本层出**元数据**（`XnStationPlanEntry`）：**工位号
+ *      按装夹顺序（`Setup.seq`）连续编号**，同一装夹的工序**同号**，并标出各
+ *      工位的**第一道参与工序**（`isNewStation`）⇒ 宿主照着计划给 IR 打标记。
+ *      **工位号必须由本层算**：宿主若自行编号（哪怕按刀具号排），会把"装夹
+ *      顺序"与"刀路顺序"搞混 ⇒ 标记序与工位表序反过来 ⇒ 写出器在错误的档位
+ *      上切 G54 族 ⇒ **NC 坐标系与实际装夹完全反过来** ⇒ 偏 120.0 mm ⇒
+ *      过切 / 撞夹具（W118 §2.5 的危害实例）。**本层只出元数据、不改 IR**：
+ *      "多工序 → 一条 IR"的拼接层尚不存在 ⇒ 打标动作在调用方。
+ *      **不自动修正**：被抑制的工序**仍参与装夹分组**（它仍是一道工序），其
+ *      `isNewStation` 仍按"第一道**参与**工序"判；本层看不到 Move ⇒ **不**
+ *      替调用方决定"没 Move 就不算第一道"。
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① ~~**Setup 层无读入口**~~（**rev2 已关闭**，负责人裁决 D-41）：L5 已补
  *         装夹读入口；本实现**全部改走该入口**，经存储层直读载荷的后门**已删**。
@@ -84,18 +97,40 @@
  *         `>=` / `<=` 判据**恒不成立** ⇒ **工序被静默跳过**（漏报 ⇒ 过切侧）。
  *         守卫**落在本入口**（不改共享助手 XnPlan_CondHolds 的签名），置于
  *         **既有守卫之后、任何落笔之前** ⇒ 失败时 `*out` 逐字节未改写。
+ *      ⑦ **"宿主如何用这份计划打标"无契约**（**待裁**，W122 登记）：本层只出
+ *         **元数据**（工位号 + `isNewStation`），**没有**"多工序 → 一条 IR"的
+ *         拼接层（公共头无 Append / Concat / Merge 入口，W120 §4 已查实）⇒
+ *         "把哪几段 Move 并成一条 IR、在哪一条上打 `XN_LINK_STATION`"**在调用
+ *         方**。本层**不**假装能做这件事，也**不**替调用方决定。缺口的三点：
+ *         ① **拼接层缺失**（IR 侧无追加入口）；② **工序 → 段落的映射无契约**
+ *         （一道工序产出几条 Move、段边界在哪，本层看不到 Move）；③ **打标后
+ *         的校验缺位**（"标记序 == 宿主工位表序"这条可机械校验的不变量，现
+ *         无处可判——W118 §2.4 把它放在 L8 的逐工位入口，而该入口尚未存在）。
+ *         ⇒ 处置：本波**只**把工位号算对并交出计划（引擎负责"算对"），打标
+ *         与校验待拼接层落地后另议。**待裁**：拼接层落在 L6（IR 侧）还是 L11。
  *------------------------------------------------------------------------------
  *  依赖:   core/handle、core/mem、core/status、core/thread、tool/tool、
  *           machine/machine、setup/setup、plan/template、plan/workflow
  *  导出:   XnWorkflow_Order、XnWorkflow_Check、XnWorkflow_SetEnabled、
- *          XnWorkflow_SetSkip、XnWorkflow_Evaluate
+ *          XnWorkflow_SetSkip、XnWorkflow_Evaluate、XnWorkflow_PlanStations
  *  不变量: 排序结果中同一装夹的工序连续（不同装夹不混排）；抑制 / 跳过不改变
  *          任何工艺参数（只改标志与跳过原因）；**跳过原因的唯一真源是工序
  *          属性上的 skipReason**（持久），侧表只存不持久的说明文本；报告中每条
- *          违反都带定位下标与严重级；未判定的约束单列计数，不计入"无违反"
+ *          违反都带定位下标与严重级；未判定的约束单列计数，不计入"无违反"；
+ *          **工位计划**：工位号按**装夹顺序**连续编号（0 起），同一装夹的工序
+ *          **同号**；计划**只出元数据**（不改 IR、不替调用方打标）
  *  线程:   ctx-confined（数据；说明文本侧表在引擎级共享，初始化期写、运行期读写）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev5  W122：新增**工位分段计划**入口 `XnWorkflow_PlanStations`
+ *                         （`XnStationPlanEntry` 为元数据载体）——**工位号由本层
+ *                         按装夹顺序算** ⇒ **调用方不得自行编号**：自行编号会把
+ *                         "装夹顺序"与"刀路顺序"搞混 ⇒ 写出的坐标系与实际装夹
+ *                         **反过来** ⇒ 偏 120.0 mm ⇒ 过切（W118 §2.5 的危害实例）。
+ *                         排序口径**复用**既有三级键（`Setup.seq` → `Group.seq`
+ *                         → `Operation.seq` → 工序号）+ **调用方下标**兜底 ⇒ 键
+ *                         **全序** ⇒ 与遍历顺序无关（P6）。**只出元数据**：不改 IR
+ *                         （"多工序 → 一条 IR"的拼接层尚不存在 ⇒ 打标在调用方）。
  *      2026-10-20  rev4  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
  *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（L11 工艺规划实现组：工序排序 / 约束检查 /
@@ -275,6 +310,71 @@ void sSortOrder(XnOpOrderItem* items, int32_t* nums, int32_t n)
         }
         items[j + 1] = cur;
         nums[j + 1] = curNum;
+    }
+}
+
+// ── 工位计划的内部记录与排序（**不进公共头**：L11 内部机制，不是对外契约）────
+//
+// **为什么工位号必须由本层算**（W118 §2.5 的危害实例）：装夹#1 原点 (0,0,0)、
+// 装夹#2 原点 (120,0,0)；宿主若按**刀具号**而不是按装夹序排序 ⇒ 标记序 =
+// [#2,#1] 而表序 = [#1,#2] ⇒ 写出器在 Move 0 切 G54（应是 G55）⇒ **NC 坐标系
+// 与实际装夹完全反过来** ⇒ 偏 120.0 mm ⇒ 过切 / 撞夹具。⇒ 工位号**只能**由
+// 引擎按**装夹顺序**算，调用方不得自行编号。
+//
+// **排序口径（复用既有口径，不另立排序）**：工位序 = `Setup.seq` 升序（12 篇
+// §3.1 排序键的**首键**：不同装夹不能混排——一次装夹是一次坐标与夹具的绑定）；
+// 工位内的工序序 = `Group.seq` → `Operation.seq` → 工序号（与 `sOrderCmp` 同一
+// 套键；公共头 `Workflow.h:160-162` 的注记）；**最后一级兜底 = 调用方给定数组
+// 的下标** ⇒ 键**全序** ⇒ 计划与遍历顺序无关（P6 确定性）。
+struct XnStationRec {
+    XnHandle setup;     ///< 所属装夹句柄（工位的**身份**）
+    int32_t  setupSeq;  ///< 装夹顺序（工位排序键第一级）
+    int32_t  groupSeq;  ///< 组顺序（工位内排序键第二级）
+    int32_t  opSeq;     ///< 工序顺序（工位内排序键第三级）
+    int32_t  opNumber;  ///< 工序号（工位内排序键第四级；`sOrderCmp` 的兜底键）
+    int32_t  callerIdx; ///< 调用方给定数组中的下标（**最终**兜底键 ⇒ 键全序）
+};
+
+/// 工位计划的排序键比较（工位序 → 工位内序 → 调用方下标；全等则保持原序）。
+///
+/// @note **同一 `Setup.seq` 的两个不同装夹**：装夹序相同 ⇒ 用**装夹句柄**定序。
+///       装夹序本应唯一（否则"装夹顺序"本身无意义），但数据未规范化时**必须**
+///       给出一个**确定**的序（P6：同一输入连跑两次必须逐字节相同）⇒ 句柄是
+///       唯一稳定身份，天然可作兜底键。
+int32_t sStationCmp(const XnStationRec& a, const XnStationRec& b)
+{
+    if (a.setupSeq != b.setupSeq) {
+        return (a.setupSeq < b.setupSeq) ? -1 : 1;
+    }
+    if (a.setup != b.setup) {
+        return (a.setup < b.setup) ? -1 : 1;
+    }
+    if (a.groupSeq != b.groupSeq) {
+        return (a.groupSeq < b.groupSeq) ? -1 : 1;
+    }
+    if (a.opSeq != b.opSeq) {
+        return (a.opSeq < b.opSeq) ? -1 : 1;
+    }
+    if (a.opNumber != b.opNumber) {
+        return (a.opNumber < b.opNumber) ? -1 : 1;
+    }
+    if (a.callerIdx != b.callerIdx) {
+        return (a.callerIdx < b.callerIdx) ? -1 : 1;
+    }
+    return 0;
+}
+
+/// 工位计划的插入排序（稳定、确定性、无额外分配）。
+void sSortStations(XnStationRec* recs, int32_t n)
+{
+    for (int32_t i = 1; i < n; ++i) {
+        const XnStationRec cur = recs[i];
+        int32_t j = i - 1;
+        while (j >= 0 && sStationCmp(recs[j], cur) > 0) {
+            recs[j + 1] = recs[j];
+            --j;
+        }
+        recs[j + 1] = cur;
     }
 }
 
@@ -786,5 +886,125 @@ extern "C" XnStatus XnWorkflow_Evaluate(XnHandle setup, const XnOpCondition* con
     set->nItems = nSkip;
     set->items = items;
     *out = set;
+    return XN_OK;
+}
+
+// ── 工位分段计划：按**装夹顺序**给工序分组并编号（**工位号由本层算**）────────
+//
+// **本入口只出元数据，不改 IR**：IR 侧已有 `XN_LINK_STATION`（`Motion/Toolpath.h`
+// 的段级标记），但**引擎内无任何生产者**（W116 缺口 ⑥）⇒ 本层出计划，宿主照着
+// 计划给 IR 打标记（"多工序 → 一条 IR"的拼接层尚不存在 ⇒ 打标动作在调用方）。
+//
+// **为什么工位号必须由本层算**（W118 §2.5 的危害实例）：装夹#1 原点 (0,0,0)、
+// 装夹#2 原点 (120,0,0)；宿主若按**刀具号**排序 ⇒ 标记序 = [#2,#1] 而表序 =
+// [#1,#2] ⇒ 写出器在 Move 0 切 G54（应是 G55）⇒ **NC 坐标系与实际装夹完全
+// 反过来** ⇒ 偏 120.0 mm ⇒ 过切 / 撞夹具。⇒ **调用方不得自行编号**。
+//
+// **不自动修正**（铁律）：被抑制的工序（`enabled = 0`）**仍然参与装夹分组**——
+// 它仍是一道工序；它的 `isNewStation` 仍按"该装夹的**第一道参与工序**"判定。
+// 本层**不**替调用方决定"没 Move 就不算第一道"（本层看不到 Move）⇒ 只给元数据，
+// 由调用方结合"该工序有没有 Move"决定打不打标。
+extern "C" XnStatus XnWorkflow_PlanStations(int32_t part, const XnHandle* ops, int32_t nOps,
+                                            XnStationPlanEntry* out, int32_t cap, int32_t* nOut)
+{
+    /* ── ① 入参校验（**任何落笔之前** ⇒ 失败时出参逐字节未改写） ────────── */
+    if (part < 0 || nOps < 0 || cap < 0) {
+        return XN_BAD_PARAM;
+    }
+    if (ops == nullptr && nOps > 0) {
+        return XN_BAD_PARAM;                   // 有条目却没数组
+    }
+    if (out == nullptr && cap > 0) {
+        return XN_BAD_PARAM;                   // 有容量却没接收数组
+    }
+
+    /* ── ② 空程序：**合法状态**，不报错（空程序不是失败） ─────────────── */
+    if (nOps == 0) {
+        if (nOut != nullptr) {
+            *nOut = 0;
+        }
+        return XN_OK;
+    }
+
+    /* ── ③ 逐工序取装夹归属（**只走 L5 的读入口**：不碰存储层载荷） ────── */
+    XnArena* scratch = nullptr;               // 临时 Arena（用完即释放）
+    XnStatus st = XnArena_Create(&scratch, nullptr);
+    if (st != XN_OK) {
+        return st;                             // XN_OOM
+    }
+    XnStationRec* recs = nullptr;
+    st = sAllocArray<XnStationRec>(scratch, nOps, &recs);
+    if (st != XN_OK) {
+        XnArena_Destroy(scratch);
+        return st;                             // XN_OOM（配额不足）
+    }
+    for (int32_t i = 0; i < nOps; ++i) {
+        const XnHandle op = ops[i];
+        if (op == XN_HANDLE_NULL) {
+            XnArena_Destroy(scratch);
+            return XN_BAD_PARAM;               // 空句柄：非法入参
+        }
+        if (XN_HANDLE_PARTITION(op) != part) {
+            XnArena_Destroy(scratch);
+            return XN_WRONG_PARTITION;         // 真实病因：跨分区引用（D-58/D-69）
+        }
+        XnOperation o;
+        const XnStatus stOp = XnOperation_Ask(op, &o);
+        if (stOp != XN_OK) {
+            XnArena_Destroy(scratch);
+            return (stOp == XN_WRONG_PARTITION) ? XN_WRONG_PARTITION : XN_BAD_PARAM;
+        }                                        // 句柄悬空 ⇒ XN_BAD_PARAM
+        XnGroup g;
+        const XnStatus stGrp = XnGroup_Ask(o.group, &g);
+        if (stGrp != XN_OK) {
+            XnArena_Destroy(scratch);
+            return (stGrp == XN_WRONG_PARTITION) ? XN_WRONG_PARTITION : XN_BAD_PARAM;
+        }
+        XnSetup s;
+        const XnStatus stSetup = XnSetup_Ask(g.setup, &s);
+        if (stSetup != XN_OK) {
+            XnArena_Destroy(scratch);
+            return (stSetup == XN_WRONG_PARTITION) ? XN_WRONG_PARTITION : XN_BAD_PARAM;
+        }
+        recs[i].setup = g.setup;
+        recs[i].setupSeq = s.seq;
+        recs[i].groupSeq = g.seq;
+        recs[i].opSeq = o.seq;
+        recs[i].opNumber = o.number;
+        recs[i].callerIdx = i;
+    }
+
+    /* ── ④ 排序（工位序 → 工位内序 → 调用方下标） ⇒ 计划按工位顺序排列 ── */
+    sSortStations(recs, nOps);
+
+    /* ── ⑤ 容量检查（**两段式失败契约**：需求数写 `nOut`；`out` 不改写） ── */
+    if (cap < nOps) {
+        if (nOut != nullptr) {
+            *nOut = nOps;                       // **需求数**（不是写入数）
+        }
+        XnArena_Destroy(scratch);
+        return XN_OVERFLOW;
+    }
+
+    /* ── ⑥ 落笔：逐工位编号 + 标出各工位的**第一道参与工序** ─────────── */
+    int32_t station = -1;
+    XnHandle curSetup = XN_HANDLE_NULL;
+    for (int32_t k = 0; k < nOps; ++k) {
+        const XnStationRec& r = recs[k];
+        const bool newStation = (k == 0) || (r.setup != curSetup);
+        if (newStation) {
+            ++station;                          // 工位号：按装夹顺序连续编号（0 起）
+            curSetup = r.setup;
+        }
+        out[k].structSize = static_cast<int32_t>(sizeof(XnStationPlanEntry));
+        out[k].opIndex = r.callerIdx;           // 回指调用方给定数组的下标
+        out[k].station = station;
+        out[k].isNewStation = newStation ? 1 : 0;
+        out[k].pad0 = 0;
+    }
+    if (nOut != nullptr) {
+        *nOut = nOps;
+    }
+    XnArena_Destroy(scratch);
     return XN_OK;
 }

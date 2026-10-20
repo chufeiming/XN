@@ -37,16 +37,37 @@
  *           setup/setup、plan/template
  *  导出:   XnWfConstraint、XnWfSeverity、XnOpCondition、
  *          XnOpSkip、XnSkipSet、XnOpRequirement、XnOpOrderItem、XnOpOrder、
- *          XnWfViolation、XnWfReport、XnWorkflow_Order / _Check / _SetEnabled /
- *          _SetSkip / _Evaluate
+ *          XnWfViolation、XnWfReport、XnStationPlanEntry、
+ *          XnWorkflow_Order / _Check / _SetEnabled /
+ *          _SetSkip / _Evaluate / _PlanStations
  *          （`XnSkipReason` **自本头迁至 `setup/setup`**：见下方 rev2 注记）
  *  不变量: 排序结果中**同一装夹的工序连续**（不同装夹不混排）；
  *          抑制/跳过**不改变任何工艺参数**（只改标志与跳过原因）；
  *          报告中每条违反都带定位下标与严重级；未判定的约束**单列计数**，
- *          不计入"无违反"
+ *          不计入"无违反"；
+ *          **工位计划**：工位号按**装夹顺序**连续编号（0 起），同一装夹的工序
+ *          **同号**；计划**只出元数据**（不改 IR、不替调用方打标）
  *  线程:   ctx-confined（纯数据头；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev4  **订正 rev3 的三处遗漏**（**零 ABI、零行为变化**——布局与
+ *                       语义一个未动，只补注释与 `@retval`）：① **`@retval` 未列
+ *                       `XN_OVERFLOW`**——实现按**两段式失败契约**在 `cap` 不足时必报
+ *                       `XN_OVERFLOW` 且 **`nOut` 写出需求数**（对照 `Setup.h` 的同类
+ *                       入口均已列）⇒ 补列；② **`@retval` 未列 `XN_WRONG_PARTITION`**
+ *                       ——句柄**属别的分区**与**悬空**是**两种病因**（D-58 / D-69）⇒
+ *                       补列；③ **`pad0` 注释写"保持 8 字节对齐"与实测不符**
+ *                       （实测 `sizeof` = 20 / `alignof` = 4）⇒ 改为"**本结构按 4 字节
+ *                       对齐**"。另补 `@note` 说明**"先问需求数"的用法**
+ *                       （`out == NULL` 且 `cap == 0` ⇒ `XN_OVERFLOW` + 需求数，
+ *                       与 L5 `XnSetup_EnumerateGroups` 及本文件 `XnWorkflow_Order` 同口径）。
+ *                       ⚠️ **这三处遗漏是我派工单里的**（逐字给定的 `@retval` 写漏了）
+ *                       ⇒ 组员**如实报出而未擅改**（正确处置）⇒ 由负责人补齐。
+ *      2026-10-21  rev3  W122：追加**工位分段计划**契约（`XnStationPlanEntry` +
+ *                       `XnWorkflow_PlanStations`）——**工位号由本层按装夹顺序
+ *                       算**，调用方**不得自行编号**（自行编号会把"装夹顺序"与
+ *                       "刀路顺序"搞混 ⇒ 写出的坐标系与实际装夹反过来 ⇒ 过切）。
+ *                       **只追加**：既有类型逐字未动 ⇒ 零布局变化。
  *      2026-10-19  rev1  初版（阶段一：L11 工艺规划契约冻结；工艺规划组）
  *      2026-10-20  rev2  `XnSkipReason` 迁至 `setup/setup`（负责人裁决 D-42 附注）：
  *                       `skipReason` 字段落在 **L5** 的 `XnOperation` 上，而 L5 不得
@@ -164,7 +185,10 @@ typedef struct XnWfReport {
  *       把它从排序里抹掉会让人看不出"这里原本有一道被跳过的工序"，
  *       而恢复时参数必须还在（12 篇 §3.2）。
  * @note **实现依赖 L5 的子节点枚举入口**（Setup→Group、Group→Operation 的
- *       列表查询当前**未提供**）；该缺口已列入待新增契约清单。
+ *       列表查询）：**rev3 订正（W122）**——该缺口**已关闭**
+ *       （`XnSetup_EnumerateGroups` / `XnGroup_EnumerateOperations` 已提供并
+ *       实现；契约见 `include/XN/Setup/Setup.h:332/348`）。本注记此前仍写
+ *       "未提供"，属**陈旧注记**（D-154 ① 的同类问题），本次一并订正。
  */
 XnStatus XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder** out);
 
@@ -248,6 +272,41 @@ XnStatus XnWorkflow_SetSkip(XnHandle op, XnSkipReason reason, const char* detail
 XnStatus XnWorkflow_Evaluate(XnHandle setup, const XnOpCondition* conds,
                               int32_t nConds, const XnResolveCtx* ctx,
                               XnArena* arena, XnSkipSet** out);
+
+/// 工位分段计划条目（**元数据**：宿主据此给 IR 打 `XN_LINK_STATION` 标记）[STABLE]
+typedef struct XnStationPlanEntry {
+    int32_t structSize;   ///< 必须为 `sizeof(XnStationPlanEntry)`
+    int32_t opIndex;      ///< 工序在**调用方给定列表**中的下标（0 起）
+    int32_t station;      ///< 工位号（**按装夹顺序**连续编号，0 起；同一装夹的工序同号）
+    int32_t isNewStation; ///< 1 = 本工序是该装夹的**第一道参与工序** ⇒ 此处要打标记；0 = 否
+    int32_t pad0;         ///< 显式填充（ABI 保留位；**本结构按 4 字节对齐**，`sizeof` = 20）
+} XnStationPlanEntry;
+
+/**
+ * @brief 计算**工位分段计划**：按**装夹顺序**给工序分组并编号。[STABLE]
+ * @param[in]  part 分区号（>= 0）。
+ * @param[in]  ops  工序句柄数组（**调用方给定参与顺序**；本层按装夹顺序重排后编号）。
+ * @param[in]  nOps 数组长度（>= 0）。
+ * @param[out] out  接收计划条目数组（**可空** = 只取 `nOut`）。
+ * @param[in]  cap  `out` 的容量（条）。
+ * @param[out] nOut 接收**实际写入**的条数（**可空**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法（`part < 0` / `nOps < 0` / `out == NULL` 而 `cap > 0` /
+ *         `cap < 0` / 句柄**悬空**）。
+ * @retval XN_WRONG_PARTITION 句柄**属于别的分区**（与"悬空"是**两种病因**，D-58 / D-69）。
+ * @retval XN_OVERFLOW `cap` 不足 ⇒ **`nOut` 写出需求数**（两段式失败契约）⇒
+ *         `out` 的其余内容**逐字节未改写**。
+ * @note **工位号由本层算，调用方不得自行编号**——自行编号会把"装夹顺序"与"刀路顺序"
+ *       搞混（W118 的危害实例：偏 120.0 mm ⇒ 过切）。
+ * @note **"先问需求数"的用法**：`out == NULL` 且 `cap == 0` ⇒ 返回 **`XN_OVERFLOW`**
+ *       且 `nOut` 给出需求数（与 L5 `XnSetup_EnumerateGroups` 及本文件 `XnWorkflow_Order`
+ *       的既有口径**同口径**）⇒ 调用方据此预分配再取。
+ * @note **本入口只出元数据，不改 IR**：调用方按 `isNewStation` 在自己拼出的 IR 的
+ *       对应位置打 `XN_LINK_STATION`（打标动作在调用方，因为"多工序 → 一条 IR"的
+ *       拼接层尚不存在）。
+ */
+XnStatus XnWorkflow_PlanStations(int32_t part, const XnHandle* ops, int32_t nOps,
+                                 XnStationPlanEntry* out, int32_t cap, int32_t* nOut);
 
 #ifdef __cplusplus
 } /* extern "C" */
