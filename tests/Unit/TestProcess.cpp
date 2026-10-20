@@ -32,7 +32,8 @@
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Handle.h、
  *           XN/Core/Mem.h、XN/Core/Status.h、XN/Core/Store.h、
- *           XN/Core/Thread.h、XN/Machine/Machine.h、XN/Tool/Tool.h、
+ *           XN/Core/Thread.h、XN/IK/PostXf.h、XN/IK/Singular.h、
+ *           XN/Machine/Machine.h、XN/Tool/Tool.h、
  *           XN/GeomPrep/Stock.h、XN/Setup/Setup.h、XN/Setup/StockQuery.h、
  *           XN/Strategy/Strategy.h、XN/Plan/Schedule.h、XN/Plan/Workflow.h
  *  导出:   用例 Unit.ProcessStrategyReference / Unit.ProcessTreeRoundTrip /
@@ -44,6 +45,24 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev8  W83：并入 **刀具枚举字段越界**的**判别性断言**（D-109 ③）
+ *                    ——在既有用例 `Unit.ProcessFailureContract` 内新增 ⑯：① 合法
+ *                    路径**逐位不变**——六种刀刃剖面的**有效角半径**判据（本批改动
+ *                    的读点 `sEffectiveCornerRadius`）逐个钉住（牛鼻取角球段、球头/
+ *                    球形取球半径、平底/盘铣/圆环面取外缘半径）⇒ "能不能进得去"
+ *                    （`XN_PREP_TOO_FINE`）的判据逐个可辨；② 越界值（**按位**注入，
+ *                    **不写 `= 99`**）⇒ `XN_BAD_PARAM`（**既有错误码，未变**）且
+ *                    **出参哨兵原样还在**。**未新增用例名**（用例声明清单在
+ *                    `tests/Framework/TestMain.cpp`）。
+ *      2026-10-20  rev7  W84：并入 D-94 第三类浮点入参的 **Machine 批**矩阵
+ *                    （`XnKinChain` 的 `toolFrame` / `partFrame` 与 `XnWcs` 的
+ *                    `frame` / `rotary` 按各入口**实际读取**的字段判）：
+ *                    `XnIkXf_Compose` 读 `partFrame` + `wcs` ⇒ 非有限 ⇒ 拒
+ *                    （`XN_BAD_PARAM` + 出参哨兵逐字节未改写）；`toolFrame`
+ *                    **不读 ⇒ 不拒**（出参与合法路径逐位相同）；
+ *                    `XnIkXf_SwappedWcs` 的 `base` 非有限 ⇒ 拒（既有守卫）；
+ *                    `XnSingular_Distance` 的 `toolFrame` / `partFrame`
+ *                    **不读 ⇒ 不拒**（奇异距离逐位相同）。
  *      2026-10-20  rev6  W66：并入越界枚举值的**判别性断言**（D-109 ③）——按位注入越界值 ⇒ 期望 `XN_BAD_PARAM`、**不崩**、出参未被改写。
  *      2026-10-20  rev5  W62：并入 D-94 第三类浮点入参的 **L11 排程族**矩阵
  *                    （`XnChangeCost` / `XnTimeRecord` / `XnLifeModel` 按各入口
@@ -80,6 +99,8 @@
 #include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
 #include "XN/GeomPrep/Stock.h"
+#include "XN/IK/PostXf.h"
+#include "XN/IK/Singular.h"
 #include "XN/Machine/Machine.h"
 #include "XN/Motion/Toolpath.h"
 #include "XN/Plan/Schedule.h"
@@ -915,6 +936,244 @@ XN_TEST(Unit, ProcessFailureContract)
                 XN_CHECK_NEAR(plan->changeTimeSec, 11.0, 0.0, "换刀时间 = 2×5 + 100×0.01");
                 XnArena_Destroy(a2);
             }
+        }
+    }
+
+    /* ── D-94 第三类浮点入参（结构体指针承载）· **Machine 批** ──────────────
+     * **审计对象**——Machine 层结构体（`include/XN/Machine/Machine.h`）的浮点
+     * 字段，在其**消费入口**上的处置：`XnKinChain`（`toolFrame` / `partFrame`）
+     * 与 `XnWcs`（`frame` 十二分量 + `shift[3]` + `rotary`）。
+     * **口径**——守卫范围**严格按各入口实际读取的字段**划分（⇒ 不误拒）：
+     *   ① `XnIkXf_Compose` 读 `chain->partFrame` 与 `wcs`（二者被**整体拷贝**
+     *      进出参）⇒ 非有限 ⇒ 拒；`chain->toolFrame` **不读** ⇒ **不拒**；
+     *   ② `XnIkXf_SwappedWcs` 读 `base` 的全部浮点字段 ⇒ 拒（**既有守卫**，
+     *      判据与错误码原样保留，D-102 ①）；
+     *   ③ `XnSingular_Distance` 只读 `chain.nJoints` 与 `chain.joints[].type/dir`
+     *      ⇒ `toolFrame` / `partFrame` **不读** ⇒ **不拒**。
+     * **依据**——《23 篇》D-94（结构体承载的浮点同样要判）、D-88、D-102 ①、
+     * D-93（精确可表示量用**位模式**硬判据；FK 派生量用容差 1e-9）。 */
+    {
+        /* 一个 `XnFrame` 的**十二个**分量的取址（origin / x / y / z，各 xyz）。
+         * `XnFrame::z` 的类型是 `XnAxis`——`typedef XnVec3 XnAxis` 的**类型别名**
+         * ⇒ 与 `XnVec3` 同型，故按 `XnVec3` 的分量取址（别名的真实结构体）。 */
+        auto frameSlot = [](XnFrame& f, int i) -> double* {
+            switch (i) {
+            case 0:  return &f.origin.x;
+            case 1:  return &f.origin.y;
+            case 2:  return &f.origin.z;
+            case 3:  return &f.x.x;
+            case 4:  return &f.x.y;
+            case 5:  return &f.x.z;
+            case 6:  return &f.y.x;
+            case 7:  return &f.y.y;
+            case 8:  return &f.y.z;
+            case 9:  return &f.z.x;
+            case 10: return &f.z.y;
+            default: return &f.z.z;
+            }
+        };
+
+        XnKinChain chain;
+        memset(&chain, 0, sizeof(chain));
+        chain.nJoints = 3;
+        chain.kin = XN_KIN_3AXIS;
+        chain.partFrame.origin = XnVec3{ 10.0, 20.0, 30.0 };
+        chain.partFrame.z = XnVec3{ 0.0, 0.0, 1.0 };
+        chain.partFrame.x = XnVec3{ 1.0, 0.0, 0.0 };
+        chain.partFrame.y = XnVec3{ 0.0, 1.0, 0.0 };
+        chain.toolFrame.origin = XnVec3{ 1.0, 2.0, 3.0 };
+        chain.toolFrame.z = XnVec3{ 0.0, 0.0, 1.0 };
+        chain.toolFrame.x = XnVec3{ 1.0, 0.0, 0.0 };
+        chain.toolFrame.y = XnVec3{ 0.0, 1.0, 0.0 };
+
+        XnWcs wcs;
+        memset(&wcs, 0, sizeof(wcs));
+        wcs.frame.origin = XnVec3{ 1.0, 2.0, 3.0 };
+        wcs.frame.z = XnVec3{ 0.0, 0.0, 1.0 };
+        wcs.frame.x = XnVec3{ 1.0, 0.0, 0.0 };
+        wcs.frame.y = XnVec3{ 0.0, 1.0, 0.0 };
+        wcs.shift[0] = 4.0;
+        wcs.shift[1] = 5.0;
+        wcs.shift[2] = 6.0;
+        wcs.rotary = 30.0;
+
+        const double kBad[3] = {
+            std::numeric_limits<double>::quiet_NaN(),
+            std::numeric_limits<double>::infinity(),
+            -std::numeric_limits<double>::infinity(),
+        };
+
+        /* ① 合法路径：出参被写满，且**逐位**等于被拷贝的源（精确可表示量 ⇒
+         *    用位模式硬判据，D-93；FK 派生量才用容差 1e-9） */
+        XnIkXf xf;
+        memset(&xf, 0x5A, sizeof(xf));
+        xf.structSize = static_cast<int32_t>(sizeof(XnIkXf));
+        XN_CHECK_STATUS(XnIkXf_Compose(&chain, &wcs, &xf));
+        XN_CHECK_EQ(memcmp(&xf.part, &chain.partFrame, sizeof(XnFrame)), 0);
+        XN_CHECK_EQ(memcmp(&xf.wcs, &wcs, sizeof(XnWcs)), 0);
+        XN_CHECK_EQ(xf.station, -1);
+        const XnIkXf kLegalXf = xf;              // 合法出参的**位模式**基线
+
+        /* ② `XnIkXf_Compose`：`partFrame` 的**十二个**分量非有限 ⇒ 拒 + 出参未改写 */
+        for (int i = 0; i < 12; ++i) {
+            for (int b = 0; b < 3; ++b) {
+                XnKinChain bad = chain;
+                *frameSlot(bad.partFrame, i) = kBad[b];
+                XnIkXf out;
+                memset(&out, 0x5A, sizeof(out));
+                out.structSize = static_cast<int32_t>(sizeof(XnIkXf));
+                XnIkXf sentinel = out;
+                XN_CHECK_STATUS_EQ(XnIkXf_Compose(&bad, &wcs, &out), XN_BAD_PARAM);
+                XN_CHECK_EQ(memcmp(&out, &sentinel, sizeof(out)), 0);
+            }
+        }
+
+        /* ③ `XnIkXf_Compose`：`wcs` 的**十三个**浮点（frame 十二 + rotary）非有限
+         *    ⇒ 拒 + 出参未改写（`shift[3]` 是**数组**承载 ⇒ 不可逐字段枚举 ⇒
+         *    走族级登记，守卫仍逐元素覆盖） */
+        for (int i = 0; i < 13; ++i) {
+            for (int b = 0; b < 3; ++b) {
+                XnWcs bad = wcs;
+                if (i < 12) {
+                    *frameSlot(bad.frame, i) = kBad[b];
+                } else {
+                    bad.rotary = kBad[b];
+                }
+                XnIkXf out;
+                memset(&out, 0x5A, sizeof(out));
+                out.structSize = static_cast<int32_t>(sizeof(XnIkXf));
+                XnIkXf sentinel = out;
+                XN_CHECK_STATUS_EQ(XnIkXf_Compose(&chain, &bad, &out), XN_BAD_PARAM);
+                XN_CHECK_EQ(memcmp(&out, &sentinel, sizeof(out)), 0);
+            }
+        }
+
+        /* ④ `XnIkXf_Compose`：`toolFrame` **本入口不读** ⇒ **不拒**（不误拒），
+         *    且出参与合法路径**逐位相同**（位模式硬判据） */
+        for (int i = 0; i < 12; ++i) {
+            for (int b = 0; b < 3; ++b) {
+                XnKinChain bad = chain;
+                *frameSlot(bad.toolFrame, i) = kBad[b];
+                XnIkXf out;
+                memset(&out, 0x5A, sizeof(out));
+                out.structSize = static_cast<int32_t>(sizeof(XnIkXf));
+                XN_CHECK_STATUS(XnIkXf_Compose(&bad, &wcs, &out));
+                XN_CHECK_EQ(memcmp(&out, &kLegalXf, sizeof(out)), 0);
+            }
+        }
+
+        /* ⑤ `XnIkXf_SwappedWcs`（**既有守卫**，判据与错误码原样保留）：`base` 的
+         *    浮点非有限 ⇒ 拒 + 出参未改写 */
+        for (int i = 0; i < 13; ++i) {
+            for (int b = 0; b < 3; ++b) {
+                XnWcs bad = wcs;
+                if (i < 12) {
+                    *frameSlot(bad.frame, i) = kBad[b];
+                } else {
+                    bad.rotary = kBad[b];
+                }
+                XnWcs out;
+                memset(&out, 0x5A, sizeof(out));
+                XnWcs sentinel = out;
+                XN_CHECK_STATUS_EQ(XnIkXf_SwappedWcs(&bad, 15.0, nullptr, &out),
+                                   XN_BAD_PARAM);
+                XN_CHECK_EQ(memcmp(&out, &sentinel, sizeof(out)), 0);
+            }
+        }
+
+        /* ⑥ `XnSingular_Distance`：`toolFrame` / `partFrame` **本入口不读**
+         *    ⇒ **不拒**（不误拒），且奇异距离与合法链**逐位相同** */
+        {
+            XnKinChain rot = chain;
+            rot.nJoints = 3;
+            rot.kin = XN_KIN_MIXED;                 // 允许 1..3 根旋转关节
+            rot.joints[0].type = XN_JOINT_ROTARY;
+            rot.joints[0].dir = XnVec3{ 0.0, 0.0, 1.0 };
+            rot.joints[0].minT = -120.0;
+            rot.joints[0].maxT = 120.0;
+            rot.joints[1].type = XN_JOINT_LINEAR;
+            rot.joints[1].dir = XnVec3{ 1.0, 0.0, 0.0 };
+            rot.joints[2].type = XN_JOINT_LINEAR;
+            rot.joints[2].dir = XnVec3{ 0.0, 1.0, 0.0 };
+            const XnAxis axis = XnVec3{ 1.0, 0.0, 0.0 };
+            double deg = 0.0;
+            XN_CHECK_STATUS(XnSingular_Distance(&rot, &axis, &deg));
+            XN_CHECK_NEAR(deg, 90.0, 1e-9, "刀轴 ⊥ 关节轴 ⇒ 奇异距离 90 度");
+            for (int i = 0; i < 12; ++i) {
+                for (int b = 0; b < 3; ++b) {
+                    XnKinChain bad = rot;
+                    *frameSlot(bad.toolFrame, i) = kBad[b];
+                    double d1 = 0.0;
+                    XN_CHECK_STATUS(XnSingular_Distance(&bad, &axis, &d1));
+                    XN_CHECK_EQ(memcmp(&d1, &deg, sizeof(d1)), 0);
+                    XnKinChain bad2 = rot;
+                    *frameSlot(bad2.partFrame, i) = kBad[b];
+                    double d2 = 0.0;
+                    XN_CHECK_STATUS(XnSingular_Distance(&bad2, &axis, &d2));
+                    XN_CHECK_EQ(memcmp(&d2, &deg, sizeof(d2)), 0);
+                }
+            }
+        }
+    }
+
+    /* ── ⑯ W83（D-109 ③）：刀具的**枚举字段越界** ⇒ 报错 + 出参哨兵未改写 ─────
+     *   防的回归：`XnTool` 是**公共结构体**、`XnToolOpts` 是**公共结构体** ⇒ 宿主
+     *   **可以**构造 ⇒ 其枚举字段属**引擎外**的值 ⇒ 引擎读它时编译器假定取值
+     *   **必在枚举域内** ⇒ 越界值**一读即 UB**（UBSan：`load of value 99, which is
+     *   not a valid value for type 'XnToolGeom'`）⇒ "先读再判"的守卫**自身**成了
+     *   缺陷。
+     *   **注入手法**：**按位**改写（`memcpy`，**不写 `= 99`**——把越界的整数转成
+     *   枚举**本身就是第二处 UB**）。
+     *   **判据**：① 越界 ⇒ `XN_BAD_PARAM`（**既有错误码，未变**）且**出参哨兵原样
+     *   还在**（刀具句柄未被改写）；② **合法路径逐位不变**——六种刀刃剖面的
+     *   **有效角半径**判据（`sEffectiveCornerRadius` 的 `switch`，本批改动的读点）
+     *   逐个钉住：牛鼻取**角球段**、球头/球形取**球半径**、平底/盘铣/圆环面取
+     *   **外缘半径**（`dia / 2`）⇒ "能不能进得去"（`XN_PREP_TOO_FINE`）的判据
+     *   逐个可辨。 */
+    {
+        /* ⑯-a 合法路径：六种刀刃剖面 ⇒ 有效角半径判据**逐个可辨**。 */
+        const int32_t kGeoms[6] = { XN_GEOM_FLAT, XN_GEOM_BALL, XN_GEOM_BULL,
+                                    XN_GEOM_DISC, XN_GEOM_SPHERE, XN_GEOM_TORUS };
+        /* 期望的有效角半径（mm）：`dia = 10` ⇒ 外缘半径 5.0；牛鼻角球段 3.0；
+         * 球头 / 球形球半径 5.0。 */
+        const double kExpectR[6] = { 5.0, 5.0, 3.0, 5.0, 5.0, 5.0 };
+        for (int32_t g = 0; g < 6; ++g) {
+            XnToolOpts o = BaseToolOpts();
+            o.geom = static_cast<XnToolGeom>(kGeoms[g]);
+            o.cornerR = 0.0;
+            if ((kGeoms[g] == XN_GEOM_BALL) || (kGeoms[g] == XN_GEOM_SPHERE)) {
+                o.cornerR = 5.0;               // = dia / 2（球半径）
+            } else if (kGeoms[g] == XN_GEOM_BULL) {
+                o.cornerR = 3.0;               // 角球段 ∈ (0, dia/2)
+            }
+            XnHandle h = kHandleSentinel;
+            XN_CHECK_STATUS(XnTool_Create(fx.id, &o, &h));
+            XN_REQUIRE_TRUE(XnHandle_Valid(h) != 0);
+            /* 有效角半径 > 最小特征 ⇒ 进不去（`XN_PREP_TOO_FINE`）。 */
+            const double kMinFeat = 4.0;
+            const XnStatus fs = XnTool_CheckFeature(h, kMinFeat);
+            if (kExpectR[g] > kMinFeat) {
+                XN_CHECK_STATUS_EQ(fs, XN_PREP_TOO_FINE);
+            } else {
+                XN_CHECK_STATUS_EQ(fs, XN_OK);
+            }
+            /* 无凹特征 ⇒ 任何刀具都进得去（既有判据不变）。 */
+            XN_CHECK_STATUS(XnTool_CheckFeature(h, 0.0));
+            XN_NOTE("刀具 geom=%d 有效角半径=%.1f ⇒ 最小特征 %.1f 的判据=%d",
+                    kGeoms[g], kExpectR[g], kMinFeat, static_cast<int>(fs));
+        }
+
+        /* ⑯-b 越界值 ⇒ 明确错误码 + **出参哨兵未改写**。 */
+        {
+            XnToolOpts o = BaseToolOpts();
+            const int32_t oob = 99;             // 越界值（不在 `XnToolGeom` 的值域内）
+            memcpy(&o.geom, &oob, sizeof(oob)); // **按位**注入（不写 `= 99`）
+            int32_t raw = 0;
+            memcpy(&raw, &o.geom, sizeof(raw));
+            XN_CHECK_EQ(raw, 99);
+            XnHandle h = kHandleSentinel;
+            XN_CHECK_STATUS_EQ(XnTool_Create(fx.id, &o, &h), XN_BAD_PARAM);
+            XN_CHECK_EQ(h, kHandleSentinel);   // 出参哨兵原样还在
         }
     }
 

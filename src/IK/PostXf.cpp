@@ -67,6 +67,13 @@
  *      `part.origin.x = +Inf` ⇒ `pMachine.x = +Inf` ⇒ NaN / Inf 直接进 NC 文本。
  *      ② `XnIkOpts` 的**全部浮点字段**（`tolDeg` + `work` 帧十二分量）须有限；
  *      理由见 `Inverse.cpp` 的 `OptsFinite`（容差被架空 ⇒ FK 往返校核失效）。
+ *      ③ `XnIkXf_Compose`（**产出** `XnIkXf` 的入口）的入参浮点须有限：它**读取**
+ *      `chain->partFrame`（十二分量）与 `wcs`（坐标系十二分量 + 偏置三项 +
+ *      旋转角）⇒ 非有限 ⇒ `XN_BAD_PARAM`；`chain->toolFrame` **本入口不读**
+ *      ⇒ **不拒**（对不读的字段做非有限校验属**过度校验**）。**为什么**——
+ *      `ComposeXf` 把二者**整体拷贝**进出参 ⇒ 非有限值原样落到出参而返回值
+ *      仍是 `XN_OK`（**实测**：修复前 `partFrame.origin.x = NaN` ⇒ `st = XN_OK`
+ *      且 `out.part.origin.x` 的位型为 `0x7ff8000000000000`）。
  *      **处置**——只补校验、只报错，**绝不修正**（不夹 0、不换缺省）；校验在
  *      **任何落笔之前** ⇒ 失败不改写出参；**判据只管非有限**（`rotary = 0`、
  *      `shift = 0` 皆合法）。
@@ -85,6 +92,12 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W84：补 `XnIkXf_Compose` 的**入参浮点守卫**（D-94 第三类，
+ *                    Machine 批：审计 `XnKinChain` / `XnWcs` 的浮点字段）——它**读取**
+ *                    `chain->partFrame`（十二分量）与 `wcs`（十六分量）⇒ 非有限 ⇒
+ *                    `XN_BAD_PARAM`，**失败路径不改写调用方出参**（哨兵逐字节未改写，
+ *                    实测），**合法入参逐位不变**（修复前后出参位模式相同）；`chain->
+ *                    toolFrame` **本入口不读** ⇒ **不拒**（不做过度校验）。
  *      2026-10-19  rev1  初版（L8 运动学实现组：坐标变换 / 工位 / 批量映射）
  *      2026-10-20  rev3  D-94：补 `XnIkXf`（`part` 十二 + `wcs` 十六分量）与
  *                    `XnIkOpts` 的浮点入参守卫（非有限 ⇒ `XN_BAD_PARAM`；失败
@@ -176,6 +189,19 @@ extern "C" XnStatus XnIkXf_Compose(const XnKinChain* chain, const XnWcs* wcs, Xn
         return XN_BAD_PARAM;                            // 见文件头缺口 ①
     }
     if (out->structSize != static_cast<int32_t>(sizeof(XnIkXf))) {
+        return XN_BAD_PARAM;
+    }
+    // **D-94：结构体入参的浮点字段须有限**（NaN / ±Inf ⇒ `XN_BAD_PARAM`）。
+    // **校验范围严格按本入口实际读取的字段划分**（⇒ 不误拒）：
+    // ① `chain->partFrame`——`ComposeXf` 把它**整体拷贝**进 `out->part`（十二个
+    //    分量）⇒ 非有限值原样落进出参，而出参是后处理写 NC 的直接依据；
+    // ② `wcs`——`ComposeXf` 把它**整体拷贝**进 `out->wcs`（坐标系十二个分量 +
+    //    偏置三项 + 旋转角）⇒ 同上；
+    // ③ `chain->toolFrame`——**本入口不读**（`ComposeXf` 不碰它，`XnIkXf` 也
+    //    没有该字段）⇒ **不拒**（对不读的字段做非有限校验属**过度校验**）。
+    // **只报错、绝不修正**（不夹 0、不换缺省）；校验在**任何落笔之前** ⇒ 失败
+    // 路径**不改写调用方出参**（哨兵逐字节未改写，实测）。
+    if (!sFrameFinite(chain->partFrame) || !sWcsFinite(*wcs)) {
         return XN_BAD_PARAM;
     }
     xn_ik::ComposeXf(*chain, *wcs, out);

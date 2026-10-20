@@ -44,6 +44,11 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  W84：补注**浮点字段的有限性契约**（D-94 第三类浮点入参）——
+ *                    `XnKinChain` / `XnWcs` 的浮点字段在各**消费入口**按其实际
+ *                    读取的字段逐字段拒非有限（`XN_BAD_PARAM`；**既有守卫已覆盖**
+ *                    的字段仍报 `XN_MACH_TOPO_BAD`，判据与错误码**原样保留**，
+ *                    D-102 ①）⇒ **只改注释，零 ABI 变化**。
  *      2026-10-12  rev2  交叉校验修正：撤除"首两轴必为平移"这一**物理上不成立**
  *                    的不变式，改为"物理串联序 + 与 kin 交叉校验"（见上方勘误）
  *      2026-10-12  rev1  初版（阶段一：L3 机床契约冻结）
@@ -89,7 +94,16 @@ typedef struct XnJoint {
     double      maxT;     ///< 行程上界（mm 或 度）
 } XnJoint;
 
-/// 运动链 [STABLE]
+/** 运动链 [STABLE]
+ *
+ * @note **浮点字段的有限性由消费入口逐字段校验**（D-94 第三类浮点入参）：本结构
+ *       体被多个入口当作**结构体入参**消费，各入口**按自己实际读取的字段**划定
+ *       校验范围（⇒ 不漏拒，也不误拒）：`XnMachine_Create` 逐字段校验链的**全部**
+ *       浮点字段（非有限 ⇒ `XN_BAD_PARAM`；其中**既有守卫已覆盖**的字段仍报
+ *       `XN_MACH_TOPO_BAD`，判据与错误码**原样保留**，D-102 ①）；IK 层的
+ *       `XnIkXf_Compose` 只**读取** `partFrame` ⇒ 只拒它（`toolFrame` 不被读取
+ *       ⇒ **不拒**——对不读的字段做非有限校验属**过度校验**）。
+ */
 typedef struct XnKinChain {
     int32_t     nJoints;          ///< 关节数（3..6）
     XnJoint     joints[6];        ///< 关节序列（**物理串联序**；旋转轴可位于平移轴之前/之后）
@@ -129,7 +143,15 @@ typedef struct XnAtc {
     int32_t random;     ///< 非 0 = 随机换刀（任意刀位可取）
 } XnAtc;
 
-/// 工件坐标系 [STABLE]
+/** 工件坐标系 [STABLE]
+ *
+ * @note **浮点字段的有限性由消费入口逐字段校验**（D-94 第三类浮点入参）：
+ *       `XnMachine_Create` 逐字段校验 `frame` 的十二个分量、`shift[3]` 的三项
+ *       与 `rotary`（非有限 ⇒ `XN_BAD_PARAM`）；IK 层的 `XnIkXf_Compose` 与
+ *       `XnIkXf_SwappedWcs` 同样逐字段拒非有限（`XN_BAD_PARAM`，失败时出参
+ *       逐字节未改写）。`shift[3]` 是**数组**承载 ⇒ 门禁不可逐字段枚举 ⇒ 走
+ *       **族级登记**（守卫仍逐元素覆盖）。
+ */
 typedef struct XnWcs {
     XnFrame frame;       ///< 工件坐标系（相对机床零点）
     double  shift[3];    ///< G54 偏置（mm）
