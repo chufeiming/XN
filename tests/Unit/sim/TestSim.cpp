@@ -2898,6 +2898,160 @@ XN_TEST(Unit, SimFailureContract)
                               "切片后门面与公共端逐位相同（容差 0）");
             }
 
+            /* ── **R8：切片式分段的「正确喂法」⇒ 总工时 == 整条工时** ────────────
+             * **R4 / R5 锁的是「现状」（少算）**；本块锁的是**想要**的性质：
+             * 切片时若把**上一段的末点**喂进去，切片总工时必须与整条相同。
+             *
+             * ⚠️ **适用范围（负责人 D-176 裁定）**：**正确做法是把整条刀路一次交给
+             *    仿真入口**；**分段 / 逐工位工时当前没有公共入口** ⇒ 需要分段工时
+             *    的宿主**不要**自造切片。本块锁的是**仿真侧权宜法**的边界，不是
+             *    对"宿主应当切片"的背书。权宜法的**三项限制**（见
+             *    `include/XN/Sim/Time.h` rev6 的 @warning）：
+             *    ① **出不了 NC**：写出器对 `XN_MOVE_DWELL` 判
+             *       `XN_POST_UNREPRESENTABLE`（`src/Post/Emitter.cpp:1715-1717`
+             *       ⇒ IR 无停留时长字段）⇒ 该法**只适用于**"只算工时 / 材料、
+             *       **不出 NC**"的刀路；
+             *    ② 该记录**计入** `out->nMoves` ⇒ 分段各算的 `nMoves` 之和比整条
+             *       **多 1**（**宿主自行扣减**）；
+             *    ③ **修不好材料口径**（材料侧"不可按段核算"，见
+             *       `include/XN/Sim/Material.h`）。
+             *
+             * **「上一刀位」从哪来（W139 查实）**：三个模块的 `prev` 都是**文件内
+             * 局部循环变量**，恒从 `nullptr` 起（`src/Sim/Sim.cpp:559` /
+             * `src/Sim/Time.cpp:839` / `src/Sim/Material.cpp:500`）⇒ **公共面上
+             * 没有任何「上一刀位」入参**（`XnSimOpts` / `XnSimTimeOpts` /
+             * `XnMaterialRequest` **均无**该字段）⇒ 宿主**无法**直接把它喂进去。
+             *
+             * **零公共面改动的「喂法」**：宿主在**后一段的头部前置一条零位移
+             * 记录**（`XN_MOVE_DWELL`，刀尖 = **上一段的末点**）⇒ 后一段的首条
+             * Move 有了「上一 Move」⇒ 被切那条段的段长恢复 ⇒ 工时不再丢。
+             * `DWELL` 的三条「零贡献」性质（**三个模块都成立**）：
+             *   ① 段长恒 0（`sSegmentLength` 的 `DWELL` 分支）⇒ 自身不贡献工时；
+             *   ② 非切削类（`sIsCutting` / `sIsCutKind` 都排除 `DWELL`）⇒ 不进
+             *      切削计数、不进进给加权；
+             *   ③ 不触发定位稳定事件（只有 RAPID / LEAD_IN / LEAD_OUT 触发）
+             *      ⇒ **总工时**也逐位相等（不只是切削工时）。
+             * ⚠️ 本块**不修引擎** ⇒ R4 / R5 的「少算」断言**保持原样**（继续锁住
+             *   现状）；两者并存才是完整画像：**现状少算 + 权宜法可复原**。
+             */
+            {
+                for (int32_t k = 1; k <= 3; ++k) {
+                    // ── 前一段（它的首条本就是整条的首条 ⇒ 无前驱可喂）──────────
+                    XnToolpath* tpR8A = nullptr;
+                    XN_CHECK_STATUS(MakeFeedToolpath(arena, &polySpecs[0], k, &tpR8A));
+                    XN_REQUIRE_TRUE(tpR8A != nullptr);
+                    // ── 后一段（**不喂**）：直接取第 k 条起 ⇒ 首条段长恒 0 ───────
+                    XnToolpath* tpR8U = nullptr;
+                    XN_CHECK_STATUS(MakeFeedToolpath(arena, &polySpecs[k], 4 - k, &tpR8U));
+                    XN_REQUIRE_TRUE(tpR8U != nullptr);
+                    // ── 后一段（**喂**）：头部前置一条零位移记录（刀尖 = 上一段末点）
+                    XnToolpath* tpR8F = nullptr;
+                    XN_CHECK_STATUS(XnToolpath_Create(arena, &tpR8F));
+                    XN_REQUIRE_TRUE(tpR8F != nullptr);
+                    {
+                        XnMove pre = MakeMove(XN_MOVE_DWELL, polySpecs[k - 1].pt.x,
+                                              polySpecs[k - 1].pt.y, polySpecs[k - 1].pt.z,
+                                              0.0);
+                        pre.tool = 0;
+                        XN_CHECK_STATUS(XnToolpath_Push(tpR8F, &pre));
+                    }
+                    for (int32_t i = k; i < 4; ++i) {
+                        XnMove mv = MakeMove(polySpecs[i].kind, polySpecs[i].pt.x,
+                                             polySpecs[i].pt.y, polySpecs[i].pt.z,
+                                             polySpecs[i].feed);
+                        mv.speedMode = polySpecs[i].speedMode;
+                        mv.rpm = polySpecs[i].rpm;
+                        XN_CHECK_STATUS(XnToolpath_Push(tpR8F, &mv));
+                    }
+
+                    XnSimReport r8aRep;
+                    PrepareReport(&r8aRep);
+                    XN_CHECK_STATUS(XnSim_Run(partId, opH, tpR8A, machH, &fOpts2, nullptr, &r8aRep));
+                    XnSimTimeBreakdown r8aBd;
+                    memset(&r8aBd, 0, sizeof(r8aBd));
+                    r8aBd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+                    XN_CHECK_STATUS(XnSimTime_Compute(partId, &tOpts, tpR8A, &r8aBd));
+
+                    XnSimReport r8uRep;
+                    PrepareReport(&r8uRep);
+                    XN_CHECK_STATUS(XnSim_Run(partId, opH, tpR8U, machH, &fOpts2, nullptr, &r8uRep));
+                    XnSimTimeBreakdown r8uBd;
+                    memset(&r8uBd, 0, sizeof(r8uBd));
+                    r8uBd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+                    XN_CHECK_STATUS(XnSimTime_Compute(partId, &tOpts, tpR8U, &r8uBd));
+
+                    XnSimReport r8fRep;
+                    PrepareReport(&r8fRep);
+                    XN_CHECK_STATUS(XnSim_Run(partId, opH, tpR8F, machH, &fOpts2, nullptr, &r8fRep));
+                    XnSimTimeBreakdown r8fBd;
+                    memset(&r8fBd, 0, sizeof(r8fBd));
+                    r8fBd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+                    XN_CHECK_STATUS(XnSimTime_Compute(partId, &tOpts, tpR8F, &r8fBd));
+
+                    // ① **现状（不喂）**：切片总工时**严格小于**整条（与 R4/R5 同向）
+                    XN_CHECK_TRUE((r8aRep.cutTimeSec + r8uRep.cutTimeSec) < pRep.cutTimeSec);
+                    XN_CHECK_TRUE((r8aBd.cutTimeSec + r8uBd.cutTimeSec) < pBd.cutTimeSec);
+                    // ② **喂对之后**：切片总工时 == 整条总工时
+                    //    ——门面与公共端**同时**锁（两条路径同源 ⇒ 判据强度一致）。
+                    //    ⚠️ **容差 1e-12（不是 0）**：整条的工时是**运行累加器**
+                    //    （`src/Sim/Time.cpp:910` 的 `cutTimeSec += segTime;`；门面侧
+                    //    `src/Sim/Sim.cpp:609` 同构）⇒ 切在**中间**时，切片的累加序列
+                    //    是 `((c1+c2)+…) + ((ck+ck+1)+…)`，与整条的 `((c1+c2)+c3)+…`
+                    //    **结合律不同** ⇒ **逐位相等只对特定数值成立，是巧合**。
+                    //    实测（`build/wave/w139_assoc3.py`，随机 200000 组、n ∈ 3..6）：
+                    //      k=1（首段）违例 **0** / 200000  ⇒ 结构性；
+                    //      k=n−1（末段）违例 **0** / 49694  ⇒ 结构性；
+                    //      中间切点违例 **11.6% ~ 23.2%** ⇒ **数据依赖**。
+                    //    ⇒ 容差 0 会在任何人改喂给 / 改折线时变成一条**与被测行为
+                    //    无关**的红（埋雷）⇒ 这里用 **1e-12**（与 R4 / R5 同口径）；
+                    //    信号量级 0.06 s ≫ 容差 1e-12 s ⇒ **判别力不变**。
+                    XN_CHECK_NEAR(r8aRep.cutTimeSec + r8fRep.cutTimeSec, pRep.cutTimeSec, 1e-12,
+                                  "R8 喂对后切片切削工时之和 == 整条（门面；容差 1e-12）");
+                    XN_CHECK_NEAR(r8aBd.cutTimeSec + r8fBd.cutTimeSec, pBd.cutTimeSec, 1e-12,
+                                  "R8 喂对后切片切削工时之和 == 整条（公共端；容差 1e-12）");
+                    XN_CHECK_NEAR(r8aRep.totalTimeSec + r8fRep.totalTimeSec, pRep.totalTimeSec, 1e-12,
+                                  "R8 喂对后切片总工时之和 == 整条（门面；容差 1e-12）");
+                    XN_CHECK_NEAR(r8aBd.totalTimeSec + r8fBd.totalTimeSec, pBd.totalTimeSec, 1e-12,
+                                  "R8 喂对后切片总工时之和 == 整条（公共端；容差 1e-12）");
+                    // ②' **结构性逐位硬判据**（容差 **0**）：**首段切点（k=1）**与
+                    //     **末段切点（k=n−1）**的累加序列与整条**同序同结合** ⇒
+                    //     逐位相等是**结构性成立**的（穷举 0 违例，见上）：
+                    //       · k=1：前一段只含 move0（len=0 ⇒ 引擎**不累加** ⇒ 贡献
+                    //         恒 0.0）；后一段 = `(0+c1)+c2+…` 与整条**完全同序**
+                    //         ⇒ 加 0.0 精确 ⇒ **逐位相等**；
+                    //       · k=n−1：前一段 = `((0+c1)+c2)+…+c_{n−2}`；后一段 =
+                    //         `0+c_{n−1}` ⇒ 和 = `A + c_{n−1}` ⇒ **与整条同序**。
+                    //     ⚠️ **中间切点不满足**（结合律不同 ⇒ 可能差 1 ULP）⇒ 这里
+                    //     **只对首/末段切点**下容差 0 的断言。
+                    if (k == 1 || k == 3) {
+                        XN_CHECK_NEAR(r8aRep.cutTimeSec + r8fRep.cutTimeSec, pRep.cutTimeSec, 0.0,
+                                      "R8 首/末段切点：切片切削工时之和 == 整条（门面；**结构性逐位**；容差 0）");
+                        XN_CHECK_NEAR(r8aBd.cutTimeSec + r8fBd.cutTimeSec, pBd.cutTimeSec, 0.0,
+                                      "R8 首/末段切点：切片切削工时之和 == 整条（公共端；**结构性逐位**；容差 0）");
+                    }
+                    // ③ **喂与不喂的差额 == 被切那条段自身工时**（喂对 ⇒ 少算量归零）
+                    XN_CHECK_NEAR(r8fRep.cutTimeSec - r8uRep.cutTimeSec, kSegTime[k - 1], 1e-12,
+                                  "R8 喂对补回的恰是被切那条段自身工时（容差 1e-12）");
+                    XN_CHECK_NEAR(r8fBd.cutTimeSec - r8uBd.cutTimeSec, kSegTime[k - 1], 1e-12,
+                                  "R8 喂对补回的恰是被切那条段自身工时（公共端；容差 1e-12）");
+                    // ④ **确定性**：同一份「喂过」的刀路算两次 ⇒ 逐位相同
+                    //    ⚠️ 这里容差 **0** 是**结构性成立**的（与 ② 不同）：同一路径、
+                    //    同一输入、同一累加顺序 ⇒ IEEE-754 逐位可复现（P6 确定性优先
+                    //    于速度）⇒ 不受结合律影响。
+                    XnSimReport r8fRep2;
+                    PrepareReport(&r8fRep2);
+                    XN_CHECK_STATUS(XnSim_Run(partId, opH, tpR8F, machH, &fOpts2, nullptr, &r8fRep2));
+                    XnSimTimeBreakdown r8fBd2;
+                    memset(&r8fBd2, 0, sizeof(r8fBd2));
+                    r8fBd2.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+                    XN_CHECK_STATUS(XnSimTime_Compute(partId, &tOpts, tpR8F, &r8fBd2));
+                    XN_CHECK_NEAR(r8fRep2.cutTimeSec, r8fRep.cutTimeSec, 0.0,
+                                  "R8 同输入两次求解逐位相同（门面；容差 0）");
+                    XN_CHECK_NEAR(r8fBd2.cutTimeSec, r8fBd.cutTimeSec, 0.0,
+                                  "R8 同输入两次求解逐位相同（公共端；容差 0）");
+                }
+            }
+
             /* ── **R6：圆弧切片 ⇒ 不可构造**（`XN_MATH_DEGENERATE`）────────────
              * 圆弧的**起点 = 上一条 Move 的刀尖**（IR 不携带起点）⇒ 切片后圆弧成了
              * **首条** ⇒ **无起点** ⇒ IR 写入门**拒绝**（D-56）⇒ 该陷阱在圆弧场景
