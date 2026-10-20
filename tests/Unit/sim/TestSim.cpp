@@ -63,16 +63,39 @@
  *      ③ **合法路径逐位不变**（容差 0）；④ **反向判据**——**不被读**的浮点
  *      带非有限 ⇒ **不拒**（不误拒）。危害方向按 D-98 判：过切 / 过载 / 碰撞
  *      的**静默隐藏**属"漏报 = 过切"侧，是本批优先堵的方向。
+ *
+ *      **L9-⑦ 过切校核（D-145，W99）**：`XnSim_CheckGougeEx`（新入口，收残料
+ *      模型 + 刀具）落地了"**高度场可判**"的两类：① 刀刃包络（以刀尖为中心、
+ *      半径 = 刃径/2 的圆盘）**越出毛坯 XY 包络**；② 刀尖 **Z 低于毛坯底面**。
+ *      断言并入**已登记**的 `Unit.SimFailureContract` 用例（新增用例名须经
+ *      `TestMain.cpp` 的声明清单，**不在本组路权**）⇒ 判据**本轮即执行**。
+ *      每条判据至少：① 坏值 ⇒ **命中**（`nGouge` / `nHits` 增、`maxGouge > 0`）
+ *      且 **`moveIndex` 正确**；② **合法路径** ⇒ 零命中 **且** 覆盖位
+ *      `XN_CLASHCOV_GOUGE_STOCK` **已置位**（"已检且干净" ≠ "根本没判"，D-18）；
+ *      ③ **反向判据**——**贴边**（`pt.x + r == bbMax.x`）⇒ **不命中**；**快移 /
+ *      停留 / 进退刀 / 刀轴渐变**类 Move 带越界坐标 ⇒ **不判**；④ **失败路径**
+ *      ——`stock` / `tool` 为空、`tp` 为空、`structSize` 不符、**切削类** Move
+ *      的刀尖非有限 ⇒ `XN_BAD_PARAM` **且** `rep` **逐字节未改写**、命中缓冲
+ *      未被改写；⑤ `capHits` 截断 ⇒ 写满即止 + `rep->fault = XN_SIM_MEMORY`
+ *      （**返回码仍是成功**）；⑥ `XnSim_Run` **接入同一内核** ⇒ 命中数 / 深度
+ *      与 `XnSim_CheckGougeEx` **逐位相同**。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
- *           XN/Math/Pos.h、XN/Motion/Toolpath.h、XN/Setup/Setup.h、
- *           XN/Setup/StockQuery.h、XN/Sim/{Remove,Sim,Time}.h、XN/Tool/Tool.h
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status,Store,
+ *           Thread}.h、XN/Machine/Machine.h、XN/Math/Pos.h、XN/Motion/Toolpath.h、
+ *           XN/Setup/Setup.h、XN/Setup/StockQuery.h、XN/Sim/{Clash,Remove,Report,
+ *           Sim,Time}.h、XN/Strategy/{Strategy,ZLevel}.h、XN/Tool/Tool.h
  *  导出:   用例 Unit.SimVoxelUnitSemantics、Unit.SimVoxelAutoDerive、
  *          Unit.SimFailureContract
  *  不变量: 用户体素值按 µm 解释；自动派生按内部 mm 口径；失败不改写调用方出参
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  W99：并入 **D-145 过切校核**（`XnSim_CheckGougeEx`）
+ *                     的判别性断言——两类判据（刀刃包络越出毛坯 XY 包络 / 刀尖
+ *                     穿出毛坯底面）、**贴边不命中**、**非切削类不判**、覆盖位
+ *                     `XN_CLASHCOV_GOUGE_STOCK` 的**置位 / 不置位**语义、失败
+ *                     路径**逐字节不改写**、`capHits` 截断口径，以及
+ *                     `XnSim_Run` **接入同一内核**的**逐位一致**性。
  *      2026-10-20  rev4  W94：并入 **Sim 层第三类浮点入参守卫**（D-94 /
  *                     D-102 ① / D-89 ③）的断言——`XnSim_Run` 的
  *                     `feedOverride`、报告层的命中数组 / 空切记录数组 /
@@ -92,6 +115,7 @@
 #include "XN/Core/Status.h"
 #include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
+#include "XN/Machine/Machine.h"
 #include "XN/Math/Pos.h"
 #include "XN/Motion/Toolpath.h"
 #include "XN/Setup/Setup.h"
@@ -101,6 +125,8 @@
 #include "XN/Sim/Report.h"
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Time.h"
+#include "XN/Strategy/Strategy.h"
+#include "XN/Strategy/ZLevel.h"
 #include "XN/Tool/Tool.h"
 
 #include <cmath>
@@ -238,6 +264,118 @@ XnSimHit MakeHit(XnSimHitKind kind, double depth, double x, double y, double z)
     h.pt = XnVec3{x, y, z};
     h.depth = depth;
     return h;
+}
+
+// ── W99（D-145）辅助：过切校核的判别数据 ──────────────────────────────────
+//
+// **毛坯 = 盒 20 × 20 × 10 mm**（原点在**下底面中心** ⇒ 残料包围盒
+// `bbMin = (-10,-10,0)`、`bbMax = (10,10,10)`；见 `src/Setup/StockQuery.cpp`
+// 的 `stockGlobalBox`）；**刀具刃径 = 4 mm** ⇒ **刀刃包络半径 r = 2 mm**。
+// ⇒ 判据的每一个数（贴边 / 越界 / 穿底）都能**手算** ⇒ 断言可**逐位**钉死。
+
+/// 一条"待压入的 Move"（含圆弧的圆心 / 半径；其余字段留 0）。
+struct MoveSpec
+{
+    XnMoveKind kind;    ///< Move 类型
+    XnVec3     pt;      ///< 刀尖（工件系，mm）
+    XnVec3     center;  ///< 圆心（**仅 `XN_MOVE_ARC` 用**）
+    double     radius;  ///< 半径（**仅 `XN_MOVE_ARC` 用**；须 > 0）
+};
+
+/// 造一条刀路（按给定的 Move 规格列表依次压入）。
+///
+/// @note **圆弧的自洽性由 IR 写入门把关**（D-56：起点 = 上一条的刀尖、终点 =
+///       本条的刀尖，**两者都必须落在 `center` / `radius` 确定的圆上**）⇒ 圆弧
+///       规格必须给出自洽的圆心与半径。
+/// @param arena 内存池（刀路归属之）
+/// @param specs Move 规格列表
+/// @param n     Move 条数
+/// @param out   接收刀路指针
+/// @return `XN_OK`；分配或写入失败时返回相应状态码
+XnStatus MakeMoveList(XnArena* arena, const MoveSpec* specs, int32_t n, XnToolpath** out)
+{
+    XnToolpath* tp = nullptr;
+    XnStatus st = XnToolpath_Create(arena, &tp);
+    if (st != XN_OK) {
+        return st;
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        XnMove mv = MakeMove(specs[i].kind, specs[i].pt.x, specs[i].pt.y, specs[i].pt.z, 100.0);
+        mv.center = specs[i].center;
+        mv.radius = specs[i].radius;
+        st = XnToolpath_Push(tp, &mv);
+        if (st != XN_OK) {
+            return st;
+        }
+    }
+    *out = tp;
+    return XN_OK;
+}
+
+/// 造一份合法的**块料毛坯**（20 × 20 × 10 mm；原点在**下底面中心**）。
+///
+/// @note 残料模型的包围盒由它派生：`bbMin = (-10,-10,0)`、`bbMax = (10,10,10)`
+///       ⇒ 判据的四个边界全部**可手算**（用例里另有断言自证这两个角点）。
+XnStock MakeBlockStock()
+{
+    XnStock s;
+    memset(&s, 0, sizeof(s));
+    s.type = XN_STOCK_BLOCK;
+    s.frame.origin = XnVec3{ 0.0, 0.0, 0.0 };
+    s.frame.z = XnVec3{ 0.0, 0.0, 1.0 };
+    s.frame.x = XnVec3{ 1.0, 0.0, 0.0 };
+    s.frame.y = XnVec3{ 0.0, 1.0, 0.0 };
+    s.size = XnVec3{ 20.0, 20.0, 10.0 };
+    s.solid = XN_HANDLE_NULL;
+    return s;
+}
+
+/// 造一份合法的**三轴机床**选项（工序链需要机床在位）。
+///
+/// @note `limit` / `wcs` 留 0（与 `tests/Unit/TestProcess.cpp` 的
+///       `BaseMachineOpts` 同款：零值是合法缺省）。
+XnMachineOpts MakeTestMachineOpts()
+{
+    XnMachineOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnMachineOpts));
+    o.name = "W99_TEST_MACHINE";
+    o.chain.nJoints = 3;
+    o.chain.joints[0].type = XN_JOINT_LINEAR;
+    o.chain.joints[0].dir = XnVec3{ 1.0, 0.0, 0.0 };
+    o.chain.joints[0].origin = XnVec3{ 0.0, 0.0, 0.0 };
+    o.chain.joints[0].minT = -500.0;
+    o.chain.joints[0].maxT = 500.0;
+    o.chain.joints[1].type = XN_JOINT_LINEAR;
+    o.chain.joints[1].dir = XnVec3{ 0.0, 1.0, 0.0 };
+    o.chain.joints[1].origin = XnVec3{ 0.0, 0.0, 0.0 };
+    o.chain.joints[1].minT = -400.0;
+    o.chain.joints[1].maxT = 400.0;
+    o.chain.joints[2].type = XN_JOINT_LINEAR;
+    o.chain.joints[2].dir = XnVec3{ 0.0, 0.0, 1.0 };
+    o.chain.joints[2].origin = XnVec3{ 0.0, 0.0, 0.0 };
+    o.chain.joints[2].minT = -300.0;
+    o.chain.joints[2].maxT = 300.0;
+    o.chain.kin = XN_KIN_3AXIS;
+    o.chain.toolFrame.origin = XnVec3{ 0.0, 0.0, 0.0 };
+    o.chain.toolFrame.z = XnVec3{ 0.0, 0.0, 1.0 };
+    o.chain.toolFrame.x = XnVec3{ 1.0, 0.0, 0.0 };
+    o.chain.toolFrame.y = XnVec3{ 0.0, 1.0, 0.0 };
+    o.chain.partFrame.origin = XnVec3{ 0.0, 0.0, 0.0 };
+    o.chain.partFrame.z = XnVec3{ 0.0, 0.0, 1.0 };
+    o.chain.partFrame.x = XnVec3{ 1.0, 0.0, 0.0 };
+    o.chain.partFrame.y = XnVec3{ 0.0, 1.0, 0.0 };
+    o.spindle.rpmMin = 100;
+    o.spindle.rpmMax = 10000;
+    o.spindle.powerKw = 15.0;
+    o.spindle.torqueNm = 50.0;
+    o.spindle.orientable = 1;
+    o.spindle.taper = 40;
+    o.atc.capacity = 20;
+    o.atc.nStations = 10;
+    o.atc.initSta = 1;
+    o.atc.random = 0;
+    return o;
 }
 
 /// 碰撞后端回调：**恒**回答"相交"，深度与位置由 `ctx` 携带（可注入坏值）。
@@ -1064,6 +1202,346 @@ XN_TEST(Unit, SimFailureContract)
             XnStore_DestroyPartition(part);
             XnContext_Destroy(ctx);
         }
+    }
+
+    /* ══════════════════════════════════════════════════════════════════════
+     * **D-145（W99）：过切校核 `XnSim_CheckGougeEx` ——判据 / 覆盖位 / 失败契约**
+     *
+     * **为什么并入本用例**：新增用例名须经 `tests/Framework/TestMain.cpp` 的
+     * **声明清单**（**不在本组路权**；该清单与 `XN_TEST` 注册表**双向校验**，
+     * 不一致即红）⇒ 并入**已登记**用例可让判据**本轮即执行**（与 W70 / W94
+     * 同款处置）。
+     *
+     * **判别数据**（毛坯 20×20×10 ⇒ `bbMin = (-10,-10,0)`、`bbMax = (10,10,10)`；
+     * 刃径 4 mm ⇒ **刀刃包络半径 r = 2 mm**）：
+     *   · **命中**：刀刃包络越出毛坯 XY 包络（+X 侧 4 mm、+Y 侧 3 mm）、
+     *     刀尖穿出毛坯底面（1 mm）；
+     *   · **贴边不命中**：`8 + 2 == 10`（+X 贴边）、`z == 0`（贴底）——判据用
+     *     **严格不等号**；
+     *   · **非切削类不判**：快移 / 停留 / 进刀 / 退刀 / 刀轴渐变（带越界坐标）。
+     * ══════════════════════════════════════════════════════════════════════ */
+    {
+        // ── 分区与实体（刀具必须在**已绑定分区**里 ⇒ `XnTool_Ask` 才读得到）──
+        XnContext* ctx = nullptr;
+        XN_REQUIRE_TRUE(XnContext_Create(nullptr, &ctx) == XN_OK);
+        XnPartition* part = nullptr;
+        XN_REQUIRE_TRUE(XnStore_CreatePartition(ctx, &part) == XN_OK);
+        int32_t partId = 0;
+        XN_REQUIRE_TRUE(XnThread_PartitionId(part, &partId) == XN_OK);
+        XN_REQUIRE_TRUE(XnThread_Bind(part) == XN_OK);
+
+        // ── 毛坯与残料模型（**判据的取值来源**）──────────────────────────────
+        const XnStock stockDef = MakeBlockStock();
+        XnStockModel* model = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(partId, &stockDef, arena, &model));
+        XN_REQUIRE_TRUE(model != nullptr);
+        XnStockModelInfo info = {};
+        info.structSize = static_cast<int32_t>(sizeof(XnStockModelInfo));
+        XN_CHECK_STATUS(XnStockQuery_Info(model, &info));
+        XN_CHECK_NEAR(info.bbMin.x, -10.0, 0.0, "毛坯包围盒 −X 界（容差 0）");
+        XN_CHECK_NEAR(info.bbMax.x, 10.0, 0.0, "毛坯包围盒 +X 界（容差 0）");
+        XN_CHECK_NEAR(info.bbMin.z, 0.0, 0.0, "毛坯底面（容差 0）");
+
+        // ── 刀具（刃径 4 mm ⇒ 刀刃包络半径 r = 2 mm）──────────────────────────
+        XnToolOpts toolOpts;
+        memset(&toolOpts, 0, sizeof(toolOpts));
+        toolOpts.structSize = static_cast<int32_t>(sizeof(XnToolOpts));
+        toolOpts.number = 1;
+        toolOpts.kind = XN_TOOL_MILL;
+        toolOpts.geom = XN_GEOM_FLAT;
+        toolOpts.dia = 4.0;
+        toolOpts.cornerR = 0.0;
+        toolOpts.fluteLen = 30;
+        toolOpts.fluteZ = 3;
+        XnHandle toolH = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnTool_Create(partId, &toolOpts, &toolH));
+
+        // ── 刀路 ①：命中 + 贴边 + 非切削类混排（**11 条 Move**）─────────────
+        const MoveSpec gSpecs[11] = {
+            //  0  在毛坯内 ⇒ 不命中
+            { XN_MOVE_FEED, XnVec3{ -5.0, -5.0, 5.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            //  1  +X 侧越出 4 mm（12+2-10）⇒ **命中**
+            { XN_MOVE_FEED, XnVec3{ 12.0,  0.0, 5.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            //  2  **贴边**（8+2 == 10 == bbMax.x）⇒ 不命中
+            { XN_MOVE_FEED, XnVec3{  8.0,  0.0, 5.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            //  3  穿出毛坯底面 1 mm（0-(-1)）⇒ **命中**
+            { XN_MOVE_FEED, XnVec3{  0.0,  0.0, -1.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            //  4  **贴底**（z == 0 == bbMin.z）⇒ 不命中
+            { XN_MOVE_FEED, XnVec3{  0.0,  0.0, 0.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            //  5  **快移**带越界坐标 ⇒ 不判
+            { XN_MOVE_RAPID, XnVec3{ 50.0, 50.0, 50.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            //  6  **停留**带越界坐标 ⇒ 不判
+            { XN_MOVE_DWELL, XnVec3{ 50.0, 50.0, 50.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            //  7  **进刀**带越界坐标 ⇒ 不判
+            { XN_MOVE_LEAD_IN, XnVec3{ 50.0, 50.0, 50.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            //  8  **进刀**：圆弧的**起点**（在圆上；进刀不判 ⇒ 不产生额外命中）
+            { XN_MOVE_LEAD_IN, XnVec3{ 0.0, -9.0, 5.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            //  9  **圆弧**（圆心 (0,0,5)、半径 9 ⇒ 起点/终点均在圆上）：+Y 侧
+            //     越出 1 mm（9+2-10）⇒ **命中**
+            { XN_MOVE_ARC, XnVec3{ 0.0, 9.0, 5.0 }, XnVec3{ 0.0, 0.0, 5.0 }, 9.0 },
+            // 10  在毛坯内 ⇒ 不命中
+            { XN_MOVE_FEED, XnVec3{  0.0,  0.0, 5.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 }
+        };
+        XnToolpath* tpGouge = nullptr;
+        XN_CHECK_STATUS(MakeMoveList(arena, gSpecs, 11, &tpGouge));
+        XN_REQUIRE_TRUE(tpGouge != nullptr);
+        XN_CHECK_EQ(XnToolpath_Count(tpGouge), 11);
+
+        // ── 刀路 ②：**反向判据**专用（全部不判 ⇒ 零命中，但**覆盖位已置位**）──
+        const MoveSpec eSpecs[7] = {
+            // 0  **贴边**（+X）⇒ 不命中
+            { XN_MOVE_FEED, XnVec3{ 8.0, 0.0, 5.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            // 1  **贴底** ⇒ 不命中
+            { XN_MOVE_FEED, XnVec3{ 0.0, 0.0, 0.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            // 2  **快移**带越界坐标 ⇒ 不判
+            { XN_MOVE_RAPID, XnVec3{ 50.0, 50.0, 50.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            // 3  **停留**带越界坐标 ⇒ 不判
+            { XN_MOVE_DWELL, XnVec3{ 50.0, 50.0, 50.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            // 4  **进刀**带越界坐标 ⇒ 不判
+            { XN_MOVE_LEAD_IN, XnVec3{ 50.0, 50.0, 50.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            // 5  **退刀**带越界坐标 ⇒ 不判
+            { XN_MOVE_LEAD_OUT, XnVec3{ 50.0, 50.0, 50.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+            // 6  **刀轴渐变**带越界坐标 ⇒ 不判
+            { XN_MOVE_ARC_MORPH, XnVec3{ 50.0, 50.0, 50.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 }
+        };
+        XnToolpath* tpEdge = nullptr;
+        XN_CHECK_STATUS(MakeMoveList(arena, eSpecs, 7, &tpEdge));
+        XN_REQUIRE_TRUE(tpEdge != nullptr);
+
+        XnSimOpts opts;
+        memset(&opts, 0, sizeof(opts));
+        opts.structSize = static_cast<int32_t>(sizeof(XnSimOpts));
+        opts.voxel = 1000;    // 1 mm：网格规模不超限（与本判据无关，但保持合法）
+        opts.parallel = 1;   // 本门面只有串行档
+
+        /* ── ① 坏值 ⇒ 命中：3 条命中、Move 序号可审计、深度非负 ─────────── */
+        XnSimHit hits[8];
+        memset(hits, 0, sizeof(hits));
+        XnSimOpts optsHit = opts;
+        optsHit.hits = hits;
+        optsHit.capHits = 8;
+        XnSimReport rep;
+        PrepareReport(&rep);
+        const XnStatus stHit =
+            XnSim_CheckGougeEx(partId, tpGouge, model, toolH, &optsHit, hits, &rep);
+        XN_CHECK_STATUS_EQ(stHit, XN_SIM_GOUGE_FOUND);   // **命中不是失败**
+        XN_CHECK_EQ(rep.nGouge, 3);
+        XN_CHECK_EQ(rep.nHits, 3);
+        XN_CHECK_NEAR(rep.maxGouge, 4.0, 0.0, "最大越界深度 4 mm（容差 0）");
+        XN_CHECK_TRUE((rep.coverage & XN_CLASHCOV_GOUGE_STOCK) != 0u);
+        XN_CHECK_EQ(rep.fault, XN_SIM_OK);
+        /* **逐条可审计**：`moveIndex` 必填 ⇒ 命中可定位到具体 Move */
+        XN_CHECK_EQ(hits[0].moveIndex, 1);
+        XN_CHECK_EQ(hits[0].target, XN_SIM_STOCK);        // 命中对象：**毛坯**
+        XN_CHECK_EQ(hits[0].kind, XN_HIT_CUTTING_EDGE);   // 命中部位：**切削刃口**
+        XN_CHECK_NEAR(hits[0].depth, 4.0, 0.0, "+X 侧越界深度（容差 0）");
+        XN_CHECK_NEAR(hits[0].pt.x, 14.0, 0.0, "命中位置 = 刀刃包络 +X 极值点（容差 0）");
+        XN_CHECK_EQ(hits[1].moveIndex, 3);
+        XN_CHECK_NEAR(hits[1].depth, 1.0, 0.0, "穿出毛坯底面的深度（容差 0）");
+        XN_CHECK_NEAR(hits[1].pt.z, -1.0, 0.0, "命中位置 = 刀尖（容差 0）");
+        XN_CHECK_EQ(hits[2].moveIndex, 9);
+        XN_CHECK_NEAR(hits[2].depth, 1.0, 0.0, "+Y 侧越界深度（容差 0）");
+        XN_CHECK_NEAR(hits[2].pt.y, 11.0, 0.0, "命中位置 = 刀刃包络 +Y 极值点（容差 0）");
+
+        /* ── ② 合法路径 ⇒ 零命中 **且** 覆盖位**已置位**（"已检且干净"）───── */
+        XnSimHit hitsEdge[4];
+        memset(hitsEdge, 0, sizeof(hitsEdge));
+        XnSimOpts optsEdge = opts;
+        optsEdge.hits = hitsEdge;
+        optsEdge.capHits = 4;
+        XnSimReport repEdge;
+        PrepareReport(&repEdge);
+        const XnStatus stEdge =
+            XnSim_CheckGougeEx(partId, tpEdge, model, toolH, &optsEdge, hitsEdge, &repEdge);
+        XN_CHECK_STATUS(stEdge);                          // 零命中 ⇒ XN_OK
+        XN_CHECK_EQ(repEdge.nGouge, 0);
+        XN_CHECK_EQ(repEdge.nHits, 0);
+        XN_CHECK_NEAR(repEdge.maxGouge, 0.0, 0.0, "零命中 ⇒ 最大深度 0（容差 0）");
+        XN_CHECK_EQ(repEdge.fault, XN_SIM_OK);
+        /* **覆盖位必须置位**：判过了 ⇒ 置位（D-18：被置位 ⟺ 确实执行过） */
+        XN_CHECK_TRUE((repEdge.coverage & XN_CLASHCOV_GOUGE_STOCK) != 0u);
+        /* **"工件成品面"那一类仍未判定** ⇒ 无对应覆盖位（调用方可区分） */
+        XN_CHECK_EQ(repEdge.coverage & ~static_cast<uint32_t>(XN_CLASHCOV_GOUGE_STOCK), 0u);
+
+        /* ── ③ 反向判据（**贴边** / **非切削类** ⇒ 不命中、不判）────────────
+         * 刀路 ② 的 7 条 Move **全部**不判 ⇒ 零命中；但覆盖位**已置位**
+         * ⇒ "判过了且干净" ≠ "根本没判"（D-18）。 */
+        XN_CHECK_EQ(repEdge.nGouge, 0);
+
+        /* ── ④ 失败路径：`stock` / `tool` 为空 ⇒ `XN_BAD_PARAM` 且 `rep`
+         *    **逐字节未改写**、命中缓冲未被改写 ──────────────────────────── */
+        XnSimHit failBuf[2];
+        memset(failBuf, 0, sizeof(failBuf));
+        failBuf[0].moveIndex = 4242;
+        failBuf[0].depth = 3.5;
+        XnSimOpts optsFail = opts;
+        optsFail.hits = failBuf;
+        optsFail.capHits = 2;
+        {
+            XnSimReport repBad;
+            PrepareReport(&repBad);
+            const XnStatus stBad =
+                XnSim_CheckGougeEx(partId, tpGouge, nullptr, toolH, &optsFail, failBuf, &repBad);
+            XN_CHECK_STATUS_EQ(stBad, XN_BAD_PARAM);
+            XN_CHECK_EQ(repBad.fault, XN_SIM_BVH_FAIL);   // 哨兵未被改写
+            XN_CHECK_EQ(repBad.nGouge, 222);
+            XN_CHECK_NEAR(repBad.maxGouge, -7.5, 0.0, "失败路径不改写调用方出参（容差 0）");
+            XN_CHECK_EQ(static_cast<long long>(repBad.coverage), 0x5A5A5A5AL);
+        }
+        {
+            XnSimReport repBad;
+            PrepareReport(&repBad);
+            const XnStatus stBad =
+                XnSim_CheckGougeEx(partId, tpGouge, model, XN_HANDLE_NULL, &optsFail,
+                                   failBuf, &repBad);
+            XN_CHECK_STATUS_EQ(stBad, XN_BAD_PARAM);
+            XN_CHECK_EQ(repBad.nGouge, 222);
+            XN_CHECK_EQ(static_cast<long long>(repBad.coverage), 0x5A5A5A5AL);
+        }
+        {
+            // 空刀路 ⇒ 参数非法（`tp` 为空）
+            XnSimReport repBad;
+            PrepareReport(&repBad);
+            const XnStatus stBad =
+                XnSim_CheckGougeEx(partId, nullptr, model, toolH, &optsFail, failBuf, &repBad);
+            XN_CHECK_STATUS_EQ(stBad, XN_BAD_PARAM);
+            XN_CHECK_EQ(repBad.nGouge, 222);
+        }
+        {
+            // `structSize` 不符 ⇒ 参数非法
+            XnSimReport repBad;
+            PrepareReport(&repBad);
+            repBad.structSize = static_cast<int32_t>(sizeof(XnSimReport)) + 1;
+            const XnStatus stBad =
+                XnSim_CheckGougeEx(partId, tpGouge, model, toolH, &optsFail, failBuf, &repBad);
+            XN_CHECK_STATUS_EQ(stBad, XN_BAD_PARAM);
+            XN_CHECK_EQ(repBad.nGouge, 222);
+        }
+        {
+            // 残料模型的包围盒是**公共头里的可写字段** ⇒ 调用方**能**在模型建出
+            // 后把它改成 `NaN` ⇒ 比较式判据恒假 ⇒ **静默漏报**（D-98 的方向
+            // 判据：漏报 = 过切）⇒ 必须报错（`XnStockQuery_Info` 已在**读出
+            // 面**拒收，本入口再挡一层 ⇒ 出参逐字节未改写）。
+            XnStockModel* poisoned = nullptr;
+            XN_CHECK_STATUS(XnStockModel_Create(partId, &stockDef, arena, &poisoned));
+            XN_REQUIRE_TRUE(poisoned != nullptr);
+            poisoned->bbMin.x = std::numeric_limits<double>::quiet_NaN();
+            XnSimReport repBad;
+            PrepareReport(&repBad);
+            const XnStatus stBad =
+                XnSim_CheckGougeEx(partId, tpGouge, poisoned, toolH, &optsFail, failBuf, &repBad);
+            XN_CHECK_STATUS_EQ(stBad, XN_BAD_PARAM);
+            XN_CHECK_EQ(repBad.nGouge, 222);
+        }
+        {
+            // **跨分区引用**：刀具句柄属其它分区 ⇒ `XN_WRONG_PARTITION`
+            // （与本层 `XnSim_Run` / `XnSim_CheckClash` 同款纪律）
+            XnSimReport repBad;
+            PrepareReport(&repBad);
+            const XnStatus stBad =
+                XnSim_CheckGougeEx(partId + 1000, tpGouge, model, toolH, &optsFail, failBuf,
+                                   &repBad);
+            XN_CHECK_STATUS_EQ(stBad, XN_WRONG_PARTITION);
+            XN_CHECK_EQ(repBad.nGouge, 222);
+        }
+        XN_CHECK_EQ(failBuf[0].moveIndex, 4242);   // 命中缓冲未被改写
+        XN_CHECK_NEAR(failBuf[0].depth, 3.5, 0.0, "命中缓冲未被改写（容差 0）");
+
+        /* ── ⑤ `capHits` 截断：写满即止 + `fault = XN_SIM_MEMORY`
+         *    （**返回码仍是成功**；与 `Clash.cpp` / `Report.cpp` 同款口径）── */
+        {
+            XnSimHit truncBuf[1];
+            memset(truncBuf, 0, sizeof(truncBuf));
+            XnSimOpts optsTrunc = opts;
+            optsTrunc.hits = truncBuf;
+            optsTrunc.capHits = 1;
+            XnSimReport repTrunc;
+            PrepareReport(&repTrunc);
+            const XnStatus stTrunc =
+                XnSim_CheckGougeEx(partId, tpGouge, model, toolH, &optsTrunc, truncBuf, &repTrunc);
+            XN_CHECK_STATUS_EQ(stTrunc, XN_SIM_GOUGE_FOUND);   // 返回码仍是成功
+            XN_CHECK_EQ(repTrunc.nHits, 1);
+            XN_CHECK_EQ(repTrunc.nGouge, 1);
+            XN_CHECK_EQ(repTrunc.fault, XN_SIM_MEMORY);        // 截断留痕
+            XN_CHECK_TRUE((repTrunc.coverage & XN_CLASHCOV_GOUGE_STOCK) != 0u);
+            XN_CHECK_EQ(truncBuf[0].moveIndex, 1);
+        }
+
+        /* ── ⑥ `XnSim_Run` **接入同一内核**：残料 + 工序刀具 ⇒ 覆盖位置位，
+         *    命中数 / 深度与 `XnSim_CheckGougeEx` **逐位相同** ───────────── */
+        {
+            XnHandle strat = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_ZLEVEL, &strat));
+            XnMachineOpts machOpts = MakeTestMachineOpts();
+            XnHandle machH = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnMachine_Create(partId, &machOpts, &machH));
+            XnSetup setupOpts;
+            memset(&setupOpts, 0, sizeof(setupOpts));
+            setupOpts.machine = machH;
+            setupOpts.part = XN_HANDLE_NULL;
+            setupOpts.stock = stockDef;
+            setupOpts.fixture.solid = XN_HANDLE_NULL;
+            setupOpts.fixture.clearance = XnVec3{ 0.0, 0.0, 0.0 };
+            setupOpts.fixture.clampPt = -1;
+            setupOpts.fixture.active = 0;
+            setupOpts.fixtureSetup = XN_HANDLE_NULL;
+            setupOpts.seq = 0;
+            setupOpts.name = "W99_SETUP";
+            XnHandle setupH = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnSetup_Create(partId, &setupOpts, &setupH));
+            XnHandle groupH = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnGroup_Create(partId, setupH, XN_HANDLE_NULL, &groupH));
+
+            XnOperation opAttr;
+            memset(&opAttr, 0, sizeof(opAttr));
+            opAttr.number = 0;
+            opAttr.strategy = strat;
+            opAttr.tool = toolH;
+            opAttr.group = XN_HANDLE_NULL;
+            opAttr.seq = 0;
+            opAttr.enabled = 1;
+            opAttr.simulated = 0;
+            opAttr.stockAllow = 0.0;
+            opAttr.comment = nullptr;
+            opAttr.skipReason = XN_SKIP_NONE;
+            XnHandle opH = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnOperation_Create(partId, groupH, &opAttr, &opH));
+
+            XnSimHit runHits[8];
+            memset(runHits, 0, sizeof(runHits));
+            XnSimOpts optsRun = opts;
+            optsRun.hits = runHits;
+            optsRun.capHits = 8;
+            optsRun.checkHolder = 0;   // 刀柄检查不在请求集内 ⇒ 不计入 nSkipped
+            XnSimReport repRun;
+            PrepareReport(&repRun);
+            const XnStatus stRun =
+                XnSim_Run(partId, opH, tpGouge, XN_HANDLE_NULL, &optsRun, model, &repRun);
+            XN_CHECK_STATUS(stRun);
+            XN_CHECK_TRUE((repRun.coverage & XN_CLASHCOV_GOUGE_STOCK) != 0u);
+            XN_CHECK_EQ(repRun.nGouge, 3);
+            XN_CHECK_EQ(repRun.nHits, 3);
+            XN_CHECK_NEAR(repRun.maxGouge, 4.0, 0.0, "Run 与 CheckGougeEx 同内核（容差 0）");
+            XN_CHECK_EQ(runHits[0].moveIndex, 1);
+            XN_CHECK_NEAR(runHits[0].depth, 4.0, 0.0, "Run 与 CheckGougeEx 同内核（容差 0）");
+            /* 其余两类仍未执行 ⇒ 计入 `nSkipped`、覆盖位**不置位**（D-18） */
+            XN_CHECK_EQ(repRun.nSkipped, 2);
+            XN_CHECK_EQ(repRun.coverage & ~static_cast<uint32_t>(XN_CLASHCOV_GOUGE_STOCK), 0u);
+
+            /* **反向判据**：Run **不给**残料模型 ⇒ 该类**未执行** ⇒ 覆盖位
+             * **不置位**（"没检查"绝不冒充"检查过且没问题"） */
+            XnSimReport repNoStock;
+            PrepareReport(&repNoStock);
+            const XnStatus stNoStock =
+                XnSim_Run(partId, opH, tpGouge, XN_HANDLE_NULL, &optsRun, nullptr, &repNoStock);
+            XN_CHECK_STATUS(stNoStock);
+            XN_CHECK_EQ(repNoStock.coverage, 0u);
+            XN_CHECK_EQ(repNoStock.nGouge, 0);
+        }
+
+        XnThread_Unbind();
+        XnStore_DestroyPartition(part);
+        XnContext_Destroy(ctx);
     }
 
     XnArena_Destroy(arena);

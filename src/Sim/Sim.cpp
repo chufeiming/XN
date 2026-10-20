@@ -22,6 +22,29 @@
  *      并告警**"，走 `rep->nGouge` / `rep->nClash` 与覆盖位，**不**走
  *      `XN_SIM_FAULT`。只有"检查本身跑不起来"才是失败。
  *
+ *      **过切校核（D-145；`XnSim_CheckGougeEx`）——本波落地**：旧入口
+ *      `XnSim_CheckGouge` 的签名里**没有残料模型** ⇒ "刀刃是否越出毛坯"**无从
+ *      判定** ⇒ 它保持**诚实桩**（`XN_NOT_IMPLEMENTED`，**一个字节未改**）。新
+ *      入口**显式**收残料模型与刀具 ⇒ 可判"**高度场可判**"的两类（**纯算术、
+ *      不需 XK**）：
+ *        ① **刀刃包络越出毛坯 XY 包络**：以刀尖为中心、半径 `r = 刃径/2` 的
+ *           圆盘（XY 投影）越出残料包围盒 ⇒ **切空 / 撞夹具侧**；
+ *        ② **刀尖穿出毛坯底面**：刀尖 Z 低于毛坯底面 ⇒ **下扎过深 / 顶到
+ *           夹具底座侧**。
+ *      **保守方向**（D-98）：判据取"**越出即命中**"，宁可多报不可漏报；
+ *      **贴边不算越界**（**严格不等号** ⇒ `==` 边界**不**命中）。
+ *      **"未判定"必须与"已判定且干净"可区分**（D-18）：这两类判完 ⇒ 覆盖位
+ *      `XN_CLASHCOV_GOUGE_STOCK` **置位**；"刀刃是否越出**工件成品面**"（需
+ *      工件 B-Rep 的**包含**判定，XK 注入点未接通）⇒ **无对应覆盖位** ⇒ 调用方
+ *      能区分"已检且干净"与"这一类根本没检"（且该类计入 `nSkipped` ⇒ 报告被
+ *      显式标注为**不完整**）。
+ *
+ *      **待裁（负责人裁决）**：`XnSim_CheckGougeEx` 把"工件成品面"那一类计入
+ *      `rep->nSkipped = 1`（**保守方向**：宁可多报"报告不完整"，不可让调用方把
+ *      "已检且干净"读成"没有过切"）。若负责人认为"该类本就不在本入口范围内、
+ *      不该计入 `nSkipped`"⇒ 改 `rep->nSkipped = 0` 即可（**一行**），
+ *      **覆盖位语义不变**。
+ *
  *      **工时与统计的口径**（本组自洽实现；`Sim/Time.h` 尚未落地，见缺口 ③）：
  *      ① 段长：直线段取前后点距离，圆弧/螺旋段取 `radius × |Δθ|`（Δθ 为起止
  *         点相对圆心的方位角差，带符号小角差，**不用 acos**），摆线段取弦长；
@@ -40,11 +63,13 @@
  *         `XnSim_Run` 的碰撞段**无法注入几何后端**，本组只能交付
  *         `XnSimClash_Check`（`Clash.cpp`）这一层的真实实现。待裁：`XnSimOpts`
  *         尾部追加 `const XnSimClashBackend* backend` 与 `XnHandle tool`。
- *      ② **门面级过切检测缺注入点**：`Sim.h` 的过切检测需要"刀尖轨迹扫掠管 vs
- *         工件"的点-体包含判定，而 `Clash.h` 的静态组件查询模型（半径/长度/
- *         偏置）**表达不了扫掠管**（扫掠管沿轨迹反向延伸，`compOffset` 无负值
- *         语义）。⇒ 过切检测在本构建只能是诚实桩；待裁：为过切单列一个扫掠体
- *         查询契约。
+ *      ② **门面级过切检测的"工件成品面"一类仍缺注入点**：`Sim.h` 的过切检测
+ *         需要"刀尖轨迹扫掠管 vs 工件"的点-体包含判定，而 `Clash.h` 的静态
+ *         组件查询模型（半径/长度/偏置）**表达不了扫掠管**（扫掠管沿轨迹反向
+ *         延伸，`compOffset` 无负值语义）。⇒ **"高度场可判"的两类已落地**
+ *         （`XnSim_CheckGougeEx`：毛坯包围盒 + 刃径 ⇒ 纯算术，**不需 XK**）；
+ *         **"越出工件成品面"那一类仍是诚实缺口**（该类**不置**覆盖位 ⇒ 调用方
+ *         知道"这一类根本没检"）⇒ 待裁：为过切单列一个扫掠体查询契约（XK 侧）。
  *      ③ **工时模块尚未落地**：`Sim/Time.h` 的 `XnSimTime_Compute` /
  *         `XnSimTime_EffectiveFeed` 尚无实现（`src/Sim/Time.cpp` 属后续组）。
  *         本文件按上文的自洽公式实现同口径统计，**口径须与后续组一致**；待裁：
@@ -83,11 +108,13 @@
  *         不可再改。**
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、tool/tool、machine/machine、
- *           motion/toolpath、setup/setup、sim/sim、sim/remove
- *  导出:   XnSim_Run、XnSim_CheckGouge、XnSim_CheckClash
+ *           motion/toolpath、setup/setup、setup/stockquery、sim/sim、sim/remove、
+ *           sim/clash
+ *  导出:   XnSim_Run、XnSim_CheckGouge、XnSim_CheckGougeEx、XnSim_CheckClash
  *  不变量: 成功路径下出参被完整写入；失败路径不改写调用方出参（`rep->fault`
  *          作为失败原因出参除外）；同一刀路 + 同一机床 ⇒ 逐位相同的统计；
- *          统计遍历一律按 Move 序号升序
+ *          统计遍历一律按 Move 序号升序；**覆盖位被置位 ⟺ 该检查确实执行过**
+ *          （D-18）
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
@@ -105,6 +132,15 @@
  *                      ⇒ `XN_BAD_PARAM`（置于任何落笔之前，`rep` 逐字节未改写，
  *                      实测）；**只判非有限**（`0` = 用机床默认、负值 = 不缩放，
  *                      皆合法）。既有判据与错误码**一字不动**（D-102 ①）。
+ *      2026-10-20  rev5  **W99（D-145）：过切校核"高度场可判"两类落地**——
+ *                      新增 `XnSim_CheckGougeEx`（残料模型 + 刀具 ⇒ 毛坯包络
+ *                      与刃径 ⇒ **纯算术、不需 XK**）：① 刀刃包络越出毛坯 XY
+ *                      包络；② 刀尖穿出毛坯底面。**旧入口 `XnSim_CheckGouge`
+ *                      一个字节未改**（仍是诚实桩）。`XnSim_Run` **接入同一
+ *                      内核**（刀具**从工序上下文**取 ⇒ 不另造一套）⇒ 覆盖位
+ *                      `XN_CLASHCOV_GOUGE_STOCK` 在"确实判过"时置位（D-18）；
+ *                      "刀刃是否越出**工件成品面**"那一类**仍不判定**（需 XK
+ *                      的 B-Rep 包含判定）⇒ **无对应覆盖位**。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -113,7 +149,9 @@
 #include "XN/Machine/Machine.h"
 #include "XN/Motion/Toolpath.h"
 #include "XN/Setup/Setup.h"
+#include "XN/Setup/StockQuery.h"
 #include "XN/Sim/Sim.h"
+#include "XN/Sim/Clash.h"
 #include "XN/Sim/Remove.h"
 
 #include <cmath>
@@ -539,6 +577,203 @@ void sInitReport(XnSimReport* rep)
     rep->nSpeedCapped = 0;
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 过切内核（D-145）："高度场可判"的两类——毛坯包络 + 刃径 ⇒ **纯算术、不需 XK**
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// 过切内核的产物（**内部形态**；不进入公共 ABI）。
+typedef struct XnGougeOutcome {
+    int32_t nTotal;    ///< 命中总数（**不因容量截断**）
+    int32_t nWritten;  ///< 实际写入条数
+    double  maxDepth;  ///< 最大越界深度（mm；**只覆盖已写入**的条目）
+    int32_t truncated; ///< 非 0 = 命中数超出容量（截断）
+} XnGougeOutcome;
+
+/// 该 Move 是否参与过切判定（"**真正吃材料**"的 kind）。
+///
+/// **判**（切削类）：`FEED` / `ARC` / `HELIX` / `TROCHOID` / `DRILL`。
+/// **不判**（非切削 / 过渡类）：`RAPID`（快移）/ `DWELL`（停留）/
+/// `LEAD_IN` / `LEAD_OUT`（进退刀）/ `ARC_MORPH`（刀轴渐变，**只动 axis 不动
+/// pt**）——快移、停留、进退刀**不判**（D-145 的口径：只对真正吃材料的 Move
+/// 判过切；快移越过毛坯不构成"切坏毛坯"）。
+///
+/// @param kind Move 类型
+/// @return 非 0 = 该 Move 参与过切判定
+bool sIsGougeJudged(XnMoveKind kind)
+{
+    switch (kind) {
+    case XN_MOVE_FEED:
+    case XN_MOVE_ARC:
+    case XN_MOVE_HELIX:
+    case XN_MOVE_TROCHOID:
+    case XN_MOVE_DRILL:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// 三分量是否全有限（**第三类浮点入参**守卫；D-94 / D-98）。
+///
+/// @param v 三维向量
+/// @return 非 0 = 全有限
+bool sVec3Finite(const XnVec3& v)
+{
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+/// 越界判定：刀刃包络越出毛坯 XY 包络 / 刀尖穿出毛坯底面。
+///
+/// **判据（与 `Sim.h` rev3 的头注一一对应）**：
+///   ① **刀刃包络** = 以刀尖为中心、半径 `r = 刃径/2` 的圆盘（在 XY 平面上的
+///      投影）；**越出毛坯 XY 包络** ⇔
+///      `pt.x - r < bbMin.x` ∨ `pt.x + r > bbMax.x` ∨
+///      `pt.y - r < bbMin.y` ∨ `pt.y + r > bbMax.y`；
+///   ② **刀尖穿出毛坯底面** ⇔ `pt.z < bbMin.z`。
+///
+/// **比较方向**：一律**严格不等号** ⇒ **贴边不算越界**（`pt.x + r == bbMax.x`
+/// **不**命中）——刀刃恰好落在毛坯边界上是**正常加工状态**，不是过切。
+///
+/// **越界深度（mm，**非负**）**：① 取四侧越界量（刀刃包络超出该侧面的量）的
+/// **最大者**；② = `bbMin.z - pt.z`。两类同时成立时取**更深**者（相等时取 ①
+/// ⇒ 顺序固定 ⇒ **确定性**）。
+///
+/// **命中位置**（工件系，mm）：① = 刀刃包络在该越界方向上的**极值点**（落在
+/// 圆周上，即真正越界的那点刃口）；② = 刀尖本身。
+///
+/// @param pt    刀尖（工件系，mm）
+/// @param r     刀刃包络半径（mm；> 0）
+/// @param bbMin 毛坯包围盒最小角（工件系，mm）
+/// @param bbMax 毛坯包围盒最大角（工件系，mm）
+/// @param out   接收命中位置与深度（**仅在返回非 0 时被写**）
+/// @return 非 0 = 该 Move 越界（过切）
+bool sJudgeGouge(const XnVec3& pt, double r, const XnVec3& bbMin, const XnVec3& bbMax,
+                 XnSimHit* out)
+{
+    // 四侧越界量（> 0 才算越界 ⇒ 贴边不算）
+    const double over[4] = {
+        bbMin.x - (pt.x - r),   // −X 侧
+        (pt.x + r) - bbMax.x,   // +X 侧
+        bbMin.y - (pt.y - r),   // −Y 侧
+        (pt.y + r) - bbMax.y    // +Y 侧
+    };
+    int32_t side = -1;
+    double best = 0.0;
+    for (int32_t k = 0; k < 4; ++k) {
+        if (over[k] > best) {   // 严格大于 ⇒ 并列时取**先出现**者（确定性）
+            best = over[k];
+            side = k;
+        }
+    }
+    const double below = bbMin.z - pt.z;   // > 0 ⇒ 刀尖穿出毛坯底面
+    if (side < 0 && !(below > 0.0)) {
+        return false;                        // 未越界（**贴边也不算**）
+    }
+    if (side < 0) {
+        // **只有**底面穿出（无 XY 侧越界）⇒ 命中位置 = 刀尖（穿出点）
+        out->pt = pt;
+        out->depth = below;
+        return true;
+    }
+    if (below > best) {
+        // 底面穿出更深 ⇒ 命中位置 = 刀尖（穿出点）
+        out->pt = pt;
+        out->depth = below;
+        return true;
+    }
+    XnVec3 hitPt = pt;
+    if (side == 0) {
+        hitPt.x = pt.x - r;
+    } else if (side == 1) {
+        hitPt.x = pt.x + r;
+    } else if (side == 2) {
+        hitPt.y = pt.y - r;
+    } else {
+        hitPt.y = pt.y + r;
+    }
+    out->pt = hitPt;
+    out->depth = best;
+    return true;
+}
+
+/// 过切内核（"高度场可判"两类；毛坯包络 + 刃径 ⇒ 纯算术、**不需 XK**）。
+///
+/// **两遍扫描**（保证"**失败路径不改写调用方出参**"）：
+///   ① **预检遍**：Move 可取 + **切削类** Move 的刀尖坐标有限（**不读不判**：
+///      非切削类 Move 的坐标本入口**不读** ⇒ 不判）；**一个字节都不写**；
+///   ② **判定遍**：逐 Move 判越界 ⇒ 写命中缓冲 + 计数（**此后不再失败**）。
+///
+/// **遍历按 Move 序号升序**（P6：结果与串行**逐位一致**）。
+///
+/// @param tp      刀路（只读）
+/// @param bbMin   毛坯包围盒最小角（工件系，mm）
+/// @param bbMax   毛坯包围盒最大角（工件系，mm）
+/// @param toolDia 刃径（mm；> 0 ⇒ 刀刃包络半径 = `toolDia/2`）
+/// @param hitsBuf 命中缓冲（可空 = 只计数不落笔）
+/// @param capHits 命中缓冲容量
+/// @param out     接收产物
+/// @return `XN_OK`；预检失败 ⇒ `XN_BAD_PARAM`（**此时尚未落笔**）
+XnStatus sRunGougeStock(const XnToolpath* tp, const XnVec3& bbMin, const XnVec3& bbMax,
+                        double toolDia, XnSimHit* hitsBuf, int32_t capHits,
+                        XnGougeOutcome* out)
+{
+    if (tp == nullptr || out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    const int32_t n = XnToolpath_Count(tp);
+    // ── 预检遍（**不写任何东西**）─────────────────────────────────────────
+    for (int32_t i = 0; i < n; ++i) {
+        const XnMove* mv = nullptr;
+        const XnStatus st = XnToolpath_At(tp, i, &mv);
+        if (st != XN_OK || mv == nullptr) {
+            return (st != XN_OK) ? st : XN_BAD_PARAM;
+        }
+        if (sIsGougeJudged(mv->kind) && !sVec3Finite(mv->pt)) {
+            // 刀尖非有限 ⇒ 比较式判据**恒假** ⇒ **静默漏报**（D-98 的方向
+            // 判据：漏报 = 过切）⇒ 显式报错（**不夹值、不静默跳过**）。
+            // ⚠️ **纵深防御**：IR 写入门（`XnToolpath_Push`，D-64）已先拒
+            // **非有限的 Move 浮点字段** ⇒ 经公共 API **不可达**本判据
+            // （**未实测**：无法构造这样的刀路）⇒ 保留它只为"万一将来 IR 写
+            // 入面放宽了，这层仍是硬的"。
+            return XN_BAD_PARAM;
+        }
+    }
+    // ── 判定遍（**此后不再失败** ⇒ 命中缓冲不会被半写）────────────────────
+    const double r = toolDia * 0.5;
+    XnGougeOutcome oc;
+    oc.nTotal = 0;
+    oc.nWritten = 0;
+    oc.maxDepth = 0.0;
+    oc.truncated = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        const XnMove* mv = nullptr;
+        if (XnToolpath_At(tp, i, &mv) != XN_OK || mv == nullptr) {
+            continue;   // 预检已证可取 ⇒ **不可达**；此处不返回错误（避免半写）
+        }
+        if (!sIsGougeJudged(mv->kind)) {
+            continue;   // 快移 / 停留 / 进退刀 / 刀轴渐变：**不判**
+        }
+        XnSimHit hit = {};
+        if (!sJudgeGouge(mv->pt, r, bbMin, bbMax, &hit)) {
+            continue;
+        }
+        hit.target = XN_SIM_STOCK;        // 命中对象：**毛坯**（越出毛坯边界）
+        hit.kind = XN_HIT_CUTTING_EDGE;   // 命中部位：**切削刃口**
+        hit.moveIndex = i;                // 可审计性：**逐条带 Move 序号**
+        oc.nTotal += 1;
+        if (oc.nWritten < capHits && hitsBuf != nullptr) {
+            hitsBuf[oc.nWritten] = hit;
+            oc.nWritten += 1;
+            if (hit.depth > oc.maxDepth) {
+                oc.maxDepth = hit.depth;  // 只覆盖**已写入**的条目（同 `Report.cpp`）
+            }
+        }
+    }
+    oc.truncated = (oc.nTotal > oc.nWritten) ? 1 : 0;
+    *out = oc;
+    return XN_OK;
+}
+
 }  // namespace
 
 /**
@@ -556,13 +791,18 @@ void sInitReport(XnSimReport* rep)
  * @retval XN_SIM_FAULT 执行失败（原因见 `rep->fault`；如空刀路 → `XN_SIM_INPUT`）。
  * @retval XN_NOT_IMPLEMENTED 调用方要求残料权威更新，但推进引擎尚未实现
  *         （XK 未接入）——**不静默降级为"按名义余量清根"**。
- * @note **本入口交付的是"部分完成"的报告**：XK 未接入时，材料去除与过切检测
- *       **无法执行**，二者计入 `rep->nSkipped` 且对应覆盖位**不置位**；
- *       `rep->fault` 置 `XN_SIM_OTHER` 表明"这份报告不完整"。**时间轴与统计
- *       是真实计算并照常交付**（`cutTimeSec` / `totalTimeSec` /
- *       `nSpeedCapped`），其余几何字段（`removedVol` / `stockLeft` /
- *       `nGouge` / `maxGouge` / `toolLifePct`）**保持 0 且不得被读作
- *       "没有切到料 / 没有过切"**——调用方**必须**先读 `rep->fault`、
+ * @note **本入口交付的是"部分完成"的报告**：XK 未接入时，材料去除与过切检测的
+ *       **"工件成品面"那一类**（扫掠体 vs 工件的 B-Rep 包含判定）**无法执行**
+ *       ⇒ 计入 `rep->nSkipped` 且对应覆盖位**不置位**；`rep->fault` 置
+ *       `XN_SIM_OTHER` 表明"这份报告不完整"。**时间轴与统计是真实计算并照常
+ *       交付**（`cutTimeSec` / `totalTimeSec` / `nSpeedCapped`）。
+ *       **过切的"高度场可判"两类已落地**（D-145）：调用方给了残料模型
+ *       （`stock`）且工序带刀具时 ⇒ 该类**真实执行** ⇒ 覆盖位
+ *       `XN_CLASHCOV_GOUGE_STOCK` **置位**（**被置位 ⟺ 确实判过**，D-18），
+ *       命中数与最大过切深度写入 `rep->nGouge` / `rep->nHits` / `rep->maxGouge`
+ *       与 `opts->hits`；否则该类**未执行** ⇒ 覆盖位**不置位**。
+ *       **几何字段（`removedVol` / `stockLeft` / `toolLifePct`）保持 0 且不得
+ *       被读作"没有切到料"**——调用方**必须**先读 `rep->fault`、
  *       `rep->coverage` 与 `rep->nSkipped`。
  * @note **检出过切不是错误码**：过切与碰撞走 `nGouge` / `nClash` 与覆盖位披露，
  *       不走 `XN_SIM_FAULT`（全局铁律）。
@@ -636,8 +876,10 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
         spindleRpmMax = static_cast<double>(machData.spindle.rpmMax);
     }
 
-    // ── 刀具（经工序取得）：恒线速段的实际进给反算需要刀径 ─────────────────
+    // ── 刀具（**经工序取得**）：恒线速段的实际进给反算需要刀径；过切判定的
+    //    **刀刃包络半径**同样来自它（**同一来源，不另造一套**）────────────────
     double toolDia = 0.0;
+    XnHandle opTool = XN_HANDLE_NULL;
     if (op != XN_HANDLE_NULL) {
         XnOperation opAttr = {};
         const XnStatus st = XnOperation_Ask(op, &opAttr);
@@ -651,6 +893,7 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
                 return stTool;
             }
             toolDia = toolData.dia;
+            opTool = opAttr.tool;
         }
     }
 
@@ -716,15 +959,52 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
         // 分辨率不可解（范围不可得）时**不猜**：材料阶段照旧按"未执行"披露
     }
 
-    // ── 阶段 C：过切检测（几何能力缺失 ⇒ 未执行，如实披露）────────────────
+    // ── 阶段 C：过切检测（**"高度场可判"的两类已落地**；"工件成品面"那一类
+    //    仍因能力缺失而未执行）────────────────────────────────────────────
+    //
+    // **与 `XnSim_CheckGougeEx` 走同一内核**（`sRunGougeStock`）⇒ 两处口径
+    // **逐位一致**（P6）。刀具**从工序上下文**取（`op->tool`，与本文件既有
+    // 的"恒线速段反算进给"同一来源 ⇒ 不另造一套）；残料模型来自 `stock`
+    // 形参。
+    //
+    // **未判定的类**（刀刃是否越出**工件成品面**）⇒ 不置覆盖位、计入
+    // `nSkipped`（见下）⇒ 调用方不会把"已检且干净"读成"没有过切"（D-18）。
+    uint32_t coverage = 0;
+    int32_t nGougeHits = 0;
+    int32_t nHitRecords = 0;
+    double maxGouge = 0.0;
+    bool gougeTruncated = false;
+    if (stock != nullptr && opTool != XN_HANDLE_NULL && std::isfinite(toolDia) &&
+        toolDia > 0.0) {
+        XnStockModelInfo info = {};
+        info.structSize = static_cast<int32_t>(sizeof(XnStockModelInfo));
+        const XnStatus stInfo = XnStockQuery_Info(stock, &info);
+        if (stInfo == XN_OK && sVec3Finite(info.bbMin) && sVec3Finite(info.bbMax)) {
+            XnGougeOutcome oc;
+            const XnStatus stGouge = sRunGougeStock(
+                tp, info.bbMin, info.bbMax, toolDia,
+                (opts != nullptr) ? opts->hits : nullptr,
+                (opts != nullptr) ? opts->capHits : 0, &oc);
+            if (stGouge == XN_OK) {
+                coverage |= XN_CLASHCOV_GOUGE_STOCK;   // **确实判过**（D-18）
+                nGougeHits = oc.nWritten;
+                nHitRecords = oc.nWritten;
+                maxGouge = oc.maxDepth;
+                gougeTruncated = (oc.truncated != 0);
+            }
+        }
+        // 残料包络不可得 / 判据跑不起来 ⇒ 该类**未执行** ⇒ **不置**覆盖位
+        // （"没检查"绝不冒充"检查过且没问题"）⇒ 报告的 `fault` 仍是
+        // `XN_SIM_OTHER`（不完整）⇒ 调用方据此知道这份报告不可作最终依据。
+    }
+
     // ── 阶段 D：碰撞检测（门面级无几何后端注入点 ⇒ 未执行，如实披露）──────
     //
-    // 两者的真实实现分别见 `XnSim_CheckGouge`（过切，诚实桩）与
-    // `XnSimClash_Check`（`Clash.cpp`，带注入后端时可真实执行）。此处按
-    // D-18 计入 `nSkipped` 并**不置**对应覆盖位。
+    // 真实实现见 `XnSimClash_Check`（`Clash.cpp`，带注入后端时可真实执行）。
+    // 此处按 D-18 计入 `nSkipped` 并**不置**对应覆盖位。
     int32_t nSkipped = 0;
     nSkipped += 1;  // 材料去除（网格体素推进）：XK 未接入
-    nSkipped += 1;  // 过切检测（扫掠体 vs 工件）：XK 未接入
+    nSkipped += 1;  // 过切检测（扫掠体 vs 工件成品面）：XK 未接入
     // 刀柄/主轴头碰撞检查：**只在被请求时**才计入"因能力缺失而未执行"——
     // `checkHolder` 关闭 ⇒ 该检查不在请求集内 ⇒ 不计入（否则用户关了检查却
     // 仍被告知"报告不完整"，那是**误披露**）。
@@ -738,8 +1018,16 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
     rep->totalTimeSec = tl.totalTimeSec;
     rep->nSpeedCapped = tl.nSpeedCapped;
     rep->nSkipped = nSkipped;
-    rep->coverage = 0;  // 几何检查一项都未执行 ⇒ 覆盖位全 0（"什么都没查"）
+    rep->coverage = coverage;   // **只置位确实执行过的检查**（D-18）
+    rep->nHits = nHitRecords;
+    rep->nGouge = nGougeHits;
+    rep->maxGouge = maxGouge;
     rep->fault = XN_SIM_OTHER;  // 部分未执行：报告不完整，不可作最终依据
+    if (gougeTruncated) {
+        // 命中清单**截断** ⇒ 结果不完整（`Clash.cpp` / `Report.cpp` 同款口径：
+        // **返回码仍是成功**）⇒ 故障分类取更具体的 `XN_SIM_MEMORY`。
+        rep->fault = XN_SIM_MEMORY;
+    }
     return XN_OK;
 }
 
@@ -774,6 +1062,125 @@ XnStatus XnSim_CheckGouge(int32_t part, const XnToolpath* tp,
     (void)part;
     (void)hits;
     return XN_NOT_IMPLEMENTED;
+}
+
+/**
+ * @brief 过切检测（**高度场可判类别**：刀刃包络**越出毛坯边界** / 穿出毛坯底面）。[EVOLVING]
+ * @param[in]  part  所属分区号。
+ * @param[in]  tp    刀路（只读）。
+ * @param[in]  stock 残料模型（只读；提供毛坯包络）。**必填**。
+ * @param[in]  tool  刀具句柄（提供**刃径** ⇒ 刀刃包络半径）。**必填**。
+ * @param[in]  opts  仿真选项（`hits` / `capHits` 生效；其余字段忽略）。
+ * @param[out] hits  接收命中记录数组（**借用视图**，指向 `opts->hits`；可空）。
+ * @param[out] rep   接收报告（可空）。
+ * @return XnStatus 见下。
+ * @retval XN_BAD_PARAM 参数非法、`structSize` 不符、`stock` / `tool` 为空、
+ *         刃径非法（`<= 0` 或非有限）、残料包络非有限，或**切削类** Move 的
+ *         刀尖坐标非有限。
+ * @retval XN_WRONG_PARTITION `tool` 句柄属其它分区（与本层 `XnSim_Run` /
+ *         `XnSim_CheckClash` 同款纪律）。
+ * @retval XN_SIM_GOUGE_FOUND 检出过切（**检查成功**⇒ 按 `rep->nGouge` 决策，
+ *         不是失败）。
+ * @note **判据（与 `Sim.h` rev3 的头注一一对应）**：① **刀刃包络** = 以刀尖
+ *       为中心、半径 `r = 刃径/2` 的圆盘（XY 投影）；越出 ⇔ `pt.x - r <
+ *       bbMin.x` ∨ `pt.x + r > bbMax.x` ∨ `pt.y - r < bbMin.y` ∨ `pt.y + r >
+ *       bbMax.y`；② **刀尖穿出毛坯底面** ⇔ `pt.z < bbMin.z`。
+ * @note **贴边不算越界**：判据一律用**严格不等号** ⇒ `pt.x + r == bbMax.x`
+ *       （刀刃恰好落在毛坯边界上）是**正常加工状态**，**不**命中。
+ * @note **只判切削类 Move**：`FEED` / `ARC` / `HELIX` / `TROCHOID` / `DRILL`；
+ *       **快移**（`RAPID`）/ **停留**（`DWELL`）/ **进退刀**（`LEAD_IN` /
+ *       `LEAD_OUT`）/ **刀轴渐变**（`ARC_MORPH`）**不判**。
+ * @note **覆盖位语义（D-18）**：本入口判完 ⇒ `rep->coverage` 置
+ *       `XN_CLASHCOV_GOUGE_STOCK`（**被置位 ⟺ 这两类确实判过**）；而"刀刃是否
+ *       越出**工件成品面**"（需工件 B-Rep 的**包含**判定，XK 未接入）**不判**
+ *       ⇒ **无对应覆盖位** ⇒ 调用方能区分"**已检且干净**"与"**这一类根本没
+ *       检**"（该类同时计入 `rep->nSkipped` ⇒ 报告被标注为**不完整**）。
+ * @note **命中缓冲**：写入 `opts->hits`（容量 `opts->capHits`）；`hits` 形参
+ *       是它的**借用视图**（`Sim.h` 明写"指向 `opts->hits`"）⇒ 本实现以
+ *       `opts->hits` 为准。**超出容量 ⇒ 截断并置 `rep->fault =
+ *       XN_SIM_MEMORY`**（与 `Clash.cpp` / `Report.cpp` 同款口径：**返回码
+ *       仍是成功**）；`rep->nHits` / `rep->nGouge` 只覆盖**已写入**的条目。
+ * @note **失败路径不改写调用方出参**：`rep` 与 `opts->hits` **逐字节未改写**
+ *       （所有校验置于任何落笔之前；判定遍**不再失败** ⇒ 无半写）。
+ */
+XnStatus XnSim_CheckGougeEx(int32_t part, const XnToolpath* tp,
+                            const XnStockModel* stock, XnHandle tool,
+                            const XnSimOpts* opts, XnSimHit* hits, XnSimReport* rep)
+{
+    (void)part;
+    (void)hits;   // **借用视图**（指向 `opts->hits`）⇒ 权威缓冲是 `opts->hits`
+
+    // ── 守卫（**全部置于任何落笔之前** ⇒ 失败路径 rep / hits 逐字节未改写）──
+    if (tp == nullptr || stock == nullptr || tool == XN_HANDLE_NULL) {
+        return XN_BAD_PARAM;
+    }
+    if (XN_HANDLE_PARTITION(tool) != part) {
+        // 跨分区引用（与本层 `XnSim_Run` / `XnSim_CheckClash` **同款纪律**）：
+        // `XnTool_Ask` 读的是**当前绑定分区**的实体表 ⇒ 句柄属其它分区时，
+        // 拿到的刀径**不是调用方以为的那把刀** ⇒ 显式拒绝（不静默替它判）。
+        return XN_WRONG_PARTITION;
+    }
+    if (rep != nullptr && rep->structSize != static_cast<int32_t>(sizeof(XnSimReport))) {
+        return XN_BAD_PARAM;
+    }
+    const XnStatus stHits = sCheckHitsBuffer(opts);
+    if (stHits != XN_OK) {
+        return stHits;
+    }
+    // ── 刀具：刃径 ⇒ 刀刃包络半径（`dia <= 0` ⇒ **包络无来源**，不判）─────
+    //
+    // 有限性守卫：非有限的 `dia` 进 `r = dia/2` ⇒ 后续比较式判据**恒假** ⇒
+    // **静默漏报**（D-98：漏报 = 过切）⇒ 显式报错（**不夹值、不换缺省**）。
+    XnTool toolData = {};
+    const XnStatus stTool = XnTool_Ask(tool, &toolData);
+    if (stTool != XN_OK) {
+        return stTool;   // 句柄悬空 / 分区不符：如实上报，不改写调用方出参
+    }
+    if (!std::isfinite(toolData.dia) || !(toolData.dia > 0.0)) {
+        return XN_BAD_PARAM;
+    }
+    // ── 残料包络（**工件系** ⇒ 与刀尖同系 ⇒ 可比）──────────────────────────
+    XnStockModelInfo info = {};
+    info.structSize = static_cast<int32_t>(sizeof(XnStockModelInfo));
+    const XnStatus stInfo = XnStockQuery_Info(stock, &info);
+    if (stInfo != XN_OK) {
+        return stInfo;
+    }
+    // 有限性守卫：`XnStockQuery_Info` 已拒非有限包围盒（W82 / rev6），此处
+    // **再挡一层**（本层自己拿它做算术 ⇒ 判据遇 NaN 恒假 ⇒ 静默漏报）。
+    if (!sVec3Finite(info.bbMin) || !sVec3Finite(info.bbMax)) {
+        return XN_BAD_PARAM;
+    }
+
+    // ── 判定（**唯一一次写命中缓冲的地方**；此后不再失败 ⇒ 无半写）────────
+    XnSimHit* buf = (opts != nullptr) ? opts->hits : nullptr;
+    const int32_t cap = (opts != nullptr) ? opts->capHits : 0;
+    XnGougeOutcome oc;
+    const XnStatus stRun = sRunGougeStock(tp, info.bbMin, info.bbMax, toolData.dia,
+                                          buf, cap, &oc);
+    if (stRun != XN_OK) {
+        return stRun;   // 预检失败 ⇒ **尚未落笔** ⇒ rep / hits 逐字节未改写
+    }
+
+    // ── 交付报告（成功路径一次性写全）──────────────────────────────────────
+    if (rep != nullptr) {
+        sInitReport(rep);
+        rep->nHits = oc.nWritten;
+        rep->nGouge = oc.nWritten;          // 本入口的命中**全部**是过切
+        rep->maxGouge = oc.maxDepth;
+        rep->coverage = XN_CLASHCOV_GOUGE_STOCK;   // **已判**（D-18）
+        // "刀刃是否越出**工件成品面**"那一类**因能力缺失而未执行**（XK 的
+        // B-Rep 包含判定未接通）⇒ 计入 `nSkipped` ⇒ 报告被标注为**不完整**
+        // ⇒ 调用方不会把"已检且干净"读成"没有过切"（D-18 的核心风险）。
+        rep->nSkipped = 1;
+        if (oc.truncated != 0) {
+            rep->fault = XN_SIM_MEMORY;     // 截断留痕（**返回码仍是成功**）
+        }
+    }
+    if (oc.nTotal > 0) {
+        return XN_SIM_GOUGE_FOUND;   // **命中不是失败**（全局铁律）
+    }
+    return XN_OK;
 }
 
 /**

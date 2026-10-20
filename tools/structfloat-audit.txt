@@ -1541,3 +1541,13 @@ STRUCTFLOAT | XnModal_Join | XnMove.pt.z | GUARD | 本入口真的读（实测�
 STRUCTFLOAT | XnModal_Join | XnMove.radius | NA | 本入口零读点（实测：XnModal_Join 只读 kind/tool/comp/feed 与 pt，src/Post/Modal.cpp:520 与 :530）⇒ 不读即不判（D-94）⇒ 非有限不拒（反向判据实测：置 NaN 仍 XN_OK 且判定逐位不变） | W103 | W103 Move组
 STRUCTFLOAT | XnModal_Join | XnMove.rpm | NA | 本入口零读点（实测：XnModal_Join 只读 kind/tool/comp/feed 与 pt，src/Post/Modal.cpp:520 与 :530）⇒ 不读即不判（D-94）⇒ 非有限不拒（反向判据实测：置 NaN 仍 XN_OK 且判定逐位不变） | W103 | W103 Move组
 STRUCTFLOAT | XnModal_Join | XnMove.rpmMax | NA | 本入口零读点（实测：XnModal_Join 只读 kind/tool/comp/feed 与 pt，src/Post/Modal.cpp:520 与 :530）⇒ 不读即不判（D-94）⇒ 非有限不拒（反向判据实测：置 NaN 仍 XN_OK 且判定逐位不变） | W103 | W103 Move组
+
+STRUCTFLOAT | XnSim_CheckGougeEx | XnStockModel.bbMin.x | GUARD | 本入口拿 bbMin/bbMax 做算术（比较式判据）⇒ NaN 让比较恒假 ⇒ 静默漏报（D-98）⇒ 本入口补逐分量 isfinite 守卫（src/Sim/Sim.cpp 的 XnSim_CheckGougeEx），置于任何落笔之前 ⇒ 出参逐字节未改写（实测）；另 XnStockQuery_Info 已在读出面拒收非有限包围盒 | W99 | W99 Sim组
+STRUCTFLOAT | XnSim_CheckGougeEx | XnStockModel.bbMin.y | GUARD | 本入口拿 bbMin/bbMax 做算术（比较式判据）⇒ NaN 让比较恒假 ⇒ 静默漏报（D-98）⇒ 本入口补逐分量 isfinite 守卫（src/Sim/Sim.cpp 的 XnSim_CheckGougeEx），置于任何落笔之前 ⇒ 出参逐字节未改写（实测）；另 XnStockQuery_Info 已在读出面拒收非有限包围盒 | W99 | W99 Sim组
+STRUCTFLOAT | XnSim_CheckGougeEx | XnStockModel.bbMin.z | GUARD | 本入口拿 bbMin/bbMax 做算术（比较式判据）⇒ NaN 让比较恒假 ⇒ 静默漏报（D-98）⇒ 本入口补逐分量 isfinite 守卫（src/Sim/Sim.cpp 的 XnSim_CheckGougeEx），置于任何落笔之前 ⇒ 出参逐字节未改写（实测）；另 XnStockQuery_Info 已在读出面拒收非有限包围盒 | W99 | W99 Sim组
+STRUCTFLOAT | XnSim_CheckGougeEx | XnStockModel.bbMax.x | GUARD | 本入口拿 bbMin/bbMax 做算术（比较式判据）⇒ NaN 让比较恒假 ⇒ 静默漏报（D-98）⇒ 本入口补逐分量 isfinite 守卫（src/Sim/Sim.cpp 的 XnSim_CheckGougeEx），置于任何落笔之前 ⇒ 出参逐字节未改写（实测）；另 XnStockQuery_Info 已在读出面拒收非有限包围盒 | W99 | W99 Sim组
+STRUCTFLOAT | XnSim_CheckGougeEx | XnStockModel.bbMax.y | GUARD | 本入口拿 bbMin/bbMax 做算术（比较式判据）⇒ NaN 让比较恒假 ⇒ 静默漏报（D-98）⇒ 本入口补逐分量 isfinite 守卫（src/Sim/Sim.cpp 的 XnSim_CheckGougeEx），置于任何落笔之前 ⇒ 出参逐字节未改写（实测）；另 XnStockQuery_Info 已在读出面拒收非有限包围盒 | W99 | W99 Sim组
+STRUCTFLOAT | XnSim_CheckGougeEx | XnStockModel.bbMax.z | GUARD | 本入口拿 bbMin/bbMax 做算术（比较式判据）⇒ NaN 让比较恒假 ⇒ 静默漏报（D-98）⇒ 本入口补逐分量 isfinite 守卫（src/Sim/Sim.cpp 的 XnSim_CheckGougeEx），置于任何落笔之前 ⇒ 出参逐字节未改写（实测）；另 XnStockQuery_Info 已在读出面拒收非有限包围盒 | W99 | W99 Sim组
+STRUCTFLOAT | XnSim_CheckGougeEx | XnSimOpts.feedOverride | NA | 本入口只读 opts 的 hits / capHits（Sim.h rev3 头注明写“其余字段忽略”）⇒ 不读该字段 ⇒ 不做跨域校验 | W99 | W99 Sim组
+STRUCTFLOAT | XnSim_CheckGougeEx | XnStockModel.residualVol | NA | 本入口不读该字段（只读包围盒）⇒ 不适用 | W99 | W99 Sim组
+STRUCTFLOAT | XnSim_CheckGougeEx | XnStockModel.removedVol | NA | 本入口不读该字段（只读包围盒）⇒ 不适用 | W99 | W99 Sim组

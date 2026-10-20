@@ -218,6 +218,11 @@ XnStatus XnSim_CheckGouge(int32_t part, const XnToolpath* tp,
  *       执行过）。
  * @note **保守方向**（D-98）：判据取"**越出即命中**"，宁可多报不可漏报 ⇒ 命中数
  *       上界与 `opts->capHits` 一致（超出即截断并置 `rep->fault = XN_SIM_MEMORY`）。
+ * @note **本入口不判"工件成品面过切"** ⇒ 该类**没有覆盖位**（覆盖位的语义是
+ *       "确实执行过"，D-18）⇒ `rep->nSkipped` **至少为 1**（报告被标注"不完整"）
+ *       ⇒ 调用方**必须**读本条与 `nSkipped`，**不得**把"没有命中"读成"没切坏"。
+ * @note **贴边不算越界**：判据用**严格**不等号 ⇒ 刀刃恰好落在毛坯边界上是**正常
+ *       加工状态**（毛坯侧壁本就是刀刃的合法活动面）⇒ 判成过切会产生大量假阳性。
  */
 XnStatus XnSim_CheckGougeEx(int32_t part, const XnToolpath* tp,
                             const XnStockModel* stock, XnHandle tool,
