@@ -9,6 +9,14 @@
 #     其余按层成库；L10 post 可选链接 Lua，不污染核心。
 #  ③ 几何能力来自同族内核 XK，XN 通过 XN_USE_XK 开关接入；XK 不可用时
 #     仅编译 L0/L1 与桩实现，其余层整体跳过并如实报告（不静默假绿）。
+#
+# 变更:
+#  2026-10-21  rev1  （W136 / D-169 ④）门禁清单新增两项并同步
+#      本文件的门禁说明表：
+#      `contract_check`（契约交叉校验主判据）与 `contract_check_selftest`
+#      （判据自测，鉴别力护栏）⇒ 实际注册见 `cmake/XNGates.cmake`。
+#      ⇒ **`VERSION` 行未动**（0.2.0 ⇒ `XN_ABI_BASELINE` 路径不变 ⇒ ABI 基线不被摘除，
+#      D-161 ② 的「改名基线 ⇒ 门禁静默消失」这条坑未被触及）。
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -395,6 +403,8 @@ set(XN_GATES
     ghostapi   "GG  幽灵 API：公共头有声明、src 无实现"
     deadopts   "GO  死选项：形参/选项写了从不读"
     ncsyntax   "G8  NC 语义：块结构/模态闭合/坐标字/圆弧 IJK/子程序配对"
+    contract_check          "GC  契约交叉校验：公共头 ↔ 文档的符号一致性（悬挂引用即红）"
+    contract_check_selftest "GC  契约交叉校验的鉴别力护栏（判据自测 18 组正反例）"
 )
 
 # 门禁说明表（供文档与 CI 报表引用；实际注册见 cmake/XNGates.cmake）
@@ -407,6 +417,8 @@ set(XN_GATE_DESCRIPTIONS
     "GG ghostapi:公共头有声明、src 无实现"
     "GO deadopts:形参/选项写了从不读"
     "G8 ncsyntax:NC 语义——块结构/模态闭合/坐标字/圆弧 IJK/子程序配对"
+    "GC contract_check:契约交叉校验——公共头 ↔ 文档的符号一致性"
+    "GC contract_check_selftest:契约交叉校验的鉴别力护栏——判据自测 18 组正反例"
 )
 
 include(cmake/XNGates.cmake)

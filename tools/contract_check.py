@@ -869,7 +869,10 @@ def parse_sources(spec: str, ap: argparse.ArgumentParser) -> frozenset[str]:
 
 def main() -> int:
     """命令行入口。返回 0 = 全通过，1 = 有失败项。"""
-    ap = argparse.ArgumentParser(description="XN 契约交叉校验（原型工具，非门禁）")
+    ap = argparse.ArgumentParser(
+        description="XN 契约交叉校验（公共头 ↔ 文档的符号一致性；**已注册为 ctest 门禁**"
+                    "——`xn_gate_contract_check` 与鉴别力护栏 `xn_gate_contract_check_selftest`，"
+                    "见 `cmake/XNGates.cmake`）")
     ap.add_argument("--root", default=str(ROOT), help="源码根（默认仓库根）")
     ap.add_argument("--sources", default="all",
                     help="扩展符号源（逗号分隔）："

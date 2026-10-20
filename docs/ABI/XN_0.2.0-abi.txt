@@ -780,7 +780,7 @@ XnZLevelRef.XN_ZLEVEL_REF_REGION = 2
 XnZLevelRef.XN_ZLEVEL_REF_STOCK = 3
 XnZLevelRef.XN_ZLEVEL_REF_TOP = 1
 
-[STRUCT] 216
+[STRUCT] 217
 XnAllowOpts { int32_t structSize ; int32_t nFaceWeight ; int32_t nFaces ; int32_t pad0 ; double toolREff ; double apMin ; double tSurface ; const int32_t* faces ; const double* faceWeight ; XnHandle stock }
 XnArcFit { int32_t structSize ; int32_t arcFull ; int32_t reserved0 ; int32_t reserved1 ; XnVec3 center ; double radius ; double maxDevMm ; double sweepDeg ; double sweepErrDeg }
 XnArchiveContent { int32_t structSize ; XnArchiveMeta meta ; int32_t nMarks ; int32_t reserved0 ; const XnArchiveMark* marks ; XnBytes payload }
@@ -944,6 +944,7 @@ XnSimOpts { int32_t structSize ; int32_t voxel ; int32_t checkHolder ; int32_t u
 XnSimReport { int32_t structSize ; XnSimFault fault ; int32_t nHits ; int32_t nGouge ; int32_t nClash ; double maxGouge ; double cutTimeSec ; double totalTimeSec ; double removedVol ; double stockLeft ; double toolLifePct ; uint32_t coverage ; int32_t nSkipped ; int32_t nAirMoves ; double airTimeSec ; int32_t nSpeedCapped }
 XnSimReportDetail { int32_t structSize ; XnSimFault fault ; int32_t part ; int32_t nIssues ; int32_t nGouge ; int32_t nClash ; int32_t nAirCut ; int32_t pad0 ; double maxGouge ; double maxClash ; XnSimIssueList issues ; XnSimClashResult clash ; XnSimTimeBreakdown time ; XnMaterialStat material }
 XnSimReportInput { int32_t structSize ; int32_t part ; int32_t nMoves ; int32_t pad0 ; const XnSimHit* hits ; int32_t nHits ; const XnSimClashResult* clash ; const XnSimTimeBreakdown* time ; const XnMaterialStat* material ; XnSimIssueList* issues }
+XnSimStationsReq { int32_t structSize ; int32_t part ; XnHandle op ; const XnToolpath* tp ; XnHandle mach ; const XnSimOpts* opts ; const XnGougeStation* stations ; int32_t nStations ; XnStockModel* stock ; XnGougeStationResult* out ; int32_t outCap ; XnSimReport* rep }
 XnSimTimeBreakdown { int32_t structSize ; XnSimFault fault ; int32_t nMoves ; int32_t nCutMoves ; int32_t nRapidMoves ; int32_t nDrillMoves ; int32_t nToolChanges ; int32_t nOrientEvents ; int32_t nSettleEvents ; int32_t nAirCutMoves ; int32_t nSpeedCapped ; int32_t nTopAirCut ; double cutLength ; double rapidLength ; double cutTimeSec ; double airCutTimeSec ; double materialCutTimeSec ; double rapidTimeSec ; double toolChangeTimeSec ; double orientTimeSec ; double settleTimeSec ; double totalTimeSec ; double minActualFeed ; double avgActualFeed ; XnSimTimeIssue topAirCut[XN_SIM_TIME_TOP_AIR_MAX] }
 XnSimTimeIssue { int32_t structSize ; XnSimTimeSeg seg ; int32_t moveIndex ; int32_t pad0 ; XnVec3 pt ; double magnitude }
 XnSimTimeOpts { int32_t structSize ; int32_t settleOnRapid ; int32_t settleOnLead ; int32_t settleOnToolChange ; int32_t countDrillAsCut ; int32_t pad0 ; double toolChangeSec ; double orientSec ; double rapidRateMmPerMin ; double feedOverride ; double rapidOverride ; XnHandle mach ; XnHandle tool ; XnSimAirCutProbe airCut ; void* airCutCtx }
@@ -1014,7 +1015,7 @@ XnSimAirCutProbe = int32_t (*)(void* ctx, int32_t moveIndex)
 XnSimClashQueryFn = int32_t (*)(void* ctx, const XnSimClashQuery* q, XnSimClashAnswer* ans)
 XnStatus = int32_t
 
-[FUNC] 329
+[FUNC] 330
 XnArchive_AskMarks(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArchiveMark* buf, int32_t cap, int32_t* n)
 XnArchive_Read(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArena* arena, XnArchiveContent* out)
 XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId, const XnFormatLimits* limits, XnArena* arena, XnArchiveContent* out)
@@ -1238,6 +1239,7 @@ XnSim_CheckGouge(int32_t part, const XnToolpath* tp, const XnSimOpts* opts, XnSi
 XnSim_CheckGougeEx(int32_t part, const XnToolpath* tp, const XnStockModel* stock, XnHandle tool, const XnSimOpts* opts, XnSimHit* hits, XnSimReport* rep)
 XnSim_CheckGougeStations(int32_t part, const XnToolpath* tp, const XnGougeStation* stations, int32_t nStations, XnGougeStationResult* out, int32_t outCap, XnSimHit* hits, int32_t capHits, XnSimReport* rep)
 XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp, XnHandle mach, const XnSimOpts* opts, XnStockModel* stock, XnSimReport* rep)
+XnSim_RunStations(XnSimStationsReq* req)
 XnSingular_Detect(XnHandle mach, const XnAxis* axis, XnSingularReport* rep)
 XnSingular_Distance(const XnKinChain* chain, const XnAxis* axis, double* outDeg)
 XnSingular_Resolve(const XnSingularReport* rep, const double* prevJoints, int32_t nPrev, double* joints, int32_t nJoints)
