@@ -39,16 +39,37 @@
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Handle.h、
  *           XN/Core/Mem.h、XN/Core/Store.h、XN/Core/Thread.h、XN/Math/Pos.h、
- *           XN/Plan/Batch.h、XN/Plan/Probe.h、XN/Plan/Template.h、
+ *           XN/Machine/Machine.h、XN/Motion/Toolpath.h、XN/Plan/Batch.h、
+ *           XN/Plan/Probe.h、XN/Plan/Template.h、XN/Plan/Workflow.h、
  *           XN/Setup/Setup.h、XN/Setup/StockQuery.h、XN/Strategy/Strategy.h、
  *           XN/Strategy/ZLevel.h、XN/Tool/Tool.h
  *  导出:   用例 Unit.TemplateConstraintSemantics
  *  不变量: 值覆盖不产生约束；区间覆盖逐层取交集；越界报错不钳位；
  *          声明层不携带约束；结构体入参的浮点字段非有限 ⇒ 拒绝；
- *          参数表的 `defVal` / `minVal` / `maxVal` 非有限 ⇒ 拒绝（读点自守）
+ *          参数表的 `defVal` / `minVal` / `maxVal` 非有限 ⇒ 拒绝（读点自守）；
+ *          **工位缺口对账**：报出的 `station` 是**计划工位号**（**不是**标记出现序）；
+ *          **缺口为零是合法结果**；失败路径不改写调用方出参（`XN_OVERFLOW` 除外）
  *  线程:   单线程（测试工具；模板注册表为引擎级共享，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev8  W152：并入**只读对账入口** `XnWorkflow_ReportStationGaps`
+ *                    的断言（**并入既有用例**，不新增用例名 —— L016 硬阈 12 已满）：
+ *                    **口径与门面同源**（缺口记录的工位号 / 第一道参与工序下标与
+ *                    `XnWorkflow_PlanStations` **逐字一致**）；**口径与写出器 / 仿真
+ *                    一致**（装配结果里的 `XN_LINK_STATION` **标记数** ==
+ *                    **计划工位数 − 缺口数**）；**缺口为零是合法结果**；**两个缺口**
+ *                    时按 `station` **升序**；**两段式**（`cap` 不足 ⇒ `XN_OVERFLOW`
+ *                    + `*n` 写**需求数** + `buf` **逐字节未改写**；`cap == 0` 同口径）；
+ *                    **失败路径不改写**（`XN_BAD_PARAM` / `XN_WRONG_PARTITION` /
+ *                    `XN_STALE_HANDLE` **原样传播** ⇒ `*n` 与 `buf` 均未被改写）；
+ *                    **确定性**（同输入两次 ⇒ 缺口记录**逐字节相同**）
+ *      2026-10-21  rev7  W150：并入**追加式新入口** `XnProbe_ApplyMeasuredFloor`
+ *                    的断言（**并入既有用例**，不新增用例名 —— L016 硬阈 12 已满）：
+ *                    **失败时 `stock` 逐字节未改写**（9 条失败路径逐条判）；**同列
+ *                    矛盾在校验段判**（不是靠落笔段被拒 ⇒ 断言"没有任何一列被写"）；
+ *                    **成功路径**：`floorZ` = 实测高度、`capThk` 变小、**材料账与
+ *                    体积字段一字未变**、`source` → 实测态、`predicted` → 0；
+ *                    **确定性**：同输入两次 ⇒ 残料状态逐位相同（P6）
  *      2026-10-20  rev6  W102：并入**`XnParamDesc` 盲区 B**的读点断言（D-94 第三类 /
  *                    D-136，**并入既有用例**，不新增用例名）：宿主自有参数表在**登记
  *                    后**被改写 ⇒ 登记时的非有限拒绝不再支配读点。断言：`defVal`
@@ -95,9 +116,12 @@
 #include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
 #include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
+#include "XN/Motion/Toolpath.h"
 #include "XN/Plan/Batch.h"
 #include "XN/Plan/Probe.h"
 #include "XN/Plan/Template.h"
+#include "XN/Plan/Workflow.h"
 #include "XN/Setup/Setup.h"
 #include "XN/Setup/StockQuery.h"
 #include "XN/Strategy/Strategy.h"
@@ -685,6 +709,231 @@ XN_TEST(Unit, TemplateConstraintSemantics)
         XN_CHECK_EQ(memcmp(&prA.topZ, &prB.topZ, sizeof(double)), 0);
         XN_CHECK_EQ(memcmp(&prA.floorZ, &prB.floorZ, sizeof(double)), 0);
 
+        /* ── ⑤ W150：追加式新入口 `XnProbe_ApplyMeasuredFloor`（实测面 → 基准面）──
+         *
+         * **并入既有用例的理由**：L016 硬阈 12（`tests/Unit` 下的 `.cpp` 已满）⇒ 不得
+         * 新增测试文件；用例清单在 `tests/Framework/TestMain.cpp`（不在本组路权）
+         * ⇒ 不得新增 `XN_TEST` 名 ⇒ 本段并入 `Unit.TemplateConstraintSemantics`。
+         *
+         * **毛坯场景**（沿用本用例已建的 `stock`：10×20×30，格点原点 (0,0,0)）
+         *   ⇒ 残料包围盒 bbMin = (0,0,0)、bbMax = (10,20,30)；网格 `cellXY` = 0.25
+         *   ⇒ nx = 40、ny = 80；测点 (1.0, 2.0) ⇒ 列 (i=4, j=8)；测点 (1.1, 2.1) 与
+         *   之**同列**（0.25 的一格内）。列初始状态：F = 0（毛坯底）、T = 30（毛坯顶）。
+         *
+         * 判据（逐条，对应交付报告的验收标准）：
+         *   ① **失败时 `stock` 逐字节未改写**（9 条失败路径逐条判）；
+         *   ② **同列矛盾在校验段判**（不是靠落笔段被拒）⇒ 断言"没有任何一列被写"；
+         *   ③ **成功路径**：`floorZ` = 实测高度、`capThk` 相应变小、**材料账与体积
+         *      字段一字未变**、`source` 变实测态、`predicted` 变 0；
+         *   ④ **确定性**：同输入两次 ⇒ 残料状态逐位相同（P6）。
+         */
+        {
+            /* 残料状态快照（公共摘要**逐字节** + 两列的读出值）。
+             * ⚠️ 残料的列高程住在**内部表示**里（公共头不暴露列数组）⇒ "逐字节未改写"
+             *   对列只能经**读出面**（`XnStockQuery_Probe`）取证。*/
+            struct Snap {
+                XnStockModel head;     ///< 公共摘要（`memcmp` 逐字节比）
+                double       floorZ;   ///< 受影响列 (1.0, 2.0) 的本地已加工基准面 F
+                double       topZ;     ///< 受影响列的残料顶 T
+                double       capThk;   ///< 受影响列的残料帽厚
+                double       farFloorZ;///< 未受影响列 (5.0, 6.0) 的 F
+                double       farTopZ;  ///< 未受影响列的 T
+            };
+            auto takeSnap = [&](XnStockModel* m, Snap* out) {
+                out->head = *m;
+                XnStockProbe pr;
+                memset(&pr, 0, sizeof(pr));
+                pr.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+                const XnStatus st = XnStockQuery_Probe(m, 1.0, 2.0, &pr);
+                out->floorZ = pr.floorZ;
+                out->topZ = pr.topZ;
+                out->capThk = pr.capThk;
+                XnStockProbe far;
+                memset(&far, 0, sizeof(far));
+                far.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+                const XnStatus stFar = XnStockQuery_Probe(m, 5.0, 6.0, &far);
+                out->farFloorZ = far.floorZ;
+                out->farTopZ = far.topZ;
+                return (st == XN_OK && stFar == XN_OK) ? XN_OK : XN_BAD_PARAM;
+            };
+            /* "状态逐位相同"的判据（公共摘要 + 两列，**逐字节**比）。*/
+            auto sameSnap = [&](const Snap& a, const Snap& b) {
+                return memcmp(&a.head, &b.head, sizeof(XnStockModel)) == 0 &&
+                       memcmp(&a.floorZ, &b.floorZ, sizeof(double)) == 0 &&
+                       memcmp(&a.topZ, &b.topZ, sizeof(double)) == 0 &&
+                       memcmp(&a.capThk, &b.capThk, sizeof(double)) == 0 &&
+                       memcmp(&a.farFloorZ, &b.farFloorZ, sizeof(double)) == 0 &&
+                       memcmp(&a.farTopZ, &b.farTopZ, sizeof(double)) == 0;
+            };
+
+            const double kMeasZ = 20.0;       // 实测面绝对 Z（F = 0 ≤ 20 ≤ T = 30）
+            const double kMeasZ2 = 25.0;      // 同列的另一个实测高度（⇒ 矛盾）
+            XnProbeSample surf;
+            memset(&surf, 0, sizeof(surf));
+            surf.kind = XN_PROBE_SURFACE;
+            surf.face = -1;
+            surf.group = XN_FACEGRP_NONE;
+            surf.pt = XnVec3{ 1.0, 2.0, 20.0 };
+            surf.nominal = 20.0;
+            surf.measured = kMeasZ;
+
+            /* ── ③ 成功路径：实测面 20.0 ⇒ 该列基准面抬到 20（**只抬 F**）────── */
+            XnStockModel* mOk = nullptr;
+            XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &mOk));
+            XN_REQUIRE_TRUE(mOk != nullptr);
+            Snap okBefore;
+            XN_CHECK_STATUS(takeSnap(mOk, &okBefore));
+            XN_CHECK_STATUS(XnProbe_ApplyMeasuredFloor(fx.id, &surf, 1, mOk));
+            Snap okAfter;
+            XN_CHECK_STATUS(takeSnap(mOk, &okAfter));
+            /* F = 实测高度；T **不动**；帽厚 = 30 − 20 = 10（**变小**）。*/
+            XN_CHECK_EQ(memcmp(&okAfter.floorZ, &kMeasZ, sizeof(double)), 0);
+            XN_CHECK_EQ(memcmp(&okAfter.topZ, &okBefore.topZ, sizeof(double)), 0);
+            const double kCap10 = 10.0;
+            XN_CHECK_EQ(memcmp(&okAfter.capThk, &kCap10, sizeof(double)), 0);
+            /* **材料账与体积字段一字未变**（`SetFloor` 只写 F）。*/
+            XN_CHECK_EQ(memcmp(&okAfter.head.residualVol, &okBefore.head.residualVol,
+                               sizeof(double)), 0);
+            XN_CHECK_EQ(memcmp(&okAfter.head.removedVol, &okBefore.head.removedVol,
+                               sizeof(double)), 0);
+            XN_CHECK_EQ(okAfter.head.nOps, okBefore.head.nOps);
+            XN_CHECK_EQ(memcmp(&okAfter.head.bbMin, &okBefore.head.bbMin,
+                               sizeof(XnVec3)), 0);
+            XN_CHECK_EQ(memcmp(&okAfter.head.bbMax, &okBefore.head.bbMax,
+                               sizeof(XnVec3)), 0);
+            /* 来源 → 实测态；`predicted` → 0（它是 `source` 的派生量）。*/
+            XN_CHECK_EQ(okAfter.head.source,
+                        static_cast<long long>(XN_STOCKSRC_MEASURED));
+            XN_CHECK_EQ(okAfter.head.predicted, 0);
+            /* **未被写到的列逐位不变**（基准面只抬被点名的那一列）。*/
+            XN_CHECK_EQ(memcmp(&okAfter.farFloorZ, &okBefore.farFloorZ,
+                               sizeof(double)), 0);
+            XN_CHECK_EQ(memcmp(&okAfter.farTopZ, &okBefore.farTopZ, sizeof(double)), 0);
+
+            /* ── ① 失败路径：逐条判 ⇒ 每次失败后 `stock` **逐字节未改写** ─────── */
+            /* **每个失败用例用自己的一份模型**（不共用）：否则前一个用例的半写会
+             * 污染后一个用例的"未改写"断言 ⇒ 红行归因会失真（判别性取证要求
+             * **逐条独立**）。*/
+            auto expectBadParamUnchanged = [&](const XnProbeSample* sm, int32_t cnt) {
+                XnStockModel* m = nullptr;
+                XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &m));
+                XN_REQUIRE_TRUE(m != nullptr);
+                Snap before;
+                XN_CHECK_STATUS(takeSnap(m, &before));
+                XN_CHECK_STATUS_EQ(XnProbe_ApplyMeasuredFloor(fx.id, sm, cnt, m),
+                                   XN_BAD_PARAM);
+                Snap now;
+                XN_CHECK_STATUS(takeSnap(m, &now));
+                XN_CHECK_TRUE(sameSnap(before, now));   // 失败路径不改写 stock
+            };
+            /* (a) 空指针 / 采样数与数组长度不一致。*/
+            XN_CHECK_STATUS_EQ(XnProbe_ApplyMeasuredFloor(fx.id, nullptr, 1, nullptr),
+                               XN_BAD_PARAM);      // 采样数组与模型皆空
+            expectBadParamUnchanged(nullptr, 1);              // 采样数组为空
+            expectBadParamUnchanged(&surf, 0);                // 采样数 = 0
+            /* (b) **无 `XN_PROBE_SURFACE` 采样**（残料类采样归既有入口 ⇒ 本入口拒）。*/
+            XnProbeSample resid = surf;
+            resid.kind = XN_PROBE_RESIDUAL;
+            resid.measured = 1.5;
+            expectBadParamUnchanged(&resid, 1);
+            /* (c) **被读浮点非有限**（`NaN` / `±Inf` ⇒ 一律拒，不夹值、不换缺省）。*/
+            XnProbeSample nanMeas = surf;
+            nanMeas.measured = kNan;
+            expectBadParamUnchanged(&nanMeas, 1);
+            XnProbeSample infMeas = surf;
+            infMeas.measured = kInf;
+            expectBadParamUnchanged(&infMeas, 1);
+            XnProbeSample nanPt = surf;
+            nanPt.pt.x = kNan;
+            expectBadParamUnchanged(&nanPt, 1);
+            /* (d) **坐标越界**（测点落在模型之外 ⇒ 无列可写）。*/
+            XnProbeSample oob = surf;
+            oob.pt = XnVec3{ 100.0, 2.0, 20.0 };
+            expectBadParamUnchanged(&oob, 1);
+            /* (e) 目标高度**低于该列当前基准面**（F = 0 ⇒ z < 0 ⇒ 只升不降）。*/
+            XnProbeSample below = surf;
+            below.measured = -1.0;
+            expectBadParamUnchanged(&below, 1);
+            /* (f) 目标高度**高于该列残料顶面**（T = 30 ⇒ z > 30 ⇒ 不得凭空造料）。*/
+            XnProbeSample above = surf;
+            above.measured = 35.0;
+            expectBadParamUnchanged(&above, 1);
+            /* (g) **同一列的多个采样互相矛盾** ⇒ 矛盾**在校验段**判 ⇒
+             *     **没有任何一列被写**（第一条采样本可合法落笔 ⇒ 若实现是"边校验
+             *     边写"，这里就会看到 F 被抬到 20 ⇒ **半写**）。*/
+            XnProbeSample two[2];
+            two[0] = surf;                                  // (1.0, 2.0) ⇒ 20.0
+            two[1] = surf;                                  // (1.1, 2.1) ⇒ **同列** ⇒ 25.0
+            two[1].pt = XnVec3{ 1.1, 2.1, 25.0 };
+            two[1].measured = kMeasZ2;
+            expectBadParamUnchanged(two, 2);
+            /* (g2) **同一条判据的"顺序变体"**：把两条采样的**高度次序调换**
+             *   （先 25.0、后 20.0）⇒ 若实现是"边校验边写"，第一条会把 F 抬到
+             *   25，第二条因"低于当前基准面"被拒 ⇒ 报的是 `XN_BAD_PARAM`（**错误码
+             *   与 (g) 一样**）⇒ **只有"失败后模型未改写"这一条能把两种实现分开**
+             *   ⇒ 这就是"矛盾必须在**校验段**判"的判别性证据。*/
+            XnProbeSample twoDesc[2];
+            twoDesc[0] = surf;                              // (1.0, 2.0) ⇒ 25.0（先落笔）
+            twoDesc[1] = surf;                              // (1.1, 2.1) ⇒ **同列** ⇒ 20.0
+            twoDesc[0].measured = kMeasZ2;
+            twoDesc[0].pt = XnVec3{ 1.0, 2.0, 25.0 };
+            twoDesc[1].pt = XnVec3{ 1.1, 2.1, 20.0 };
+            twoDesc[1].measured = kMeasZ;
+            expectBadParamUnchanged(twoDesc, 2);
+            /* (h) **预测来源的模型须拒**（实测不得覆盖预测 ⇒ 须从毛坯重建）。*/
+            XnStockModel* mPred = nullptr;
+            XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &mPred));
+            XN_REQUIRE_TRUE(mPred != nullptr);
+            XN_CHECK_STATUS(XnStockModel_SetSource(mPred, XN_STOCKSRC_PREDICTED));
+            Snap predBefore;
+            XN_CHECK_STATUS(takeSnap(mPred, &predBefore));
+            XN_CHECK_STATUS_EQ(XnProbe_ApplyMeasuredFloor(fx.id, &surf, 1, mPred),
+                               XN_BAD_PARAM);
+            Snap predAfter;
+            XN_CHECK_STATUS(takeSnap(mPred, &predAfter));
+            XN_CHECK_TRUE(sameSnap(predBefore, predAfter));
+            /* (i) **跨分区** ⇒ `XN_WRONG_PARTITION`（D-86），且模型原样。*/
+            XnStockModel* mPart = nullptr;
+            XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &mPart));
+            XN_REQUIRE_TRUE(mPart != nullptr);
+            Snap partBefore;
+            XN_CHECK_STATUS(takeSnap(mPart, &partBefore));
+            XN_CHECK_STATUS_EQ(XnProbe_ApplyMeasuredFloor(fx.id + 1, &surf, 1, mPart),
+                               XN_WRONG_PARTITION);
+            Snap partAfter;
+            XN_CHECK_STATUS(takeSnap(mPart, &partAfter));
+            XN_CHECK_TRUE(sameSnap(partBefore, partAfter));
+
+            /* ── ② **前置自证**：两个测点确实落在**同一列** ─────────────────────
+             * 否则 (g) 那条判据可能因**别的原因**通过 ⇒ 判据无效。证明方式走
+             * **纯读出面**：先在另一个模型上把 (1.0, 2.0) 的基准面抬到 20，再读
+             * (1.1, 2.1) ⇒ 若同列，读到的 F 也是 20（不依赖实现内部的换算公式）。*/
+            XnStockModel* mCell = nullptr;
+            XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &mCell));
+            XN_REQUIRE_TRUE(mCell != nullptr);
+            XN_CHECK_STATUS(XnProbe_ApplyMeasuredFloor(fx.id, &surf, 1, mCell));
+            XnStockProbe prCell;
+            memset(&prCell, 0, sizeof(prCell));
+            prCell.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+            XN_CHECK_STATUS(XnStockQuery_Probe(mCell, 1.1, 2.1, &prCell));
+            XN_CHECK_EQ(memcmp(&prCell.floorZ, &kMeasZ, sizeof(double)), 0);
+
+            /* ── ④ **确定性**：同输入两次 ⇒ 残料状态逐位相同（P6）────────────── */
+            XnStockModel* mDet1 = nullptr;
+            XnStockModel* mDet2 = nullptr;
+            XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &mDet1));
+            XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &mDet2));
+            XN_REQUIRE_TRUE(mDet1 != nullptr);
+            XN_REQUIRE_TRUE(mDet2 != nullptr);
+            XN_CHECK_STATUS(XnProbe_ApplyMeasuredFloor(fx.id, &surf, 1, mDet1));
+            XN_CHECK_STATUS(XnProbe_ApplyMeasuredFloor(fx.id, &surf, 1, mDet2));
+            Snap det1;
+            Snap det2;
+            XN_CHECK_STATUS(takeSnap(mDet1, &det1));
+            XN_CHECK_STATUS(takeSnap(mDet2, &det2));
+            XN_CHECK_TRUE(sameSnap(det1, det2));
+        }
+
         /* ── ④ 批处理变量：非有限 `value` ⇒ `XN_BAD_PARAM`（**既有守卫**）────── */
         XnBatchOpts bo;
         memset(&bo, 0, sizeof(bo));
@@ -1043,6 +1292,330 @@ XN_TEST(Unit, TemplateConstraintSemantics)
             XN_CHECK_STATUS(XnTemplate_Resolve(tmpl102, nullptr, arena, &set));
             sW102Params[0].minVal = 0.0;
             sW102Params[0].maxVal = 10.0;
+        }
+    }
+
+    /* ── W152：工位缺口对账（`XnWorkflow_ReportStationGaps`）─────────────────────
+     *
+     * **并入既有用例的理由**：L016 硬阈 12（`tests/Unit` 下的 `.cpp` 已满）⇒ 不得
+     * 新增测试文件；用例清单在 `tests/Framework/TestMain.cpp`（不在本组路权）
+     * ⇒ 不得新增 `XN_TEST` 名 ⇒ 本段并入 `Unit.TemplateConstraintSemantics`。
+     *
+     * **危害（23 篇 D-162 ③ / W148 ②）**：某**计划工位一条 Move 都不产** ⇒ 该工位
+     * **无** `XN_LINK_STATION` **标记** ⇒ **标记出现序号与计划工位号错位** ⇒ 写出器
+     * （按**标记出现序**取 G54 族）与仿真同口径 ⇒ **后一个**工位的档位被配给
+     * **前一个**工位的刀位 ⇒ **坐标系与实际装夹反过来**（偏 120.0 mm）⇒ 宿主此前
+     * **无法自省**（无任何公共面能报出"哪个工位没标记"）。本入口**只报告、绝不代偿**。
+     *
+     * **场景**：三个装夹（**装夹序** 0 / 1 / 2 ⇒ **计划工位号** 0 / 1 / 2），每个装夹
+     * 一道工序（工位 0 = 装夹 A、工位 1 = 装夹 B、工位 2 = 装夹 C）。刀路三态：
+     * **有 Move** / **空刀路**（`Count == 0`）/ **空指针**（`NULL`）。
+     */
+    {
+        /* ── 夹具：机床 + 刀具 + 三个装夹（**给定装夹序**） + 三个工序 ──────── */
+        auto makeJoint = [](XnJointType type, double dx, double dy, double dz,
+                            double lo, double hi) {
+            XnJoint j;
+            memset(&j, 0, sizeof(j));
+            j.type = type;
+            j.dir = XnVec3{ dx, dy, dz };
+            j.origin = XnVec3{ 0.0, 0.0, 0.0 };
+            j.minT = lo;
+            j.maxT = hi;
+            return j;
+        };
+        auto makeFrame = []() {
+            XnFrame f;
+            memset(&f, 0, sizeof(f));
+            f.origin = XnVec3{ 0.0, 0.0, 0.0 };
+            f.z = XnVec3{ 0.0, 0.0, 1.0 };
+            f.x = XnVec3{ 1.0, 0.0, 0.0 };
+            f.y = XnVec3{ 0.0, 1.0, 0.0 };
+            return f;
+        };
+
+        XnMachineOpts mOpts;
+        memset(&mOpts, 0, sizeof(mOpts));
+        mOpts.structSize = static_cast<int32_t>(sizeof(XnMachineOpts));
+        mOpts.name = "W152_TEST_MACHINE";
+        mOpts.chain.nJoints = 3;
+        mOpts.chain.joints[0] = makeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+        mOpts.chain.joints[1] = makeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+        mOpts.chain.joints[2] = makeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+        mOpts.chain.kin = XN_KIN_3AXIS;
+        mOpts.chain.toolFrame = makeFrame();
+        mOpts.chain.partFrame = makeFrame();
+        mOpts.spindle.rpmMin = 100;
+        mOpts.spindle.rpmMax = 10000;
+        mOpts.spindle.powerKw = 15.0;
+        mOpts.spindle.torqueNm = 50.0;
+        mOpts.spindle.orientable = 1;
+        mOpts.spindle.taper = 40;
+        mOpts.atc.capacity = 20;
+        mOpts.atc.nStations = 10;
+        mOpts.atc.initSta = 1;
+        mOpts.atc.random = 0;
+        XnHandle machine = XN_HANDLE_NULL;
+        XN_REQUIRE_TRUE(XnMachine_Create(fx.id, &mOpts, &machine) == XN_OK);
+
+        XnToolOpts tOpts;
+        memset(&tOpts, 0, sizeof(tOpts));
+        tOpts.structSize = static_cast<int32_t>(sizeof(XnToolOpts));
+        tOpts.number = 1;
+        tOpts.kind = XN_TOOL_MILL;
+        tOpts.geom = XN_GEOM_FLAT;
+        tOpts.dia = 10.0;
+        tOpts.fluteLen = 30;
+        tOpts.fluteZ = 3;
+        XnHandle tool = XN_HANDLE_NULL;
+        XN_REQUIRE_TRUE(XnTool_Create(fx.id, &tOpts, &tool) == XN_OK);
+
+        /* 装夹序 = 工位号的**权威来源**（12 篇 §3.1 排序键首键）⇒ 必须能显式指定。 */
+        static const char* kW152SetupNames[3] = {
+            "W152_SETUP_A", "W152_SETUP_B", "W152_SETUP_C"
+        };
+        XnHandle setups[3] = { XN_HANDLE_NULL, XN_HANDLE_NULL, XN_HANDLE_NULL };
+        XnHandle groups[3] = { XN_HANDLE_NULL, XN_HANDLE_NULL, XN_HANDLE_NULL };
+        XnHandle opHandles[3] = { XN_HANDLE_NULL, XN_HANDLE_NULL, XN_HANDLE_NULL };
+        for (int32_t i = 0; i < 3; ++i) {
+            XnSetup sOpts;
+            memset(&sOpts, 0, sizeof(sOpts));
+            sOpts.machine = machine;
+            sOpts.part = XN_HANDLE_NULL;
+            sOpts.stock.type = XN_STOCK_BLOCK;
+            sOpts.stock.frame = makeFrame();
+            sOpts.stock.size = XnVec3{ 10.0, 20.0, 30.0 };
+            sOpts.stock.solid = XN_HANDLE_NULL;
+            sOpts.fixture.solid = XN_HANDLE_NULL;
+            sOpts.fixture.clearance = XnVec3{ 0.0, 0.0, 0.0 };
+            sOpts.fixture.clampPt = -1;
+            sOpts.fixture.active = 0;
+            sOpts.fixtureSetup = XN_HANDLE_NULL;
+            sOpts.seq = i;                          // 装夹序 0 / 1 / 2
+            sOpts.name = kW152SetupNames[i];
+            XN_REQUIRE_TRUE(XnSetup_Create(fx.id, &sOpts, &setups[i]) == XN_OK);
+            XN_REQUIRE_TRUE(XnGroup_Create(fx.id, setups[i], XN_HANDLE_NULL, &groups[i]) == XN_OK);
+            XnOperation opOpts;
+            memset(&opOpts, 0, sizeof(opOpts));
+            opOpts.number = 0;                     // 建时由实现分配
+            opOpts.strategy = strat;
+            opOpts.tool = tool;
+            opOpts.group = XN_HANDLE_NULL;         // 建时由实现确定
+            opOpts.seq = 0;                        // 建时由实现分配
+            opOpts.enabled = 1;
+            opOpts.simulated = 0;
+            opOpts.stockAllow = 0.0;
+            opOpts.comment = nullptr;
+            opOpts.skipReason = XN_SKIP_NONE;
+            XN_REQUIRE_TRUE(XnOperation_Create(fx.id, groups[i], &opOpts, &opHandles[i]) == XN_OK);
+        }
+
+        /* 刀路三态：**有 Move** / **空刀路**（`Count == 0`）/ **空指针**。 */
+        auto makeMove = [](double x, double feed) {
+            XnMove m;
+            memset(&m, 0, sizeof(m));
+            m.structSize = static_cast<int32_t>(sizeof(XnMove));
+            m.kind = XN_MOVE_FEED;
+            m.tool = 1;
+            m.pt = XnVec3{ x, 0.0, 0.0 };
+            m.axis = XnAxis{ 0.0, 0.0, 1.0 };
+            m.feed = feed;
+            m.speedMode = XN_SPEED_RPM;
+            m.rpm = 800.0;
+            m.rpmMax = 0.0;
+            m.arcPlane = XN_ARC_NONE;
+            m.arcSense = XN_ARC_CCW;
+            m.comp = XN_COMP_OFF;
+            m.link = XN_LINK_NONE;
+            return m;
+        };
+        XnToolpath* pathFull = nullptr;            // 2 条 Move
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &pathFull) == XN_OK);
+        {
+            const XnMove m0 = makeMove(1.0, 100.0);
+            const XnMove m1 = makeMove(2.0, 100.0);
+            XN_CHECK_STATUS(XnToolpath_Push(pathFull, &m0));
+            XN_CHECK_STATUS(XnToolpath_Push(pathFull, &m1));
+        }
+        XnToolpath* pathEmpty = nullptr;           // `Count == 0`
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &pathEmpty) == XN_OK);
+        XnToolpath* pathOne = nullptr;             // 1 条 Move
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &pathOne) == XN_OK);
+        {
+            const XnMove m0 = makeMove(3.0, 100.0);
+            XN_CHECK_STATUS(XnToolpath_Push(pathOne, &m0));
+        }
+
+        auto makePair = [](XnHandle op, XnToolpath* p) {
+            XnOpPathPair pr;
+            memset(&pr, 0, sizeof(pr));
+            pr.structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+            pr.op = op;
+            pr.path = p;
+            return pr;
+        };
+
+        /* 三个场景（同一批工序，不同刀路配置 ⇒ 不同缺口集）。 */
+        XnOpPathPair reqOne[3] = { makePair(opHandles[0], pathFull),
+                                   makePair(opHandles[1], pathEmpty),
+                                   makePair(opHandles[2], pathOne) };
+        XnOpPathPair reqTwo[3] = { makePair(opHandles[0], pathEmpty),
+                                   makePair(opHandles[1], nullptr),
+                                   makePair(opHandles[2], pathOne) };
+        XnOpPathPair reqNone[3] = { makePair(opHandles[0], pathFull),
+                                    makePair(opHandles[1], pathFull),
+                                    makePair(opHandles[2], pathOne) };
+
+        /* ── ① **口径与门面同源**：计划入口给出的工位号 / 第一道参与工序下标，
+         *    必须与缺口记录**逐字一致**（两个入口**共用**同一份装夹归属与排序） ── */
+        XnHandle planOps[3] = { opHandles[0], opHandles[1], opHandles[2] };
+        XnStationPlanEntry plan[3];
+        memset(plan, 0, sizeof(plan));
+        int32_t nPlan = -1;
+        XN_CHECK_STATUS(XnWorkflow_PlanStations(fx.id, planOps, 3, plan, 3, &nPlan));
+        XN_CHECK_EQ(nPlan, 3);
+        XN_CHECK_EQ(plan[0].station, 0);
+        XN_CHECK_EQ(plan[1].station, 1);
+        XN_CHECK_EQ(plan[2].station, 2);
+
+        /* ── ② **缺口 = 1**（工位 1 一条 Move 都不产 ⇒ 该工位无标记） ────────── */
+        XnStationGap gaps[4];
+        memset(gaps, 0x5A, sizeof(gaps));
+        int32_t nGap = -1;
+        XN_CHECK_STATUS(XnWorkflow_ReportStationGaps(fx.id, reqOne, 3, gaps, 4, &nGap));
+        XN_CHECK_EQ(nGap, 1);
+        XN_CHECK_EQ(gaps[0].structSize, static_cast<long long>(sizeof(XnStationGap)));
+        XN_CHECK_EQ(gaps[0].station, 1);        // **计划工位号**（**不是**标记出现序）
+        XN_CHECK_EQ(gaps[0].opIndex, 1);        // 该工位**第一道参与工序**的下标
+        XN_CHECK_EQ(gaps[0].pad0, 0);
+        XN_CHECK_EQ(gaps[0].station, plan[1].station);   // 与**计划入口同源**
+        XN_CHECK_EQ(gaps[0].opIndex, plan[1].opIndex);
+
+        /* ── ③ **口径与写出器 / 仿真一致**：装配结果里的 `XN_LINK_STATION` **标记数**
+         *    必须 == **计划工位数 − 缺口数** ⇒ 写出器按**标记出现序**取 G54 档时，
+         *    "标记序"与"计划工位号"的错位**恰好**等于本入口报出的缺口 ────────── */
+        XnToolpath* asmOut = nullptr;
+        XN_REQUIRE_TRUE(XnToolpath_Create(arena, &asmOut) == XN_OK);
+        XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, reqOne, 3, asmOut, arena));
+        {
+            int32_t nMarks = 0;
+            for (int32_t i = 0; i < XnToolpath_Count(asmOut); ++i) {
+                const XnMove* mv = nullptr;
+                XN_REQUIRE_TRUE(XnToolpath_At(asmOut, i, &mv) == XN_OK);
+                XN_REQUIRE_TRUE(mv != nullptr);
+                if (mv->link == XN_LINK_STATION) {
+                    ++nMarks;
+                }
+            }
+            XN_CHECK_EQ(nMarks, 3 - nGap);      // 3 个工位 − 1 个缺口 = 2 个标记
+        }
+
+        /* ── ④ **缺口为零是合法结果**（`XN_OK` + `*n == 0` ⇒ **不是**"检查失败"） ── */
+        {
+            XnStationGap none[4];
+            memset(none, 0x5A, sizeof(none));
+            int32_t nNone = -1;
+            XN_CHECK_STATUS(XnWorkflow_ReportStationGaps(fx.id, reqNone, 3, none, 4, &nNone));
+            XN_CHECK_EQ(nNone, 0);
+        }
+
+        /* ── ⑤ **两个缺口 + 按 `station` 升序**（工位 0 空刀路、工位 1 空指针） ── */
+        {
+            XnStationGap two[4];
+            memset(two, 0x5A, sizeof(two));
+            int32_t nTwo = -1;
+            XN_CHECK_STATUS(XnWorkflow_ReportStationGaps(fx.id, reqTwo, 3, two, 4, &nTwo));
+            XN_CHECK_EQ(nTwo, 2);
+            XN_CHECK_EQ(two[0].station, 0);
+            XN_CHECK_EQ(two[0].opIndex, 0);
+            XN_CHECK_EQ(two[1].station, 1);
+            XN_CHECK_EQ(two[1].opIndex, 1);
+            XN_CHECK_TRUE(two[0].station < two[1].station);   // **升序**
+        }
+
+        /* ── ⑥ **两段式**：`cap` 不足 ⇒ `XN_OVERFLOW` + `*n` 写**需求数** + `buf`
+         *    **逐字节未改写**；`cap == 0`（**先问需求数**）⇒ 同一口径 ─────────── */
+        {
+            XnStationGap buf[4];
+            memset(buf, 0x5A, sizeof(buf));
+            XnStationGap ref[4];
+            memset(ref, 0x5A, sizeof(ref));
+            int32_t nNeed = -1;
+            XN_CHECK_STATUS_EQ(XnWorkflow_ReportStationGaps(fx.id, reqOne, 3, buf, 0, &nNeed),
+                               XN_OVERFLOW);
+            XN_CHECK_EQ(nNeed, 1);                              // **需求数**（不是写入数）
+            XN_CHECK_EQ(memcmp(buf, ref, sizeof(buf)), 0);      // `buf` 逐字节未改写
+
+            /* `buf == NULL` 且 `cap == 0` ⇒ 只取需求数（与计划入口同口径）。 */
+            int32_t nNeed2 = -1;
+            XN_CHECK_STATUS_EQ(XnWorkflow_ReportStationGaps(fx.id, reqOne, 3, nullptr, 0, &nNeed2),
+                               XN_OVERFLOW);
+            XN_CHECK_EQ(nNeed2, 1);
+
+            /* `cap` 恰好够 ⇒ `XN_OK` + 写入。 */
+            XnStationGap buf2[1];
+            memset(buf2, 0x5A, sizeof(buf2));
+            int32_t nOne = -1;
+            XN_CHECK_STATUS(XnWorkflow_ReportStationGaps(fx.id, reqOne, 3, buf2, 1, &nOne));
+            XN_CHECK_EQ(nOne, 1);
+            XN_CHECK_EQ(buf2[0].station, 1);
+        }
+
+        /* ── ⑦ **失败路径不改写调用方出参**（`XN_OVERFLOW` 除外——它必须写需求数） ── */
+        {
+            XnStationGap buf[4];
+            memset(buf, 0x5A, sizeof(buf));
+            XnStationGap ref[4];
+            memset(ref, 0x5A, sizeof(ref));
+
+            int32_t nBad = -1;
+            XN_CHECK_STATUS_EQ(XnWorkflow_ReportStationGaps(-1, reqOne, 3, buf, 4, &nBad),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(nBad, -1);                              // **`*n` 未被改写**
+            XN_CHECK_EQ(memcmp(buf, ref, sizeof(buf)), 0);
+
+            /* `structSize` 错配 ⇒ `XN_BAD_PARAM`（真正的版本错配 ⇒ 绝不按旧布局解释）。 */
+            XnOpPathPair badSs[3] = { reqOne[0], reqOne[1], reqOne[2] };
+            badSs[1].structSize = static_cast<int32_t>(sizeof(XnOpPathPair)) + 4;
+            int32_t nBad2 = -1;
+            XN_CHECK_STATUS_EQ(XnWorkflow_ReportStationGaps(fx.id, badSs, 3, buf, 4, &nBad2),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(nBad2, -1);
+            XN_CHECK_EQ(memcmp(buf, ref, sizeof(buf)), 0);
+
+            /* **跨分区** ⇒ `XN_WRONG_PARTITION`（与"悬空"是**两种病因**）。 */
+            int32_t nPart = -1;
+            XN_CHECK_STATUS_EQ(XnWorkflow_ReportStationGaps(fx.id + 1, reqOne, 3, buf, 4, &nPart),
+                               XN_WRONG_PARTITION);
+            XN_CHECK_EQ(nPart, -1);
+            XN_CHECK_EQ(memcmp(buf, ref, sizeof(buf)), 0);
+        }
+
+        /* ── ⑧ **确定性**（P6）：同输入两次 ⇒ 缺口记录**逐字节相同** ──────────── */
+        {
+            XnStationGap d1[4];
+            XnStationGap d2[4];
+            memset(d1, 0x5A, sizeof(d1));
+            memset(d2, 0x5A, sizeof(d2));
+            int32_t n1 = -1;
+            int32_t n2 = -1;
+            XN_CHECK_STATUS(XnWorkflow_ReportStationGaps(fx.id, reqOne, 3, d1, 4, &n1));
+            XN_CHECK_STATUS(XnWorkflow_ReportStationGaps(fx.id, reqOne, 3, d2, 4, &n2));
+            XN_CHECK_EQ(n1, n2);
+            XN_CHECK_EQ(memcmp(d1, d2, sizeof(d1)), 0);
+        }
+
+        /* ── ⑨ **悬空 ⇒ `XN_STALE_HANDLE` 原样传播**（与"跨分区"是**两种病因**）：
+         *    删掉装夹 B ⇒ 其下的组 / 工序**不被级联删除**（孤儿仍可读）⇒ 读装夹
+         *    时报悬空。⚠️ 放在**最后**（它破坏了装夹 B）。 ─────────────────── */
+        {
+            XN_CHECK_STATUS(XnSetup_Delete(setups[1]));
+            XnStationGap buf[4];
+            memset(buf, 0x5A, sizeof(buf));
+            int32_t nStale = -1;
+            XN_CHECK_STATUS_EQ(XnWorkflow_ReportStationGaps(fx.id, reqOne, 3, buf, 4, &nStale),
+                               XN_STALE_HANDLE);
+            XN_CHECK_EQ(nStale, -1);
         }
     }
 

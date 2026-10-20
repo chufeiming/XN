@@ -110,10 +110,29 @@
  *           做非有限校验属**过度校验**）。
  *         **哨兵记录（`XN_PROBE_NONE`）不判**：其浮点字段不承载语义且无入口
  *         读取 ⇒ 判它属过度校验（会误拒"尚未填写"的占位记录）。
+ *      ⑩ **追加式新入口 `XnProbe_ApplyMeasuredFloor`（rev5，2026-10-21，W150）**：
+ *         现象——`XnProbe_ApplyMeasured` **只消费** `XN_PROBE_RESIDUAL`（材料去除
+ *         口径）⇒ `XN_PROBE_SURFACE` / `XN_PROBE_TOOL` 被**静默忽略** ⇒ 仓内
+ *         **没有"抬高基准面"的消费路径**（`XnStockModel_SetFloor` 零生产调用方）。
+ *         处置——**追加式新入口**（+1 公共符号 ⇒ **ABI 基线由负责人重拍**；既有
+ *         `ApplyMeasured` 的语义**一个字未改** ⇒ 零 ABI 破坏、不触发 D-153 ③）：
+ *         `XN_PROBE_SURFACE` 的**实测面位置**逐列写成该列的**本地已加工基准面 F**
+ *         （`XnStockModel_SetFloor` 语义 ⇒ **只写 F**，T / B / `machined` /
+ *         体积账一概不动）⇒ **与 `ApplyMeasured` 是两件事、不可互相替代**
+ *         （两个写面混写 ⇒ 体积账与基准面语义纠缠 + 半写风险）。
+ *         **两段式**（先全量校验、后落笔）⇒ 失败时 `stock` **逐字节未改写**；
+ *         **同列矛盾在校验段判**（否则落笔段的第二次抬高会因 `z < F` 被拒 ⇒ 半写）。
+ *         **来源本入口自己改**（`SetFloor` 只写 F、不改来源）⇒ 落笔后显式置
+ *         `XN_STOCKSRC_MEASURED`；**预测来源的模型须拒**（实测不得覆盖预测）。
+ *         **口径待裁**：`XN_PROBE_SURFACE` 的 `measured` = **绝对面位置**这一读法
+ *         **冻结头未写死**（据 `Probe.h` 字段注释 + 10 篇 §3 推断）⇒ 已在交付报告
+ *         登记为待裁项（改动只落在本文件的一处取值上）。
+ *         **零消费者**：本入口在本波**无生产调用方** ⇒ **不是"功能已交付"**。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、core/thread、math/pos、geomprep/geomset、
  *           setup/setup、setup/stockquery（残料列级查询面与写入面）、plan/probe
- *  导出:   XnProbe_Result_Create、XnProbe_ApplyMeasured、XnProbe_Result_Summary
+ *  导出:   XnProbe_Result_Create、XnProbe_ApplyMeasured、XnProbe_ApplyMeasuredFloor、
+ *           XnProbe_Result_Summary
  *  不变量: 探测结果必带来源标识与设备标称精度；实测回写**只**在残料模型带来源
  *          标记后启用（预测来源的模型不得被贴权威标签——须从毛坯重建）；
  *          回写**失败不留半写状态**（先全量校验、后落笔）
@@ -121,6 +140,14 @@
  *          关系，不取全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev5  W150：**追加式新入口** `XnProbe_ApplyMeasuredFloor`
+ *                    （把**实测面**回写为残料的**本地已加工基准面 F**，走
+ *                    `XnStockModel_SetFloor` 语义）：**+1 公共符号** ⇒ **ABI
+ *                    基线须由负责人重拍**；既有 `XnProbe_ApplyMeasured` 的语义
+ *                    **一个字未改**（两个写面**不可互相替代** ⇒ 不混写）；两段式
+ *                    ⇒ 失败时 `stock` 逐字节未改写；同列矛盾在校验段判；来源由
+ *                    本入口自己置实测（预测来源须拒）；零结构体变更 ⇒ 零破坏性
+ *                    变更（不触发 D-153 ③）
  *      2026-10-20  rev4  W92：第三类浮点入参（D-94）——`XnProbe_Result_Create`
  *                    逐字段拒非有限采样值（`measured` / `nominal` / `pt.x` /
  *                    `pt.y` / `pt.z`，**哨兵记录不判**）⇒ `XN_BAD_PARAM`，置于
@@ -461,6 +488,169 @@ extern "C" XnStatus XnProbe_ApplyMeasured(int32_t part, XnStockModel* stock,
         }
     }
     /* 来源置"实测回写"（三态之一）；`predicted` 是它的派生量 ⇒ 恒为 0。*/
+    const XnStatus stSrc = XnStockModel_SetSource(stock, XN_STOCKSRC_MEASURED);
+    if (stSrc != XN_OK) {
+        return stSrc;
+    }
+    return XN_OK;
+}
+
+// ── 把实测面回写为残料的**本地已加工基准面**（追加式新入口）─────────────────
+//
+// **两个写面不可互相替代**（`Setup/StockQuery.h` rev9 / D-180 ③）：
+//   · `XnProbe_ApplyMeasured` = **材料去除口径**（`XN_PROBE_RESIDUAL` ⇒
+//     `XnStockModel_TrimColumn` ⇒ T / F / B 同步下移、**体积账扣减**）；
+//   · 本入口 = **基准面口径**（`XN_PROBE_SURFACE` ⇒ `XnStockModel_SetFloor`
+//     ⇒ **只写 F**，T / B / `machined` / 体积账**一概不动**）。
+// ⇒ **一个入口只做一种写面**：两者混写会让"体积账"与"基准面"语义纠缠，且
+// **半写**风险上升（两个写面的守卫不同 ⇒ 一个过、一个不过 ⇒ 模型改了一半）。
+// ⇒ **既有 `XnProbe_ApplyMeasured` 的语义一个字未改**（追加式，零 ABI 破坏）。
+//
+// **采用的口径（冻结头未写死，如实登记）**：
+//   · `XN_PROBE_SURFACE` 采样的 `measured` = **实测面位置（绝对 Z，工件系 mm）**
+//     ——它回答的是"该列已加工到哪个面" ⇒ 直接作为 `SetFloor` 的 `z`。
+//     `nominal` = **理论面位置**（同量纲 ⇒ 偏差 `measured − nominal` 有意义）。
+//   · **待裁**：冻结头未写死 `XN_PROBE_SURFACE` 的 `measured` 是"面位置"还是
+//     "厚度"；本实现按 10 篇 §3（实测回写 = 来源标记）与 `Probe.h` 的字段注释
+//     取"**面位置**"（与 `ApplyMeasured` 的"残余厚度"口径**互斥**）⇒ 若上游约定
+//     改口，改动只落在本文件的一处取值上。
+//
+// **失败不留半写状态**（`stock` 是就地更新的入参）：实现分**两段**——
+//   ① **校验段**：逐个采样校验（浮点有限、列在界内、目标高度落在 [F, T] 内、
+//      **同列量值不矛盾**），**一个字节都不写**；② **落笔段**：全部校验通过后
+//      才逐列抬高基准面，最后置来源。
+//   **同列矛盾必须在校验段判**：若放任到落笔段，同列的第二个 `SetFloor` 会因
+//   `z < F`（第一次已把 F 抬高到 z）被拒 ⇒ 模型改了一半 ⇒ **半写**。
+//   （口径照抄既有 `ApplyMeasured`：矛盾即**不可表达** ⇒ 报错，**不取均值、不挑一个**。）
+//
+// **来源归属**：**本入口自己改**——`SetFloor` 只写 F、**不改来源** ⇒ 落笔成功后
+// 显式置 `XN_STOCKSRC_MEASURED`（`predicted` 是它的派生量 ⇒ 恒为 0）。**预测来源
+// 的模型须拒**（`XN_BAD_PARAM`，须从毛坯重建）——**实测不得覆盖预测**（那会让
+// 预测与实测混账）；该闸门**先于任何落笔**判。
+//
+// **确定性（P6）**：遍历按**索引升序**；同列判定用**整数列下标**（不依赖哈希表
+// 迭代序）；无并行、无全局量 ⇒ 同输入两次**逐位相同**。
+extern "C" XnStatus XnProbe_ApplyMeasuredFloor(int32_t part, const XnProbeSample* samples,
+                                               int32_t n, XnStockModel* stock)
+{
+    if (stock == nullptr || samples == nullptr || n < 1) {
+        return XN_BAD_PARAM;                    // 空指针 / 采样数与数组长度不一致
+    }
+    /* 分区校验（**先于任何落笔**）：调用方声明的分区必须就是本线程当前所在的
+     * 分区；跨区 ⇒ `XN_WRONG_PARTITION`（见 `sCheckPartition`）。失败路径
+     * **不改写** `stock`（回写是就地更新，半写比不写更危险）。*/
+    const XnStatus stPart = sCheckPartition(part);
+    if (stPart != XN_OK) {
+        return stPart;
+    }
+    /* ① 来源闸门（L5 纪律）：**预测来源的模型不得被贴权威标签**——实测回写是
+     *    权威更新，预测模型必须**从毛坯重建**（`XnStockModel_Create`）后再来。
+     *    否则"上层再也显示不出未经仿真验证"这件事就不可逆了（06 篇 §4.6）。*/
+    XnStockSource src = XN_STOCKSRC_NONE;
+    if (XnStockQuery_Source(stock, &src) != XN_OK) {
+        return XN_BAD_PARAM;
+    }
+    if (src == XN_STOCKSRC_PREDICTED) {
+        return XN_BAD_PARAM;                    // 须从毛坯重建模型后再回写
+    }
+    /* ② 模型能力视图（网格尺寸 ⇒ 列下标可复算，用于越界判定与同列冲突检测）。*/
+    XnStockModelInfo info;
+    info.structSize = static_cast<int32_t>(sizeof(XnStockModelInfo));
+    if (XnStockQuery_Info(stock, &info) != XN_OK) {
+        return XN_BAD_PARAM;
+    }
+    if (!(info.cellXY > 0.0)) {
+        return XN_BAD_PARAM;                    // 非本实现创建的模型
+    }
+    /* ③ 表面类采样计数：无表面类采样 ⇒ 本入口无事可做（契约列为失败）。*/
+    int32_t nSurface = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        if (samples[i].kind == XN_PROBE_SURFACE) {
+            ++nSurface;
+        }
+    }
+    if (nSurface == 0) {
+        return XN_BAD_PARAM;                    // 无表面类采样
+    }
+
+    /* ── 校验段（**不写任何东西**）───────────────────────────────────────────
+     * 逐个表面类采样：① 浮点有限；② 列在界内；③ 目标高度落在该列的 [F, T] 内；
+     * ④ 同一列不得出现互相矛盾的量值。任一不通过 ⇒ 整体失败且 `stock` 原样。*/
+    for (int32_t i = 0; i < n; ++i) {
+        const XnProbeSample& sm = samples[i];
+        if (sm.kind != XN_PROBE_SURFACE) {
+            continue;                           // 只处理表面类采样
+        }
+        /* 有限性：**沿用族内口径**（`sProbeSampleFinite`：本入口消费的采样上的
+         * 5 个浮点字段逐个判非有限 ⇒ `NaN` / `±Inf` 一律拒，不夹值、不换缺省）。*/
+        if (!sProbeSampleFinite(&sm)) {
+            return XN_BAD_PARAM;                // 被读浮点非有限
+        }
+        /* 列下标：**抄 `src/Setup/StockQuery.cpp` 的 `locateColumn` 同款换算**
+         * （`floor((x − bbMin.x) / cellXY)`）——残料内部表示的公共摘要 `head` 是
+         * `XnStockModel` 的**首成员** ⇒ `info.bbMin` 与内部 `head.bbMin` 是
+         * **同一块内存** ⇒ 本入口算出的下标与写面（`SetFloor`）**必然一致**。
+         * 边界判定在 double 空间完成 ⇒ 不越界转换。*/
+        const double fi = std::floor((sm.pt.x - info.bbMin.x) / info.cellXY);
+        const double fj = std::floor((sm.pt.y - info.bbMin.y) / info.cellXY);
+        if (!(fi >= 0.0 && fi < static_cast<double>(info.nx))) {
+            return XN_BAD_PARAM;                // 列坐标越界（X）
+        }
+        if (!(fj >= 0.0 && fj < static_cast<double>(info.ny))) {
+            return XN_BAD_PARAM;                // 列坐标越界（Y）
+        }
+        /* 该列当前的 F（本地已加工基准面）与 T（残料顶）——与写面读的是同一列。*/
+        XnStockProbe probe;
+        probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+        if (XnStockQuery_Probe(stock, sm.pt.x, sm.pt.y, &probe) != XN_OK) {
+            return XN_BAD_PARAM;                // 模型不可查
+        }
+        const double z = sm.measured;           // 实测面位置（绝对 Z）
+        if (z < probe.floorZ) {
+            /* 实测面**低于**该列当前基准面 ⇒ 基准面只能升不能降 ⇒ 不可表达
+             * ⇒ 报错（**不自动修正**，AGENTS.md §3.3）。*/
+            return XN_BAD_PARAM;
+        }
+        if (z > probe.topZ) {
+            /* 实测面**高于**该列残料顶面 ⇒ 等于凭空造出一段材料 ⇒ 不可表达
+             * ⇒ 报错（不静默忽略、不改写模型）。*/
+            return XN_BAD_PARAM;
+        }
+        /* 同一列的多个表面采样：量值必须一致。一条列上只能落到一个基准面高度
+         * ⇒ 量值矛盾即**不可表达**，按"不可表达一律报错"处置（**不取均值、
+         * 不挑一个**）——**必须在校验段判**，否则落笔段的第二次抬高会因
+         * "低于当前基准面"被拒 ⇒ **半写**。*/
+        for (int32_t j = 0; j < i; ++j) {
+            const XnProbeSample& other = samples[j];
+            if (other.kind != XN_PROBE_SURFACE) {
+                continue;
+            }
+            const double oi = std::floor((other.pt.x - info.bbMin.x) / info.cellXY);
+            const double oj = std::floor((other.pt.y - info.bbMin.y) / info.cellXY);
+            if (oi == fi && oj == fj && other.measured != sm.measured) {
+                return XN_BAD_PARAM;            // 同列量值矛盾
+            }
+        }
+    }
+
+    /* ── 落笔段（全部校验通过 ⇒ 此处不再失败）───────────────────────────────*/
+    for (int32_t i = 0; i < n; ++i) {
+        const XnProbeSample& sm = samples[i];
+        if (sm.kind != XN_PROBE_SURFACE) {
+            continue;
+        }
+        /* 逐列抬高**本地已加工基准面 F**：只写 F ⇒ 残料顶面、该列自身切到的
+         * 最低面、`machined` 标记、材料与体积账**一概不动**。
+         * 同列的重复采样（量值一致）在这里是**幂等**的（`z == F` ⇒ 无副作用）。*/
+        const XnStatus stFloor = XnStockModel_SetFloor(stock, sm.pt.x, sm.pt.y,
+                                                       sm.measured);
+        if (stFloor != XN_OK) {
+            return stFloor;                     // 理论上不可达（校验段已查过）
+        }
+    }
+    /* 来源置"实测回写"（三态之一）；`predicted` 是它的派生量 ⇒ 恒为 0。
+     * `SetSource` 只在"当前来源是预测"时拒绝权威标签——该态**已在上面拒绝**
+     * ⇒ 此处必成功。*/
     const XnStatus stSrc = XnStockModel_SetSource(stock, XN_STOCKSRC_MEASURED);
     if (stSrc != XN_OK) {
         return stSrc;

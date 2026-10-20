@@ -41,6 +41,12 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev6  负责人（D-183 ③）：**订正 `XnStockModel.source` 的注释**——
+ *                       曾写"`XnStockSource` 三态：0=预测 1=仿真权威 2=实测"，**三项全错**
+ *                       （真值：`XN_STOCKSRC_NONE`(0) 是**哨兵**「来源未指定、非法值、
+ *                       实现须拒绝」、`PREDICTED`(1)、`SIMULATED`(2)、`MEASURED`(3)
+ *                       ⇒ 是**三态 + 一个哨兵**，不是三态）⇒ 按真值订正
+ *                       ——**纯注释，零 ABI**
  *      2026-10-20  rev5  W98（负责人）：`XnStockModel_Stats` 的**包围盒**非有限改为
  *                       拒收（`XN_BAD_PARAM`，只报错不修正，失败时出参逐字节未改写）
  *                       ——rev4 的"如实透传"理由（"不参与算术"）对 `bbMin`/`bbMax`
@@ -180,9 +186,17 @@ typedef struct XnStockModel {
     XnVec3   bbMax;       ///< 覆盖包围盒最大角
     double   residualVol; ///< 剩余材料体积（mm³）
     double   removedVol;  ///< 已去除材料体积（mm³）
-    int32_t  source;      ///< 残料来源（`XnStockSource` 三态：0=预测 1=仿真权威 2=实测）
+    int32_t  source;      ///< 残料来源（`XnStockSource`：**三态 + 一个哨兵**——
+                           ///< `XN_STOCKSRC_NONE`(0) 是**哨兵**（来源未指定；**非法值**，
+                           ///< 实现须拒绝）、`XN_STOCKSRC_PREDICTED`(1) 预测更新、
+                           ///< `XN_STOCKSRC_SIMULATED`(2) 仿真权威更新、
+                           ///< `XN_STOCKSRC_MEASURED`(3) 实测回写）
                            ///< **rev2 追加**；`XnStockSource` 定义在
                            ///< `Setup/StockQuery.h`（L5 同目录）
+                           ///< **rev6 订正（D-183 ③）**：本注释曾写成"三态：0=预测
+                           ///< 1=仿真权威 2=实测"——**三项全错**（真值是 1/2/3；且 0 是
+                           ///< 「来源未指定」的**哨兵**，**不是**「预测」）⇒ 按上列订正
+                           ///< ——**纯注释，零 ABI**
 } XnStockModel;
 
 /**

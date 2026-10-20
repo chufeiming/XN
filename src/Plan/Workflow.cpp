@@ -119,7 +119,7 @@
  *           setup/setup、plan/template、plan/workflow
  *  导出:   XnWorkflow_Order、XnWorkflow_Check、XnWorkflow_SetEnabled、
  *          XnWorkflow_SetSkip、XnWorkflow_Evaluate、XnWorkflow_PlanStations、
- *          XnWorkflow_AssembleStations
+ *          XnWorkflow_AssembleStations、XnWorkflow_ReportStationGaps
  *  不变量: 排序结果中同一装夹的工序连续（不同装夹不混排）；抑制 / 跳过不改变
  *          任何工艺参数（只改标志与跳过原因）；**跳过原因的唯一真源是工序
  *          属性上的 skipReason**（持久），侧表只存不持久的说明文本；报告中每条
@@ -129,10 +129,33 @@
  *          **工位装配**：拼接顺序**由本层定**（与计划**同一排序口径**）⇒ 调用方
  *          不能自行决定工序先后；**每个产出 Move 的工位恰好一个** `XN_LINK_STATION`
  *          **标记**（出现序 == 工位号，0 起）；除该标记的 `link` 外，**所有 Move
- *          字段逐位原样搬运**（坐标 / 刀轴 / 进给 / 转速 / 补偿一概不动）
+ *          字段逐位原样搬运**（坐标 / 刀轴 / 进给 / 转速 / 补偿一概不动）；
+ *          **工位缺口对账**：**只报告、绝不代偿**（不改刀路、不补标记、不重排工位）；
+ *          工位归属与工位号**复用**计划 / 装配的**同一份**口径 ⇒ 报出的 `station`
+ *          是**计划工位号**（0 起），**不是**标记出现序；**缺口为零是合法结果**
+ *          （`XN_OK` + `*n == 0`）
  *  线程:   ctx-confined（数据；说明文本侧表在引擎级共享，初始化期写、运行期读写）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev7  W152：新增**工位缺口对账**入口 `XnWorkflow_ReportStationGaps`
+ *                         （`XnStationGap` 为记录载体）——**只报告、绝不代偿**的
+ *                         **只读**入口：报告哪些**计划工位一条 Move 都不产** ⇒ 其
+ *                         `XN_LINK_STATION` **标记缺失** ⇒ **标记出现序号与计划工位号
+ *                         错位**（写出器 / 仿真按**标记出现序**取 G54 族 ⇒ 后一个
+ *                         工位的档位会被配给前一个工位的刀位 ⇒ 坐标系与实际装夹
+ *                         **反过来**）。**工位归属与工位号复用** `sCollectStationRecs`
+ *                         / `sSortStations`（**与计划 / 装配同一份实现** ⇒ 口径必然
+ *                         一致）；缺口记录按 `station` **升序**输出（与既有排序口径
+ *                         一致）；**两段式**（`cap` 不足 ⇒ `XN_OVERFLOW` + `*n` 写
+ *                         **需求数**、`buf` **逐字节未改写**）。⚠️ **零消费者**：本波
+ *                         **无生产调用方**（消费路径在宿主侧）⇒ **不是"功能已交付"**。
+ *                         ⚠️ **共享助手的错误码传播口径变更（对外行为不变）**：
+ *                         `sCollectStationRecs` 改为**原样传播** L5 读入口的失败码
+ *                         （`XN_STALE_HANDLE` / `XN_WRONG_PARTITION`）⇒ 既有两个
+ *                         入口（计划 / 装配）在调用点把"悬空"**映射回** `XN_BAD_PARAM`
+ *                         ⇒ **对外行为逐字不变**（既有断言一条未动）；新的对账入口
+ *                         则**原样传播** `XN_STALE_HANDLE`（宿主要能分辨"悬空"与
+ *                         "跨分区"两种病因）。
  *      2026-10-21  rev6  W125：新增**工位程序装配**入口 `XnWorkflow_AssembleStations`
  *                         （`XnOpPathPair` 为入参载体）——**"多工序 → 一条 IR"的拼接层
  *                         落地**：按**装夹顺序**把多道工序的刀路首尾相接进 `out`，并
@@ -424,8 +447,14 @@ struct XnAsmInfo {
 /// @param[in]  ops  工序句柄数组。
 /// @param[in]  nOps 数组长度。
 /// @param[out] recs 接收站位记录（长度 = `nOps`；**由调用方预分配**）。
-/// @return XnStatus 成功返回 `XN_OK`；`XN_BAD_PARAM`（空句柄 / 句柄**悬空**）；
+/// @return XnStatus 成功返回 `XN_OK`；`XN_BAD_PARAM`（空句柄）；
+///         `XN_STALE_HANDLE`（句柄**悬空**——**原样传播**，rev7/W152）；
 ///         `XN_WRONG_PARTITION`（句柄**属别的分区**——与"悬空"是**两种病因**）。
+/// @note **rev7（W152）**：本助手**原样传播** L5 读入口的失败码（`XN_STALE_HANDLE`
+///       / `XN_WRONG_PARTITION`）⇒ **调用方各自决定对外的错误码**：计划 / 装配两个
+///       既有入口按**其既有文档**把"悬空"报成 `XN_BAD_PARAM`（**对外行为逐字
+///       不变**）；新的**缺口对账**入口则**原样传播** `XN_STALE_HANDLE`（宿主需要
+///       能分辨"悬空"与"跨分区"两种病因）。**归属口径本身一字未动**。
 XnStatus sCollectStationRecs(int32_t part, const XnHandle* ops, int32_t nOps, XnStationRec* recs)
 {
     for (int32_t i = 0; i < nOps; ++i) {
@@ -439,17 +468,17 @@ XnStatus sCollectStationRecs(int32_t part, const XnHandle* ops, int32_t nOps, Xn
         XnOperation o;
         const XnStatus stOp = XnOperation_Ask(op, &o);
         if (stOp != XN_OK) {
-            return (stOp == XN_WRONG_PARTITION) ? XN_WRONG_PARTITION : XN_BAD_PARAM;
-        }                                        // 句柄悬空 ⇒ XN_BAD_PARAM
+            return stOp;                        // 句柄悬空 ⇒ XN_STALE_HANDLE（**原样传播**）
+        }
         XnGroup g;
         const XnStatus stGrp = XnGroup_Ask(o.group, &g);
         if (stGrp != XN_OK) {
-            return (stGrp == XN_WRONG_PARTITION) ? XN_WRONG_PARTITION : XN_BAD_PARAM;
+            return stGrp;                       // 同上（悬空 / 跨分区）
         }
         XnSetup s;
         const XnStatus stSetup = XnSetup_Ask(g.setup, &s);
         if (stSetup != XN_OK) {
-            return (stSetup == XN_WRONG_PARTITION) ? XN_WRONG_PARTITION : XN_BAD_PARAM;
+            return stSetup;                     // 同上（悬空 / 跨分区）
         }
         recs[i].setup = g.setup;
         recs[i].setupSeq = s.seq;
@@ -1026,7 +1055,9 @@ extern "C" XnStatus XnWorkflow_PlanStations(int32_t part, const XnHandle* ops, i
     const XnStatus stRecs = sCollectStationRecs(part, ops, nOps, recs);
     if (stRecs != XN_OK) {
         XnArena_Destroy(scratch);
-        return stRecs;                         // 空句柄 / 悬空 ⇒ BAD_PARAM；跨分区 ⇒ WRONG_PARTITION
+        /* **悬空 ⇒ `XN_BAD_PARAM`**（本入口的**既有**对外口径；rev7 前由共享助手
+         * 直接给出该映射）⇒ **对外行为逐字不变**；跨分区 ⇒ `XN_WRONG_PARTITION`。*/
+        return (stRecs == XN_STALE_HANDLE) ? XN_BAD_PARAM : stRecs;
     }
 
     /* ── ④ 排序（工位序 → 工位内序 → 调用方下标） ⇒ 计划按工位顺序排列 ── */
@@ -1154,7 +1185,9 @@ extern "C" XnStatus XnWorkflow_AssembleStations(int32_t part, const XnOpPathPair
     /* ── ③ 装夹归属（**与工位计划同一份实现** ⇒ 两者的工位口径必然一致） ─── */
     const XnStatus stRecs = sCollectStationRecs(part, ops, nItems, recs);
     if (stRecs != XN_OK) {
-        return stRecs;                          // 空句柄 / 悬空 ⇒ BAD_PARAM；跨分区 ⇒ WRONG_PARTITION
+        /* **悬空 ⇒ `XN_BAD_PARAM`**（本入口的**既有**对外口径；rev7 前由共享助手
+         * 直接给出该映射）⇒ **对外行为逐字不变**；跨分区 ⇒ `XN_WRONG_PARTITION`。*/
+        return (stRecs == XN_STALE_HANDLE) ? XN_BAD_PARAM : stRecs;
     }
 
     /* ── ④ 排序（**复用** `sSortStations`）⇒ 拼接顺序**由本层定** ────────── */
@@ -1215,5 +1248,159 @@ extern "C" XnStatus XnWorkflow_AssembleStations(int32_t part, const XnOpPathPair
             }
         }
     }
+    return XN_OK;
+}
+
+// ── 工位缺口对账：**只报告、绝不代偿**（rev7，W152）──────────────────────────
+//
+// **危害（23 篇 D-162 ③ / W148 ②）**：`XN_LINK_STATION` 标记的语义是"工位序号 =
+// 该标记在刀路中的**出现序号**，0 起"⇒ 写出器（`src/Post/Emitter.cpp` 的 G54 族
+// 选择一带）与仿真（`src/Sim/StationIndex.h`）都按**标记出现序**取工位档位 ⇒ 若某个
+// **计划工位一条 Move 都不产** ⇒ 该工位**无标记** ⇒ ⇒ **标记出现序号与计划工位号
+// 错位** ⇒ 写出器把**后一个**工位的 G54 档配给**前一个**工位的刀位 ⇒ **坐标系与
+// 实际装夹反过来**（W118 §2.5 的危害实例：偏 120.0 mm）⇒ **宿主无法自省**（此前
+// 没有任何公共面能报出"哪个工位没标记"）。
+//
+// **本入口只报告、绝不代偿**：它**不改**任何刀路、**不补**标记、**不**重排工位 ⇒
+// 修不修由宿主决定（宿主可自行补一条 `XN_LINK_STATION` 标记，或重排计划）。
+// ⚠️ **表述不得写成"已解决"**：本入口只让危害**可观测**，**不消除**危害
+// （23 篇 D-162 ③ 的裁定原文）。
+//
+// **口径必然与写出器 / 仿真一致**（本波的关键约束）：工位归属与工位号**复用**
+// `sCollectStationRecs` / `sSortStations`——与 `XnWorkflow_PlanStations`（计划）和
+// `XnWorkflow_AssembleStations`（打标）**同一份实现** ⇒ 同一份排序、同一份装夹归属
+// ⇒ 报出的 `station` 是**计划工位号**（0 起），而写出器取档用的是**标记序** ⇒
+// **两者的错位正是本入口要暴露的东西**（⇒ **不要**把 `station` 写成"标记序"）。
+//
+// **判定**：某计划工位**一条 Move 都不产**（其全部工序的刀路皆 `NULL` 或 `Count == 0`）
+// ⇒ 该工位**无标记**。该判据与 `XnWorkflow_AssembleStations` 的标记落点判据
+// **同一条**（标记落在"该工位的第一条**实际** Move"上 ⇒ 工位无 Move ⇒ 无落点）。
+extern "C" XnStatus XnWorkflow_ReportStationGaps(int32_t part, const XnOpPathPair* req,
+                                                  int32_t nReq, XnStationGap* buf,
+                                                  int32_t cap, int32_t* n)
+{
+    /* ── ① 入参校验（**任何落笔之前** ⇒ 失败时 `buf` / `*n` 逐字节未改写） ──── */
+    if (part < 0 || nReq < 0 || cap < 0) {
+        return XN_BAD_PARAM;
+    }
+    if (req == nullptr && nReq > 0) {
+        return XN_BAD_PARAM;                   // 有条目却没数组
+    }
+    if (buf == nullptr && cap > 0) {
+        return XN_BAD_PARAM;                   // 有容量却没接收数组
+    }
+    if (n == nullptr) {
+        return XN_BAD_PARAM;                   // 计数出参是**两段式契约**的载体 ⇒ 不可空
+    }
+    for (int32_t i = 0; i < nReq; ++i) {
+        /* `structSize`：**接受 0**（未设置，视同当前版本）**或** `sizeof`；其它值
+         * 是**真正的版本错配** ⇒ 拒（**绝不**静默按旧布局解释；与装配入口同口径）。*/
+        const int32_t ss = req[i].structSize;
+        if (ss != 0 && ss != static_cast<int32_t>(sizeof(XnOpPathPair))) {
+            return XN_BAD_PARAM;
+        }
+    }
+    if (nReq == 0) {
+        *n = 0;                                 // 空程序：**合法状态**（无缺口）
+        return XN_OK;
+    }
+
+    /* ── ② 工作区（临时 Arena；用完即释放）──────────────────────────────── */
+    XnArena* scratch = nullptr;                // 临时 Arena（用完即释放）
+    XnStatus st = XnArena_Create(&scratch, nullptr);
+    if (st != XN_OK) {
+        return st;                              // XN_OOM
+    }
+    XnStationRec* recs = nullptr;
+    st = sAllocArray<XnStationRec>(scratch, nReq, &recs);
+    if (st != XN_OK) {
+        XnArena_Destroy(scratch);
+        return st;                              // XN_OOM（配额不足）
+    }
+    XnHandle* ops = nullptr;
+    st = sAllocArray<XnHandle>(scratch, nReq, &ops);
+    if (st != XN_OK) {
+        XnArena_Destroy(scratch);
+        return st;
+    }
+    XnStationGap* gaps = nullptr;              // 缺口暂存（**暂不写调用方缓冲**）
+    st = sAllocArray<XnStationGap>(scratch, nReq, &gaps);
+    if (st != XN_OK) {
+        XnArena_Destroy(scratch);
+        return st;
+    }
+    for (int32_t i = 0; i < nReq; ++i) {
+        ops[i] = req[i].op;                     // 工序句柄（装夹归属的查询键）
+    }
+
+    /* ── ③ 装夹归属（**与计划 / 装配同一份实现** ⇒ 三者的工位口径必然一致） ── */
+    const XnStatus stRecs = sCollectStationRecs(part, ops, nReq, recs);
+    if (stRecs != XN_OK) {
+        XnArena_Destroy(scratch);
+        return stRecs;                          // 空句柄 ⇒ BAD_PARAM；跨分区 ⇒ WRONG_PARTITION；
+    }                                            // 悬空 ⇒ **XN_STALE_HANDLE 原样传播**
+
+    /* ── ④ 排序（**复用** `sSortStations`）⇒ 工位序与计划 / 装配**逐位一致** ── */
+    sSortStations(recs, nReq);
+
+    /* ── ⑤ 扫描遍（**零写入到调用方缓冲**）：逐工位判定"是否一条 Move 都不产" ── */
+    int32_t nGap = 0;                           // 缺口数（需求数）
+    int32_t station = -1;                       // 计划工位号（0 起，与计划入口同口径）
+    XnHandle curSetup = XN_HANDLE_NULL;
+    int32_t stationHasMove = 0;                 // 1 = 本工位已见到**至少一条** Move
+    int32_t stationFirstOp = -1;                // 本工位**第一道参与工序**（调用方下标）
+    for (int32_t k = 0; k < nReq; ++k) {
+        const XnStationRec& r = recs[k];
+        if (station < 0 || r.setup != curSetup) {
+            /* **收尾上一个工位**（它一条 Move 都不产 ⇒ **缺口**）。*/
+            if (station >= 0 && stationHasMove == 0) {
+                gaps[nGap].structSize = static_cast<int32_t>(sizeof(XnStationGap));
+                gaps[nGap].station = station;
+                gaps[nGap].opIndex = stationFirstOp;
+                gaps[nGap].pad0 = 0;
+                ++nGap;
+            }
+            ++station;                          // 工位号：按装夹顺序连续编号（0 起）
+            curSetup = r.setup;
+            stationHasMove = 0;
+            stationFirstOp = r.callerIdx;       // 该工位的**第一道参与工序**
+        }
+        const XnToolpath* p = req[r.callerIdx].path;
+        if (p != nullptr) {
+            const int32_t cnt = XnToolpath_Count(p);
+            for (int32_t i = 0; i < cnt; ++i) {
+                const XnMove* mv = nullptr;
+                if (XnToolpath_At(p, i, &mv) != XN_OK || mv == nullptr) {
+                    XnArena_Destroy(scratch);
+                    return XN_BAD_PARAM;         // 刀路不可读（与装配入口同口径）
+                }
+            }
+            if (cnt > 0) {
+                stationHasMove = 1;             // 本工位**产出了 Move** ⇒ 有标记落点
+            }
+        }
+    }
+    /* **收尾最后一个工位**（与循环内的收尾**同一条**判据）。*/
+    if (station >= 0 && stationHasMove == 0) {
+        gaps[nGap].structSize = static_cast<int32_t>(sizeof(XnStationGap));
+        gaps[nGap].station = station;
+        gaps[nGap].opIndex = stationFirstOp;
+        gaps[nGap].pad0 = 0;
+        ++nGap;
+    }
+
+    /* ── ⑥ 容量检查（**两段式失败契约**：需求数写 `*n`；`buf` **不改写**）────── */
+    if (cap < nGap) {
+        *n = nGap;                              // **需求数**（不是写入数）
+        XnArena_Destroy(scratch);
+        return XN_OVERFLOW;
+    }
+
+    /* ── ⑦ 落笔遍：暂存 → 调用方缓冲（**按 `station` 升序**，天然有序）────── */
+    for (int32_t i = 0; i < nGap; ++i) {
+        buf[i] = gaps[i];
+    }
+    *n = nGap;
+    XnArena_Destroy(scratch);
     return XN_OK;
 }

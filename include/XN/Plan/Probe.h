@@ -3,7 +3,8 @@
  *------------------------------------------------------------------------------
  *  文件:   Probe.h
  *  模块:   plan（L11 工艺规划） / probe（探测与在机补偿预留）
- *  职责:   探测数据契约与"实测残料"回写残料模型的接口（本期仅定义接口）
+ *  职责:   探测数据契约与"实测残料"回写残料模型的接口（**回写入口为真实实现**；
+ *          **待建的只有设备接入与协议本身**）
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -52,13 +53,33 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、math/pos、geomprep/geomset、setup/setup
  *  导出:   XnProbeKind、XnProbeSample、XnProbeResult、XnProbeSummary、
- *          XnProbe_Result_Create、XnProbe_ApplyMeasured、XnProbe_Result_Summary
+ *          XnProbe_Result_Create、XnProbe_ApplyMeasured、XnProbe_ApplyMeasuredFloor、
+ *          XnProbe_Result_Summary
  *  不变量: 探测结果**必带来源标识与设备标称精度**（无来源的实测数据不可采信）；
- *          实测回写**只**在残料模型带来源标记的接口落地后启用（当前不启用）；
- *          本期入口返回 `XN_NOT_IMPLEMENTED`，**不产出**任何残料更新
+ *          实测回写**只**经残料模型的写面落地（`XnProbe_ApplyMeasured` 走**材料去除**口径、
+ *          `XnProbe_ApplyMeasuredFloor` 走**基准面**口径 ⇒ **两写面不可互相替代**）；
+ *          两个回写入口**均为真实实现**，**不返回** `XN_NOT_IMPLEMENTED`；
+ *          `XnProbe_ApplyMeasuredFloor` **拒收**来源为「预测」的残料模型（实测不得覆盖预测）
  *  线程:   ctx-confined（纯数据头；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev4  负责人（D-183 ③）：**订正三处与 rev2 自相矛盾的注记**——
+ *                    ① 「职责」行曾写"（本期仅定义接口）"，而 rev2 已把
+ *                    `XnProbe_ApplyMeasured` 改为**真实实现** ⇒ 订正为"回写入口为真实
+ *                    实现；**待建的只有设备接入与协议本身**"；
+ *                    ② 「不变量」段曾写"实测回写**只**在残料模型带来源标记的接口落地后
+ *                    启用（**当前不启用**）"与"本期入口返回 `XN_NOT_IMPLEMENTED`，
+ *                    **不产出**任何残料更新"——两行**均与 rev2 冲突**，且**与实现不符**
+ *                    ⇒ 订正为「两入口均为真实实现、**不返回** `XN_NOT_IMPLEMENTED`；
+ *                    两写面（材料去除 / 基准面）**不可互相替代**；
+ *                    `XnProbe_ApplyMeasuredFloor` 拒收预测来源」；
+ *                    **纯注释，零 ABI**
+ *      2026-10-21  rev3  W150：**追加式新入口** `XnProbe_ApplyMeasuredFloor`
+ *                    （把**实测面**回写为残料的**本地已加工基准面 F**，走
+ *                    `XnStockModel_SetFloor` 语义）：**+1 公共符号** ⇒ **ABI
+ *                    基线须由负责人重拍**；**既有 `XnProbe_ApplyMeasured` 的语义
+ *                    一个字未改**（两个写面**不可互相替代** ⇒ 不混写）；零结构体
+ *                    变更 ⇒ 零破坏性变更（不触发 D-153 ③）
  *      2026-10-20  rev2  W92：补**第三类浮点入参**的契约（D-94，纯注释、零
  *                    ABI）：`XnProbe_Result_Create` 拒非有限采样浮点字段、
  *                    `XnProbe_Result_Summary` 拒非有限 `measured` / `nominal`
@@ -182,6 +203,36 @@ XnStatus XnProbe_Result_Create(int32_t part, const XnProbeSample* samples, int32
  */
 XnStatus XnProbe_ApplyMeasured(int32_t part, XnStockModel* stock,
                                const XnProbeResult* meas, XnArena* arena);
+
+/**
+ * @brief 把**实测面**回写为残料的**本地已加工基准面**（机测量闭环的一环）。[STABLE]
+ * @param[in]     part    所属分区号。
+ * @param[in]     samples 实测采样数组（**至少一条** `XN_PROBE_SURFACE` 采样）。
+ * @param[in]     n       `samples` 的长度（>= 1）。
+ * @param[in,out] stock   残料模型（可写）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法、采样数与数组长度不一致、**无 `XN_PROBE_SURFACE` 采样**、
+ *         任一**被读**浮点非有限、坐标越界、目标高度**低于该列当前基准面**或**高于该列
+ *         残料顶面**、或**同一列的多个采样互相矛盾**。
+ * @retval XN_WRONG_PARTITION `part` 与 `stock` 所属分区不一致。
+ * @note **本入口只写「基准面」，不写材料账**：它把每个 `XN_PROBE_SURFACE` 采样的
+ *       **实测高度**抬为该列的**本地已加工基准面 F**（`XnStockModel_SetFloor` 语义）⇒
+ *       **不改**残料顶面、**不改**该列自身切到的最低面、**不改**材料与体积账 ⇒ **与
+ *       `XnProbe_ApplyMeasured`（材料去除口径）是两件事**，**不可互相替代**。
+ * @note **来源三态**：本入口把残料来源置为**实测**（`XN_STOCKSRC_MEASURED`）⇒
+ *       `predicted` 随之降为 0 ⇒ 该残料此后**是清根的唯一权威依据**（06 篇 §4.6 的权威
+ *       路径；**06 篇 §4.6 目前只有预测 / 权威两行，「实测」第三态待补**——决策侧见 D-15）。
+ * @note **预测来源的模型须先从毛坯重建**：本入口**拒绝**来源为「预测」的模型
+ *       （`XN_BAD_PARAM`）——**实测不得覆盖预测**（那会让预测与实测混账）。
+ * @note **两段式**：**先全量校验、后落笔** ⇒ 失败时 `stock` **逐字节未改写**（含"同一列的
+ *       多个采样互相矛盾"——必须在校验段判，否则落笔段的第二次抬高会因"低于当前基准面"
+ *       被拒 ⇒ **半写**）。
+ * @note **零消费者（2026-10-21，负责人登记）**：本入口在本波**无生产调用方**（其消费路径
+ *       是宿主侧的机测量闭环）⇒ **不是"功能已交付"**。
+ * @see XnProbe_ApplyMeasured
+ */
+XnStatus XnProbe_ApplyMeasuredFloor(int32_t part, const XnProbeSample* samples, int32_t n,
+                                    XnStockModel* stock);
 
 /**
  * @brief 汇总一次探测结果的偏差统计。[STABLE]

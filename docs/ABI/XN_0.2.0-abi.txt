@@ -780,7 +780,7 @@ XnZLevelRef.XN_ZLEVEL_REF_REGION = 2
 XnZLevelRef.XN_ZLEVEL_REF_STOCK = 3
 XnZLevelRef.XN_ZLEVEL_REF_TOP = 1
 
-[STRUCT] 219
+[STRUCT] 220
 XnAllowOpts { int32_t structSize ; int32_t nFaceWeight ; int32_t nFaces ; int32_t pad0 ; double toolREff ; double apMin ; double tSurface ; const int32_t* faces ; const double* faceWeight ; XnHandle stock }
 XnArcFit { int32_t structSize ; int32_t arcFull ; int32_t reserved0 ; int32_t reserved1 ; XnVec3 center ; double radius ; double maxDevMm ; double sweepDeg ; double sweepErrDeg }
 XnArchiveContent { int32_t structSize ; XnArchiveMeta meta ; int32_t nMarks ; int32_t reserved0 ; const XnArchiveMark* marks ; XnBytes payload }
@@ -960,6 +960,7 @@ XnSpeedIn { int32_t structSize ; double vcTarget ; double dia ; int32_t teeth ; 
 XnSpeedOut { int32_t structSize ; double rpm ; double vcActual ; double feed ; double aeMaxTorque ; int32_t capped ; int32_t feedLimited }
 XnSpindle { int32_t rpmMin ; int32_t rpmMax ; double powerKw ; double torqueNm ; int32_t orientable ; int32_t taper }
 XnSpiralOpts { int32_t structSize ; int32_t pad0 ; double radialPitch ; double stepDown ; XnSpiralTurn turnSense ; XnSpiralCenter centerMode ; XnSpiralEntry entryMode }
+XnStationGap { int32_t structSize ; int32_t station ; int32_t opIndex ; int32_t pad0 }
 XnStationPlanEntry { int32_t structSize ; int32_t opIndex ; int32_t station ; int32_t isNewStation ; int32_t pad0 }
 XnStepOpts { int32_t structSize ; double rho ; double rEff ; double chordTol ; int32_t convex }
 XnStock { <opaque> }
@@ -1017,7 +1018,7 @@ XnSimAirCutProbe = int32_t (*)(void* ctx, int32_t moveIndex)
 XnSimClashQueryFn = int32_t (*)(void* ctx, const XnSimClashQuery* q, XnSimClashAnswer* ans)
 XnStatus = int32_t
 
-[FUNC] 335
+[FUNC] 337
 XnArchive_AskMarks(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArchiveMark* buf, int32_t cap, int32_t* n)
 XnArchive_Read(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArena* arena, XnArchiveContent* out)
 XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId, const XnFormatLimits* limits, XnArena* arena, XnArchiveContent* out)
@@ -1207,6 +1208,7 @@ XnPrep_AskTol(int32_t part, XnHandle body, const XnPrepOpts* opts, XnPrepTol* ou
 XnPrep_CheckStock(int32_t part, XnHandle partBody, const XnStock* stock, const XnPrepOpts* opts, XnPrepStockCheck* out)
 XnPrep_FaultText(XnPrepFault fault)
 XnProbe_ApplyMeasured(int32_t part, XnStockModel* stock, const XnProbeResult* meas, XnArena* arena)
+XnProbe_ApplyMeasuredFloor(int32_t part, const XnProbeSample* samples, int32_t n, XnStockModel* stock)
 XnProbe_Result_Create(int32_t part, const XnProbeSample* samples, int32_t n, const char* source, double accuracy, XnArena* arena, XnProbeResult** out)
 XnProbe_Result_Summary(const XnProbeResult* meas, XnProbeSummary* out)
 XnProject_Read(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArena* arena, XnProjectLoad* out)
@@ -1349,6 +1351,7 @@ XnWorkflow_Check(XnHandle setup, const XnOpOrder* order, const XnOpRequirement* 
 XnWorkflow_Evaluate(XnHandle setup, const XnOpCondition* conds, int32_t nConds, const XnResolveCtx* ctx, XnArena* arena, XnSkipSet** out)
 XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder** out)
 XnWorkflow_PlanStations(int32_t part, const XnHandle* ops, int32_t nOps, XnStationPlanEntry* out, int32_t cap, int32_t* nOut)
+XnWorkflow_ReportStationGaps(int32_t part, const XnOpPathPair* req, int32_t nReq, XnStationGap* buf, int32_t cap, int32_t* n)
 XnWorkflow_SetEnabled(XnHandle op, int32_t enabled)
 XnWorkflow_SetSkip(XnHandle op, XnSkipReason reason, const char* detail)
 XnZLevel_AskParams(const XnParamDesc** params, int32_t* n)

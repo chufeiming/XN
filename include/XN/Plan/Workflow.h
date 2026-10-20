@@ -39,8 +39,10 @@
  *  导出:   XnWfConstraint、XnWfSeverity、XnOpCondition、
  *          XnOpSkip、XnSkipSet、XnOpRequirement、XnOpOrderItem、XnOpOrder、
  *          XnWfViolation、XnWfReport、XnStationPlanEntry、XnOpPathPair、
+ *          XnStationGap、
  *          XnWorkflow_Order / _Check / _SetEnabled /
- *          _SetSkip / _Evaluate / _PlanStations / _AssembleStations
+ *          _SetSkip / _Evaluate / _PlanStations / _AssembleStations /
+ *          _ReportStationGaps
  *          （`XnSkipReason` **自本头迁至 `setup/setup`**：见下方 rev2 注记）
  *  不变量: 排序结果中**同一装夹的工序连续**（不同装夹不混排）；
  *          抑制/跳过**不改变任何工艺参数**（只改标志与跳过原因）；
@@ -51,10 +53,25 @@
  *          **工位装配**：拼接顺序**由本层定**（与工位计划**同一排序口径**）⇒
  *          调用方不能自行决定工序先后；**每个产出的工位恰好一个** `XN_LINK_STATION`
  *          **标记**（标记的出现序 == 工位号，0 起），且**只改那一条 `link`**、
- *          其余 Move 字段**逐位原样搬运**
+ *          其余 Move 字段**逐位原样搬运**；
+ *          **工位缺口对账**：**只报告、绝不代偿**（不改刀路、不补标记、不重排工位）；
+ *          工位归属与工位号**复用**计划 / 装配的**同一份**口径 ⇒ 报出的 `station`
+ *          是**计划工位号**（0 起），**不是**标记出现序；**缺口为零是合法结果**
+ *          （`XN_OK` + `*n == 0`）
  *  线程:   ctx-confined（纯数据头；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev6  W152：追加**工位缺口对账**契约（`XnStationGap` +
+ *                       `XnWorkflow_ReportStationGaps`）——**只报告、绝不代偿**的
+ *                       **只读**入口：报告哪些**计划工位一条 Move 都不产** ⇒ 其
+ *                       `XN_LINK_STATION` **标记缺失** ⇒ **标记出现序号与计划工位号
+ *                       错位**（写出器 / 仿真按**标记出现序**取 G54 族 ⇒ 后一个工位的
+ *                       档位会被配给前一个工位的刀位 ⇒ 坐标系与实际装夹**反过来**）。
+ *                       **工位归属与工位号复用**计划 / 装配的**同一份**实现
+ *                       （`sCollectStationRecs` / `sSortStations`）⇒ **口径必然一致**。
+ *                       **只追加**：既有类型与入口逐字未动 ⇒ 零布局变化。
+ *                       ⚠️ **零消费者**（负责人登记）：本波**无生产调用方**（消费路径
+ *                       在宿主侧）⇒ **不是"功能已交付"**。
  *      2026-10-21  rev5  W125：追加**工位程序装配**契约（`XnOpPathPair` +
  *                       `XnWorkflow_AssembleStations`）——**"多工序 → 一条 IR"的拼接层
  *                       落地**：把多道工序的刀路按**装夹顺序**拼成一条 IR，并在每个
@@ -370,6 +387,50 @@ typedef struct XnOpPathPair {
  */
 XnStatus XnWorkflow_AssembleStations(int32_t part, const XnOpPathPair* items, int32_t nItems,
                                      XnToolpath* out, XnArena* arena);
+
+/// 计划工位与 IR 标记的**缺口**记录（**只报告，不代偿**）[STABLE]
+typedef struct XnStationGap {
+    int32_t structSize; ///< 必须为 `sizeof(XnStationGap)`；版本化打头
+    int32_t station;    ///< 计划工位号（0 起）
+    int32_t opIndex;    ///< 该计划工位所属的工序下标（>= 0）
+    int32_t pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+} XnStationGap;
+
+/**
+ * @brief 对账「计划工位」与 IR 的 `XN_LINK_STATION` 标记：**报告**哪些计划工位**没有产出
+ *        任何 Move**（⇒ 其标记缺失 ⇒ 标记出现序号与计划工位号**错位**）。[STABLE]
+ * @param[in]  part 所属分区号。
+ * @param[in]  req  工序 / 刀路对（`XnOpPathPair`；**长度 = `nReq`**）。
+ * @param[in]  nReq `req` 的长度（元素数；>= 0）。
+ * @param[out] buf  接收缺口记录（**调用方提供**的缓冲，容量 `cap`）。
+ * @param[in]  cap  `buf` 的容量（元素数；**0** = 只取缺口数）。
+ * @param[out] n    接收缺口数（成功时为已写入数；溢出时为**需求数**；**不可空**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容**不得依赖**。
+ * @retval XN_BAD_PARAM 参数非法（空指针 / `cap < 0` / `structSize` 不符）。
+ * @retval XN_WRONG_PARTITION 句柄或模型不属本分区。
+ * @retval XN_STALE_HANDLE 句柄悬空（**原样传播**）。
+ * @retval XN_OOM 内部工作区（临时 Arena）配额不足。
+ * @note **本入口只报告，绝不代偿**：它**不改**任何刀路、**不补**标记、**不**重排工位 ⇒ 修不修
+ *       由宿主决定（宿主可以自行补一条 `XN_LINK_STATION` 标记，或重排计划）。
+ * @note **缺口为零是合法结果**（`XN_OK` + `*n == 0`）⇒ **不得**把它读成"检查失败"。
+ * @note **口径必须与写出器/仿真一致**：工位归属按 IR 的 `XN_LINK_STATION` 标记**出现序**
+ *       ⇒ 本入口报出的 `station` 是**计划工位号**，而写出器取档用的是**标记序** ⇒ 两者的
+ *       错位正是本入口要暴露的东西 ⇒ **不要**把 `station` 写成"标记序"。
+ * @note **零消费者（2026-10-21，负责人登记）**：本入口在本波**无生产调用方**（其消费路径是
+ *       宿主侧的对账）⇒ **不是"功能已交付"**。
+ * @note **`opIndex` 的口径**：该工位**第一道参与工序**在 `req` 数组中的下标（与
+ *       `XnStationPlanEntry.opIndex` **同口径**：即该工位 `isNewStation = 1` 的那条）
+ *       ⇒ 定位到"哪个工位的哪道工序没出刀路"。
+ * @note **"先问需求数"的用法**：`buf == NULL` 且 `cap == 0` ⇒ 返回 **`XN_OVERFLOW`** 且
+ *       `*n` 给出**需求数**（与本文件 `XnWorkflow_PlanStations` / `XnWorkflow_Order` 的
+ *       既有口径**同口径**）⇒ 调用方据此预分配再取。
+ * @note **布局事实**：本结构 `sizeof` = 16 / `alignof` = 4（四个 `int32_t`）⇒ `pad0` 的
+ *       "保持 8 字节对齐"是**沿用全仓 `pad0` 的统一措辞**，**实测对齐为 4 字节**
+ *       （本头 rev4 ③ 对 `XnStationPlanEntry` 有**同款订正**先例）。
+ */
+XnStatus XnWorkflow_ReportStationGaps(int32_t part, const XnOpPathPair* req, int32_t nReq,
+                                      XnStationGap* buf, int32_t cap, int32_t* n);
 
 #ifdef __cplusplus
 } /* extern "C" */
