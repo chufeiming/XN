@@ -15,12 +15,24 @@
 #   **只登记真正审计并处理完的条目**；不得把全树一次性登记为已审计（那是假绿）
 #   ⇒ 未登记的条目让门禁**如实红着**，作为下一批清零的驱动。
 #
-# ── 当前状态（W85 批次后，2026-10-20；**唯一**的实时统计段）────────────────
+# ── 当前状态（W92 批次后，2026-10-20；**唯一**的实时统计段）────────────────
 #   全树清单 1112 条（64 个公共头 / 117 个含 double 的结构体 / 162 个入参方向入口）
-#   本台账已登记 851 条（逐条）+ 20 条（族级 / 不可枚举）
-#   ⇒ 未审计 219 条 + 盲区 12 个 ⇒ 待处理 231 条 ⇒ 门禁**故意红**（未审计即红）
+#   本台账已登记 860 条（逐条）+ 23 条（族级 / 不可枚举）
+#   ⇒ 未审计 210 条 + 盲区 11 个 ⇒ 待处理 221 条 ⇒ 门禁**故意红**（未审计即红）
 #   台账陈旧 0 条 / 坏条目 0 条。
 #   （下方各批次的"未审计 N 条"是该批次的**历史快照**，不是当前值。）
+#
+#   **W92 批次（L10 工艺规划层 Plan 子层残余浮点入参审计）实测**：把 Plan 层
+#   **残余 9 条**未审计键逐条核完（9 条逐条 + 1 条族级，后者覆盖 1 个盲区）
+#   ⇒ 未审计 219 → **210**（**-9**），**盲区 12 → 11**（**-1**，闭合
+#   `XnProbeSample` 的采样指针数组字段 `samples[]`），陈旧 0 / 坏条目 0。
+#   本批的**真发现**：`XnProbe_Result_Create` 的落地入口此前**无逐字段有限性
+#   判据** ⇒ 真采样的 `measured` / `nominal` / `pt` 三分量可带 NaN 落地 ⇒ 补
+#   守卫 `sProbeSampleFinite`（src/Plan/Probe.cpp:217，调用点 263，置于任何
+#   分配与落笔之前）；失败时出参逐字节未改写（哨兵实测）。
+#   另订正 **14 处行号漂移**（W62 批次的 `src/Plan/Schedule.cpp:53` → `:419`）：
+#   **订正文字不是重登记**——键未变、条目数未变、处置未变。
+#   （详见本文件末尾的 W92 批次段。）
 #
 #   **W85 批次（L4 几何准备层 GeomPrep 子层第三类浮点入参审计）实测**：把
 #   GeomPrep 层的**全部**浮点入参键（8 个入口 / **75 条**，比 W82 快照的 46 条
@@ -433,20 +445,20 @@ STRUCTFLOAT | XnSchedule_ToolLife | XnTimeRecord.settleTimeSec | NA | 该入口�
 STRUCTFLOAT | XnSchedule_ToolLife | XnLifeModel.baseLifeSec | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sLifeModelFinite`（src/Plan/Schedule.cpp:177，判 `!isfinite(m->baseLifeSec)` / `m->refMrr`） | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnSchedule_ToolLife | XnLifeModel.refMrr | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫函数 `sLifeModelFinite`（src/Plan/Schedule.cpp:177，判 `!isfinite(m->baseLifeSec)` / `m->refMrr`） | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnSchedule_ToolLife | XnLifeModel.matFactor | PRE-EXISTING | 既有守卫已覆盖（非有限 ⇒ XN_BAD_PARAM：判据与错误码原样保留（实测））：src/Plan/Schedule.cpp:390 的 `!isfinite(model->matFactor)`（同一守卫另判 `matFactor <= 0.0`）——既有守卫，本批未改写 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.balance | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.cornerR | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.dia | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.fluteHelix | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.fluteLen | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.fluteRake | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.fluteToHolder | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.fluteZ | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.maxAe | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.maxAp | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.maxFz | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.maxVc | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.shankDia | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
-STRUCTFLOAT | XnSchedule_ToolLife | XnTool.wearR | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:53），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.balance | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.cornerR | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.dia | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.fluteHelix | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.fluteLen | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.fluteRake | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.fluteToHolder | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.fluteZ | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.maxAe | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.maxAp | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.maxFz | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.maxVc | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.shankDia | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
+STRUCTFLOAT | XnSchedule_ToolLife | XnTool.wearR | NA | 该入口不读该字段（本层只取 `tool->kind` 写入 `out->toolKind`（src/Plan/Schedule.cpp:419），`XnTool` 的 14 个 double 本层一个都不读，见该文件头注记）⇒ 审计结论：不适用，不做跨域校验 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnSimTime_EffectiveFeed | XnTool.dia | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ **返回 NaN** 并发一条诊断（D-89 ③ 的既定口径：旧入口无错误码通道，NaN 是唯一能让『不知道』显式传出去的载体；不夹 1.0 / 不夹 0.0），失败时出参逐字节未改写（实测）；守卫在 `XnSimTime_EffectiveFeed`（src/Sim/Time.cpp:392，判 `!std::isfinite(tool->dia)`），置于任何计算之前 | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnSimTime_EffectiveFeedEx | XnTool.dia | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫在 `XnSimTime_EffectiveFeedEx`（src/Sim/Time.cpp:441，判 `!std::isfinite(tool->dia)`），置于任何落笔之前（*out 与 *capped 一个字节都不动） | W62 | W62 Motion/Plan/Sim组
 STRUCTFLOAT | XnSimTime_Compute | XnSimTimeOpts.feedOverride | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ 记一条 XN_DIAG_ERROR 级诊断（XN_BAD_PARAM 级）且该段切削工时**显式传播为 NaN**（D-89 ③ 口径：不夹 0 / 不夹 1.0；实测总工时由『0 的静默低估』变『NaN 的显式失真』）；守卫在 `XnSimTime_Compute`（src/Sim/Time.cpp:562），判在**倍率归一之后**（归一会采纳机床的 `feedOverride`，那也是倍率 ⇒ 同样判） | W55 | W55 Sim/Time组
@@ -1155,3 +1167,40 @@ STRUCTFLOAT-FAMILY | XnBarClamp@include/XN/GeomPrep/Stock.h | 族级登记：7 �
 #     `failed=1` / `gate-failed=0`，与改前基线同）。
 STRUCTFLOAT-FAMILY | XnIkVerify@include/XN/IK/Inverse.h | 审计结论：已审计并补守卫——`XnIk_VerifyFk` 的 `vf` 是**非 const** 指针 ⇒ 门禁按"出参方向"排除 ⇒ `XnIkVerify` 的浮点承载（`joints[6]` 数组 + `tip`/`axis` 三分量）**不可逐字段枚举**（逐条登记会被判"台账陈旧"⇒ 只能族级登记）。本批补逐字段 isfinite 守卫：非有限 ⇒ `XN_BAD_PARAM`，失败时 `axisErr`/`posErr` **逐字节未改写**（哨兵实测）；守卫在 src/IK/Inverse.cpp:2073 起的 `XnIk_VerifyFk`，置于任何落笔之前。**实测**：改前 `vf->tip.x = NaN` ⇒ 返回 `XN_OK` 且 `posErr` = NaN（0x7ff8000000000000）⇒ 调用方"误差 <= 容差"比较**恒假** ⇒ **FK 往返校核被架空**；`joints[0]=NaN` 更被 FK 的 `len>kTiny` 取 +Z 兜底吞掉 ⇒ `posErr` 为 NaN 而 `axisErr` 仍是 17.963860129831343 ⇒ **连诊断位都看不见**；改后一律 `XN_BAD_PARAM`。只报错、绝不修正 | W89 | W89 IK组
 STRUCTFLOAT-FAMILY | XnMaterialOpts@include/XN/Sim/Material.h | 族级登记：浮点经 `XnMaterialRequest.opts` **指针**间接到达 ⇒ 静态不可逐字段枚举；本批逐字段审计并加守卫：`wearFactor` 与 `matFactor` 非有限 ⇒ `XN_BAD_PARAM`（**仅在 `opts->toolLife != 0` 时才被读** ⇒ 不读不判），`stockTotal` 非有限 ⇒ `XN_BAD_PARAM`（NaN 让 `> 0.0` 恒假 ⇒ **静默换缺省**）；另 `XnTool.{dia,wearR,maxVc,maxFz,fluteZ}` 与 `XnMove.{pt,center,radius}`、`XnStockModel.{residualVol,removedVol,bbMin}` 的读点同属**经指针到达** ⇒ 同样不可逐字段枚举，已在本层逐点守卫（`XN_BAD_PARAM`、失败时出参逐字节未改写，实测）；**不读 ⇒ 不判**；⚠️ **本族不登记逐条**（`struct.field` 键不在门禁清单内 ⇒ 实测被判 3 条**陈旧** ⇒ 登记逐条反而制造假漂移） | W90 | W90 Sim组
+STRUCTFLOAT | XnBatch_SetVar | XnBatchVar.value | PRE-EXISTING | 既有守卫已覆盖：XN_BAD_PARAM（src/Plan/Batch.cpp:600 判 !isfinite(var->value)，判据与错误码原样保留（实测两树同报 status=1）；守卫只判非有限，value <= 0 合法 | W92 | W92 Plan组
+STRUCTFLOAT | XnBatch_Substitute | XnResolveCtx.stockDim | PRE-EXISTING | 既有守卫已覆盖：XN_BAD_PARAM（本入口不直接读该字段，但把 ctx 原样转交 XnTemplate_Resolve（src/Plan/Batch.cpp:744）⇒ 其既有守卫 sResolveCtxFinite（src/Plan/Template.cpp:541，调用点 909）拦下，判据与错误码原样保留（实测 status=1 且出参哨兵未改写） | W92 | W92 Plan组
+STRUCTFLOAT | XnProbe_ApplyMeasured | XnProbeResult.accuracy | NA | 该入口不读该字段（accuracy 是设备标称精度元数据；本入口只读 structSize / nSamples / samples[] 的 kind / pt / measured）⇒ 审计结论：不适用，不做跨域校验；实测：有限与 NaN 两次回写的残料模型逐位相同 | W92 | W92 Plan组
+STRUCTFLOAT | XnProbe_Result_Create | XnProbeSample.measured | GUARD | 本批补逐字段 isfinite 守卫：非有限 ⇒ XN_BAD_PARAM，失败时出参逐字节未改写（实测）；守卫 sProbeSampleFinite（src/Plan/Probe.cpp:217，判 measured / nominal / pt.x / pt.y / pt.z），调用点 263，置于任何分配与落笔之前；哨兵采样 XN_PROBE_NONE 不判 | W92 | W92 Plan组
+STRUCTFLOAT | XnProbe_Result_Create | XnProbeSample.nominal | GUARD | 同上（守卫判 !isfinite(samples[i].nominal)，src/Plan/Probe.cpp:217/263）：非有限 ⇒ XN_BAD_PARAM，出参逐字节未改写（实测）；只判非有限，nominal = 0 合法 | W92 | W92 Plan组
+STRUCTFLOAT | XnProbe_Result_Create | XnProbeSample.pt.x | GUARD | 同上（守卫判 !isfinite(samples[i].pt.x)，src/Plan/Probe.cpp:217/263）：非有限 ⇒ XN_BAD_PARAM，出参逐字节未改写（实测） | W92 | W92 Plan组
+STRUCTFLOAT | XnProbe_Result_Create | XnProbeSample.pt.y | GUARD | 同上（守卫判 !isfinite(samples[i].pt.y)，src/Plan/Probe.cpp:217/263）：非有限 ⇒ XN_BAD_PARAM，出参逐字节未改写（实测） | W92 | W92 Plan组
+STRUCTFLOAT | XnProbe_Result_Create | XnProbeSample.pt.z | GUARD | 同上（守卫判 !isfinite(samples[i].pt.z)，src/Plan/Probe.cpp:217/263）：非有限 ⇒ XN_BAD_PARAM，出参逐字节未改写（实测） | W92 | W92 Plan组
+STRUCTFLOAT | XnProbe_Result_Summary | XnProbeResult.accuracy | NA | 该入口不读该字段（只读 samples[] 的 kind / measured / nominal）⇒ 审计结论：不适用，不做跨域校验；实测：accuracy = NaN 时不拒且统计逐字节相同 | W92 | W92 Plan组
+STRUCTFLOAT-FAMILY | XnProbeSample@include/XN/Plan/Probe.h | 族级登记：采样浮点经指针数组（XnProbeResult.samples）间接到达 ⇒ 静态不可逐字段枚举 ⇒ 按结构体整体登记；本批已审计并修复 XnProbe_Result_Summary（真读 measured / nominal ⇒ 非有限 ⇒ XN_BAD_PARAM，出参逐字节未改写，实测）与 XnProbe_Result_Create（落地入口逐字段拒非有限，哨兵采样 XN_PROBE_NONE 不判）；XnProbe_ApplyMeasured 的既有守卫覆盖残料类采样的 pt / measured / nominal；可逐字段枚举的 5 个入口键另见逐条条目 | W92 | W92 Plan组
+
+#
+# ── W92 批次（L10 工艺规划层 Plan 子层残余）────────────────────────────────
+#   范围：Plan 层**残余**未审计键（9 条逐条 + 1 条族级，后者闭合 1 个盲区）。
+#   逐条结论：
+#     · `XnBatch_SetVar` / `XnBatchVar.value` → PRE-EXISTING（既有守卫
+#       `src/Plan/Batch.cpp:600` 判 `!isfinite(var->value)` ⇒ XN_BAD_PARAM；
+#       判据与错误码原样保留，**只判非有限**，`value <= 0` 合法）。
+#     · `XnBatch_Substitute` / `XnResolveCtx.stockDim` → PRE-EXISTING（本入口
+#       不直接读该字段，但把 ctx 原样转交 `XnTemplate_Resolve`
+#       （src/Plan/Batch.cpp:744）⇒ 其既有守卫 `sResolveCtxFinite`
+#       （src/Plan/Template.cpp:541，调用点 909）拦下）。
+#     · `XnProbe_ApplyMeasured` / `XnProbeResult.accuracy` → NA（accuracy 是
+#       设备标称精度元数据；本入口只读 structSize / nSamples / samples[] 的
+#       kind / pt / measured；实测：有限与 NaN 两次回写的残料模型逐位相同）。
+#     · `XnProbe_Result_Summary` / `XnProbeResult.accuracy` → NA（同上；实测
+#       accuracy = NaN 时不拒且统计逐字节相同）。
+#     · `XnProbe_Result_Create` / `XnProbeSample.{measured,nominal,pt.x,pt.y,pt.z}`
+#       → GUARD（本批补逐字段守卫，见下）。
+#   族级：`XnProbeSample@include/XN/Plan/Probe.h`（采样浮点经指针数组
+#   `XnProbeResult.samples` 间接到达 ⇒ 静态不可逐字段枚举 ⇒ 按结构体整体登记）。
+#   本批真发现与修复：`XnProbe_Result_Create` 的落地入口此前**无逐字段有限性
+#   判据** ⇒ 真采样的 `measured` / `nominal` / `pt` 三分量可带 NaN 落地 ⇒ 补
+#   守卫 `sProbeSampleFinite`（src/Plan/Probe.cpp:217，判 measured / nominal /
+#   pt.x / pt.y / pt.z），调用点 263，置于**任何分配与落笔之前**；哨兵采样
+#   `XN_PROBE_NONE` 不判（该记录字段不承载语义）；失败时出参逐字节未改写
+#   （哨兵实测）。
