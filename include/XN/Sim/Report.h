@@ -181,8 +181,22 @@ typedef struct XnSimReportDetail {
  * @param[in]  in  聚合输入（`structSize` 必须为 `sizeof(XnSimReportInput)`）。
  * @param[out] out 接收报告（`structSize` 必须为 `sizeof(XnSimReportDetail)`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 参数非法、`structSize` 不符，或**输入的浮点非有限**
+ *         （命中记录的 `depth` / `pt`、最严重空切记录的 `magnitude` / `pt`、
+ *         材料统计的 `toolLifePct`）。
  * @retval XN_SIM_FAULT 执行失败（原因见 `out->fault`）。
+ * @note **非有限 ⇒ 拒（D-94 第三类浮点入参审计）**：本入口**读**这些量并
+ *       由此**聚合**出 `maxGouge` / `maxClash` ⇒ 非有限时的后果是**静默的 0**：
+ *         · 命中深度 NaN ⇒ `magnitude > maxGouge` **恒假** ⇒ `maxGouge` 停在
+ *           **0.0** ⇒ 报告写"最大过切深度 = 0" ⇒ **过切被静默隐藏**
+ *           （D-98：**漏报 = 过切**）；
+ *         · 寿命消耗 NaN ⇒ `toolLifePct > 1.0` **恒假** ⇒ **刀具过载被静默
+ *           漏报**；
+ *         · 位置非有限 ⇒ 命中**不可定位**（本层的硬要求）。
+ *       ⇒ 一律 `XN_BAD_PARAM`（**不夹值、不换缺省**；判据置于任何落笔之前 ⇒
+ *       `out` 与调用方的问题清单缓冲**逐字节未改写**）。
+ * @note **不读不判**：材料统计的 `toolLifeValid == 0` ⇒ `toolLifePct` 不可估算、
+ *       本入口**不读** ⇒ 此时**不判**（不误拒）。
  * @note **聚合内容**：① 命中数组逐条转成问题记录（保留 `moveIndex`、位置、
  *       量值、处置等级）；② 工时分解里的最严重空切转成空切问题记录；
  *       ③ 碰撞结果里的**覆盖披露原样带入**（覆盖位与各组件跳过原因）。
@@ -208,8 +222,19 @@ XnStatus XnSimReport_Build(const XnSimReportInput* in, XnSimReportDetail* out);
  * @param[in]  cap `buf` 容量（字节；含结尾 NUL）。
  * @param[out] n   接收**所需总字节数**（含结尾 NUL）。
  * @return XnStatus 成功返回 `XN_OK`；容量不足返回 `XN_OVERFLOW`。
- * @retval XN_BAD_PARAM 参数非法（`rep` 或 `n` 为空）。
+ * @retval XN_BAD_PARAM 参数非法（`rep` 或 `n` 为空，或 `cap < 0`），或
+ *         `rep->maxGouge` / `rep->maxClash` **非有限**。
  * @retval XN_OVERFLOW 容量不足（`*n` 写入所需字节数，**含结尾 NUL**）。
+ * @note **摘要量非有限 ⇒ 拒**（D-94 第三类浮点入参审计）：`maxGouge` /
+ *       `maxClash` 是本层**自产**的聚合量 ⇒ 它们的有限性是本层的责任
+ *       （生产者侧的不变量由 `XnSimReport_Build` 对命中数组的守卫建立）。
+ *       非有限 ⇒ 摘要本身是错的 ⇒ `XN_BAD_PARAM`（**不夹值、不换缺省**；
+ *       判据置于任何落笔之前 ⇒ `*n` 与 `buf` **逐字节未改写**）。
+ * @note **子结果里的非有限不拒（透传）**：碰撞 / 工时 / 材料三段的值由**各自
+ *       的模块**拥有（材料模块的守卫保证其输出恒有限；工时模块**既定**的
+ *       "工时不可用"契约会显式产出 NaN）⇒ 本入口用定点格式把非有限**显式**写成
+ *       `nan` / `overflow`（**可见**，不是静默的 0）⇒ 拒掉反而会毁掉已审计的
+ *       披露契约（D-102 ①：既有判据与错误码一字不动）。
  * @note **行序与字段序是契约**：同一份报告的两次序列化**逐字节相同**，CI 可
  *       直接做字节比对。为此数值采用定点十进制、**半值远离零**的四舍五入，
  *       **不经 printf**（不受 locale 影响）；行尾恒为 `\n`；文本以 NUL 结尾。
@@ -232,7 +257,23 @@ XnStatus XnSimReport_Serialize(const XnSimReportDetail* rep, char* buf,
  * @param[in]  rep 内部报告（只读）。
  * @param[out] out 接收门面报告（`structSize` 必须为 `sizeof(XnSimReport)`）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 参数非法、`structSize` 不符，或**被投影的浮点非有限**
+ *         （`maxGouge`；材料段已提供时的 `cutVolume` / `stockVolume` /
+ *         `toolLifePct`；工时段已提供时的 `cutTimeSec` / `totalTimeSec` /
+ *         `airTimeSec`）。
+ * @note **投影出的浮点非有限 ⇒ 拒**（D-94 第三类浮点入参审计）：门面是**稳定
+ *       公开**结构且**没有"不可估算"通道**（既定约定是"写 0 + 读 detail"）
+ *       ⇒ NaN 进到门面 = 每个 `> 0` / `> 1` 判据**恒假** ⇒ **静默的 0**：
+ *       `maxGouge` 恒假 ⇒ **过切被隐藏**（D-98：漏报 = 过切）；`removedVol` /
+ *       `stockLeft` 恒假 ⇒ "没切到料" / "毛坯全切完了"；`toolLifePct` 恒假 ⇒
+ *       **刀具过载被隐藏**；工时三项恒假 ⇒ **工时 = 0**（D-89 ③："工时 0 是
+ *       一个看起来合理的错数"）。⇒ 一律 `XN_BAD_PARAM`（**不夹值、不换缺省**；
+ *       判据置于任何落笔之前 ⇒ `out` **逐字节未改写**）。
+ * @note **信息不丢**：detail 形态仍持有那些值，工时模块的 NaN 传播契约与其
+ *       诊断照旧；`XnSimReport_Serialize` 的**文本面**也照旧显式写出 `nan`
+ *       （**披露面 ≠ 机器消费面**）。
+ * @note **不读不判**：材料段 / 工时段**未提供**（`structSize == 0`）时本入口
+ *       投影的是 **0**、**不读**那些字段 ⇒ 此时**不判**。
  * @note **投影是有损的，这是刻意的**：门面的字段集固定且已冻结，装不下问题
  *       清单、覆盖披露、空切问题与最大侵入量。故 `out->nHits` 只计**命中类**
  *       问题（`nGouge` + `nClash`），`out->maxGouge` 只带过切深度；

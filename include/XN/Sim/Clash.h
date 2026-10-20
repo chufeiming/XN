@@ -276,8 +276,10 @@ typedef struct XnSimClashResult {
  * @param[in]  tp   刀路（只读；本函数**绝不修改**刀路）。
  * @param[out] res  接收结果（`structSize` 必须为 `sizeof(XnSimClashResult)`）。
  * @return XnStatus 成功返回 `XN_OK`（**含检出碰撞**：检测成功才是成功）。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
- * @retval XN_SIM_FAULT 执行失败（原因见 `res->fault`）。
+ * @retval XN_BAD_PARAM 参数非法、`structSize` 不符，或 `opts->head` 的包络
+ *         （`radius` / `height` / `standoff`）**非有限**（且 `valid != 0`）。
+ * @retval XN_SIM_FAULT 执行失败（原因见 `res->fault`；几何后端查询失败
+ *         ⇒ `XN_SIM_OTHER`，**后端给出非有限的深度 / 位置**亦走此路）。
  * @retval XN_SIM_CLASH_FOUND 检出碰撞（刀柄或主轴头；严重级 SERIOUS）。
  * @note **命中不是失败**：检出碰撞时返回 `XN_SIM_CLASH_FOUND`，调用方据
  *       `res->nHolderHits` / `res->nHeadHits` 与 `XnSimClash_Disposition` 决策。
@@ -295,6 +297,18 @@ typedef struct XnSimClashResult {
  * @note **未建模即如实报告**：主轴头外形未注入（`opts->head` 为空）时，
  *       主轴头**不参与检测**，结果中 `skips[3]` 为 `XN_CLASHSKIP_HEAD_UNMODELED`
  *       且覆盖位 `XN_CLASHCOV_HEAD` 不置位——**不得**据此得出"主轴头无碰撞"。
+ * @note **非有限 ⇒ 拒（D-94 第三类浮点入参审计）**：① 主轴头包络
+ *       （`XnSimHeadEnv`）非有限 ⇒ 求交请求的 `compRadius` 是 NaN ⇒ 后端多半
+ *       回"不相交" ⇒ **主轴头碰撞被静默漏检**（本层的头注：主轴头碰撞是
+ *       **安全事故**）⇒ `XN_BAD_PARAM`（**不夹值、不换缺省**；`valid == 0`
+ *       ⇒ 外形未建模、该组字段**不被读** ⇒ **不判**）；② **后端答案**的深度
+ *       / 位置非有限 ⇒ `depth > maxHolderDepth` 对 NaN **恒假** ⇒ 最大侵入量
+ *       停在 **0.0** ⇒ **碰撞被静默隐藏**（D-98：漏报 = 过切）⇒ 按本入口既有的
+ *       **"后端失败"**路径报 `XN_SIM_FAULT`（`res->fault = XN_SIM_OTHER`）
+ *       ——**不**新造 `XN_BAD_PARAM`：调用方的参数没问题，是**注入的后端违约**
+ *       ⇒ 报"参数非法"是**误归因**；且本入口的结果结构在进循环**之前**已被
+ *       初始化 ⇒ 失败原因**必须**经 `res->fault` 披露（否则调用方拿到的是一份
+ *       "0 命中 / fault=OK"的**看起来干净**的结果 = 假绿）。
  * @note 刀路生成三问（离散公差 / 残料更新 / 过切可能性）**不适用**：本函数
  *       只读刀路，不生成刀路。
  */

@@ -143,8 +143,17 @@ typedef struct XnSimOpts {
  * @param[in,out] stock 残料模型（可空；非空且 `opts->updateStock` 时就地更新）。
  * @param[out]    rep   接收报告（`rep->structSize` 必须为 `sizeof(XnSimReport)`）。
  * @return XnStatus 仿真成功返回 `XN_OK`（**含检出过切**：检测成功才是成功）。
- * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
+ * @retval XN_BAD_PARAM 参数非法、`structSize` 不符，或 `opts->feedOverride`
+ *         **非有限**（NaN / ±Inf）。
  * @retval XN_SIM_FAULT 执行失败（原因见 `rep->fault`）。
+ * @note **`feedOverride` 必须有限**（D-94 第三类浮点入参审计）：本入口**读**
+ *       该倍率并把它乘进实际进给 ⇒ 非有限时的后果是**静默的错数**而不是"不知道"：
+ *       `+Inf` ⇒ 段长/Inf = 0 ⇒ **切削工时被算成 0**（静默低估，且报 `XN_OK`）；
+ *       `NaN` ⇒ `feedOverride > 0.0` 恒假 ⇒ 倍率被**静默丢弃** ⇒ 工时按名义
+ *       进给算 ⇒ 调用方要求的倍率**根本没生效**。⇒ 非有限一律 `XN_BAD_PARAM`
+ *       （**不夹值、不换缺省**；判据置于任何落笔之前 ⇒ `rep` 逐字节未改写）。
+ * @note **倍率 `<= 0` 是合法值**：`0` = "用机床默认"，负值 = "不缩放"
+ *       （`sEffectiveFeed` 的 `feedOverride > 0.0` 判据）⇒ 守卫**只判非有限**。
  * @note 检出过切时**不返回错误码**：调用方应据 `rep->nGouge` 决策。
  *       返回错误码会把"检查成功且发现问题"与"检查本身失败"混为一谈——
  *       这正是本引擎把 Gouge 归入 `XN_SIM_*` 段而非错误路径的原因（见 Status.h）。
@@ -164,6 +173,9 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
  * @note 与 `XnSim_Run` 的区别：本入口**不做材料更新**，因此可在刀路生成的
  *       早期反复调用做参数扫描（幂等）。这是策略层"自检预判"（`XN_STRAT_GOUGE_PREDICT`）
  *       的实现出口。
+ * @note **本入口只读 `opts` 的 `hits` / `capHits`**（其余字段**忽略**，含
+ *       `feedOverride`）⇒ 选项里带非有限的 `feedOverride` **不构成**参数非法
+ *       （D-94 审计结论：入口不读该字段 ⇒ 不做跨域校验、不误拒）。
  */
 XnStatus XnSim_CheckGouge(int32_t part, const XnToolpath* tp,
                           const XnSimOpts* opts, XnSimHit* hits, XnSimReport* rep);
@@ -178,6 +190,9 @@ XnStatus XnSim_CheckGouge(int32_t part, const XnToolpath* tp,
  * @param[out] hits  接收命中记录数组（可空）。
  * @param[out] nHits 接收命中数（可空）。
  * @return XnStatus 返回 `XN_OK` 或 `XN_SIM_CLASH_FOUND`。
+ * @note **本入口只读 `opts` 的 `hits` / `capHits`**（其余字段**忽略**，含
+ *       `feedOverride`）⇒ 选项里带非有限的 `feedOverride` **不构成**参数非法
+ *       （D-94 审计结论：入口不读该字段 ⇒ 不做跨域校验、不误拒）。
  */
 XnStatus XnSim_CheckClash(int32_t part, XnHandle mach, const XnToolpath* tp,
                           XnHandle fixture, const XnSimOpts* opts,

@@ -100,6 +100,11 @@
  *      2026-10-20  rev3  **D-63 补落地 / D-91**：`voxel` 的**用户单位由 mm 改为
  *                      µm**（`int32_t` 不变 ⇒ 零 ABI）；转换点唯一，在
  *                      `sResolveVoxel` 的用户值分支；自动派生路径逐位不变
+ *      2026-10-20  rev4  **W94（第三类浮点入参审计）**：`XnSim_Run` 补
+ *                      `opts->feedOverride` 的逐字段 `isfinite` 守卫 ⇒ 非有限
+ *                      ⇒ `XN_BAD_PARAM`（置于任何落笔之前，`rep` 逐字节未改写，
+ *                      实测）；**只判非有限**（`0` = 用机床默认、负值 = 不缩放，
+ *                      皆合法）。既有判据与错误码**一字不动**（D-102 ①）。
  *============================================================================*/
 #include "XN/Core/Handle.h"
 #include "XN/Core/Status.h"
@@ -111,6 +116,7 @@
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Remove.h"
 
+#include <cmath>
 #include <math.h>
 
 namespace {
@@ -587,6 +593,22 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
     }
     if (opts != nullptr && opts->voxel < 0) {
         return XN_BAD_PARAM;       // 非法分辨率（负值）：在动手之前就拒
+    }
+    /* **第三类浮点入参（D-94）·进给倍率**：本门面**读** `opts->feedOverride`
+       （`sRunTimeline` → `sEffectiveFeed` 的 `feed *= feedOverride`，src/Sim/Sim.cpp:249）
+       ⇒ 非有限时的后果是**静默的错数**，不是"不知道"：
+         · `+Inf` ⇒ `feed *= Inf` ⇒ `段长/Inf = 0` ⇒ **切削工时被算成 0**
+           （总工时随之低估 ⇒ 节拍 / 报价失真，且报 `XN_OK` ⇒ 无任何痕迹）；
+         · `NaN` ⇒ `feedOverride > 0.0` **恒假** ⇒ 倍率被**静默丢弃** ⇒ 工时按
+           **名义**进给算 ⇒ 调用方要求的倍率**根本没生效**，同样无任何痕迹。
+       本入口**有错误码通道**（返回 `XnStatus`，`XN_BAD_PARAM` 已在契约里）
+       ⇒ 沿 D-89 ③ 的口径：非有限 ⇒ `XN_BAD_PARAM`（**不夹值、不换缺省**）。
+       判据置于**任何落笔之前** ⇒ `rep` 一个字节都不动（失败路径不改写出参）。
+       ⚠️ **只判非有限**：`0` = "用机床默认"（`Sim.h` 头注）、负值 = "不缩放"
+       （`sEffectiveFeed` 的 `feedOverride > 0.0` 判据）⇒ **都是合法值，不拒**
+       （D-93：精确可表示量用位模式硬判据，判据不扩大）。 */
+    if (opts != nullptr && !std::isfinite(opts->feedOverride)) {
+        return XN_BAD_PARAM;       // 非有限倍率：在动手之前就拒（`rep` 不动）
     }
     if (op != XN_HANDLE_NULL && XN_HANDLE_PARTITION(op) != part) {
         return XN_WRONG_PARTITION;

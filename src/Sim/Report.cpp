@@ -93,6 +93,19 @@
  *                      `material` 四个子结果改为**整段读出**后逐节渲染（原先只
  *                      写入、序列化时逐字段零散取用 ⇒ 结构上无"分节"）。
  *                      **行序与字段序不变**，两次序列化仍逐字节相同。
+ *      2026-10-20  rev3  **W94（第三类浮点入参审计 / D-94 / D-102 ①）**：补
+ *                      逐字段 `isfinite` 守卫（判据**只判非有限**、不夹值、不换
+ *                      缺省；置于任何落笔之前 ⇒ 出参逐字节未改写，实测）：
+ *                      ① `XnSimReport_Build`：命中数组（`depth` / `pt`）、最严重
+ *                         空切记录数组（`magnitude` / `pt`）、材料段寿命消耗
+ *                         （`toolLifeValid != 0` 时才判）⇒ 非有限 `XN_BAD_PARAM`；
+ *                      ② `XnSimReport_ToFacade`：被投影的 7 个读点 ⇒ 非有限
+ *                         `XN_BAD_PARAM`（门面无"不可估算"通道 ⇒ NaN 即静默 0）；
+ *                      ③ `XnSimReport_Serialize`：**本层自产**的两项摘要量
+ *                         （`maxGouge` / `maxClash`）⇒ 非有限 `XN_BAD_PARAM`。
+ *                      **子结果里的非有限在文本面透传**（`nan` / `overflow`
+ *                      显式可见）⇒ 不拒（不毁掉工时模块既定的"工时不可用"
+ *                      披露契约）。既有判据与错误码**一字不动**。
  *============================================================================*/
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
@@ -102,6 +115,7 @@
 #include "XN/Sim/Material.h"
 #include "XN/Sim/Report.h"
 
+#include <cmath>
 #include <math.h>
 
 namespace {
@@ -109,6 +123,22 @@ namespace {
 // ── 常量 ────────────────────────────────────────────────────────────────────
 constexpr int32_t kFixedLenDecimals = 3;        ///< 长度 / 时间 / 体积的小数位
 constexpr int32_t kFixedRatioDecimals = 6;      ///< 比例的小数位
+
+// ── 有限性判据（**只判非有限**；`0` / 负值都是合法量，不拒）──────────────────
+//
+// ⚠️ **判据只有一条**：`!std::isfinite(x)`。D-93：精确可表示量用**位模式硬判据**
+// （0 容差）⇒ NaN 与 ±Inf 一律拒，**有限值（含 0 与负值）一个都不动**。
+bool sFinite(double v)
+{
+    return std::isfinite(v);
+}
+
+/// 位置向量是否三分量全有限。
+bool sVecFinite(const XnVec3& v)
+{
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
 
 // ── 问题清单写入器（**内部形态**）──────────────────────────────────────────
 typedef struct XnSimIssueWriter {
@@ -602,6 +632,53 @@ XnStatus XnSimReport_Build(const XnSimReportInput* in, XnSimReportDetail* out)
         return XN_BAD_PARAM;
     }
 
+    /* **第三类浮点入参（D-94）·命中数组与空切记录数组**：两处的浮点经
+       **指针 / 数组**间接到达（`XnSimHit` / `XnSimTimeIssue` 属 B 类盲区 ⇒
+       门禁**枚举不到**逐字段键 ⇒ 本批按**族级**登记），但本层**确实读它们**，
+       且读的是**带安全语义的量值**：
+         · 命中深度 `hit.depth`：`sEmitIssue` 的聚合判据
+           `issue.magnitude > w->maxGouge` 对 NaN **恒假** ⇒ NaN 深度被**静默
+           丢弃** ⇒ `maxGouge` 停在 **0.0** ⇒ 报告写"最大过切深度 = 0"
+           ⇒ **过切被静默隐藏**（D-98：**漏报 = 过切**，本方向最危险）；
+         · 命中 / 空切位置 `pt.*`：报告的**可定位性**是本层的硬要求（文件头
+           "报告必须可定位，否则使用者无法据此改参数"）⇒ NaN 位置 ⇒ 不可定位。
+       本入口**有错误码通道** ⇒ 沿 D-89 ③：非有限 ⇒ `XN_BAD_PARAM`
+       （**不夹值、不换缺省**）；判据置于**任何落笔之前** ⇒ 出参（`out` 与调用方
+       的问题清单缓冲）**逐字节未改写**（实测）。
+       ⚠️ **只判非有限**：`depth` / `magnitude` 为 0 是合法量（零深度命中）。 */
+    for (int32_t i = 0; i < in->nHits; ++i) {
+        const XnSimHit& hit = in->hits[i];
+        if (!sFinite(hit.depth) || !sVecFinite(hit.pt)) {
+            return XN_BAD_PARAM;  // 命中记录带非有限量值 / 位置：不可静默吞掉
+        }
+    }
+    /* **第三类浮点入参（D-94）·材料段的寿命消耗**：本入口**语义读**
+       `in->material->toolLifePct`（判据 `toolLifePct > 1.0` ⇒ 记一条过载问题
+       记录）⇒ NaN 让该判据**恒假** ⇒ **刀具过载被静默漏报**（D-98：漏报 =
+       过切）⇒ 非有限 ⇒ `XN_BAD_PARAM`（**不夹值、不换缺省**）。
+       ⚠️ **不读不判**：`toolLifeValid == 0` ⇒ 该值**不可估算**、本入口**不读**
+       ⇒ 此时**不判**（不误拒）。 */
+    if (in->material != nullptr && in->material->toolLifeValid != 0 &&
+        !sFinite(in->material->toolLifePct)) {
+        return XN_BAD_PARAM;  // 寿命消耗非有限 ⇒ 过载判据恒假
+    }
+    int32_t nTopAir = 0;
+    if (in->time != nullptr) {
+        nTopAir = in->time->nTopAirCut;
+        if (nTopAir < 0) {
+            nTopAir = 0;
+        }
+        if (nTopAir > XN_SIM_TIME_TOP_AIR_MAX) {
+            nTopAir = XN_SIM_TIME_TOP_AIR_MAX;
+        }
+        for (int32_t i = 0; i < nTopAir; ++i) {
+            const XnSimTimeIssue& ti = in->time->topAirCut[i];
+            if (!sFinite(ti.magnitude) || !sVecFinite(ti.pt)) {
+                return XN_BAD_PARAM;  // 空切记录带非有限量值 / 位置：不可定位
+            }
+        }
+    }
+
     // ── 问题清单写入器（截断时总条数照实计数）────────────────────────────
     XnSimIssueWriter w = {};
     w.buf = in->issues->issues;
@@ -631,13 +708,7 @@ XnStatus XnSimReport_Build(const XnSimReportInput* in, XnSimReportDetail* out)
 
     // ② 工时分解里的最严重空切转成空切问题记录 ──────────────────────────
     if (in->time != nullptr) {
-        int32_t nTop = in->time->nTopAirCut;
-        if (nTop < 0) {
-            nTop = 0;
-        }
-        if (nTop > XN_SIM_TIME_TOP_AIR_MAX) {
-            nTop = XN_SIM_TIME_TOP_AIR_MAX;
-        }
+        const int32_t nTop = nTopAir;
         for (int32_t i = 0; i < nTop; ++i) {
             const XnSimTimeIssue& ti = in->time->topAirCut[i];
             XnSimIssue issue = {};
@@ -755,6 +826,21 @@ XnStatus XnSimReport_Serialize(const XnSimReportDetail* rep, char* buf,
     if (cap < 0) {
         return XN_BAD_PARAM;
     }
+    /* **第三类浮点入参（D-94）·本层自产的聚合量**：`maxGouge` / `maxClash`
+       是本层由命中数组**算出来**的两项摘要（`sEmitIssue` 的聚合）⇒ 它们的
+       有限性是**本层**的责任（生产者侧的不变量由 `XnSimReport_Build` 对命中
+       数组的逐条守卫建立，见该入口的判据块）。
+       非有限 ⇒ 摘要本身是错的 ⇒ 本入口**有错误码通道** ⇒ 沿 D-89 ③ 报
+       `XN_BAD_PARAM`（**不夹值、不换缺省**）；判据置于**任何落笔之前** ⇒
+       `*n` 与 `buf` **逐字节未改写**（实测）。
+       ⚠️ **子结果里的浮点不拒（透传）**：碰撞 / 工时 / 材料三段的值由**各自
+       的模块**拥有（材料模块的守卫保证其输出恒有限；工时模块**既定**的
+       "工时不可用"契约会显式产出 NaN）⇒ 文本面用 `sPutFixed` 把非有限**显式**
+       写成 `nan` / `overflow`（**可见**，不是静默的 0）⇒ 拒掉反而会毁掉已
+       审计的披露契约（D-102 ①：既有判据与错误码一字不动）。 */
+    if (!sFinite(rep->maxGouge) || !sFinite(rep->maxClash)) {
+        return XN_BAD_PARAM;  // 摘要量非有限：文本面不写"假摘要"
+    }
 
     // ── 第一遍：只计数（得到所需字节数，含结尾 NUL）────────────────────
     XnSimTextSink counter = {};
@@ -815,6 +901,32 @@ XnStatus XnSimReport_ToFacade(const XnSimReportDetail* rep, XnSimReport* out)
     const bool hasClash = (rep->clash.structSize != 0);
     const bool hasTime = (rep->time.structSize != 0);
     const bool hasMaterial = (rep->material.structSize != 0);
+    /* **第三类浮点入参（D-94）·门面投影的读点**：本入口把 detail 的 7 个浮点
+       写进**稳定公开**的门面结构 ⇒ 它们的有限性由**本入口**负责。
+       门面**没有"不可估算"通道**（既定约定是"写 0 + 读 detail"）⇒ NaN 进到
+       门面 = 每个 `> 0` / `> 1` 判据**恒假** ⇒ **静默的 0**：
+         · `maxGouge` 恒假 ⇒ **过切被隐藏**（D-98：**漏报 = 过切**）；
+         · `removedVol` / `stockLeft` 恒假 ⇒ "没切到料" / "毛坯全切完了"；
+         · `toolLifePct` 恒假 ⇒ **刀具过载被隐藏**；
+         · `cutTimeSec` / `totalTimeSec` / `airTimeSec` 恒假 ⇒ **工时 = 0**
+           （D-89 ③ 原话："工时 0 是一个看起来合理的错数"）。
+       ⇒ 本入口**有错误码通道** ⇒ 非有限 ⇒ `XN_BAD_PARAM`（**不夹值、不换
+       缺省**）；判据置于**任何落笔之前** ⇒ `out` **逐字节未改写**（实测）。
+       ⚠️ **不读不判**：`maxGouge` 是**无条件**读 ⇒ 恒判；而材料段与工时段
+       **未提供**时（`structSize == 0`）本入口投影的是 **0**、**不读**那些字段
+       ⇒ 此时**不判**（否则会把"没这段"误判成"这段坏了"）。
+       ⚠️ **信息不丢**：detail 形态仍持有那些值，工时模块的 NaN 传播契约与
+       其诊断照旧；`XnSimReport_Serialize` 的文本面也照旧显式写出 `nan`
+       （**披露面 ≠ 机器消费面**）。 */
+    if (!sFinite(rep->maxGouge) ||
+        (hasMaterial && (!sFinite(rep->material.cutVolume) ||
+                          !sFinite(rep->material.stockVolume) ||
+                          !sFinite(rep->material.toolLifePct))) ||
+        (hasTime && (!sFinite(rep->time.cutTimeSec) ||
+                     !sFinite(rep->time.totalTimeSec) ||
+                     !sFinite(rep->time.airCutTimeSec)))) {
+        return XN_BAD_PARAM;  // 门面无"不可估算"通道：NaN 进去就是静默的 0
+    }
 
     out->fault = rep->fault;
     out->nHits = rep->nGouge + rep->nClash;

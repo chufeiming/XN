@@ -68,6 +68,12 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  **W94（第三类浮点入参审计）**：补两处 `isfinite` 守卫
+ *                      ——① `opts->head`（`XnSimHeadEnv`）的三个 double（仅在
+ *                      `valid != 0` 即**真被读**时判）；② 后端答案的 `depth` /
+ *                      `pt`（写入命中记录**之前**判）。非有限 ⇒ `XN_BAD_PARAM`
+ *                      （**不夹值、不换缺省**；既有判据与错误码**一字不动**，
+ *                      D-102 ①）。缺口 ⑥（`clearance` 无处传递）**维持不变**。
  *      2026-10-20  rev2  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
  *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（L9 仿真实现组：碰撞检测编排 / 覆盖披露 / 漏检边界）
@@ -81,6 +87,7 @@
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Clash.h"
 
+#include <cmath>
 #include <math.h>
 #include <string.h>
 
@@ -360,6 +367,24 @@ XnStatus XnSimClash_Check(int32_t part, const XnSimClashOpts* opts,
     if (o.hits != nullptr && o.capHits <= 0) {
         return XN_BAD_PARAM;  // 有缓冲却无容量
     }
+    /* **第三类浮点入参（D-94）·主轴头外形包络**：`XnSimHeadEnv` 的三个 double
+       经**指针**间接到达（`opts->head`）⇒ 属 B 类盲区、门禁**枚举不到**逐字段
+       键 ⇒ 本批按**族级**登记。本层**确实读**它们（`sHeadGeom`：半径 / 高度 /
+       近端距离）⇒ 非有限时的后果是**静默的漏检**：
+         · `radius` = NaN ⇒ 求交请求的 `compRadius` 是 NaN ⇒ 后端多半回
+           "不相交" ⇒ **主轴头碰撞被静默漏检**（本层的头注：主轴头碰撞是
+           **安全事故**）；
+         · `height` / `standoff` 非有限 ⇒ 同理，组件包络的轴向范围失真。
+       本入口**有错误码通道** ⇒ 非有限 ⇒ `XN_BAD_PARAM`（**不夹值、不换缺省**）；
+       判据置于**任何落笔之前** ⇒ `res` 逐字节未改写（实测）。
+       ⚠️ **不读不判**：`head->valid == 0`（外形未建模）⇒ 三个字段**根本不读**
+       （`sPlanComponents` 置 `headSkip = XN_CLASHSKIP_HEAD_UNMODELED`，
+       `sHeadGeom` 不会被调用）⇒ 此时**不拒**（不误拒）。 */
+    if (o.head != nullptr && o.head->valid != 0 &&
+        (!std::isfinite(o.head->radius) || !std::isfinite(o.head->height) ||
+         !std::isfinite(o.head->standoff))) {
+        return XN_BAD_PARAM;  // 主轴头包络非有限：不可拿它去发求交请求
+    }
     if (o.mach != XN_HANDLE_NULL && XN_HANDLE_PARTITION(o.mach) != part) {
         return XN_WRONG_PARTITION;
     }
@@ -574,6 +599,27 @@ XnStatus XnSimClash_Check(int32_t part, const XnSimClashOpts* opts,
                 }
                 if (ans.hit == 0) {
                     continue;
+                }
+                /* **第三类浮点入参（D-94）·后端答案的浮点**：深度与位置由**注入
+                   的几何后端**给出（外部数据）⇒ 有限性由本层把关。
+                   非有限深度的后果是**静默的 0**：`ans.depth > maxHolderDepth`
+                   对 NaN **恒假** ⇒ `maxHolderDepth` 停在 **0.0** ⇒ 结果写
+                   "最大侵入量 = 0" ⇒ **碰撞被静默隐藏**（D-98：漏报 = 过切）。
+                   非有限位置 ⇒ 命中记录**不可定位**（本层的硬要求）。
+                   ⚠️ **走本入口既有的"后端失败"路径**（`qrc != 0` 同款）⇒
+                   `res->fault = XN_SIM_OTHER` + `XN_SIM_FAULT`，**不新造**
+                   `XN_BAD_PARAM`：① 两者是**不同的病**——调用方的参数没问题，
+                   是**注入的后端违约** ⇒ 报"参数非法"是**误归因**；② 本入口的
+                   结果结构在进循环**之前**已被初始化 ⇒ 若只回错误码而不写
+                   `res->fault`，调用方拿到的是一份"0 命中 / fault=OK"的
+                   **看起来干净**的结果（假绿）⇒ 失败原因**必须**经本入口既有的
+                   原因通道（`res->fault`）披露（见本函数 `@retval`）。
+                   判据置于**写命中记录之前** ⇒ 该条坏记录**不落进**调用方的
+                   命中数组。 */
+                if (!std::isfinite(ans.depth) || !std::isfinite(ans.pt.x) ||
+                    !std::isfinite(ans.pt.y) || !std::isfinite(ans.pt.z)) {
+                    res->fault = XN_SIM_OTHER;  // 后端给了非有限的深度 / 位置
+                    return XN_SIM_FAULT;
                 }
 
                 // ── 命中记录（**逐条带 moveIndex**，可审计性强制）──────────

@@ -54,6 +54,15 @@
  *      ⇒ `XN_BAD_PARAM`（失败时出参 `cursor` / `stat` 逐字节未改写）。**`<= 0`
  *      合法**（"用残料模型自身分辨率 / 自身层厚"）⇒ 只判非有限。两条推进入口
  *      （`XnRemove_Predict` / `XnRemove_Apply`）**共用**同一校验 ⇒ 两路都测。
+ *
+ *      **L9-⑥ Sim 层第三类浮点入参守卫（W94；D-94 / D-102 ① / D-89 ③）**：本
+ *      批把 Sim 层**逐条**判读后落地 6 处守卫，断言并入**已登记**的
+ *      `Unit.SimFailureContract` 用例（新增用例名须经 `TestMain.cpp` 的声明
+ *      清单，不在本组路权）。每条守卫含：① 非有限 ⇒ **拒绝**（`XN_BAD_PARAM`
+ *      或本入口既有的"后端失败"路径）；② 出参**逐字节未改写**（哨兵实测）；
+ *      ③ **合法路径逐位不变**（容差 0）；④ **反向判据**——**不被读**的浮点
+ *      带非有限 ⇒ **不拒**（不误拒）。危害方向按 D-98 判：过切 / 过载 / 碰撞
+ *      的**静默隐藏**属"漏报 = 过切"侧，是本批优先堵的方向。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Motion/Toolpath.h、XN/Setup/Setup.h、
@@ -64,6 +73,12 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev4  W94：并入 **Sim 层第三类浮点入参守卫**（D-94 /
+ *                     D-102 ① / D-89 ③）的断言——`XnSim_Run` 的
+ *                     `feedOverride`、报告层的命中数组 / 空切记录数组 /
+ *                     寿命消耗 / 门面投影 / 文本摘要量、碰撞层的主轴头包络与
+ *                     **后端答案**；每条守卫含**合法路径逐位不变**与**反向
+ *                     判据**（不被读的浮点带非有限 ⇒ 不拒）。
  *      2026-10-20  rev3  W70：并入 `XnRemoveOpts` 的**浮点入参守卫**断言
  *                     （`cellXY` / `layerDZ` / `minThk` 非有限 ⇒ XN_BAD_PARAM
  *                     且出参未改写；0 值 / 正常值 / 负值**不拒**；预测与权威
@@ -75,11 +90,15 @@
  *============================================================================*/
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
+#include "XN/Core/Store.h"
+#include "XN/Core/Thread.h"
 #include "XN/Math/Pos.h"
 #include "XN/Motion/Toolpath.h"
 #include "XN/Setup/Setup.h"
 #include "XN/Setup/StockQuery.h"
+#include "XN/Sim/Clash.h"
 #include "XN/Sim/Remove.h"
+#include "XN/Sim/Report.h"
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Time.h"
 #include "XN/Tool/Tool.h"
@@ -190,6 +209,49 @@ XnStatus RunSim(const XnToolpath* tp, int32_t voxel, XnSimReport* rep)
     opts.checkHolder = 0;   // 刀柄/主轴头检查**不在请求集内** ⇒ 不计入 nSkipped
     opts.parallel = 1;      // 本门面只有串行档
     return XnSim_Run(0, XN_HANDLE_NULL, tp, XN_HANDLE_NULL, &opts, nullptr, rep);
+}
+
+// ── W94 辅助：内部报告（`XnSimReportDetail`）与命中记录 ──────────────────────
+//
+// **"未提供"用 `structSize == 0` 表达**（报告层的既定约定）⇒ 未提供的子结果
+// 段里那些字段**不被读** ⇒ 守卫**不判**它们（"不读不判"）。
+
+/// 造一份**全有限**的内部报告（三路子结果一律"未提供" ⇒ `structSize` 留 0）。
+void PrepareDetail(XnSimReportDetail* det)
+{
+    memset(det, 0, sizeof(*det));
+    det->structSize = static_cast<int32_t>(sizeof(XnSimReportDetail));
+    det->fault = XN_SIM_OK;
+    det->part = 7;
+    det->maxGouge = 0.25;
+    det->maxClash = 0.5;
+}
+
+/// 造一条命中记录（`depth` / `pt` 可注入坏值）。
+XnSimHit MakeHit(XnSimHitKind kind, double depth, double x, double y, double z)
+{
+    XnSimHit h;
+    memset(&h, 0, sizeof(h));
+    h.target = XN_SIM_WORKPIECE;
+    h.kind = kind;
+    h.moveIndex = 3;
+    h.pt = XnVec3{x, y, z};
+    h.depth = depth;
+    return h;
+}
+
+/// 碰撞后端回调：**恒**回答"相交"，深度与位置由 `ctx` 携带（可注入坏值）。
+///
+/// @note 回调契约见 `Sim/Clash.h` 的 `XnSimClashQueryFn`：返回 0 = 查询成功。
+int32_t ClashQuery(void* ctx, const XnSimClashQuery* q, XnSimClashAnswer* ans)
+{
+    (void)q;
+    const XnSimClashAnswer* src = static_cast<const XnSimClashAnswer*>(ctx);
+    ans->structSize = static_cast<int32_t>(sizeof(XnSimClashAnswer));
+    ans->hit = 1;
+    ans->pt = src->pt;
+    ans->depth = src->depth;
+    return 0;
 }
 
 }  // namespace
@@ -638,6 +700,370 @@ XN_TEST(Unit, SimFailureContract)
 
         XN_NOTE("remove-opts guard: 9 组非有限（3 字段 × 3 坏值）⇒ XN_BAD_PARAM；"
                 "合法 0 值 / 正常值 / 负值 ⇒ XN_NOT_IMPLEMENTED（未误拒）");
+    }
+
+    /* ── **W94：第三类浮点入参守卫（D-94 / D-102 ① / D-89 ③）**────────────
+     *    Sim 层的浮点入参**逐条**判读后落地 6 处守卫。判据一律
+     *    `!std::isfinite(x)`：**只判非有限**、不夹值、不换缺省；**置于任何
+     *    落笔之前**；失败时出参**逐字节未改写**（哨兵实测）。
+     *    逐条覆盖：
+     *      ① `XnSim_Run` 的 `opts->feedOverride`；
+     *      ② `XnSimReport_Build` 的**命中数组**（`XnSimHit.depth` / `pt`）；
+     *      ③ `XnSimReport_Build` 的**空切记录数组**（`XnSimTimeIssue`）；
+     *      ④ `XnSimReport_Build` 的材料段寿命消耗（`toolLifePct`）；
+     *      ⑤ `XnSimReport_ToFacade` 的读点 / `XnSimReport_Serialize` 的摘要量；
+     *      ⑥ `XnSimClash_Check` 的主轴头包络与**后端答案**。
+     *    每条守卫至少一条断言 + 一条**合法路径逐位不变** + 一条**反向判据**
+     *    （**不被读**的浮点带非有限 ⇒ **不拒**，不误拒）。 */
+    {
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+        const double kInf = std::numeric_limits<double>::infinity();
+        const double bads[3] = { kNan, kInf, -kInf };
+
+        /* ── ① `XnSim_Run` 的进给倍率（非有限 ⇒ XN_BAD_PARAM，报告不动）──
+         *    危害（改前实测，见报告）：`+Inf` ⇒ `feed *= Inf` ⇒ 段长/Inf = 0
+         *    ⇒ **切削工时被算成 0**（静默低估，报 XN_OK）；`NaN` ⇒
+         *    `feedOverride > 0.0` **恒假** ⇒ 倍率被**静默丢弃** ⇒ 工时按名义
+         *    进给算 ⇒ 调用方要的倍率**根本没生效**。 */
+        for (int b = 0; b < 3; ++b) {
+            XnSimOpts opts;
+            memset(&opts, 0, sizeof(opts));
+            opts.structSize = static_cast<int32_t>(sizeof(XnSimOpts));
+            opts.voxel = 1000;
+            opts.parallel = 1;
+            opts.feedOverride = bads[b];
+            XnSimReport rep;
+            PrepareReport(&rep);
+            const XnStatus st =
+                XnSim_Run(0, XN_HANDLE_NULL, tp, XN_HANDLE_NULL, &opts, nullptr, &rep);
+            XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+            XN_CHECK_EQ(rep.fault, XN_SIM_BVH_FAIL);  // 哨兵未被改写
+            XN_CHECK_EQ(rep.nGouge, 222);
+            XN_CHECK_NEAR(rep.cutTimeSec, -11.0, 0.0, "失败路径不改写调用方出参（容差 0）");
+        }
+        /* **反向判据**：倍率 `0`（用机床默认）与负值（"不缩放"）都是**合法值**
+         * ⇒ **不拒**，且与改前**逐位相同**（容差 0）。 */
+        {
+            XnSimOpts opts;
+            memset(&opts, 0, sizeof(opts));
+            opts.structSize = static_cast<int32_t>(sizeof(XnSimOpts));
+            opts.voxel = 1000;
+            opts.parallel = 1;
+            opts.feedOverride = 0.0;
+            XnSimReport rep0;
+            PrepareReport(&rep0);
+            XN_CHECK_STATUS(
+                XnSim_Run(0, XN_HANDLE_NULL, tp, XN_HANDLE_NULL, &opts, nullptr, &rep0));
+            XN_CHECK_EQ(rep0.fault, XN_SIM_OTHER);  // 成功路径（几何检查未执行）
+            opts.feedOverride = -1.0;
+            XnSimReport repNeg;
+            PrepareReport(&repNeg);
+            XN_CHECK_STATUS(
+                XnSim_Run(0, XN_HANDLE_NULL, tp, XN_HANDLE_NULL, &opts, nullptr, &repNeg));
+            XN_CHECK_EQ(repNeg.fault, XN_SIM_OTHER);
+            XN_CHECK_NEAR(repNeg.cutTimeSec, rep0.cutTimeSec, 0.0,
+                          "合法倍率 0 与负值逐位相同（容差 0）");
+            XN_CHECK_NEAR(rep0.cutTimeSec, 180.0, 0.0,
+                          "3 段 × 100 mm ÷ 100 mm/min = 180 s（逐位钉死，容差 0）");
+        }
+
+        /* ── ②③④ `XnSimReport_Build` 的三处消费端守卫 ───────────────────── */
+        XnSimIssue issueBuf[4];
+        XnSimIssueList issueList;
+        XnSimHit hitBuf[2];
+        XnSimReportInput in;
+        memset(&in, 0, sizeof(in));
+        memset(issueBuf, 0, sizeof(issueBuf));
+        memset(hitBuf, 0, sizeof(hitBuf));
+        issueList.structSize = static_cast<int32_t>(sizeof(XnSimIssueList));
+        issueList.capIssues = 4;
+        issueList.issues = issueBuf;
+        in.structSize = static_cast<int32_t>(sizeof(XnSimReportInput));
+        in.part = 3;
+        in.nHits = 2;
+        in.hits = hitBuf;
+        in.issues = &issueList;
+        hitBuf[0] = MakeHit(XN_HIT_CUTTING_EDGE, 0.4, 1.0, 2.0, 3.0);
+        hitBuf[1] = MakeHit(XN_HIT_HOLDER, 0.9, 4.0, 5.0, 6.0);
+
+        /* 合法路径：**逐位不变**（改前 = 改后：maxGouge 0.4 / maxClash 0.9） */
+        {
+            XnSimReportDetail det;
+            PrepareDetail(&det);
+            XN_CHECK_STATUS(XnSimReport_Build(&in, &det));
+            XN_CHECK_NEAR(det.maxGouge, 0.4, 0.0, "合法路径逐位不变（容差 0）");
+            XN_CHECK_NEAR(det.maxClash, 0.9, 0.0, "合法路径逐位不变（容差 0）");
+            XN_CHECK_EQ(det.nGouge, 1);
+            XN_CHECK_EQ(det.nClash, 1);
+            XN_CHECK_EQ(det.nIssues, 2);
+        }
+        /* ② 命中深度非有限 ⇒ XN_BAD_PARAM，出参与问题清单**逐字节未改写**
+         *    危害（改前实测）：`sEmitIssue` 的 `issue.magnitude > w->maxGouge`
+         *    对 NaN **恒假** ⇒ `maxGouge` 停在 **0.0** ⇒ 报告写"最大过切深度
+         *    = 0" ⇒ **过切被静默隐藏**（D-98：漏报 = 过切）。 */
+        for (int b = 0; b < 3; ++b) {
+            XnSimHit bad[2];
+            bad[0] = hitBuf[0];
+            bad[1] = hitBuf[1];
+            bad[1].depth = bads[b];
+            XnSimReportInput inBad = in;
+            inBad.hits = bad;
+            XnSimReportDetail detBad;
+            PrepareDetail(&detBad);
+            detBad.maxGouge = -7.5;  // 出参哨兵
+            issueBuf[0].moveIndex = 4242;
+            const XnStatus st = XnSimReport_Build(&inBad, &detBad);
+            XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+            XN_CHECK_NEAR(detBad.maxGouge, -7.5, 0.0, "失败路径不改写调用方出参（容差 0）");
+            XN_CHECK_EQ(detBad.nGouge, 0);
+            XN_CHECK_EQ(issueBuf[0].moveIndex, 4242);  // 问题清单缓冲未被改写
+        }
+        /* ② 命中位置非有限 ⇒ 同样拒（报告的**可定位性**是本层的硬要求） */
+        {
+            XnSimHit bad[2];
+            bad[0] = hitBuf[0];
+            bad[1] = hitBuf[1];
+            bad[0].pt.x = kNan;
+            XnSimReportInput inBad = in;
+            inBad.hits = bad;
+            XnSimReportDetail detBad;
+            PrepareDetail(&detBad);
+            XN_CHECK_STATUS_EQ(XnSimReport_Build(&inBad, &detBad), XN_BAD_PARAM);
+            XN_CHECK_EQ(detBad.nIssues, 0);
+        }
+        /* ③ 空切记录数组（`XnSimTimeIssue`）的量值 / 位置非有限 ⇒ 拒 */
+        {
+            XnSimTimeBreakdown bd;
+            memset(&bd, 0, sizeof(bd));
+            bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            bd.nTopAirCut = 1;
+            bd.topAirCut[0].structSize = static_cast<int32_t>(sizeof(XnSimTimeIssue));
+            bd.topAirCut[0].moveIndex = 2;
+            bd.topAirCut[0].pt = XnVec3{1.0, 2.0, 3.0};
+            bd.topAirCut[0].magnitude = 12.5;
+            XnSimReportInput inT = in;
+            inT.time = &bd;
+            XnSimReportDetail detT;
+            PrepareDetail(&detT);
+            XN_CHECK_STATUS(XnSimReport_Build(&inT, &detT));  // 合法：12.5 mm 空切
+            XN_CHECK_EQ(detT.nAirCut, 1);
+
+            XnSimTimeBreakdown bdBad = bd;
+            bdBad.topAirCut[0].magnitude = kNan;
+            XnSimReportInput inTBad = inT;
+            inTBad.time = &bdBad;
+            XnSimReportDetail detBad;
+            PrepareDetail(&detBad);
+            detBad.nAirCut = -1;  // 出参哨兵
+            XN_CHECK_STATUS_EQ(XnSimReport_Build(&inTBad, &detBad), XN_BAD_PARAM);
+            XN_CHECK_EQ(detBad.nAirCut, -1);  // 出参未被改写
+        }
+        /* ④ 材料段寿命消耗非有限 ⇒ 拒（`toolLifePct > 1.0` 对 NaN 恒假 ⇒
+         *    **刀具过载被静默漏报**）；`toolLifeValid == 0` ⇒ 该值不可估算、
+         *    **不读** ⇒ **不判**（反向判据）。 */
+        {
+            XnMaterialStat mat;
+            memset(&mat, 0, sizeof(mat));
+            mat.structSize = static_cast<int32_t>(sizeof(XnMaterialStat));
+            mat.toolLifeValid = 1;
+            mat.toolLifePct = 1.5;  // 有限 ⇒ 记一条过载问题
+            XnSimReportInput inM = in;
+            inM.material = &mat;
+            XnSimReportDetail detM;
+            PrepareDetail(&detM);
+            XN_CHECK_STATUS(XnSimReport_Build(&inM, &detM));
+            XN_CHECK_EQ(detM.nIssues, 3);  // 2 条命中 + 1 条过载
+
+            XnMaterialStat matBad = mat;
+            matBad.toolLifePct = kNan;
+            XnSimReportInput inMBad = inM;
+            inMBad.material = &matBad;
+            XnSimReportDetail detBad;
+            PrepareDetail(&detBad);
+            XN_CHECK_STATUS_EQ(XnSimReport_Build(&inMBad, &detBad), XN_BAD_PARAM);
+            XN_CHECK_EQ(detBad.nIssues, 0);
+
+            XnMaterialStat matUnk = mat;
+            matUnk.toolLifeValid = 0;   // 不可估算 ⇒ **不读**
+            matUnk.toolLifePct = kNan;  // 仍是坏值 ⇒ 但**不判**
+            XnSimReportInput inMUnk = inM;
+            inMUnk.material = &matUnk;
+            XnSimReportDetail detUnk;
+            PrepareDetail(&detUnk);
+            XN_CHECK_STATUS(XnSimReport_Build(&inMUnk, &detUnk));
+            XN_CHECK_EQ(detUnk.nIssues, 2);  // 没有过载记录（不可估算）
+        }
+
+        /* ── ⑤ 门面投影与文本序列化 ───────────────────────────────────────
+         *    **门面无"不可估算"通道** ⇒ NaN 进去就是**静默的 0**
+         *    （`maxGouge > 0.0` 恒假 ⇒ **过切被隐藏**）⇒ 拒。
+         *    **文本面是披露面** ⇒ 非有限被**显式**写成 `nan` ⇒ **不拒**
+         *    （否则会毁掉工时模块既定的"工时不可用"披露契约）。 */
+        {
+            XnSimReport facade;
+            PrepareReport(&facade);
+            XnSimReportDetail det;
+            PrepareDetail(&det);
+            XN_CHECK_STATUS(XnSimReport_ToFacade(&det, &facade));
+            XN_CHECK_NEAR(facade.maxGouge, 0.25, 0.0, "合法路径逐位不变（容差 0）");
+            XN_CHECK_EQ(facade.nSkipped, 3);  // 三路"未提供"各计 1
+            XN_CHECK_NEAR(facade.cutTimeSec, 0.0, 0.0, "未提供 ⇒ 投影 0（容差 0）");
+
+            XnSimReportDetail bad = det;
+            bad.maxGouge = kNan;
+            XnSimReport facadeBad;
+            PrepareReport(&facadeBad);
+            XN_CHECK_STATUS_EQ(XnSimReport_ToFacade(&bad, &facadeBad), XN_BAD_PARAM);
+            XN_CHECK_EQ(facadeBad.nGouge, 222);  // 门面哨兵未被改写
+            XN_CHECK_NEAR(facadeBad.maxGouge, -7.5, 0.0, "门面未被改写（容差 0）");
+
+            /* 反向判据：门面**不读**的字段带非有限 ⇒ **不拒** */
+            XnSimReportDetail unread = det;
+            unread.clash.maxHeadDepth = kNan;   // 门面不读（且碰撞段"未提供"）
+            unread.material.mrr = kNan;          // 门面不读
+            unread.time.minActualFeed = kNan;   // 门面不读
+            unread.maxClash = kNan;              // 门面不读
+            XnSimReport facadeUnread;
+            PrepareReport(&facadeUnread);
+            XN_CHECK_STATUS(XnSimReport_ToFacade(&unread, &facadeUnread));
+            XN_CHECK_NEAR(facadeUnread.maxGouge, 0.25, 0.0, "合法路径逐位不变（容差 0）");
+
+            /* 文本面：摘要量非有限 ⇒ 拒；子结果里的非有限 ⇒ **不拒**（显式
+             * 写成 `nan` ⇒ 可见）。 */
+            char buf[4096];
+            int32_t need = 0;
+            XN_CHECK_STATUS(XnSimReport_Serialize(&det, buf, sizeof(buf), &need));
+            XN_CHECK_TRUE(need > 0);
+            XN_CHECK_TRUE(strstr(buf, "max_gouge=0.250") != nullptr);
+            XN_CHECK_TRUE(strstr(buf, "time_state=unprovided") != nullptr);
+
+            XnSimReportDetail badSum = det;
+            badSum.maxGouge = kInf;
+            int32_t needBad = 4242;
+            char bufBad[8];
+            memset(bufBad, 0x5A, sizeof(bufBad));
+            XN_CHECK_STATUS_EQ(XnSimReport_Serialize(&badSum, bufBad, sizeof(bufBad), &needBad),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(needBad, 4242);  // `*n` 未被改写
+            XN_CHECK_EQ((int32_t)(unsigned char)bufBad[0], 0x5A);  // `buf` 未被改写
+
+            XnSimReportDetail nanTime = det;
+            nanTime.time.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            nanTime.time.cutTimeSec = kNan;   // 工时模块的"不可用"信号
+            char bufNan[4096];
+            int32_t needNan = 0;
+            XN_CHECK_STATUS(XnSimReport_Serialize(&nanTime, bufNan, sizeof(bufNan), &needNan));
+            XN_CHECK_TRUE(strstr(bufNan, "time_cut_sec=nan") != nullptr);
+        }
+
+        /* ── ⑥ `XnSimClash_Check`：主轴头包络 + 后端答案 ─────────────────── */
+        {
+            XnSimHeadEnv head;
+            memset(&head, 0, sizeof(head));
+            head.structSize = static_cast<int32_t>(sizeof(XnSimHeadEnv));
+            head.valid = 1;
+            head.radius = 40.0;
+            head.height = 120.0;
+            head.standoff = 50.0;
+
+            XnSimClashOpts copts;
+            memset(&copts, 0, sizeof(copts));
+            copts.structSize = static_cast<int32_t>(sizeof(XnSimClashOpts));
+            copts.components = XN_CLASHCMP_ALL;
+            copts.targets = XN_CLASHTGT_ALL;
+            copts.head = &head;
+
+            XnSimClashResult cres;
+            memset(&cres, 0, sizeof(cres));
+            cres.structSize = static_cast<int32_t>(sizeof(XnSimClashResult));
+            cres.fault = XN_SIM_BVH_FAIL;  // 哨兵
+            XnSimHeadEnv headBad = head;
+            headBad.radius = kNan;
+            XnSimClashOpts coptsBad = copts;
+            coptsBad.head = &headBad;
+            XN_CHECK_STATUS_EQ(XnSimClash_Check(0, &coptsBad, tp, &cres), XN_BAD_PARAM);
+            XN_CHECK_EQ(cres.fault, XN_SIM_BVH_FAIL);  // 结果未被改写
+
+            /* 反向判据：`valid == 0`（外形未建模）⇒ 三个字段**不被读** ⇒ 不判 */
+            XnSimHeadEnv headUnmodelled = headBad;
+            headUnmodelled.valid = 0;
+            XnSimClashOpts coptsUnmodelled = copts;
+            coptsUnmodelled.head = &headUnmodelled;
+            XnSimClashResult cres2;
+            memset(&cres2, 0, sizeof(cres2));
+            cres2.structSize = static_cast<int32_t>(sizeof(XnSimClashResult));
+            /* 无几何后端 ⇒ 诚实桩路径（`XN_NOT_IMPLEMENTED`）⇒ 守卫**没**触发 */
+            XN_CHECK_STATUS_EQ(XnSimClash_Check(0, &coptsUnmodelled, tp, &cres2),
+                               XN_NOT_IMPLEMENTED);
+
+            /* 后端答案的深度 / 位置非有限 ⇒ 走本入口既有的**"后端失败"**路径
+             * （`res->fault = XN_SIM_OTHER` + `XN_SIM_FAULT`）⇒ 碰撞不被
+             * **静默隐藏**（改前实测：NaN 深度让 `ans.depth > maxHolderDepth`
+             * **恒假** ⇒ `maxHolderDepth` 停在 **0.0** ⇒ 结果写"最大侵入量
+             * = 0"）。需一把真刀具（每个可检组件都以刀具为前提）。 */
+            XnContext* ctx = nullptr;
+            XN_REQUIRE_TRUE(XnContext_Create(nullptr, &ctx) == XN_OK);
+            XnPartition* part = nullptr;
+            XN_REQUIRE_TRUE(XnStore_CreatePartition(ctx, &part) == XN_OK);
+            int32_t partId = 0;
+            XN_REQUIRE_TRUE(XnThread_PartitionId(part, &partId) == XN_OK);
+            XN_REQUIRE_TRUE(XnThread_Bind(part) == XN_OK);
+            {
+                XnToolOpts toolOpts;
+                memset(&toolOpts, 0, sizeof(toolOpts));
+                toolOpts.structSize = static_cast<int32_t>(sizeof(XnToolOpts));
+                toolOpts.number = 1;
+                toolOpts.kind = XN_TOOL_MILL;
+                toolOpts.geom = XN_GEOM_FLAT;
+                toolOpts.dia = 10.0;
+                toolOpts.cornerR = 0.0;
+                toolOpts.fluteLen = 30;
+                toolOpts.fluteZ = 3;
+                XnHandle toolH = XN_HANDLE_NULL;
+                XN_CHECK_STATUS(XnTool_Create(partId, &toolOpts, &toolH));
+
+                XnSimClashAnswer ans;
+                memset(&ans, 0, sizeof(ans));
+                ans.pt = XnVec3{1.0, 2.0, 3.0};
+                ans.depth = 0.5;  // 有限 ⇒ 合法路径
+                XnSimClashBackend backend;
+                memset(&backend, 0, sizeof(backend));
+                backend.structSize = static_cast<int32_t>(sizeof(XnSimClashBackend));
+                backend.query = &ClashQuery;
+                backend.ctx = &ans;
+
+                XnSimClashOpts copt;
+                memset(&copt, 0, sizeof(copt));
+                copt.structSize = static_cast<int32_t>(sizeof(XnSimClashOpts));
+                copt.components = XN_CLASHCMP_EDGE;
+                copt.targets = XN_CLASHTGT_WORKPIECE;
+                copt.tool = toolH;
+                copt.backend = &backend;
+                XnSimHit chits[8];
+                XnSimClashResult cres3;
+                memset(&cres3, 0, sizeof(cres3));
+                cres3.structSize = static_cast<int32_t>(sizeof(XnSimClashResult));
+                copt.hits = chits;
+                copt.capHits = 8;
+                /* 合法路径：4 条 Move × 1 组件 × 1 对象 = 4 次查询 ⇒ 4 条命中 */
+                XN_CHECK_STATUS(XnSimClash_Check(partId, &copt, tp, &cres3));
+                XN_CHECK_EQ(cres3.nHits, 4);
+                XN_CHECK_EQ(cres3.nHitsTotal, 4);
+                XN_CHECK_NEAR(chits[0].depth, 0.5, 0.0, "合法路径逐位不变（容差 0）");
+                XN_CHECK_NEAR(chits[0].pt.x, 1.0, 0.0, "合法路径逐位不变（容差 0）");
+
+                /* 非有限深度 ⇒ 后端失败路径（失败原因经 `res->fault` 披露） */
+                ans.depth = kNan;
+                XnSimClashResult cres4;
+                memset(&cres4, 0, sizeof(cres4));
+                cres4.structSize = static_cast<int32_t>(sizeof(XnSimClashResult));
+                XN_CHECK_STATUS_EQ(XnSimClash_Check(partId, &copt, tp, &cres4), XN_SIM_FAULT);
+                XN_CHECK_EQ(cres4.fault, XN_SIM_OTHER);
+            }
+            XnThread_Unbind();
+            XnStore_DestroyPartition(part);
+            XnContext_Destroy(ctx);
+        }
     }
 
     XnArena_Destroy(arena);
