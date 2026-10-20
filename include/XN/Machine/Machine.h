@@ -37,13 +37,36 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、tool/tool
  *  导出:   XnJointType、XnJoint、XnKinType、XnKinChain、XnLimit、XnSpindle、
- *          XnAtc、XnWcs、XnMachine、XnMachineOpts、XnMachine_Create / _Ask
+ *          XnAtc、XnWcs、XnMachine、XnMachineOpts、XnMachineOverride、
+ *          XnMachine_Create / _Ask / _CheckJoint / _SetOverride
  *  不变量: 关节数 3..6；关节序列为**物理串联序**（见上方 rev2 勘误）；
  *          旋转轴的角度限位上下界不倒置；刀库容量 > 0；链长与关节数一致；
- *          **链中旋转轴的数量与位置须与 `chain.kin` 声明的构型一致**
+ *          **链中旋转轴的数量与位置须与 `chain.kin` 声明的构型一致**；
+ *          机床默认倍率恒为**正因子**（`XnMachine_SetOverride` 拒非有限 / 非正值）
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev6  W153 / **D-187 ①**：**订正「缺省来源」半边**——`feedOverride` /
+ *                    `rapidOverride` 的缺省来源由「`> 0` 用它 / `== 0` 取机床默认 /
+ *                    `< 0` 不缩放」**改为**「**`<= 0` ⇒ 取机床默认**（机床无可用默认 ⇒
+ *                    1.0 不缩放）」⇒ **与工时层既有归一逐字同款**（`src/Sim/Time.cpp`：
+ *                    `feedOverride <= 0 ⇒ 取机床值 ⇒ 否则 1.0`）⇒ 门面与直调
+ *                    **不再分叉**（负数与 0 **同义**）。
+ *                    ⚠️ **事实归属**：「`< 0` ⇒ 不缩放」是**负责人**在 D-183 ② 的
+ *                    **错规格**（从 D-89 ③ 顺手搬来，而 D-89 ③ 的语境是**没有机床
+ *                    默认可回落**的旧纯函数入口）⇒ **组员照做** ⇒ **错在规格，不在
+ *                    实现**；本条按 D-187 ① 订正（**其余事实未变**：机床默认倍率恒为
+ *                    **正因子**，写入面仍是 `XnMachine_SetOverride`）。
+ *                    **零 ABI 变化**（只改注释；`XnMachine` / `XnMachineOpts` 的
+ *                    `sizeof` 与字段偏移逐字节不变）。
+ *      2026-10-21  rev5  W153（D-183 ①）：追加机床默认倍率的**写入面**——新结构体
+ *                    `XnMachineOverride` + 新入口 `XnMachine_SetOverride`（**两段式**：
+ *                    两字段全部校验通过后才落笔 ⇒ 失败时机床状态逐字节未改写）；并把
+ *                    `XnMachine.feedOverride` / `rapidOverride` 的「倍率**上限**」注释
+ *                    **订正**为「机床**默认倍率**（**因子**；1.0 = 100%）」——「上限」
+ *                    语义**作废**（全仓无任何判据读「上限」）。**纯追加 + 两处注释
+ *                    订正 ⇒ `XnMachine` / `XnMachineOpts` 的字段偏移与 `sizeof`
+ *                    逐字节不变（零 ABI 破坏）**。
  *      2026-10-21  rev4  **只改注释**（W135）：`XnWcs.rotary` 补**权威承载点**的
  *                    定位——它是"工件系相对机床系绕 Z 的旋转角"的**唯一**承载点（设计
  *                    规定 ΔR 走 `wcs.rotary`）；程序侧的同量声明 `XnPostOpts.preRotDeg`
@@ -183,8 +206,33 @@ typedef struct XnMachine {
     XnSpindle     spindle; ///< 主轴
     XnAtc         atc;     ///< 刀库
     XnWcs         wcs;     ///< 工件坐标系
-    double        feedOverride; ///< 进给倍率上限（1.0 = 100%）
-    double        rapidOverride;///< 快移倍率上限
+    double        feedOverride; ///< 机床**默认进给倍率**（**因子**，非上限；1.0 = 100%）
+                        ///< **D-183 ①**：「上限」语义**作废**——全仓**无任何判据读「上限」**，
+                        ///< 而 Sim 侧按 `feed *= feedOverride` 消费 ⇒ 与 `XnSimOpts.feedOverride`
+                        ///< **同型同源** ⇒ 本字段是**机床默认倍率因子**。
+                        ///< **缺省来源**：`XnSimOpts.feedOverride > 0` ⇒ 用该值；
+                        ///< **`<= 0` ⇒ 取本字段**（机床无可用默认 ⇒ 1.0 不缩放）——
+                        ///< **与工时层既有归一逐字同款**（`src/Sim/Time.cpp`：
+                        ///< `feedOverride <= 0 ⇒ 取机床值 ⇒ 否则 1.0`）。
+                        ///< ⚠️ **D-187 ①**：「`< 0` ⇒ 不缩放」是**我**在 D-183 ② 的
+                        ///< **错规格**（从 D-89 ③ 顺手搬来，而 D-89 ③ 的语境是**没有
+                        ///< 机床默认可回落**的旧纯函数入口）⇒ **已作废** ⇒ 负数与 0
+                        ///< **同义**（都取机床默认）⇒ 门面与直调**不再分叉**。
+                        ///< **写入面**：`XnMachine_SetOverride`（**不得**直接改本字段）。
+                        ///< **非有限值由写入面拒绝**（`XN_BAD_PARAM`）。
+    double        rapidOverride;///< 机床**默认快移倍率**（**因子**，非上限；1.0 = 100%）
+                        ///< 口径与 `feedOverride` **逐字同构**（D-183 ①）：**因子**、缺省来源、
+                        ///< 写入面、非有限拒绝，四项均见上。
+                        ///< **缺省来源**：`XnSimTimeOpts.rapidOverride > 0` ⇒ 用该值；
+                        ///< **`<= 0` ⇒ 取本字段**（机床无可用默认 ⇒ 1.0 不缩放）——
+                        ///< **与工时层既有归一逐字同款**（`src/Sim/Time.cpp` 的快移侧：
+                        ///< `rapidOverride <= 0 ⇒ 取机床值 ⇒ 否则 1.0`）。
+                        ///< ⚠️ **D-187 ①**：负数与 0 **同义**（都取机床默认）——
+                        ///< 「`< 0` ⇒ 不缩放」是我在 D-183 ② 的**错规格**，**已作废**。
+                        ///< ⚠️ **门面 `XnSimOpts` 没有 `rapidOverride` 字段**（D-187 裁定 B：
+                        ///< 本轮不开新入口）⇒ 本字段的缺省来源**只**在**时间层**那一条 ⇒
+                        ///< 宿主**不能**逐次调用门面显式指定快移倍率（**只能**改机床默认来
+                        ///< 影响它）⇒ **已登记为待裁**。
     int32_t       settleTimeMs; ///< 定位稳定时间（ms；影响仿真与工时）
 } XnMachine;
 
@@ -198,6 +246,32 @@ typedef struct XnMachineOpts {
     XnAtc        atc;        ///< 刀库
     XnWcs        wcs;        ///< 工件坐标系
 } XnMachineOpts;
+
+/** 机床倍率状态（**因子**，非上限；D-183 ①）[EVOLVING]
+ *
+ * @note **两个字段都是「倍率因子」**（1.0 = 100%），**不是上限**——全仓无任何判据读「上限」。
+ * @note **写入面**：本结构体是 `XnMachine_SetOverride` 的**唯一**入参 ⇒ 推荐**读-改-写**：
+ *       `XnMachine_Ask` 读旧值 → 改其中一个字段 → `XnMachine_SetOverride` 写回。
+ * @note **随工程持久化**：两个字段都住在 `XnMachine` 里 ⇒ 工程存盘**自动**带上
+ *       （`src/IO/Project.cpp` 既有持久化路径）⇒ 本入口**零 IO 改动**。
+ * @note **W153 事实订正（与上一条相抵 ⇒ 以本条为准）**：`src/IO/Project.cpp` 持久化的
+ *       是**另一套结构体** `XnProjectMachine`（`include/XN/IO/Project.h`），它与
+ *       `XnMachine` 实体**无任何数据通路** ⇒ 本入口写入的倍率**不会**随工程存盘
+ *       ⇒ 宿主从工程文件驱动倍率**另立条目**（D-182 ③ 阴性结论）。IO 层**零改动**。
+ * @note **层级职责（追加裁定 ② / D-187 ① 订正）**：机床默认的回落**只发生在门面**
+ *       `XnSim_Run` / `XnSim_RunStations`（**有**机床句柄）⇒ 门面**先解析**出最终
+ *       因子、再作为**既有实参**传给工时层；**直调** `XnSimTime_EffectiveFeed` /
+ *       `XnSimTime_EffectiveFeedEx` **无机床句柄** ⇒ 其倍率实参 `0` = **不缩放**
+ *       （**物理上无法**读机床默认）⇒ 该**纯函数族不参与**回落。
+ *       `XnSimTime_Compute` / `XnSimTime_ComputeStations` **自带** `opts->mach` ⇒ 其
+ *       `opts->feedOverride <= 0` = **取机床默认**（`Sim/Time.h` 的既有注释）⇒
+ *       **与门面的解析逐字同款** ⇒ **两条路径不再分叉**（D-187 ①）。
+ */
+typedef struct XnMachineOverride {
+    int32_t structSize;    ///< 必须为 `sizeof(XnMachineOverride)`；版本化打头
+    double  feedOverride;  ///< 机床默认进给倍率（因子；**必须有限且 > 0**；1.0 = 100%）
+    double  rapidOverride; ///< 机床默认快移倍率（因子；**必须有限且 > 0**；1.0 = 100%）
+} XnMachineOverride;
 
 /**
  * @brief 创建机床实体。[STABLE]
@@ -246,6 +320,20 @@ XnStatus XnMachine_Ask(XnHandle h, XnMachine* out);
  */
 XnStatus XnMachine_CheckJoint(XnHandle h, const double* joints, int32_t n,
                               int32_t* out);
+
+/**
+ * @brief 设置机床默认倍率（**因子**）。[EVOLVING]
+ * @param[in] h  机床句柄。
+ * @param[in] ov 倍率状态（`ov->structSize` 必须为 `sizeof(XnMachineOverride)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 空指针、`structSize` 不符、**或任一倍率非有限 / 不为正**。
+ * @retval XN_STALE_HANDLE 句柄悬空。
+ * @note **两段式**：两个字段**全部**校验通过后才落笔 ⇒ 失败时**机床状态逐字节未改写**。
+ * @note **不自动重算已算工时**：倍率改变**不会**回溯修改已算出的工时（既有铁律）。
+ * @note **不引入「上限」概念**：本入口写的是**因子**；机床**倍率上限**在 XN 内**无载体**
+ *       ⇒ 宿主若需限制须自行判。
+ */
+XnStatus XnMachine_SetOverride(XnHandle h, const XnMachineOverride* ov);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -68,12 +68,19 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/handle、core/status、core/store、core/thread、math/pos、
  *          tool/tool、machine/machine
- *  导出:   XnMachine_Create、XnMachine_Ask、XnMachine_CheckJoint
+ *  导出:   XnMachine_Create、XnMachine_Ask、XnMachine_CheckJoint、XnMachine_SetOverride
  *  不变量: 成功路径下出参被完整写入；失败路径不改写调用方出参（超限路径按
  *          冻结头"详见 out"写入首个越限关节下标）；同一输入 ⇒ 逐位相同的输出
  *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev5  W153（D-183 ①）：实现机床默认倍率的**写入面**
+ *                    `XnMachine_SetOverride`（新结构体 `XnMachineOverride`）——
+ *                    **两段式**：两字段**全部**校验通过（**有限且 > 0**）后才**一次性**
+ *                    落笔 ⇒ 失败时机床的 `feedOverride` / `rapidOverride`
+ *                    **逐字节未改写**；非法值一律 `XN_BAD_PARAM`（**不夹值、不静默
+ *                    修正**）；`XN_OVERFLOW` / `XN_NOT_IMPLEMENTED` **不返回**。
+ *                    另把创建时的初值注释由「倍率上限」订正为「默认倍率（因子）」。
  *      2026-10-20  rev4  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
  *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-19  rev1  初版（L2 刀具 + L3 机床实现组：机床实体 / 链校验 /
@@ -602,8 +609,8 @@ extern "C" XnStatus XnMachine_Create(int32_t part, const XnMachineOpts* opts,
     machine.spindle        = opts->spindle;
     machine.atc            = opts->atc;
     machine.wcs            = norm.wcs;
-    machine.feedOverride   = 1.0;                  // 进给倍率上限（1.0 = 100%）
-    machine.rapidOverride  = 1.0;                  // 快移倍率上限
+    machine.feedOverride   = 1.0;                  // 机床默认进给倍率（因子；1.0 = 100%）
+    machine.rapidOverride  = 1.0;                  // 机床默认快移倍率（因子；1.0 = 100%）
     machine.settleTimeMs   = 0;
     machine.name           = nullptr;
     if (nameLen > 0) {
@@ -686,5 +693,55 @@ extern "C" XnStatus XnMachine_CheckJoint(XnHandle h, const double* joints, int32
     if (out != nullptr) {
         *out = -1;                                  // 全部在行程内
     }
+    return XN_OK;
+}
+
+// ── 设置机床默认倍率（**因子**；D-183 ①）───────────────────────────────────
+//
+// **两段式**（追加裁定 ③）：本入口**先**把两个字段**全部**校验完（有限且 > 0），
+// **再**一次性落笔 ⇒ 任一非法 ⇒ 机床的 `feedOverride` / `rapidOverride`
+// **逐字节未改写**（**不得只写了一半**）。
+//
+// **失败契约的次序**（与同族先例 `XnTemplate_SetOverride` 一致）：
+// 空指针 → `structSize` → 句柄查找（悬垂 ⇒ `XN_STALE_HANDLE`）→ **内容**校验。
+//
+// **值域**：两个倍率都必须是**有限且 > 0** 的**因子**（1.0 = 100%）。`0` / 负数 /
+// NaN / ±Inf 一律 `XN_BAD_PARAM`——机床默认倍率**不得**取"不缩放"，否则与仿真侧
+// 「**`<= 0` ⇒ 取机床默认**」的回退语义**自相矛盾**（D-183 ① ② / D-187 ①）。
+// **不静默钳位、不夹值**（不自动修正运动）。
+//
+// **不自动重算已算工时**（既有铁律）：倍率改变**不会**回溯修改已算出的工时 ⇒
+// 调用方须**重跑**。倍率只进 `feed` ⇒ 只改**时间轴**，不改体积 / 去除率几何。
+//
+// ⚠️ **不引入「上限」概念**：本入口写的是**因子**；机床**倍率上限**在 XN 内
+// **无载体** ⇒ 宿主若需限制须自行判（D-183 ④，登记待裁）。
+extern "C" XnStatus XnMachine_SetOverride(XnHandle h, const XnMachineOverride* ov)
+{
+    if (ov == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (ov->structSize != static_cast<int32_t>(sizeof(XnMachineOverride))) {
+        return XN_BAD_PARAM;                        // 绝不静默按旧布局解释
+    }
+    XnPartition* partition = nullptr;
+    XnStatus st = sCurrentPartition(&partition);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnMachinePayload* payload = nullptr;
+    st = sLookupMachine(partition, h, &payload);
+    if (st != XN_OK) {
+        return st;                                  // 句柄悬空 ⇒ XN_STALE_HANDLE
+    }
+    // ── 内容校验段：**两字段全部**通过才继续（追加裁定 ③）──────────────────
+    if (!isfinite(ov->feedOverride) || ov->feedOverride <= 0.0) {
+        return XN_BAD_PARAM;                        // 形态非法：非有限 / 非正
+    }
+    if (!isfinite(ov->rapidOverride) || ov->rapidOverride <= 0.0) {
+        return XN_BAD_PARAM;                        // 形态非法：非有限 / 非正
+    }
+    // ── 落笔段：**一次性**写两个字段（失败路径实体逐字节未改写）─────────────
+    payload->machine.feedOverride  = ov->feedOverride;
+    payload->machine.rapidOverride = ov->rapidOverride;
     return XN_OK;
 }

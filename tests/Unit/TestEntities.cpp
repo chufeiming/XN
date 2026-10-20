@@ -931,6 +931,112 @@ XN_TEST(Unit, MachineChainConsistency)
         XN_CHECK_EQ(h, kHandleSentinel);
     }
 
+    /* ── W153（D-183 ①）：机床默认倍率的**写入面** `XnMachine_SetOverride` ──
+     *   契约（`Machine.h`）：两个倍率都是**因子**（1.0 = 100%）、必须**有限且 > 0**；
+     *   **两段式**——两字段**全部**校验通过后才**一次性**落笔 ⇒ 任一非法 ⇒ 机床的
+     *   `feedOverride` / `rapidOverride` **逐字节未改写**（**不得只写了一半**）。
+     *   并入本用例的理由：本用例是**机床实体的契约用例**（创建 / 版本自证 /
+     *   失败契约 / 浮点守卫都在此），且已持有机床夹具与哨兵句柄 ⇒ 新写入面的
+     *   失败契约与它同族。 */
+    {
+        XnMachineOpts mo = BaseMachineOpts();
+        XnHandle mh = kHandleSentinel;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &mo, &mh));
+        XN_REQUIRE_TRUE(XnHandle_Valid(mh) != 0);
+
+        const double kOne = 1.0;
+        const double kHalf = 0.5;
+        const double kQuarter = 0.25;
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+        const double kInf = std::numeric_limits<double>::infinity();
+
+        /* 初值：两个默认倍率恒为 **1.0**（因子；1.0 = 100%）⇒ 仿真侧的回落
+         * **逐位中性**（安全阀 ⇒ 既有工时断言逐位不变）。 */
+        XnMachine mach;
+        memset(&mach, 0, sizeof(mach));
+        XN_CHECK_STATUS(XnMachine_Ask(mh, &mach));
+        XN_CHECK_TRUE(memcmp(&mach.feedOverride, &kOne, sizeof(double)) == 0);
+        XN_CHECK_TRUE(memcmp(&mach.rapidOverride, &kOne, sizeof(double)) == 0);
+
+        /* 合法写入 ⇒ 读回**逐位**相同（`XnMachine_Ask` 是**值拷贝** ⇒ 读-改-写可行）。 */
+        XnMachineOverride ov;
+        memset(&ov, 0, sizeof(ov));
+        ov.structSize = static_cast<int32_t>(sizeof(XnMachineOverride));
+        ov.feedOverride = kHalf;
+        ov.rapidOverride = kQuarter;
+        XN_CHECK_STATUS(XnMachine_SetOverride(mh, &ov));
+        memset(&mach, 0, sizeof(mach));
+        XN_CHECK_STATUS(XnMachine_Ask(mh, &mach));
+        XN_CHECK_TRUE(memcmp(&mach.feedOverride, &kHalf, sizeof(double)) == 0);
+        XN_CHECK_TRUE(memcmp(&mach.rapidOverride, &kQuarter, sizeof(double)) == 0);
+
+        /* ── 两段式的取证：每一组非法输入 ⇒ `XN_BAD_PARAM` 且两个字段**逐字节
+         *   未改写**（哨兵 = 上一次合法写入的 0.5 / 0.25）。**先判内容** ⇒
+         *   `feedOverride` 合法而 `rapidOverride` 非法时**同样不得写半个字段**。 */
+        struct BadCase {
+            double      feed;    ///< 送入的 feedOverride
+            double      rapid;   ///< 送入的 rapidOverride
+            const char* what;    ///< 失败原因（打印用）
+        };
+        const BadCase bads[] = {
+            {0.0,    kQuarter, "feed=0"},
+            {-1.0,   kQuarter, "feed<0"},
+            {kNan,   kQuarter, "feed=NaN"},
+            {kInf,   kQuarter, "feed=+Inf"},
+            {-kInf,  kQuarter, "feed=-Inf"},
+            {kHalf,  0.0,      "rapid=0"},
+            {kHalf,  -1.0,     "rapid<0"},
+            {kHalf,  kNan,     "rapid=NaN"},
+            {kHalf,  kInf,     "rapid=+Inf"},
+            {kHalf,  -kInf,    "rapid=-Inf"},
+        };
+        const int32_t nBad = static_cast<int32_t>(sizeof(bads) / sizeof(bads[0]));
+        for (int32_t i = 0; i < nBad; ++i) {   // 遍历按索引升序（确定性）
+            XnMachineOverride b;
+            memset(&b, 0, sizeof(b));
+            b.structSize = static_cast<int32_t>(sizeof(XnMachineOverride));
+            b.feedOverride = bads[i].feed;
+            b.rapidOverride = bads[i].rapid;
+            XN_CHECK_STATUS_EQ(XnMachine_SetOverride(mh, &b), XN_BAD_PARAM);
+            XnMachine after;
+            memset(&after, 0, sizeof(after));
+            XN_CHECK_STATUS(XnMachine_Ask(mh, &after));
+            XN_CHECK_TRUE(memcmp(&after.feedOverride, &kHalf, sizeof(double)) == 0);
+            XN_CHECK_TRUE(memcmp(&after.rapidOverride, &kQuarter, sizeof(double)) == 0);
+        }
+
+        /* 版本自证：`structSize` 不符 ⇒ `XN_BAD_PARAM` 且实体逐字节未改写。 */
+        {
+            XnMachineOverride b;
+            memset(&b, 0, sizeof(b));
+            b.structSize = static_cast<int32_t>(sizeof(XnMachineOverride)) + 1;
+            b.feedOverride = 2.0;
+            b.rapidOverride = 3.0;
+            XN_CHECK_STATUS_EQ(XnMachine_SetOverride(mh, &b), XN_BAD_PARAM);
+            XnMachine after;
+            memset(&after, 0, sizeof(after));
+            XN_CHECK_STATUS(XnMachine_Ask(mh, &after));
+            XN_CHECK_TRUE(memcmp(&after.feedOverride, &kHalf, sizeof(double)) == 0);
+            XN_CHECK_TRUE(memcmp(&after.rapidOverride, &kQuarter, sizeof(double)) == 0);
+        }
+
+        /* 空指针 ⇒ `XN_BAD_PARAM`（不写任何东西）。 */
+        XN_CHECK_STATUS_EQ(XnMachine_SetOverride(mh, nullptr), XN_BAD_PARAM);
+
+        /* 句柄悬空 ⇒ `XN_STALE_HANDLE`（**不**误报 `XN_BAD_PARAM`：两类错误码
+         * 各有各的归属，"属别的分区"与"未登记"是两回事）。悬空句柄的造法沿用本
+         * 文件既有用例（翻世代号位 ⇒ 槽位还在、世代不匹配）。 */
+        {
+            XnMachineOverride b;
+            memset(&b, 0, sizeof(b));
+            b.structSize = static_cast<int32_t>(sizeof(XnMachineOverride));
+            b.feedOverride = 2.0;
+            b.rapidOverride = 3.0;
+            const XnHandle stale = mh ^ static_cast<XnHandle>(0x1000000);
+            XN_CHECK_STATUS_EQ(XnMachine_SetOverride(stale, &b), XN_STALE_HANDLE);
+        }
+    }
+
     TeardownPartition(&fx);
 }
 

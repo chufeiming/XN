@@ -780,7 +780,7 @@ XnZLevelRef.XN_ZLEVEL_REF_REGION = 2
 XnZLevelRef.XN_ZLEVEL_REF_STOCK = 3
 XnZLevelRef.XN_ZLEVEL_REF_TOP = 1
 
-[STRUCT] 220
+[STRUCT] 221
 XnAllowOpts { int32_t structSize ; int32_t nFaceWeight ; int32_t nFaces ; int32_t pad0 ; double toolREff ; double apMin ; double tSurface ; const int32_t* faces ; const double* faceWeight ; XnHandle stock }
 XnArcFit { int32_t structSize ; int32_t arcFull ; int32_t reserved0 ; int32_t reserved1 ; XnVec3 center ; double radius ; double maxDevMm ; double sweepDeg ; double sweepErrDeg }
 XnArchiveContent { int32_t structSize ; XnArchiveMeta meta ; int32_t nMarks ; int32_t reserved0 ; const XnArchiveMark* marks ; XnBytes payload }
@@ -864,6 +864,7 @@ XnLinkOpts { int32_t structSize ; int32_t pad0 ; double zSafeGlobal ; double cle
 XnLinkPlan { const XnLinkBlock* blocks ; int32_t nBlocks }
 XnMachine { const char* name ; XnKinChain chain ; XnLimit limit ; XnSpindle spindle ; XnAtc atc ; XnWcs wcs ; double feedOverride ; double rapidOverride ; int32_t settleTimeMs }
 XnMachineOpts { int32_t structSize ; const char* name ; XnKinChain chain ; XnLimit limit ; XnSpindle spindle ; XnAtc atc ; XnWcs wcs }
+XnMachineOverride { int32_t structSize ; double feedOverride ; double rapidOverride }
 XnMacro { <opaque> }
 XnMacroCtx { int32_t structSize ; XnPostEvent event ; int32_t moveIndex ; int32_t tool ; int32_t reserved0 ; XnMoveKind kind ; XnArcPlane plane ; XnCompMode comp ; int32_t error ; int32_t textLen ; const char* text ; double feed ; double rpm }
 XnMacroOpts { int32_t structSize ; uint32_t grantedCaps ; int32_t maxScriptBytes ; int32_t maxInstructions ; int32_t maxCallDepth ; int32_t reserved0 ; int32_t reserved1 ; int32_t reserved2 ; int32_t reserved3 ; int32_t reserved4 }
@@ -1018,7 +1019,7 @@ XnSimAirCutProbe = int32_t (*)(void* ctx, int32_t moveIndex)
 XnSimClashQueryFn = int32_t (*)(void* ctx, const XnSimClashQuery* q, XnSimClashAnswer* ans)
 XnStatus = int32_t
 
-[FUNC] 337
+[FUNC] 338
 XnArchive_AskMarks(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArchiveMark* buf, int32_t cap, int32_t* n)
 XnArchive_Read(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArena* arena, XnArchiveContent* out)
 XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId, const XnFormatLimits* limits, XnArena* arena, XnArchiveContent* out)
@@ -1162,6 +1163,7 @@ XnLink_Default(XnLinkOpts* opts)
 XnMachine_Ask(XnHandle h, XnMachine* out)
 XnMachine_CheckJoint(XnHandle h, const double* joints, int32_t n, int32_t* out)
 XnMachine_Create(int32_t part, const XnMachineOpts* opts, XnHandle* out)
+XnMachine_SetOverride(XnHandle h, const XnMachineOverride* ov)
 XnMacro_Available(int32_t* out)
 XnMacro_Caps(const XnMacro* m, uint32_t* out)
 XnMacro_Create(XnArena* arena, XnMacro** out)

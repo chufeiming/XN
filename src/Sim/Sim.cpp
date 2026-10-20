@@ -210,6 +210,29 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev13 **D-187 ①（订正）**：门面的进给倍率解析**删去「负数 ⇒
+ *                    不缩放」特例** ⇒ 改为 **`<= 0` ⇒ 取机床默认**（机床无可用
+ *                    默认 ⇒ 1.0 不缩放）⇒ **与工时层既有归一逐字同款**
+ *                    （`src/Sim/Time.cpp`）⇒ **门面与直调不再分叉**（负数与 0
+ *                    **同义**）。⚠️ **事实归属**：「`< 0` ⇒ 不缩放」是**负责人**在
+ *                    D-183 ② 的**错规格**（从 D-89 ③ 顺手搬来，而 D-89 ③ 的语境是
+ *                    **没有机床默认可回落**的旧纯函数入口）⇒ **组员照做** ⇒ **错在
+ *                    规格，不在实现**。**行为影响面**：仅**负数 × 有机床（默认 ≠
+ *                    1.0）**这一格变化（60 s ⇒ 120 s）；`0` 格与 `> 0` 格**逐位
+ *                    不变**；**纯函数族** `XnSimTime_EffectiveFeed` / `…Ex` **不
+ *                    受影响**（无机床句柄 ⇒ `0` 仍 = 不缩放）。
+ *      2026-10-21  rev12 **W153（D-183 ① ② + 追加裁定 ②）：门面层兑现「取机床
+ *                    默认」的缺省来源**——`XnSim_Run` / `XnSim_RunStations` **先**
+ *                    解析出**最终进给倍率**（`opts->feedOverride > 0` ⇒ 用它；
+ *                    **`<= 0` ⇒ 取机床默认倍率**，**无机床 ⇒ 1.0 ⇒ 不缩放且不
+ *                    报错**；负数半边**已由 rev13 按 D-187 ① 订正**），再把它作为
+ *                    **既有实参**传给时间轴。
+ *                    **不给工时层追加机床参数**（ABI 冻结，D-153 ③）、**不新开
+ *                    第二个入口** ⇒ 时间层 `XnSimTime_*` 的签名与语义**一字未改**。
+ *                    **行为影响面**：机床默认倍率初值恒为 1.0 ⇒ 既有工时断言
+ *                    **逐位不变**（因子 1.0 的乘法是**位精确**的）；只有在调用方
+ *                    **显式**用 `XnMachine_SetOverride` 写入 ≠ 1.0 的机床默认倍率
+ *                    时，回落才产生差异。
  *      2026-10-21  rev11 **W146：工位划分判据提到层内内部头**（**行为零变化**）——
  *                      ① 工位标记的判据（"哪条 Move 带 `XN_LINK_STATION`"）、工位
  *                      总数规则（`max(标记数, 1)`）与归属规则（"标记之前归第 0
@@ -510,6 +533,45 @@ double sEffectiveFeed(const XnMove* mv, double toolDia, double spindleRpmMax,
         feed *= feedOverride;
     }
     return feed;
+}
+
+// ── 门面级进给倍率解析（D-183 ① ② + 追加裁定 ② + D-187 ① 订正）─────────────
+//
+// **层级职责**：机床默认倍率的回落**只发生在门面**（`XnSim_Run` /
+// `XnSim_RunStations`）——它们**有**机床句柄 ⇒ 门面**先**解析出**最终因子**，
+// 再把它作为**既有实参**（`sRunTimeline` 的 `feedOverride` 形参）传给工时层。
+// **不给工时层追加机床参数**（ABI 冻结，D-153 ③），**不新开第二个入口**。
+//
+// **解析规则（与工时层既有归一逐字同款）**：
+//   · `optsValue > 0`  ⇒ 用该**显式因子**；
+//   · `optsValue <= 0` ⇒ 取**机床默认倍率**（`machDefault`）；**无机床 / 无有效
+//     默认 ⇒ 1.0** ⇒ 不缩放，**不得报错**（兑现 `Sim/Sim.h` 的 "0 = 用机床默认"
+//     承诺）。
+//
+// ⚠️ **D-187 ①（订正：删去负数特例）**：此前本解析器把**负数**单列为"不缩放"
+// （沿用 D-89 ③ 的负数半边）⇒ 与工时层（`src/Sim/Time.cpp`：`feedOverride <= 0
+// ⇒ 取机床值 ⇒ 否则 1.0`）**分叉**。经核实：D-89 ③ 的语境是**没有机床默认可
+// 回落**的**旧纯函数入口**（`XnSimTime_EffectiveFeed` / `…Ex`）⇒ 那里**没有**机床
+// 可回落 ⇒ 负数只能"不缩放"；而门面**有**机床默认 ⇒ **负数与 0 同义**（都取机床
+// 默认）⇒ 本解析器**删去**负数特例，改为 `<= 0 ⇒ 取机床默认` ⇒ **两条路径逐位
+// 同款，不再分叉**。
+// ⚠️ **纯函数族不受影响**：`XnSimTime_EffectiveFeed` / `…Ex` **无机床句柄** ⇒ 其
+// 倍率实参 `0` = **不缩放**（`Sim/Time.h` 的既有注释，**不改**）。
+//
+// ⚠️ **非有限不会走到这里**：门面入口**已**拒绝 `opts->feedOverride` 非有限
+// （`XN_BAD_PARAM`，见 `XnSim_Run` / `XnSim_RunStations` 的入口守卫）⇒ 本助手
+// **不会**收到 NaN / ±Inf；机床默认只可能经 `XnMachine_SetOverride` 写入
+// （**恒有限且 > 0**）⇒ `machDefault` 非法 ⇒ 按"无有效机床默认"处理（1.0）。
+double sResolveFeedOverride(double optsValue, double machDefault)
+{
+    if (optsValue > 0.0) {
+        return optsValue;                           // 显式因子
+    }
+    // <= 0 ⇒ 取机床默认（**与工时层既有归一逐字同款**）
+    if (machDefault > 0.0 && std::isfinite(machDefault)) {
+        return machDefault;
+    }
+    return 1.0;                                     // 无机床 / 无有效默认 = 不缩放
 }
 
 // ── 快移速率：机床 `limit.rapidMax` 的**各线性轴最小值**（保守取值）────────
@@ -1311,9 +1373,9 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
        本入口**有错误码通道**（返回 `XnStatus`，`XN_BAD_PARAM` 已在契约里）
        ⇒ 沿 D-89 ③ 的口径：非有限 ⇒ `XN_BAD_PARAM`（**不夹值、不换缺省**）。
        判据置于**任何落笔之前** ⇒ `rep` 一个字节都不动（失败路径不改写出参）。
-       ⚠️ **只判非有限**：`0` = "用机床默认"（`Sim.h` 头注）、负值 = "不缩放"
-       （`sEffectiveFeed` 的 `feedOverride > 0.0` 判据）⇒ **都是合法值，不拒**
-       （D-93：精确可表示量用位模式硬判据，判据不扩大）。 */
+       ⚠️ **只判非有限**：`<= 0` = "用机床默认"（`Sim.h` 头注；D-187 ①：**负数与 0
+       同义**，都取机床默认；机床无可用默认 ⇒ 1.0 不缩放）、`> 0` = 显式因子
+       ⇒ **都是合法值，不拒**（D-93：精确可表示量用位模式硬判据，判据不扩大）。 */
     if (opts != nullptr && !std::isfinite(opts->feedOverride)) {
         return XN_BAD_PARAM;       // 非有限倍率：在动手之前就拒（`rep` 不动）
     }
@@ -1328,10 +1390,11 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
         return XN_SIM_FAULT;
     }
 
-    // ── 机床（可空）：快移速率 / 定位稳定时间 / 主轴转速上限 ────────────────
+    // ── 机床（可空）：快移速率 / 定位稳定时间 / 主轴转速上限 / **默认进给倍率** ──
     double rapidRate = 0.0;
     double settleSec = 0.0;
     double spindleRpmMax = 0.0;
+    double machFeedDefault = 1.0;      // 机床默认进给倍率（D-183 ①：因子；无机床 ⇒ 1.0）
     if (mach != XN_HANDLE_NULL) {
         XnMachine machData = {};
         const XnStatus st = XnMachine_Ask(mach, &machData);
@@ -1341,6 +1404,7 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
         rapidRate = sRapidRate(&machData);
         settleSec = static_cast<double>(machData.settleTimeMs) / 1000.0;
         spindleRpmMax = static_cast<double>(machData.spindle.rpmMax);
+        machFeedDefault = machData.feedOverride;
     }
 
     // ── 刀具（**经工序取得**）：恒线速段的实际进给反算需要刀径；过切判定的
@@ -1366,9 +1430,16 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
 
     // ── 阶段 A：时间轴与统计（纯簿记，真做）────────────────────────────────
     XnSimTimeline tl;
+    /* **进给倍率的缺省来源在此解析**（D-183 ① ② + 追加裁定 ② + D-187 ① 订正）：
+       门面**有**机床句柄 ⇒ `opts->feedOverride <= 0` ⇒ 取**机床默认倍率**（无机床
+       ⇒ 1.0 ⇒ 不缩放）；`> 0` ⇒ 用该显式因子。**与工时层既有归一逐字同款**
+       （`src/Sim/Time.cpp`）⇒ 门面与直调**不再分叉**。解析出的**最终因子**作为
+       **既有实参**下传（**不给工时层追加机床参数**，ABI 冻结，D-153 ③）。 */
     const XnStatus stTl = sRunTimeline(tp, toolDia, spindleRpmMax, rapidRate,
                                         settleSec,
-                                        (opts != nullptr) ? opts->feedOverride : 0.0,
+                                        sResolveFeedOverride(
+                                            (opts != nullptr) ? opts->feedOverride : 0.0,
+                                            machFeedDefault),
                                         &tl);
     if (stTl != XN_OK) {
         return stTl;
@@ -1622,10 +1693,11 @@ XnStatus XnSim_RunStations(XnSimStationsReq* req)
         return XN_SIM_FAULT;
     }
 
-    // ── 机床（可空）：快移速率 / 定位稳定时间 / 主轴转速上限 ────────────────
+    // ── 机床（可空）：快移速率 / 定位稳定时间 / 主轴转速上限 / **默认进给倍率** ──
     double rapidRate = 0.0;
     double settleSec = 0.0;
     double spindleRpmMax = 0.0;
+    double machFeedDefault = 1.0;      // 机床默认进给倍率（D-183 ①：因子；无机床 ⇒ 1.0）
     if (req->mach != XN_HANDLE_NULL) {
         XnMachine machData = {};
         const XnStatus st = XnMachine_Ask(req->mach, &machData);
@@ -1635,6 +1707,7 @@ XnStatus XnSim_RunStations(XnSimStationsReq* req)
         rapidRate = sRapidRate(&machData);
         settleSec = static_cast<double>(machData.settleTimeMs) / 1000.0;
         spindleRpmMax = static_cast<double>(machData.spindle.rpmMax);
+        machFeedDefault = machData.feedOverride;
     }
 
     // ── 工序（可空）：**恒线速段的实际进给反算**需要刀径（**同一来源**，与旧
@@ -1658,9 +1731,16 @@ XnStatus XnSim_RunStations(XnSimStationsReq* req)
 
     // ── 阶段 A：时间轴与统计（**整条刀路算一次**；纯簿记，真做）────────────
     XnSimTimeline tl;
+    /* **进给倍率的缺省来源在此解析**（D-183 ① ② + 追加裁定 ② + D-187 ① 订正）：
+       与 `XnSim_Run` **同款**——门面**有**机床句柄 ⇒ `opts->feedOverride <= 0` ⇒
+       取**机床默认倍率**（无机床 ⇒ 1.0）；`> 0` ⇒ 用该显式因子。两个门面**必须
+       同口径**（D-182 ③「必须同波统一口径」）⇒ 同一助手、同一规则；且**与工时层
+       既有归一逐字同款** ⇒ 门面与直调**不再分叉**。 */
     const XnStatus stTl = sRunTimeline(req->tp, toolDia, spindleRpmMax, rapidRate,
                                         settleSec,
-                                        (opts != nullptr) ? opts->feedOverride : 0.0,
+                                        sResolveFeedOverride(
+                                            (opts != nullptr) ? opts->feedOverride : 0.0,
+                                            machFeedDefault),
                                         &tl);
     if (stTl != XN_OK) {
         return stTl;

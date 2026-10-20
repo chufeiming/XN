@@ -112,6 +112,7 @@
 #include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
 #include "XN/Math/Pos.h"
+#include "XN/Machine/Machine.h"
 #include "XN/Tool/Tool.h"
 #include "XN/Motion/Toolpath.h"
 #include "XN/Sim/Sim.h"
@@ -184,6 +185,106 @@ XnStatus MakeLineToolpath(XnArena* arena, XnToolpath** out)
     }
     *out = tp;
     return XN_OK;
+}
+
+/// 构造**单位化的**刀尖 / 工件参考系（z = +Z，x = +X，y = +Y）。
+///
+/// @note `XnMachine_Create` 的链校验要求**刀尖参考系**的 z **单位**、x **非零**
+///       （D-35）⇒ 零初始化会**创建即拒** ⇒ 这里给足合法值。
+XnFrame BaseMachineFrame()
+{
+    XnFrame f;
+    memset(&f, 0, sizeof(f));
+    f.origin = XnVec3{ 0.0, 0.0, 0.0 };
+    f.z = XnVec3{ 0.0, 0.0, 1.0 };
+    f.x = XnVec3{ 1.0, 0.0, 0.0 };
+    f.y = XnVec3{ 0.0, 1.0, 0.0 };
+    return f;
+}
+
+/// 构造合法的机床选项（三轴机；各用例只改自己关心的字段）。
+///
+/// @note 三轴机（`XN_KIN_3AXIS`）：关节数 3、**全为平移**、构型声明相符 ⇒
+///       `XnMachine_Create` 接受（05 篇 §3.1）。工件坐标系留全零 ⇒ 归一为机床系。
+///       **本波（W153）用得上它**：机床默认进给倍率的**写入面**是
+///       `XnMachine_SetOverride`（`Machine.h`），而仿真侧的回落要读的就是它。
+XnMachineOpts BaseMachineOpts()
+{
+    XnMachineOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnMachineOpts));
+    o.name = "W153_MACHINE";
+    o.chain.nJoints = 3;
+    for (int32_t i = 0; i < 3; ++i) {   // 遍历按索引升序（确定性）
+        XnJoint j;
+        memset(&j, 0, sizeof(j));
+        j.type = XN_JOINT_LINEAR;
+        j.dir = XnVec3{ 0.0, 0.0, 0.0 };
+        j.dir.x = (i == 0) ? 1.0 : 0.0;
+        j.dir.y = (i == 1) ? 1.0 : 0.0;
+        j.dir.z = (i == 2) ? 1.0 : 0.0;
+        j.origin = XnVec3{ 0.0, 0.0, 0.0 };
+        j.minT = -500.0;
+        j.maxT = 500.0;
+        o.chain.joints[i] = j;
+    }
+    o.chain.kin = XN_KIN_3AXIS;
+    o.chain.toolFrame = BaseMachineFrame();
+    o.chain.partFrame = BaseMachineFrame();
+    o.spindle.rpmMin = 100;
+    o.spindle.rpmMax = 10000;
+    o.spindle.powerKw = 15.0;
+    o.spindle.torqueNm = 50.0;
+    o.spindle.orientable = 1;
+    o.spindle.taper = 40;
+    o.atc.capacity = 20;
+    o.atc.nStations = 10;
+    o.atc.initSta = 1;
+    o.atc.random = 0;
+    return o;
+}
+
+/// 跑一次**门面** `XnSim_Run` 并回传**切削工时**（只测进给倍率这条轴）。
+///
+/// @param part        分区号（机床句柄须属此分区）
+/// @param tp          刀路
+/// @param mach        机床句柄（`XN_HANDLE_NULL` = 无机床）
+/// @param feedOverride 仿真选项里的进给倍率（`<= 0` = 取机床默认；`> 0` = 显式因子）
+/// @param outSt       接收状态码
+/// @return 切削工时（s）
+double FacadeCutTime(int32_t part, const XnToolpath* tp, XnHandle mach,
+                     double feedOverride, XnStatus* outSt)
+{
+    XnSimOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnSimOpts));
+    o.feedOverride = feedOverride;
+    XnSimReport rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.structSize = static_cast<int32_t>(sizeof(XnSimReport));
+    const XnStatus st = XnSim_Run(part, XN_HANDLE_NULL, tp, mach, &o, nullptr, &rep);
+    *outSt = st;
+    return rep.cutTimeSec;
+}
+
+/// 跑一次**直调** `XnSimTime_Compute` 并回传**切削工时**（时间层路径）。
+///
+/// @note 直调入口**自带** `opts->mach` ⇒ 既有实现**已经**在 `0` 时回落机床默认
+///       （`src/Sim/Time.cpp` 的 `sPrepareTime`）⇒ 它是"门面 vs 直调"对照的另一半。
+double DirectCutTime(int32_t part, const XnToolpath* tp, XnHandle mach,
+                     double feedOverride, XnStatus* outSt)
+{
+    XnSimTimeOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
+    o.feedOverride = feedOverride;
+    o.mach = mach;
+    XnSimTimeBreakdown bd;
+    memset(&bd, 0, sizeof(bd));
+    bd.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+    const XnStatus st = XnSimTime_Compute(part, &o, tp, &bd);
+    *outSt = st;
+    return bd.cutTimeSec;
 }
 
 /// 造一条**"切削 + 快移 + 换刀"**的刀路（各段长 **100 mm 逐位精确**）。
@@ -1309,6 +1410,117 @@ XN_TEST(Unit, SimTimeFeedOverride)
                 XN_CHECK_EQ(d1[k].nCutMoves, d2[k].nCutMoves);
             }
         }
+    }
+
+    /* ── ⑾ W153（D-183 ① ② + 追加裁定 ② + D-187 ①）：**机床默认倍率的回落** ───
+     *   契约：机床默认倍率 = **因子**（1.0 = 100%）；唯一写入面 =
+     *   `XnMachine_SetOverride`（`Machine.h`）；仿真侧 `opts->feedOverride <= 0`
+     *   ⇒ **取机床默认倍率**（兑现 `Sim/Sim.h` 的 "0 = 用机床默认" 承诺）⇒
+     *   **与工时层既有归一逐字同款** ⇒ 门面与直调**逐位同款、不再分叉**。
+     *   **两条路径并排取证**（追加裁定 ⑤ 的对照表底数）：
+     *     · **门面** `XnSim_Run`（**有**机床句柄 ⇒ 本波在此解析最终因子）；
+     *     · **直调** `XnSimTime_Compute`（**自带** `opts->mach` ⇒ 既有实现已回落）。
+     *   刀路：两段 FEED、第二段 100 mm（名义进给 100 mm/min）⇒ 因子 1.0 时切削
+     *   工时 **60 s**、因子 0.5 时 **120 s**、因子 2.0 时 **30 s**。 */
+    {
+        XnTestPartition fx;
+        XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+        XnMachineOpts mo = BaseMachineOpts();
+        XnHandle mh = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &mo, &mh));
+        XN_REQUIRE_TRUE(XnHandle_Valid(mh) != 0);
+
+        XnToolpath* tp = nullptr;
+        XN_CHECK_STATUS(MakeLineToolpath(arena, &tp));
+        XN_REQUIRE_TRUE(tp != nullptr);
+
+        /* 机床默认进给倍率写成 **0.5**（因子）⇒ 回落必须按它缩放。 */
+        XnMachineOverride ov;
+        memset(&ov, 0, sizeof(ov));
+        ov.structSize = static_cast<int32_t>(sizeof(XnMachineOverride));
+        ov.feedOverride = 0.5;
+        ov.rapidOverride = 1.0;
+        XN_CHECK_STATUS(XnMachine_SetOverride(mh, &ov));
+
+        const double kZero = 0.0;
+        const double kNeg = -1.0;
+        const double kTwo = 2.0;
+        const double kSixty = 60.0;
+        const double kOneTwenty = 120.0;
+        const double kThirty = 30.0;
+
+        /* ①–⑦ **全格取证**：opts ∈ {0, 负数, 正数} × {有机床(默认 0.5), 无机床}
+         *   ⇒ **门面**与**直调**两条路径各自的切削工时。**D-187 ①**：负数与 0
+         *   **同义**（都取机床默认）⇒ 门面与直调**逐位同款，六个格子全部一致**。
+         *   钉法（**比原断言更强**）：除了各自钉住期望工时，**每格都额外断言两条
+         *   路径的工时逐位相同**（`BitsOf` 相等）⇒ 任何一格里门面与直调再次分叉
+         *   ⇒ 立刻判红。 */
+        struct Grid {
+            double      opts;        ///< opts->feedOverride
+            bool        withMach;    ///< 是否给机床（默认进给倍率 0.5）
+            double      wantFacade;  ///< 门面期望切削工时（s）
+            double      wantDirect;  ///< 直调期望切削工时（s）
+            const char* what;        ///< 格名（同时作断言的容差来源说明）
+        };
+        const Grid grid[] = {
+            {kZero,  true,  kOneTwenty, kOneTwenty, "opts=0 / 有机床(默认0.5)"},
+            {kZero,  false, kSixty,     kSixty,     "opts=0 / 无机床"},
+            {kNeg,   true,  kOneTwenty, kOneTwenty, "opts=-1 / 有机床(默认0.5)"},
+            {kNeg,   false, kSixty,     kSixty,     "opts=-1 / 无机床"},
+            {kTwo,   true,  kThirty,    kThirty,    "opts=2 / 有机床(默认0.5)"},
+            {kTwo,   false, kThirty,    kThirty,    "opts=2 / 无机床"},
+        };
+        const int32_t nGrid = static_cast<int32_t>(sizeof(grid) / sizeof(grid[0]));
+        for (int32_t i = 0; i < nGrid; ++i) {   // 遍历按索引升序（确定性）
+            const XnHandle mach = grid[i].withMach ? mh : XN_HANDLE_NULL;
+            XnStatus stF = XN_OK;
+            const double tf = FacadeCutTime(fx.id, tp, mach, grid[i].opts, &stF);
+            XN_CHECK_STATUS(stF);
+            XN_CHECK_NEAR(tf, grid[i].wantFacade, 1.0e-9, grid[i].what);
+            XnStatus stD = XN_OK;
+            const double td = DirectCutTime(fx.id, tp, mach, grid[i].opts, &stD);
+            XN_CHECK_STATUS(stD);
+            XN_CHECK_NEAR(td, grid[i].wantDirect, 1.0e-9, grid[i].what);
+            /* **跨路径逐位一致**（D-187 ① 的硬判据）：门面与直调**同格同值**。 */
+            XN_CHECK_TRUE(BitsOf(&tf) == BitsOf(&td));
+            XN_NOTE("对照表 %s => 门面 %.17g / 直调 %.17g（逐位同款）", grid[i].what, tf, td);
+        }
+        /* ⑧ 逐工位（`XnSimTime_ComputeStations`）同样回落：opts=0 + 机床 ⇒ 120 s。 */
+        {
+            const int32_t marks[2] = { 0, 1 };
+            XnToolpath* tpS = nullptr;
+            XN_CHECK_STATUS(MakeStationToolpath(arena, 2, marks, 2, &tpS));
+            XN_REQUIRE_TRUE(tpS != nullptr);
+            XnSimTimeOpts o;
+            memset(&o, 0, sizeof(o));
+            o.structSize = static_cast<int32_t>(sizeof(XnSimTimeOpts));
+            o.feedOverride = kZero;
+            o.mach = mh;
+            XnSimStationTime stS[2];
+            memset(stS, 0, sizeof(stS));
+            int32_t nSt = 0;
+            XN_CHECK_STATUS(XnSimTime_ComputeStations(fx.id, &o, tpS, stS, 2, &nSt));
+            XN_CHECK_EQ(nSt, 2);
+            XN_CHECK_NEAR(stS[1].cutTimeSec, kOneTwenty, 1.0e-9,
+                          "逐工位：opts=0 + 机床默认 0.5 ⇒ 工位 1 的 100 mm ⇒ 120 s");
+            XN_NOTE("逐工位 opts=0(有机床,默认0.5) => s0.cut=%.17g s1.cut=%.17g",
+                    stS[0].cutTimeSec, stS[1].cutTimeSec);
+        }
+        /* ⑨ 既有断言逐位不变：**未**调用 setter 的新机床（默认 1.0）⇒ 门面
+         *    `opts == 0` ⇒ 60 s **逐位**（因子 1.0 的乘法是位精确的）。 */
+        {
+            XnMachineOpts mo2 = BaseMachineOpts();
+            XnHandle mh2 = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnMachine_Create(fx.id, &mo2, &mh2));
+            XnStatus st = XN_OK;
+            const double t = FacadeCutTime(fx.id, tp, mh2, kZero, &st);
+            XN_CHECK_STATUS(st);
+            XN_CHECK_TRUE(BitsOf(&t) == BitsOf(&kSixty));
+            XN_NOTE("门面 opts=0(有机床,默认1.0=未写) => cutTimeSec=%.17g（逐位 60）", t);
+        }
+
+        TeardownPartition(&fx);
     }
 
     XnArena_Destroy(arena);
