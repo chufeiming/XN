@@ -246,7 +246,7 @@ bool StrEq(const char* a, const char* b)
 /// 口径：枚举个数 = 公共头中 `typedef enum` 的**类型**数；
 ///       枚举项数 = 这些类型的**枚举项**总数（位标志型的每一位各计 1）。
 constexpr long long kExpectedEnumCount       = 104;
-constexpr long long kExpectedEnumValueCount  = 621;
+constexpr long long kExpectedEnumValueCount  = 623;
 
 } // namespace
 
@@ -379,7 +379,7 @@ XN_TEST(Enums, Completeness)
     {"XnArcSense", "XN_ARC_CW", 1, 2},
     {"XnCompMode", "XN_COMP_RIGHT", 2, 3},
     {"XnSpeedMode", "XN_SPEED_SURFACE", 1, 2},
-    {"XnLinkKind", "XN_LINK_SUB_END", 4, 5},
+    {"XnLinkKind", "XN_LINK_STATION", 5, 6},
     {"XnStockType", "XN_STOCK_NONE", 4, 5},
     {"XnStratFamily", "XN_FAM_SW", 7, 8},
     {"XnParamType", "XN_PARAM_GEOMREF", 5, 6},
@@ -391,7 +391,7 @@ XN_TEST(Enums, Completeness)
     {"XnDialect", "XN_DIALECT_CUSTOM", 7, 8},
     {"XnPostFault", "XN_POST_OTHER", 6, 7},
     {"XnPostEvent", "XN_EV_COMMENT", 11, 12},
-    {"XnPrepFault", "XN_PREPFAULT_OTHER", 7, 8},
+    {"XnPrepFault", "XN_PREPFAULT_NONFINITE", 8, 9},
     {"XnHostLogLevel", "XN_HOST_LOG_ERROR", 3, 4},
     {"XnStoreClass", "XN_STORE_OPERATION", 8, 9},
     {"XnStratFault", "XN_STRATFAULT_OTHER", 8, 9},
@@ -530,7 +530,7 @@ XN_TEST(Enums, Completeness)
     XN_CHECK_EQ(static_cast<long long>(XN_ARC_CW), kSpans[9].last);
     XN_CHECK_EQ(static_cast<long long>(XN_COMP_RIGHT), kSpans[10].last);
     XN_CHECK_EQ(static_cast<long long>(XN_SPEED_SURFACE), kSpans[11].last);
-    XN_CHECK_EQ(static_cast<long long>(XN_LINK_SUB_END), kSpans[12].last);
+    XN_CHECK_EQ(static_cast<long long>(XN_LINK_STATION), kSpans[12].last);
     XN_CHECK_EQ(static_cast<long long>(XN_STOCK_NONE), kSpans[13].last);
     XN_CHECK_EQ(static_cast<long long>(XN_FAM_SW), kSpans[14].last);
     XN_CHECK_EQ(static_cast<long long>(XN_PARAM_GEOMREF), kSpans[15].last);
@@ -542,7 +542,7 @@ XN_TEST(Enums, Completeness)
     XN_CHECK_EQ(static_cast<long long>(XN_DIALECT_CUSTOM), kSpans[21].last);
     XN_CHECK_EQ(static_cast<long long>(XN_POST_OTHER), kSpans[22].last);
     XN_CHECK_EQ(static_cast<long long>(XN_EV_COMMENT), kSpans[23].last);
-    XN_CHECK_EQ(static_cast<long long>(XN_PREPFAULT_OTHER), kSpans[24].last);
+    XN_CHECK_EQ(static_cast<long long>(XN_PREPFAULT_NONFINITE), kSpans[24].last);
 
     /* 形状判据：稠密 or 纯位标志（并入本用例——本组不拥有用例声明清单，
      * 不能新增用例名；见文件头"用例名的约束"）。 */

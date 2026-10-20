@@ -40,6 +40,14 @@
  *  线程:   immutable（纯查表，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev2  `kPrepTexts` **加一行** `XN_PREPFAULT_NONFINITE`
+ *                    （0.2.0 清单第 9 项"去特征失败分类带出"的配套登记）——
+ *                    **既有 8 行的文本一个未改**（查表按**值**逐行比对、**不按
+ *                    序号** ⇒ 追加行零破坏）；表长注释 8 ⇒ 9 条。**为什么必须
+ *                    同步**：本文件说明段已登记"上层新增码时必须同步本表，否则
+ *                    新码落入未登记路径、只得到哨兵文本"⇒ `XN_PREPFAULT_NONFINITE`
+ *                    若不登记，`XnPrep_FaultText` 返回哨兵串 XN_PREPFAULT_UNKNOWN
+ *                    （**可 grep 但不可区分**）⇒ 登记短名才是可用的诊断串。
  *      2026-10-19  rev1  初版（阶段二：L0 三块基础实现落地之第一块）
  *============================================================================*/
 
@@ -128,7 +136,13 @@ struct XnPrepTextRow
     const char* text;  ///< 文本常量（静态存储期）
 };
 
-/// 几何准备段失败的文本表（8 条）。
+/// 几何准备段失败的文本表（9 条）。
+///
+/// **登记纪律**：公共枚举 `XnPrepFault` **只追加**，故每追加一个枚举项，本表
+/// **必须**同步登记一行 ⇒ 否则 `XnPrep_FaultText` 落到**未登记哨兵串**
+/// XN_PREPFAULT_UNKNOWN（诊断上无法区分"未登记"与"本族其它值"）。
+/// 本表的**长度**不是契约的一部分（查表按值逐行比对，**不按序号**）⇒ 追加行
+/// **不改变**任何既有值的文本（**既有值一个不动**）。
 const XnPrepTextRow kPrepTexts[] = {
     {XN_PREPFAULT_OK, "XN_PREPFAULT_OK"},
     {XN_PREPFAULT_NO_BODY, "XN_PREPFAULT_NO_BODY"},
@@ -138,6 +152,7 @@ const XnPrepTextRow kPrepTexts[] = {
     {XN_PREPFAULT_MERGE_REJECTED, "XN_PREPFAULT_MERGE_REJECTED"},
     {XN_PREPFAULT_UNREACHABLE, "XN_PREPFAULT_UNREACHABLE"},
     {XN_PREPFAULT_OTHER, "XN_PREPFAULT_OTHER"},
+    {XN_PREPFAULT_NONFINITE, "XN_PREPFAULT_NONFINITE"},
 };
 
 /// 刀路策略段失败的文本表项。

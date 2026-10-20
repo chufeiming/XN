@@ -83,6 +83,24 @@
  *      `tolEff`）⇒ rev5 的上游守卫已保证其有限 ⇒ 读出口**无需**复检（借用视图
  *      由本层独占写入，调用方无法事后改写）。`at` 的有限性取决于 XK 的面度量
  *      （**未验证**：无 XK 构型下不可达）——**待裁**。
+ *
+ *      **失败分类走"失败期出参"而非报告（rev6；0.2.0 清单第 9 项）**：失败时只报
+ *      `XN_PREP_FAULT` ⇒ 调用方拿不到细分（是几何非有限？非流形？容差非法？毛坯
+ *      装不下？）。**为什么不能借用报告**：`XnDefeatReport.fault` 只在**成功**路径
+ *      被写（失败契约：除 `XN_OVERFLOW` 外的一切失败**必须不写**出参，17 篇 §3.1）
+ *      ⇒ **失败分类在结构上就不能由报告承载**（写了就违约，不写就没信息）⇒ 必须走
+ *      **失败期通道** ⇒ `XnDefeat_Analyze` 增出参 `XnPrepFault* faultOut`（**可空**
+ *      = 调用方不取分类 ⇒ 本层照常工作）。
+ *      **逐点映射**（实现见各失败点注释）：无体 / 句柄悬空 / 跨区 ⇒
+ *      `XN_PREPFAULT_NO_BODY`；**调用方**给的判据非法（`toolREff <= 0` /
+ *      `minFeatRadius` 与刀具能力冲突 / 判据非有限）⇒ `XN_PREPFAULT_TOL_BAD`；
+ *      容差非法（取容差的跨 TU 胶水判 `!(tolEff > 0)`）⇒ `XN_PREPFAULT_TOL_BAD`；
+ *      **几何**度量或有效容差非有限 ⇒ `XN_PREPFAULT_NONFINITE`（**几何责任**——
+ *      本波的核心交付）；其余 ⇒ `XN_PREPFAULT_OTHER`；成功 ⇒ `XN_PREPFAULT_OK`。
+ *      **如实登记**：本入口**不产生** `XN_PREPFAULT_NONMANIFOLD` /
+ *      `XN_PREPFAULT_STOCK_SMALL`（这两个分类属于 L4 的**其它**入口——缝合 / 毛坯
+ *      装入，见 `Prep.h` / `Stock.h`）。
+ *      ⚠️ **既有守卫的判据与错误码一律不动**（D-102 ①）：本次**只加分类**。
  *------------------------------------------------------------------------------
  *  依赖:   core/diag、core/handle、core/status、core/store、core/thread、
  *          math/pos、tool/tool、geomprep/defeature、geomprep/geomset
@@ -98,10 +116,29 @@
  *          **判据输入非有限 ⇒ 拒**（调用方侧 `XN_BAD_PARAM` / 几何侧
  *          `XN_PREP_FAULT`）且失败时出参逐字节未改写；
  *          **记录与日志的浮点字段恒有限**（`size` / `reqREff` / `tolEff`）；
- *          失败路径不改写调用方出参（XN_OVERFLOW 除外，它必须写需求数）
+ *          失败路径不改写调用方出参（XN_OVERFLOW 除外，它必须写需求数）；
+ *          **失败分类只经 `faultOut` 带出**（rev6：只写 `*faultOut`；`*out` 在任何
+ *          失败路径上**逐字节未改写**；`faultOut` **可空** ⇒ 传 NULL 不崩；
+ *          成功 ⇒ `XN_PREPFAULT_OK`）
  *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  **失败分类的失败期通道**（0.2.0 清单第 9 项）：`XnDefeat_Analyze`
+ *                    增出参 `XnPrepFault* faultOut`（**可空** = 调用方不取分类）。
+ *                    ① **为什么不能借用报告**：`XnDefeatReport.fault` 只在**成功**路径
+ *                    被写（失败契约——除 `XN_OVERFLOW` 外的一切失败**必须不写**出参，
+ *                    17 篇 §3.1）⇒ **失败分类在结构上就不能由报告承载**（写了就违约、
+ *                    不写就没信息）⇒ 必须走**专门的失败期出参**。
+ *                    ② **核心交付**：**几何**度量或有效容差非有限 ⇒ `XN_PREP_FAULT`
+ *                    **且** `*faultOut == XN_PREPFAULT_NONFINITE`（几何责任；判据与
+ *                    错误码**一字未动**，D-102 ①）——此前调用方只能拿到笼统的
+ *                    `XN_PREP_FAULT`。
+ *                    ③ **逐点分类**（其余失败点）：无体 / 句柄悬空 / 跨区 ⇒
+ *                    `XN_PREPFAULT_NO_BODY`；调用方给的判据非法 ⇒
+ *                    `XN_PREPFAULT_TOL_BAD`；容差非法 ⇒ `XN_PREPFAULT_TOL_BAD`；
+ *                    其余 ⇒ `XN_PREPFAULT_OTHER`；成功 ⇒ `XN_PREPFAULT_OK`。
+ *                    ④ **失败路径不改写其它出参**：任何失败路径上 `*out`（句柄）
+ *                    **逐字节未改写**；本入口**只**写 `*faultOut`。
  *      2026-10-20  rev5  **判据侧的非有限守卫**（D-139 ③ 移交项；判据输入逐个查实
  *                    ⇒ 调用方 opts 侧 / 几何侧分责，错误码按责任方定）：
  *                    ① **调用方侧**（`XnDefeatOpts.minFeatRadius` / `.apMin` /
@@ -315,6 +352,39 @@ typedef struct XnDefeatScan {
     int32_t nRec;   ///< 采集到的特征条数
 } XnDefeatScan;
 
+// ── 失败分类的**失败期通道**（rev6）────────────────────────────────────────
+//
+// **为什么失败分类不能走报告**（rev6；0.2.0 清单第 9 项）：`XnDefeatReport.fault`
+// 只在**成功**路径被写 ⇒ 失败路径写它就违约（17 篇 §3.1：除 `XN_OVERFLOW` 外的
+// 一切失败**必须不写**调用方出参）⇒ 写了就违约、不写就没信息 ⇒ **失败分类在
+// 结构上就不能由报告承载** ⇒ 必须走**专门出参** `faultOut`。
+//
+// **本通道的写入契约**（三条）：
+//   ① **可空**：`faultOut == nullptr` ⇒ 调用方不取分类 ⇒ 本层照常工作（不崩）。
+//   ② **只写 `*faultOut`**：失败路径**不改写其它出参**（`*out` 逐字节未改写）。
+//   ③ **成功路径写 `XN_PREPFAULT_OK`**（"没失败"也是一条有用的信息）。
+//
+// **分类取值域** = 公共枚举 `XnPrepFault`（**只追加**；枚举即 ABI，既有值不动）。
+XnStatus sFail(XnStatus st, XnPrepFault* faultOut, XnPrepFault fault)
+{
+    if (faultOut != nullptr) {
+        *faultOut = fault;
+    }
+    return st;
+}
+
+/// 句柄类失败的分类（**只在本文件已知的失败点集合内使用**）。
+///
+/// @note **不是通用映射表**：每个调用点只在自己的失败点集合内用它 ⇒ 不会把几何
+///       算子的一般性失败误标成"无体"。
+XnPrepFault sFaultOfHandle(XnStatus st)
+{
+    if (st == XN_STALE_HANDLE || st == XN_WRONG_PARTITION) {
+        return XN_PREPFAULT_NO_BODY;                 // 句柄悬空 / 跨区引用
+    }
+    return XN_PREPFAULT_OTHER;
+}
+
 // ── 解析调用线程绑定的分区，并与请求的分区号比对 ─────────────────────────
 //
 // 引擎不设全局上下文注册表，故"分区号 → 分区对象"的唯一公共路径是当前线程的
@@ -495,35 +565,42 @@ XnStatus sResolveTolEff(XnPartition* partition, XnHandle body, double* outTolEff
 // **输出按面下标升序**（确定性优先，《00 篇》P6：同一输入必得同一记录集）。
 // **每个面至多一条记录**（圆角 / 窄槽 / 壁三选一）⇒ 记录数 ≤ 面数。
 XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatEff& eff,
-                          XnDefeatRec* recs, int32_t cap, XnDefeatScan* out)
+                          XnDefeatRec* recs, int32_t cap, XnDefeatScan* out,
+                          XnPrepFault* faultOut)
 {
     if (partition == nullptr || recs == nullptr || out == nullptr || cap < 0) {
-        return XN_BAD_PARAM;
+        return sFail(XN_BAD_PARAM, faultOut, XN_PREPFAULT_OTHER);
     }
     // ① 解回 XK 体
     XnXRef ref;
     XkBody xkBody = 0u;
     XnStatus st = XnGpResolveBody(partition, body, &ref, &xkBody);
     if (st != XN_OK) {
-        return st;
+        // 悬空 / 跨区 ⇒ **无体**；其余（几何桥的其它失败）⇒ 其它。
+        return sFail(st, faultOut, sFaultOfHandle(st));
     }
     double tolEff = 0.0;
     st = XnGpTolEff(&ref, &tolEff);
     if (st != XN_OK) {
-        return st;
+        // 取容差的跨 TU 胶水（`Prep.cpp`）的失败源只有两类：句柄/分区问题（**无体**）
+        // 与"**容差非法**"（`!(tolEff > 0)` ⇒ `<= 0` 或 `NaN` ⇒ 段码 `XN_PREP_FAULT`）。
+        const XnPrepFault fault = (st == XN_PREP_FAULT) ? XN_PREPFAULT_TOL_BAD
+                                                          : sFaultOfHandle(st);
+        return sFail(st, faultOut, fault);
     }
     // **有效容差非有限 ⇒ 拒（rev5；几何责任 ⇒ `XN_PREP_FAULT`）**：本函数用
     // `tolEff` 做**特征识别**的两处判据（锥面滤除 `fabs(r - r2) > tolEff`、
     // 重合/退化滤除 `!(gap > tolEff)`）——若它非有限，第二处的 `!(gap > NaN)`
     // **恒真** ⇒ **所有**成对平行平面都被当作"重合"跳过 ⇒ 薄壁/台阶**一条不产**
     // ⇒ 漏报 ⇒ 过切（D-98 方向判据）⇒ 一律拒（不夹值、不换缺省）。
+    // **rev6**：失败分类带出 `XN_PREPFAULT_NONFINITE`（**几何责任**）。
     if (!isfinite(tolEff)) {
-        return XN_PREP_FAULT;
+        return sFail(XN_PREP_FAULT, faultOut, XN_PREPFAULT_NONFINITE);
     }
     XkTol tol = XkTol_Default();
     st = XnGpAskTol(&ref, &tol);
     if (st != XN_OK) {
-        return st;
+        return sFail(st, faultOut, sFaultOfHandle(st));
     }
     const double angTol = (tol.angular > 0.0) ? tol.angular : kDefaultAngTol;
     const double cosAng = cos(angTol);
@@ -531,7 +608,7 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
     int32_t nFace = 0;
     st = XnGpFaceList(xkBody, nullptr, 0, &nFace);
     if (st != XN_OK) {
-        return st;
+        return sFail(st, faultOut, XN_PREPFAULT_OTHER);   // 几何算子失败：无细分
     }
     if (nFace <= 0) {
         out->nFace = 0;
@@ -542,12 +619,12 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
     XkTessParams params;
     st = XnGpTessParams(xkBody, &params);
     if (st != XN_OK) {
-        return st;
+        return sFail(st, faultOut, XN_PREPFAULT_OTHER);
     }
     XnArena* owned = nullptr;
     const XnStatus stArena = XnArena_Create(&owned, nullptr);
     if (stArena != XN_OK) {
-        return stArena;
+        return sFail(stArena, faultOut, XN_PREPFAULT_OTHER);   // 配额不足 ⇒ XN_OOM
     }
     XkFace* faces = nullptr;
     XnGpFaceMetric* metric = nullptr;
@@ -567,7 +644,7 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
     }
     if (st != XN_OK) {
         XnArena_Destroy(owned);
-        return st;
+        return sFail(st, faultOut, XN_PREPFAULT_OTHER);
     }
     // ④ 逐面判别（先收集，再按面下标升序输出）
     //    每面最多一条记录（圆角类）——平面类的成对判定在 ⑤ 统一做。
@@ -581,7 +658,7 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
     }
     if (st != XN_OK) {
         XnArena_Destroy(owned);
-        return st;
+        return sFail(st, faultOut, XN_PREPFAULT_OTHER);
     }
     for (int32_t i = 0; i < nFace; ++i) {
         kinds[i] = XN_UNREACH_NONE;
@@ -602,7 +679,7 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
     }
     if (st != XN_OK) {
         XnArena_Destroy(owned);
-        return st;
+        return sFail(st, faultOut, XN_PREPFAULT_OTHER);
     }
     int32_t nPlane = 0;
     for (int32_t i = 0; i < nFace; ++i) {
@@ -610,7 +687,7 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
         const XkStatus stSurf = XkFace_AskSurf(faces[i], &surf);
         if (stSurf != XK_OK) {
             XnArena_Destroy(owned);
-            return XnGpMapStatus(stSurf);
+            return sFail(XnGpMapStatus(stSurf), faultOut, XN_PREPFAULT_OTHER);
         }
         XkVec3 origin;
         XkVec3 axis;
@@ -799,7 +876,9 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
         }
         if (!isfinite(sizes[i])) {
             XnArena_Destroy(owned);
-            return XN_PREP_FAULT;                   // 量化尺寸非有限：拒（不修正）
+            // **rev6**：失败分类 = `XN_PREPFAULT_NONFINITE`（**几何责任**：
+            // 量化尺寸来自 XK 的面度量）。
+            return sFail(XN_PREP_FAULT, faultOut, XN_PREPFAULT_NONFINITE);
         }
     }
     // ⑦ 输出（按面下标升序）
@@ -820,7 +899,7 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
         XnDiag_Record(XN_DIAG_ERROR, XN_OOM,
                       "去特征判定：特征数超出记录容量（2048 条）—— 如实报 OOM（不截断）");
         XnArena_Destroy(owned);
-        return XN_OOM;                             // 记录数超配额：不截断（漏检级错误）
+        return sFail(XN_OOM, faultOut, XN_PREPFAULT_OTHER);  // 记录数超配额：不截断（漏检级错误）
     }
     int32_t nRec = 0;
     for (int32_t i = 0; i < nFace; ++i) {
@@ -858,7 +937,8 @@ XnStatus sResolveTolEff(XnPartition* partition, XnHandle body, double* outTolEff
 }
 
 XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatEff& eff,
-                          XnDefeatRec* recs, int32_t cap, XnDefeatScan* out)
+                          XnDefeatRec* recs, int32_t cap, XnDefeatScan* out,
+                          XnPrepFault* faultOut)
 {
     (void)partition;
     (void)body;
@@ -866,7 +946,9 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
     (void)recs;
     (void)cap;
     (void)out;
-    return kHonestStub;                         // 缺 XK 的面遍历与特征识别
+    // 诚实降级：**没有几何就没有细分** ⇒ 失败分类 = `XN_PREPFAULT_OTHER`
+    //（"能力缺失"不是几何判据的失败原因，不套用任何细分分类）。
+    return sFail(kHonestStub, faultOut, XN_PREPFAULT_OTHER);   // 缺 XK 的面遍历与特征识别
 }
 
 #endif  // XN_HAVE_XK
@@ -892,10 +974,12 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
 // 错误通道把"拒绝"传回调用方；判决结论改由 `outVerdict` 承载（**公共枚举不变**，
 // 判决取值域与逐条判定的算术**一字未改** ⇒ 合法路径的判决逐位不变）。
 XnStatus sJudgeRec(XnDefeatRec* rec, const XnDefeatEff& eff, double tolEff,
-                   XnDefeatVerdict* outVerdict)
+                   XnDefeatVerdict* outVerdict, XnPrepFault* faultOut)
 {
     if (!isfinite(rec->size) || !isfinite(tolEff)) {
-        return XN_PREP_FAULT;                      // 判据输入非有限：拒（不修正）
+        // **rev6**：失败分类 = `XN_PREPFAULT_NONFINITE`（**几何责任**：判据的两端
+        // ——`rec->size` 与 `tolEff` ——都来自 XK）。
+        return sFail(XN_PREP_FAULT, faultOut, XN_PREPFAULT_NONFINITE);
     }
     rec->tolEff = tolEff;
     rec->reqREff = 0.0;
@@ -949,33 +1033,47 @@ XnStatus sJudgeRec(XnDefeatRec* rec, const XnDefeatEff& eff, double tolEff,
 }  // namespace
 
 // ── 执行工艺去特征判定，建判定实体 ───────────────────────────────────────
+//
+// **失败分类的失败期通道（rev6）**：本入口多一个 `faultOut` 出参（可空）。**报告
+// 承载不了失败分类**（`XnDefeatReport.fault` 只在成功路径被写 ⇒ 失败路径写它即
+// 违反失败契约，17 篇 §3.1）⇒ 分类**只**经 `faultOut` 带出。**逐点映射**见每个
+// 失败点的注释；`faultOut == nullptr` ⇒ 调用方不取分类 ⇒ 行为与既有完全一致。
+//
+// ⚠️ **既有守卫的判据与错误码一律不动**（D-102 ①）：本次**只加分类**，不改任何
+//    判据、不改任何段码。
 extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
-                                    const XnDefeatOpts* opts, XnHandle* out)
+                                    const XnDefeatOpts* opts, XnHandle* out,
+                                    XnPrepFault* faultOut)
 {
     if (opts == nullptr || out == nullptr) {
-        return XN_BAD_PARAM;
+        // 调用方根本没给判据 ⇒ **无原因可细分** ⇒ 其它。
+        return sFail(XN_BAD_PARAM, faultOut, XN_PREPFAULT_OTHER);
     }
     if (opts->structSize != static_cast<int32_t>(sizeof(XnDefeatOpts))) {
-        return XN_BAD_PARAM;                       // 绝不静默按旧布局解释
+        return sFail(XN_BAD_PARAM, faultOut, XN_PREPFAULT_OTHER);  // 绝不静默按旧布局解释
     }
     if (part < 0) {
-        return XN_BAD_PARAM;                       // 分区号非负
+        return sFail(XN_BAD_PARAM, faultOut, XN_PREPFAULT_OTHER);  // 分区号非负
     }
     XnPartition* partition = nullptr;
     XnStatus st = sResolvePartition(part, &partition);
     if (st != XN_OK) {
-        return st;
+        // 跨区引用 ⇒ **无体**（引用不在本区）；其余（线程未绑定分区等）⇒ 其它。
+        return sFail(st, faultOut, sFaultOfHandle(st));
     }
     // 判定体必须仍然活着：悬垂 ⇒ XN_STALE_HANDLE，跨区 ⇒ XN_WRONG_PARTITION
     void* bodyRaw = nullptr;
     st = XnStore_Lookup(partition, body, &bodyRaw);
     if (st != XN_OK) {
-        return st;
+        return sFail(st, faultOut, XN_PREPFAULT_NO_BODY);   // 句柄悬空 / 跨区
     }
     XnDefeatEff eff = XnDefeatEff{};
     st = sResolveOpts(opts, &eff);
     if (st != XN_OK) {
-        return st;
+        // **调用方给的判据非法**（`toolREff <= 0` / `minFeatRadius` 与刀具能力冲突
+        // / 判据非有限）⇒ **容差非法**（调用方责任；错误码 `XN_BAD_PARAM` **不动**，
+        // D-102 ①）。
+        return sFail(st, faultOut, XN_PREPFAULT_TOL_BAD);
     }
     // ── **逐条判定日志（`keepLog`）真的被消费**（rev2，D-61 死选项组）──────
     //
@@ -997,14 +1095,21 @@ extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
     double tolEff = 0.0;
     st = sResolveTolEff(partition, body, &tolEff);
     if (st != XN_OK) {
-        return st;
+        // 失败源：① 句柄/分区问题 ⇒ **无体**；② **容差非法**（取容差的跨 TU 胶水判
+        // `!(tolEff > 0)` ⇒ `<= 0` 或 `NaN`）⇒ `XN_PREPFAULT_TOL_BAD`；③ 无 XK
+        // 构型的诚实降级 `XN_NOT_IMPLEMENTED` 等 ⇒ **其它**。
+        const XnPrepFault fault = (st == XN_PREP_FAULT) ? XN_PREPFAULT_TOL_BAD
+                                                          : sFaultOfHandle(st);
+        return sFail(st, faultOut, fault);
     }
     // **有效容差非有限 ⇒ 拒（rev5；几何责任 ⇒ `XN_PREP_FAULT`）**：容差是**每一条**
     // 判据比较的"让开量"（`size < 判据 - tolEff`）⇒ 它非有限则**每条比较恒假**
     // ⇒ 所有特征都被判成"可达" ⇒ 漏报 ⇒ 过切（D-98 方向判据）⇒ 一律拒。
     // **置于建实体之前** ⇒ 失败时**无分配、无落笔**，`*out` 逐字节未改写。
+    // **rev6**：失败分类 = `XN_PREPFAULT_NONFINITE`（**几何责任**）——本波的核心
+    // 交付：调用方据此知道"是几何的数坏了"，而不是笼统的 `XN_PREP_FAULT`。
     if (!isfinite(tolEff)) {
-        return XN_PREP_FAULT;
+        return sFail(XN_PREP_FAULT, faultOut, XN_PREPFAULT_NONFINITE);
     }
     // 建实体：载荷一次性分配（定容记录数组 + 可选的定容日志区）
     const int32_t logCap = (keepLog != 0) ? kDefeatMaxLogs : 0;
@@ -1014,12 +1119,12 @@ extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
     XnHandle h = XN_HANDLE_NULL;
     st = XnStore_Create(partition, XN_STORE_GEOMSET, payloadBytes, &h);
     if (st != XN_OK) {
-        return st;                                 // 配额不足 ⇒ XN_OOM
+        return sFail(st, faultOut, XN_PREPFAULT_OTHER);   // 配额不足 ⇒ XN_OOM
     }
     void* raw = nullptr;
     st = XnStore_Lookup(partition, h, &raw);
     if (st != XN_OK) {
-        return st;
+        return sFail(st, faultOut, XN_PREPFAULT_OTHER);
     }
     XnDefeatPayload* payload = static_cast<XnDefeatPayload*>(raw);
     payload->magic  = kDefeatMagic;
@@ -1039,27 +1144,28 @@ extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
 
     // 采集特征清单（几何依赖环节）
     XnDefeatScan scan = XnDefeatScan{};
-    st = sCollectFeatures(partition, body, eff, payload->recs, kDefeatMaxRecs, &scan);
+    st = sCollectFeatures(partition, body, eff, payload->recs, kDefeatMaxRecs, &scan,
+                          faultOut);
     if (st != XN_OK) {
         (void)XnStore_Destroy(partition, h);       // 回收槽位，不留空洞实体
-        return st;
+        return st;                                 // 分类已由 sCollectFeatures 写入
     }
     if (scan.nRec < 0 || scan.nRec > kDefeatMaxRecs) {
         (void)XnStore_Destroy(partition, h);
-        return XN_OOM;                             // 记录数组超出配额
+        return sFail(XN_OOM, faultOut, XN_PREPFAULT_OTHER);   // 记录数组超出配额
     }
     // 逐条判定（按索引升序，确定性遍历）
     int32_t nUnreach = 0;
     int32_t nUnlayerable = 0;
     for (int32_t i = 0; i < scan.nRec; ++i) {
         XnDefeatVerdict verdict = XN_DEFEAT_VERDICT_REACHABLE;
-        st = sJudgeRec(&payload->recs[i], eff, tolEff, &verdict);
+        st = sJudgeRec(&payload->recs[i], eff, tolEff, &verdict, faultOut);
         if (st != XN_OK) {
             // 判据输入非有限 ⇒ 拒：**回收槽位**，不留半成品实体 ⇒ 失败时调用方
             // 看不到任何报告 / 记录 / 日志（`XnDefeat_Ask*` 无实体可读），
             // 且 `*out` **未写**（逐字节未改写，AGENTS.md §3.3）。
             (void)XnStore_Destroy(partition, h);
-            return st;
+            return st;                             // 分类已由 sJudgeRec 写入
         }
         if (verdict == XN_DEFEAT_VERDICT_UNREACHABLE) {
             ++nUnreach;
@@ -1087,6 +1193,10 @@ extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
     payload->report.nFace         = scan.nFace;
 
     *out = h;
+    // **rev6**：成功路径也写分类（"没失败"是一条有用的信息）⇒ `XN_PREPFAULT_OK`。
+    if (faultOut != nullptr) {
+        *faultOut = XN_PREPFAULT_OK;
+    }
     return XN_OK;
 }
 

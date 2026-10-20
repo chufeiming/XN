@@ -47,6 +47,28 @@
  *      **WCS（G54 族）选择命令由本层写出**（rev4，D-89 ④）：安全起始行之后、首个
  *      运动块之前独占一行；字面量取自方言表 `wcsWords`（不臆造 G/M 码）。
  *
+ *      **工位/换面 ⇒ 切换工件坐标系**（rev9，D-149）：IR 的 `XN_LINK_STATION`
+ *      （**枚举追加**，既有值一个未动）标记"此 Move 起属于**新工位**"⇒ 本层在
+ *      **该 Move 的块之前独占一行**写出该工位的坐标系选择命令（排在换刀块之后）。
+ *      **工位序号 = 该标记在刀路中的出现序号**（0 起）：第 k 个 `XN_LINK_STATION`
+ *      ⇒ 第 k 档 G54 族（k=0 ⇒ G54 … k=5 ⇒ G59）⇒ 超出档数 ⇒ 不可表达 ⇒ 报错。
+ *      **不臆造 G/M 码**：字面量**只**取自方言表 `wcsWords[工位序号]`；缺能力位
+ *      （`XN_DIALECT_CAP_WCS_SELECT` 未置位）/ 缺字面量 ⇒ `XN_POST_DIALECT_UNKNOWN`
+ *      且**该 Move 的块不产出**（判据置于**任何落笔之前**）⇒ **不静默跳过**：跳过
+ *      ⇒ 程序落在**用户没指定的坐标系**里跑 ⇒ **程序与刀路不一致 ⇒ 实际过切**。
+ *      **工位切换不改模态态**：工件坐标系切换（G54↔G55）**不重置**控制器的模态态
+ *      （平面/运动/补偿/进给/转速）⇒ 本层**不**强制全量输出 ⇒ 多工位程序只多出那
+ *      几行切换行（**保守多写**在此处不成立：多写的是坐标解释，不是修正）。
+ *
+ *      **"收窄约定"相应放宽**（rev9）：运行期方言副本的 `wcsWords` 过去**至多保留
+ *      一个非空槽**（= 程序选中的那一档，适配**单工位**程序）⇒ **多工位**程序需要
+ *      **保留 0..最大工位号**（含中间各档）⇒ 本层按**工位序号**取档，故副本携带
+ *      **0..最大工位号**各档即可（**只保留本程序实际用到的档位**）。
+ *      **程序头 WCS 行的判据一字未动**（副本**恰好一个**非空槽 ⇒ 写出它；零个 ⇒
+ *      报错；**多个** ⇒ 未指定选择 ⇒ **不猜**、不写）⇒ **单工位**程序的既有行为
+ *      **逐字节不变**；多工位副本（多槽）下程序头**不写**基准 WCS 行 ⇒ 基准坐标系
+ *      由**第一个工位标记**确定。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① 模态状态无"圆弧旋向"字段：`XnModalState.motion` 只有"直线/圆弧"，而
  *         同一平面内 G02↔G03 的切换**不是模态变化**。故本层对**每个圆弧块恒显式
@@ -115,6 +137,26 @@
  *         ⇒ 内置刀路**永不触发**该告警（实测见 `tests/Unit/TestPost.cpp` ⑩.8）。
  *         登记待裁（快移上限若要真正强制，须在 IR 或机床侧承载快移速率 ⇒ 属
  *         0.2.0 的另一批，**不在本批**擅自扩字段）。
+ *      ⑫ **门面的运行期收窄仍是"至多一个非空槽"**（rev9）：`src/Post/Post.cpp` 的
+ *         门面把方言表**收窄**成运行期副本（只留 `wcsIndex` 选中的那一档）⇒
+ *         **多工位**程序经**门面**路径时，工位 1 起就取不到档 ⇒ 本层报
+ *         `XN_POST_DIALECT_UNKNOWN`（**诚实报错，不静默**）。放宽需改该文件
+ *         （**不在本组路权内**）⇒ 登记待裁（建议：门面按刀路里的
+ *         `XN_LINK_STATION` 计数算出**最大工位号**，多工位时副本保留
+ *         **0..最大工位号**；注意程序头 WCS 行的判据是"**恰好一个**非空槽"
+ *         ⇒ 多工位副本下程序头不写基准 WCS 行，基准坐标系由**第一个工位标记**
+ *         确定）。
+ *      ⑬ **公共头没有工位事件与工位块标志**（rev9）：`XnPostEvent`（`Post.h`）**无
+ *         工位事件**、`XnNcBlockFlag`（`NcWriter.h`）**无工位块标志** ⇒ 工位切换行
+ *         **沿用程序头 WCS 行的标签**（`XN_EV_PROGRAM_BEGIN` +
+ *         `XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL`；同一类行：工件坐标系
+ *         选择命令）⇒ **待裁**：公共头解冻时补"一项工位事件 + 一项工位块标志"。
+ *      ⑭ **IR 写入门与 CL 导入器的 `link` 值域清单未含新值**（rev9）：
+ *         `src/Motion/Toolpath.cpp` 的 `sMoveEnumsInDomain` 与 `src/IO/CL.cpp`
+ *         的 `ValidateMove` 各有一份 `link` 值域清单 ⇒ **本波未改**（**他组路权**
+ *         ）⇒ 带 `XN_LINK_STATION` 的 Move 在那两处会被判**域外** ⇒ 本波的实现
+ *         落在**状态机层**（`XnEmitter_*` 直接调用），**门面路径**须等那两处放宽
+ *         后才可达（登记待裁）。
  *==============================================================================
  *  依赖:   core/handle、core/mem、core/status、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、post/post、post/dialect、post/modal、
@@ -211,6 +253,21 @@
  *                    **既有守卫的判据与错误码一字不动**（D-102 ①）；合法路径
  *                    **逐位不变**（内置七张方言表上限恒为 0.0 = "不限" ⇒ 全树
  *                    既有 NC 产物**逐字节不变**）。契约缺口见说明段 ⑪。
+ *      2026-10-20  rev9  **工位/换面标记的写出口**（D-149）——IR 的
+ *                    `XN_LINK_STATION`（**枚举追加**，既有值一个未动 ⇒ 零布局
+ *                    变化）⇒ 本层在**该 Move 的块之前独占一行**写出该工位的
+ *                    **工件坐标系（G54 族）选择命令**：① **工位序号 = 该标记在
+ *                    刀路中的出现序号**（0 起 ⇒ 第 k 个标记 ⇒ 第 k 档）；
+ *                    ② **字面量只取自方言表 `wcsWords[工位序号]`**（**不臆造
+ *                    G/M 码**）；③ 缺能力位 / 缺字面量 / 工位号超档 ⇒
+ *                    `XN_POST_DIALECT_UNKNOWN`（**不静默跳过**）且**该 Move 的块
+ *                    不产出**（判据置于**任何落笔之前** ⇒ 失败时状态机**逐字节
+ *                    未改写**）；④ 工位标记是**块合并的硬边界**（不得并进前一条
+ *                    Move 的待写块——合并会把两个工位的刀位写进同一个块）。
+ *                    **"收窄约定"相应放宽**：运行期副本可携带 **0..最大工位号**
+ *                    各档（多工位程序）⇒ 本层按**工位序号**取档；**单工位**程序
+ *                    （副本至多一个非空槽）的既有行为**逐字节不变**（程序头 WCS
+ *                    行的判据**一字未动**）。契约缺口见说明段 ⑫–⑭。
  *============================================================================*/
 #include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
@@ -307,6 +364,7 @@ bool sMoveEnumsInDomain(const XnMove& mv)
     case XN_LINK_RETRACT:
     case XN_LINK_SUB_BEGIN:
     case XN_LINK_SUB_END:
+    case XN_LINK_STATION:   // 工位/换面段开始（D-149；枚举追加，既有值未动）
         break;
     default:
         return false;
@@ -339,6 +397,7 @@ struct XnEmitter {
     int32_t               headerDone; ///< 程序头是否已产出
     int32_t               tool;        ///< 当前刀号（0 = 未装刀）
     int32_t               nSub;        ///< 已产出的子程序数
+    int32_t               nStation;    ///< 已写出的工位标记数（= **下一个**工位序号，0 起）
     int32_t               nBlocks;     ///< 已产出块数
     int32_t               nModalSaved; ///< 被省略的模态字数
     int32_t               nFullBlocks; ///< 强制全量块数
@@ -364,6 +423,7 @@ namespace {
 constexpr int32_t kMaxWords = 32;      ///< 单块最大字数
 constexpr double kAxisTol = 1e-6;      ///< 刀轴"竖直"判定的容差
 constexpr double kArcTol = 1e-4;       ///< 圆弧半径自洽的相对容差
+constexpr int32_t kWcsSlots = 6;       ///< G54 族的槽位数（G54…G59 共 6 档）
 
 /// 字列表（固定容量；不分配）
 struct XnWordList {
@@ -501,6 +561,37 @@ XnStatus WcsLiteral(const XnDialectTable* d, const char** out) {
     }
     if (n > 1) {
         return XN_OK;                         // 未收窄的完整表 ⇒ 未指定选择 ⇒ 不猜
+    }
+    *out = lit;
+    return XN_OK;
+}
+
+/// 取**工位 k**（换面/换装夹段）要写出的 **WCS（G54 族）选择字面量**。
+///
+/// @param[in]  d    方言表（**运行期副本**，见 `Dialect.h` 的 @note）。
+/// @param[in]  slot 工位序号（0 起 = 该 `XN_LINK_STATION` 标记在刀路中的**出现序号**）。
+/// @param[out] out  接收字面量（**成功时必为非空串**）。
+/// @return XN_OK 成功；**不可表达** ⇒ `XN_POST_DIALECT_UNKNOWN`。
+///
+/// @note **不臆造 G/M 码**：字面量**只**取自方言表 `d->wcsWords[slot]`（G54 族）。
+///       缺能力位 / 该槽无字面量 / 工位号超出档数 ⇒ **报错**
+///       （`XN_POST_DIALECT_UNKNOWN`），**不静默跳过**、不换缺省坐标系——静默跳过
+///       ⇒ 程序落在**用户没指定的坐标系**里跑 ⇒ **程序与刀路不一致 ⇒ 实际过切**。
+/// @note **工位序号 = 该标记在刀路中的出现序号**（0 起）：第 k 个 `XN_LINK_STATION`
+///       ⇒ 第 k 档（k=0 ⇒ G54 … k=5 ⇒ G59）；超出 `wcsWords[6]` ⇒ 不可表达 ⇒ 报错。
+/// @note **确定性（P6）**：本函数**只**依赖方言表与工位序号 ⇒ 同一刀路两次运行
+///       产出**逐字节相同**的文本。
+XnStatus StationLiteral(const XnDialectTable* d, int32_t slot, const char** out) {
+    *out = "";
+    if ((d->caps & XN_DIALECT_CAP_WCS_SELECT) == 0u) {
+        return XN_POST_DIALECT_UNKNOWN;         // 方言缺 G54 族选择能力 ⇒ 不可表达
+    }
+    if ((slot < 0) || (slot >= kWcsSlots)) {
+        return XN_POST_DIALECT_UNKNOWN;         // 工位号超出 G54 族档数 ⇒ 不可表达
+    }
+    const char* lit = d->wcsWords[slot];
+    if ((lit == nullptr) || (lit[0] == '\0')) {
+        return XN_POST_DIALECT_UNKNOWN;         // 该档无字面量 ⇒ 不可表达
     }
     *out = lit;
     return XN_OK;
@@ -1479,6 +1570,29 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
     const int32_t kindRaw = sEnumRaw(mv->kind);  // **按位取值**（不读枚举值）
     const int32_t linkRaw = sEnumRaw(mv->link);  // **按位取值**（不读枚举值）
     const int32_t compRaw = sEnumRaw(mv->comp);  // **按位取值**（不读枚举值）
+    const XnDialectTable* d = em->dialect;
+    /* ── **工位/换面标记的可表达性检查**（D-149）─────────────────────────────
+     *
+     * **位置**：**任何落笔之前**（程序头、模态态、宏派发、写出器一律未动）⇒ 失败时
+     * 状态机**逐字节未改写**，且**该 Move 的块不产出**。
+     * **判据**（三条，任一不满足 ⇒ `XN_POST_DIALECT_UNKNOWN` + fault = DIALECT）：
+     * ① 方言置位 `XN_DIALECT_CAP_WCS_SELECT`（**不臆造 G/M 码**：没有字面量来源
+     *    就不写——凭空写一个 `G54` 会改变坐标解释 ⇒ **实际过切**）；
+     * ② 工位序号落在 G54 族档数内（0..5；工位序号 = **该标记在刀路中的出现
+     *    序号**，0 起 ⇒ 第 k 个标记 ⇒ 第 k 档）；
+     * ③ 该档确有字面量（`wcsWords[slot]` 非空、非空串）。
+     * **不静默**：缺能力位 / 缺字面量 / 工位号超档 ⇒ **报错**，**不跳过**、不换
+     * 缺省坐标系（跳过 ⇒ 程序落在用户没指定的坐标系里跑 ⇒ 程序与刀路不一致）。
+     * **既有守卫的判据与错误码一律不动**（D-102 ①）：本块是**新增覆盖**（此前
+     * 根本没有工位通道）。
+     */
+    if (linkRaw == XN_LINK_STATION) {
+        const char* stationLit = nullptr;
+        if (!XN_SUCCEEDED(StationLiteral(d, em->nStation, &stationLit))) {
+            em->fault = XN_POST_DIALECT;
+            return XN_POST_DIALECT_UNKNOWN;    // 不可表达 ⇒ 报错（该块不产出）
+        }
+    }
     /* **非有限浮点入参一律拒绝**（D-94 第三类，W103 补齐；**新增覆盖**）：`XnMove`
      * 是**公共结构体**、宿主**可以**构造 ⇒ 其浮点字段属**引擎外**的值 ⇒ 与本函数
      * 既有的"枚举域外"守卫同一条纪律（**拒绝在引擎外，不静默按缺省值翻译**）。
@@ -1526,7 +1640,6 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
             return XN_BAD_PARAM;                 // 关节角非有限（形态非法；仅 jointValid 时读它）
         }
     }
-    const XnDialectTable* d = em->dialect;
     XnStatus st;
 
     // ① 程序头（首条 Move 触发）
@@ -1566,9 +1679,15 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
     WarnFeedLimit(d, mv, (kindRaw == XN_MOVE_RAPID) ? 1 : 0);
 
     // ④ 块合并：与待写出的块合并（一步前瞻）
+    //
+    // **工位/换面标记是硬边界**（D-149）：`XN_LINK_STATION` 的 Move **不得**并进
+    // 前一条 Move 的待写块——合并会把两条 Move 写进**同一个块**，而工位切换必须
+    // 落在**两条块之间**（坐标系切换行独占一行，排在两段之间）⇒ 合并即"把两个
+    // 工位的刀位写成一个块"⇒ 程序与刀路不一致。
     if ((em->opts.blockJoin != 0) && (em->pendValid != 0) &&
         (kindRaw == XN_MOVE_FEED) &&
         (linkRaw != XN_LINK_SUB_BEGIN) && (linkRaw != XN_LINK_SUB_END) &&
+        (linkRaw != XN_LINK_STATION) &&
         ((mv->tool == 0) || (mv->tool == em->tool))) {
         int32_t joinable = 0;
         // 模态选项用状态机持有的那一份（`em->mopts`）：`enableCompress` 已是
@@ -1626,6 +1745,33 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
         if (!XN_SUCCEEDED(st)) {
             return st;
         }
+    }
+    // ⑧' **工位/换面标记 ⇒ 切换工件坐标系（G54 族）**（D-149）
+    //
+    // **位置**：换刀块**之后**、本 Move 的块**之前**，**独占一行**。
+    // 为何在换刀之后：换刀块里是定向 / 回参考点 / 换刀字（**无坐标**）⇒ 坐标系
+    // 切换行排在它后面不影响任何坐标解释；而排在它前面会让"换刀期间处于新坐标系"
+    // 成为无谓的耦合。
+    // 为何在本 Move 的块之前：本 Move 起属于**新工位**⇒ 新坐标系的**选择行**必须
+    // 排在**该工位的第一个刀位之前**，否则这一刀会在**旧坐标系**里跑 ⇒
+    // **程序与刀路不一致 ⇒ 实际过切**（D-149 的要害）。
+    // **字面量取自方言表 `wcsWords[工位序号]`**（**不臆造 G/M 码**）；缺能力位 /
+    // 缺字面量 / 工位号超档 ⇒ **报错**且**该块不产出**（判据见本函数入口的检查）。
+    // **事件与标志**：沿用**程序头 WCS 行**的标签（同一类行：工件坐标系选择命令）——
+    // 公共头**没有**"工位事件 / 工位块标志"⇒ 登记待裁（公共头解冻时补）。
+    if (linkRaw == XN_LINK_STATION) {
+        const char* lit = nullptr;
+        st = StationLiteral(d, em->nStation, &lit);
+        if (!XN_SUCCEEDED(st)) {
+            em->fault = XN_POST_DIALECT;
+            return st;                           // 不可表达 ⇒ 报错（该块不产出）
+        }
+        st = EmitText(em, lit, XN_EV_PROGRAM_BEGIN,
+                      XN_NC_BLOCK_PROGRAM | XN_NC_BLOCK_MODAL_FULL, index);
+        if (!XN_SUCCEEDED(st)) {
+            return st;
+        }
+        ++em->nStation;                          // 工位序号 = 标记的出现序号（0 起）
     }
     // ⑨ 宏事件派发
     st = DispatchMacro(em, mv, ev, index);

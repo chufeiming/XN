@@ -31,6 +31,18 @@
  *      `Ask*` / `CheckTool` / `Delete` 只读本层已建记录，**完全不受影响**。
  *      本头**不 include 任何 XK 头**（理由同 `GeomSet.h` 文件头：公共头硬 include
  *      会让"无 XK 也能构建"落空，并把公共 ABI 绑到 XK 版本上）。
+ *
+ *      **失败分类走"失败期出参"而非报告（rev3）**：`XnDefeatReport.fault` 只在
+ *      **成功**路径被写 ⇒ 失败路径写它即违反失败契约（17 篇 §3.1）⇒ **失败分类
+ *      在结构上就不能由报告承载** ⇒ `XnDefeat_Analyze` 增**专门出参** `faultOut`
+ *      （**可空** = 调用方不取分类 ⇒ 本层照常工作）。分类取值域 = `XnPrepFault`
+ *      （**只追加**）：无体 / 句柄悬空 / 跨区 ⇒ `XN_PREPFAULT_NO_BODY`；**调用方**
+ *      给的判据非法（`toolREff <= 0` / `minFeatRadius` 与刀具能力冲突 / 判据
+ *      非有限）⇒ `XN_PREPFAULT_TOL_BAD`；**几何**度量或有效容差非有限 ⇒
+ *      `XN_PREPFAULT_NONFINITE`（**几何责任**）；其余 ⇒ `XN_PREPFAULT_OTHER`。
+ *      **如实登记**：本入口**不产生** `XN_PREPFAULT_NONMANIFOLD` /
+ *      `XN_PREPFAULT_STOCK_SMALL`（这两个分类属于 L4 的**其它**入口——缝合 /
+ *      毛坯装入，见 `Prep.h` / `Stock.h`）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、geomprep/geomset
  *  导出:   XnDefeatOpts、XnDefeatRec、XnDefeatVerdict、XnDefeatLogEntry、
@@ -43,6 +55,16 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  **签名变更（0.2.0 清单第 9 项）**：`XnDefeat_Analyze` 增
+ *                    一个**失败分类出参** `XnPrepFault* faultOut`（**失败期通道**）。
+ *                    起因：失败时只报 `XN_PREP_FAULT` ⇒ 调用方拿不到细分（是几何
+ *                    非有限？非流形？容差非法？毛坯装不下？）。**为什么不能借用
+ *                    报告**：`XnDefeatReport.fault` 只在**成功**路径被写（失败契约
+ *                    ——除 `XN_OVERFLOW` 外的一切失败**必须不写**出参，17 篇 §3.1）
+ *                    ⇒ 写了就违约、不写就没信息 ⇒ **失败分类在结构上就不能由报告
+ *                    承载** ⇒ 必须走**专门的失败期出参**。
+ *                    **破坏性面**：仅本入口签名变更（既有类型与字段**一字未改**）
+ *                    ⇒ 0.1.0 未发布期间改 ⇒ 无外部兼容负担。
  *      2026-10-13  rev1  初版（阶段一：L4 几何准备契约冻结；输出模型引用取"几何
  *                    准备后的体"而非"剔除后的体"，见《04 篇》§2.1 裁决）
  *      2026-10-20  rev2  **只追加**：补 `XnDefeat_AskLogs` 判决轨迹读出口 +
@@ -128,6 +150,9 @@ typedef struct XnDefeatReport {
  * @param[in]  body 判定所依据的模型引用（XK 体的外部引用句柄，通常是缝合后体）。
  * @param[in]  opts 判定选项（`opts->structSize` 必须为 `sizeof(XnDefeatOpts)`）。
  * @param[out] out  接收判定实体句柄。
+ * @param[out] faultOut 接收**失败分类**（可空 = 不取；成功时写 `XN_PREPFAULT_OK`；
+ *                      失败时写**具体分类**——例如几何度量非有限 ⇒
+ *                      `XN_PREPFAULT_NONFINITE`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符或 `opts->toolREff <= 0`。
  * @retval XN_STALE_HANDLE `body` 悬空。
@@ -137,9 +162,16 @@ typedef struct XnDefeatReport {
  * @retval XN_NOT_IMPLEMENTED 未链接 XK 时的**降级返回**。
  * @note **判定不修改 `body` 指向的几何**，也不产出任何简化体（《04 篇》§2.1）。
  *       本入口是幂等的：同一 `body` + 同一 `opts` 必得同一记录集（P6 确定性）。
+ * @note **失败分类经 `faultOut` 带出（不靠报告——报告只在成功路径被写）**：
+ *       `XnDefeatReport.fault` 只在**成功**路径被写 ⇒ 失败路径写它即违反失败
+ *       契约（17 篇 §3.1：除 `XN_OVERFLOW` 外的一切失败必须不写调用方出参）
+ *       ⇒ **失败分类在结构上就不能由报告承载** ⇒ 必须走**专门的失败期出参**。
+ *       `faultOut` **可空**（传 `NULL` = 调用方不取分类 ⇒ 本层照常工作、不崩）。
+ * @note **失败路径不改写其它出参**：任何失败路径上 `*out`（判定实体句柄）
+ *       **逐字节未改写**；本入口**只**在失败时写 `*faultOut`。
  */
 XnStatus XnDefeat_Analyze(int32_t part, XnHandle body, const XnDefeatOpts* opts,
-                          XnHandle* out);
+                          XnHandle* out, XnPrepFault* faultOut);
 
 /**
  * @brief 读取去特征判定汇总。[STABLE]

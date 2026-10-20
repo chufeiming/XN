@@ -55,6 +55,23 @@
  *  线程:   单线程（测试工具；每个用例自建上下文与分区，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev7  W107：**失败分类的失败期通道**（0.2.0 清单第 9 项；
+ *                    **并入既有用例**，未新增 `XN_TEST` 名）：
+ *                    ① `Unit.GeomPrepFailureContract`（两构型同结论）：失败点 ⇒
+ *                    **对应**分类（无体 ⇒ `NO_BODY` / 调用方判据非法 ⇒ `TOL_BAD` /
+ *                    其余 ⇒ `OTHER`），**不是**一律 `OTHER`；`faultOut` 传 `NULL`
+ *                    ⇒ **不崩**且行为与带分类时**逐位相同**；失败时句柄出参哨兵
+ *                    **逐字节未改写**。
+ *                    ② `Unit.GeomPrepHonestStub`（**XK 构型分支**）：**几何侧非
+ *                    有限 ⇒ `XN_PREP_FAULT` 且 `faultOut == XN_PREPFAULT_NONFINITE`**
+ *                    ——用**分区级容差覆盖**（几何侧的容差来源）设为 `+Inf` 真实触发
+ *                    （不靠假坐标 / 随机数）；成功 ⇒ `faultOut == XN_PREPFAULT_OK`。
+ *                    ③ **XK 构型 A 分支**：诚实降级 ⇒ 分类 = `OTHER`（"没有几何就
+ *                    没有细分"）；几何侧守卫**不可达** ⇒ 以 `XN_NOTE` 如实登记为
+ *                    **未验证**（真身落在 XK 构型分支）。
+ *                    ④ **判别性实测**：回退失败分类通道 ⇒ 新断言**转红**
+ *                    （XK=OFF `failed=6` / XK=ON `failed=7`），复原 ⇒ 回到
+ *                    `failed=1`（仅框架故意的 XFAIL）。
  *      2026-10-20  rev6  W101：**判据侧的非有限守卫**（D-139 ③ 移交项；**并入既有用例**
  *                    `Unit.GeomPrepFailureContract`，未新增 `XN_TEST` 名）：
  *                    ① `XnDefeatOpts.minFeatRadius` / `.apMin` / `.slenderMax` 带
@@ -633,8 +650,15 @@ XN_TEST(Unit, GeomPrepHonestStub)
     /* ── ⑤ 去特征判定：XN_OK，判定实体建成且面数可读 ───────────────────── */
     {
         XnHandle defeat = XN_HANDLE_NULL;
-        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &defeatOpts, &defeat));
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &defeatOpts, &defeat, nullptr));
         XN_REQUIRE_TRUE(defeat != XN_HANDLE_NULL);
+        /* **成功 ⇒ 失败分类 = `XN_PREPFAULT_OK`**（0.2.0 清单第 9 项）：成功路径
+         * 也写分类（"没失败"是一条有用的信息）⇒ 调用方**不必**先判状态码才知道
+         * 有没有失败分类。 */
+        XnHandle defeat2 = XN_HANDLE_NULL;
+        XnPrepFault okFault = XN_PREPFAULT_OTHER;         // 哨兵（会被改写）
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &defeatOpts, &defeat2, &okFault));
+        XN_CHECK_EQ(okFault, XN_PREPFAULT_OK);
         XnDefeatReport dr;
         memset(&dr, 0, sizeof(dr));
         dr.structSize = static_cast<int32_t>(sizeof(XnDefeatReport));
@@ -667,7 +691,7 @@ XN_TEST(Unit, GeomPrepHonestStub)
 
         /* 关闭：日志区**根本不存在** ⇒ XN_OK 且 `*n == 0`，缓冲一个字节都不写 */
         XnHandle defeatOff = XN_HANDLE_NULL;
-        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &logOpts, &defeatOff));
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &logOpts, &defeatOff, nullptr));
         XN_REQUIRE_TRUE(defeatOff != XN_HANDLE_NULL);
 
         XnStoreUsage u1;
@@ -686,7 +710,7 @@ XN_TEST(Unit, GeomPrepHonestStub)
         /* 开启：轨迹条数 == 记录条数；逐条 `elem` 相等；判决值落在取值域内 */
         logOpts.keepLog = 1;
         XnHandle defeatOn = XN_HANDLE_NULL;
-        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &logOpts, &defeatOn));
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &logOpts, &defeatOn, nullptr));
         XN_REQUIRE_TRUE(defeatOn != XN_HANDLE_NULL);
 
         XnStoreUsage u2;
@@ -775,7 +799,7 @@ XN_TEST(Unit, GeomPrepHonestStub)
         XnDefeatOpts reachOpts = MakeDefeatOpts();      // R_eff = 3mm
         reachOpts.keepLog = 1;
         XnHandle defeatReach = XN_HANDLE_NULL;
-        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &reachOpts, &defeatReach));
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &reachOpts, &defeatReach, nullptr));
         XN_REQUIRE_TRUE(defeatReach != XN_HANDLE_NULL);
 
         XnDefeatReport rr;
@@ -838,7 +862,7 @@ XN_TEST(Unit, GeomPrepHonestStub)
         wallOpts.toolREff = 20.0;                         // 2·R_eff = 40
         wallOpts.keepLog = 1;
         XnHandle defeatWall = XN_HANDLE_NULL;
-        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &wallOpts, &defeatWall));
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &wallOpts, &defeatWall, nullptr));
         XN_REQUIRE_TRUE(defeatWall != XN_HANDLE_NULL);
 
         XnDefeatReport wr;
@@ -934,7 +958,7 @@ XN_TEST(Unit, GeomPrepHonestStub)
      */
     {
         XnHandle defeatSix = XN_HANDLE_NULL;
-        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &defeatOpts, &defeatSix));
+        XN_CHECK_STATUS(XnDefeat_Analyze(fx.id, partRef, &defeatOpts, &defeatSix, nullptr));
         XN_REQUIRE_TRUE(defeatSix != XN_HANDLE_NULL);
         XnDefeatReport sr;
         memset(&sr, 0, sizeof(sr));
@@ -1053,7 +1077,7 @@ XN_TEST(Unit, GeomPrepHonestStub)
     }
     {
         XnHandle defeat = XN_HANDLE_NULL;
-        XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &defeatOpts, &defeat),
+        XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &defeatOpts, &defeat, nullptr),
                            XN_BAD_PARAM);
         XN_CHECK_EQ(defeat, XN_HANDLE_NULL);
     }
@@ -1076,6 +1100,40 @@ XN_TEST(Unit, GeomPrepHonestStub)
         fit.fits = 1;                                  // 哨兵
         XN_CHECK_STATUS_EQ(XnStock_CheckBarFit(fx.id, body, &clamp, &fit), XN_BAD_PARAM);
         XN_CHECK_EQ(fit.fits, 1);
+    }
+
+    /* ── ⑫ **几何侧非有限 ⇒ 失败分类 = `XN_PREPFAULT_NONFINITE`**（核心交付；
+     *     0.2.0 清单第 9 项）─────────────────────────────────────────────
+     *
+     * **怎么把"几何侧非有限"真的造出来**（**不靠假坐标 / 随机数**）：几何侧的
+     * 有效容差来源是 **XK 的分区级容差覆盖**（`XnGpAskTol` 取分区精度，缺失才
+     * 回退会话级）⇒ 把分区容差的 `global` 设为 `+Inf` ⇒ `XkTol_Effective` = `+Inf`
+     * ⇒ `XnGpTolEff` 的 `!(tolEff > 0)` 判据**放行**（`Inf > 0` 为真）⇒ `+Inf`
+     * 抵达 `XnDefeat_Analyze` 的 `!isfinite(tolEff)` 守卫 ⇒ **真几何路径**上触发。
+     * （`XkTol_Validate` 只要求 `global > 0` ⇒ `+Inf` 是 XK 认的合法容差值。）
+     *
+     * **判别力**：改前（无失败分类通道）调用方只能拿到笼统的 `XN_PREP_FAULT`；
+     * 改后**分类精确到位** = `XN_PREPFAULT_NONFINITE` ⇒ 一旦回退新通道、或把
+     * 分类写成 `OTHER`，本断言立刻转红。
+     * **失败路径不改写调用方出参**：句柄出参哨兵必须**逐字节未改写**。
+     * **复原**：用完立刻撤销分区级容差覆盖（传 `NULL` = 撤销，回退会话级），
+     * 免得污染后续断言。
+     */
+    {
+        const XnHandle handleSentinel = static_cast<XnHandle>(0x10000000030ull);
+        XkTol infTol = XkTol_Default();
+        infTol.global = std::numeric_limits<double>::infinity();
+        XN_REQUIRE_TRUE(XkPartition_SetPrecision(xkPart, &infTol) == XK_OK);
+
+        XnHandle out = handleSentinel;
+        XnPrepFault fault = XN_PREPFAULT_OTHER;          // 哨兵（会被改写）
+        XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, partRef, &defeatOpts, &out, &fault),
+                           XN_PREP_FAULT);
+        XN_CHECK_EQ(fault, XN_PREPFAULT_NONFINITE);       // ★ 核心交付
+        XN_CHECK_EQ(out, handleSentinel);                // 失败路径不改写句柄出参
+
+        /* 复原分区级容差覆盖（撤销 ⇒ 回退会话级），不影响后续断言。 */
+        XN_REQUIRE_TRUE(XkPartition_SetPrecision(xkPart, nullptr) == XK_OK);
     }
 
     XkBody_Delete(xkBody);
@@ -1126,9 +1184,26 @@ XN_TEST(Unit, GeomPrepHonestStub)
 
     /* ── 去特征判定：缺 XK 的面遍历与特征识别 ⇒ 降级，**不建实体** ───── */
     XnHandle defeat = XN_HANDLE_NULL;
-    XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &defeatOpts, &defeat),
+    XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &defeatOpts, &defeat, nullptr),
                        XN_NOT_IMPLEMENTED);
     XN_CHECK_EQ(defeat, XN_HANDLE_NULL);
+    /* **失败分类（0.2.0 清单第 9 项）**：诚实降级**不是**几何判据的失败 ⇒ 分类
+     * = `XN_PREPFAULT_OTHER`（"没有几何就没有细分"，**不套**任何细分分类）。 */
+    {
+        XnHandle out = XN_HANDLE_NULL;
+        XnPrepFault fault = XN_PREPFAULT_OK;             // 哨兵（会被改写）
+        XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &defeatOpts, &out, &fault),
+                           XN_NOT_IMPLEMENTED);
+        XN_CHECK_EQ(fault, XN_PREPFAULT_OTHER);
+        XN_CHECK_EQ(out, XN_HANDLE_NULL);
+    }
+    /* **几何侧守卫（`rec->size` / `tolEff` ⇒ `XN_PREP_FAULT` + `NONFINITE`）在
+     * 本构型**不可达**（几何入口诚实降级）⇒ 以 `XN_NOTE` **如实登记为未验证**，
+     * 不写成"没有"——该断言的真身落在 `Unit.GeomPrepHonestStub` 的 **XK 构型
+     * 分支**（那里有真的 XK 体 ⇒ 真几何路径 ⇒ 真的能触发）。 */
+    XN_NOTE("几何侧非有限守卫（`rec->size` / `tolEff` ⇒ XN_PREP_FAULT + "
+            "XN_PREPFAULT_NONFINITE）在本构型**不可达**（几何入口诚实降级为 "
+            "XN_NOT_IMPLEMENTED）⇒ 本构型**未验证**（XK 构型分支已验证）。");
 
     /* ── 毛坯实体构造：缺 XK 的体构造算子 ⇒ 降级，**不产出句柄** ─────── */
     XnHandle stockBody = XN_HANDLE_NULL;
@@ -1297,7 +1372,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
                        XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnGeomSet_AskFaceGroup(body, 0, nullptr), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnPrep_AskDefaults(nullptr), XN_BAD_PARAM);
-    XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, nullptr, nullptr), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, nullptr, nullptr, nullptr), XN_BAD_PARAM);
 
     /* 判决轨迹读出口：参数校验与 `AskRecs` 同口径（空 `n` / `cap < 0` /
      * 有容量却无缓冲），且**一律不写 `*n`**。 */
@@ -1320,25 +1395,103 @@ XN_TEST(Unit, GeomPrepFailureContract)
     XnDefeatOpts badOpts = MakeDefeatOpts();
     badOpts.structSize = static_cast<int32_t>(sizeof(XnDefeatOpts)) + 1;
     XnHandle defeat = XN_HANDLE_NULL;
-    XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &badOpts, &defeat), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &badOpts, &defeat, nullptr), XN_BAD_PARAM);
     XN_CHECK_EQ(defeat, XN_HANDLE_NULL);
 
     /* 判据非法（R_eff 非正）⇒ BAD_PARAM，且**不建实体**。 */
     XnDefeatOpts badREff = MakeDefeatOpts();
     badREff.toolREff = 0.0;
-    XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &badREff, &defeat), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &badREff, &defeat, nullptr), XN_BAD_PARAM);
     XN_CHECK_EQ(defeat, XN_HANDLE_NULL);
 
     /* 判据不得宽于刀具能力：minFeatRadius < R_eff ⇒ BAD_PARAM。 */
     XnDefeatOpts tooLoose = MakeDefeatOpts();
     tooLoose.minFeatRadius = 1.0;
-    XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &tooLoose, &defeat), XN_BAD_PARAM);
+    XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &tooLoose, &defeat, nullptr), XN_BAD_PARAM);
     XN_CHECK_EQ(defeat, XN_HANDLE_NULL);
 
     /* ── 悬垂判定体 ⇒ STALE_HANDLE（先于降级点判定）──────────────────── */
     XnDefeatOpts okOpts = MakeDefeatOpts();
-    XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, dead, &okOpts, &defeat), XN_STALE_HANDLE);
+    XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, dead, &okOpts, &defeat, nullptr), XN_STALE_HANDLE);
     XN_CHECK_EQ(defeat, XN_HANDLE_NULL);
+
+    /* ══ 失败分类的**失败期通道**（0.2.0 清单第 9 项；W107）══════════════════
+     *
+     * **为什么分类不能走报告**：`XnDefeatReport.fault` 只在**成功**路径被写 ⇒
+     * 失败路径写它即违反失败契约（17 篇 §3.1）⇒ **失败分类在结构上就不能由报告
+     * 承载** ⇒ 必须走**专门的失败期出参** `faultOut`。
+     *
+     * **本段断言的是"通道本身"**（分类带出 / 可空 / 不改写其它出参）；**几何侧
+     * 非有限 ⇒ `XN_PREPFAULT_NONFINITE`** 这一条需要真几何 ⇒ 落在
+     * `Unit.GeomPrepHonestStub` 的 **XK 构型分支**里（那里有真的 XK 体）。
+     *
+     * **哨兵**：句柄出参用**不可能**被正常写出的位模式 `0x10000000030`；失败时它
+     * 必须**逐字节未改写**（AGENTS.md §3.3）。
+     */
+    {
+        const XnHandle handleSentinel = static_cast<XnHandle>(0x10000000030ull);
+
+        /* ── ① **无体**：判定体句柄悬垂 ⇒ `XN_STALE_HANDLE` + `NO_BODY` ───── */
+        {
+            XnDefeatOpts opts = MakeDefeatOpts();
+            XnHandle out = handleSentinel;
+            XnPrepFault fault = XN_PREPFAULT_OTHER;      // 哨兵（会被改写）
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, dead, &opts, &out, &fault),
+                               XN_STALE_HANDLE);
+            XN_CHECK_EQ(fault, XN_PREPFAULT_NO_BODY);
+            XN_CHECK_EQ(out, handleSentinel);             // 失败路径不改写句柄出参
+        }
+        /* ── ② **容差非法**：**调用方**给的判据非法（`toolREff <= 0`）⇒
+         *     `XN_BAD_PARAM`（错误码**不动**，D-102 ①）+ `TOL_BAD` ─────────── */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.toolREff = 0.0;
+            XnHandle out = handleSentinel;
+            XnPrepFault fault = XN_PREPFAULT_OTHER;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, &fault),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(fault, XN_PREPFAULT_TOL_BAD);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── ③ **容差非法**（判据非有限：`minFeatRadius = NaN`）：**调用方责任**
+         *     ⇒ 分类同为 `TOL_BAD`（**不是** `NONFINITE`——后者是**几何责任**）── */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.minFeatRadius = std::numeric_limits<double>::quiet_NaN();
+            XnHandle out = handleSentinel;
+            XnPrepFault fault = XN_PREPFAULT_OTHER;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, &fault),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(fault, XN_PREPFAULT_TOL_BAD);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── ④ **其它**：`structSize` 不符 ⇒ 调用方连判据都没给对 ⇒ `OTHER` ─ */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.structSize = static_cast<int32_t>(sizeof(XnDefeatOpts)) + 1;
+            XnHandle out = handleSentinel;
+            XnPrepFault fault = XN_PREPFAULT_OK;          // 哨兵（会被改写）
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, &fault),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(fault, XN_PREPFAULT_OTHER);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── ⑤ **通道可空**：传 `NULL` ⇒ **不崩**、行为与带分类时**逐位相同** ─
+         *     （失败码与句柄出参都一致）⇒ 证明"可空"是**真可空**，不是"顺带"。 */
+        {
+            XnDefeatOpts opts = MakeDefeatOpts();
+            XnHandle outNull = handleSentinel;
+            XnHandle outFault = handleSentinel;
+            XnPrepFault fault = XN_PREPFAULT_OTHER;
+            const XnStatus stNull =
+                XnDefeat_Analyze(fx.id, dead, &opts, &outNull, nullptr);
+            const XnStatus stFault =
+                XnDefeat_Analyze(fx.id, dead, &opts, &outFault, &fault);
+            XN_CHECK_TRUE(stNull == stFault);             // 行为逐位相同
+            XN_CHECK_EQ(outNull, handleSentinel);
+            XN_CHECK_EQ(outFault, handleSentinel);
+        }
+    }
 
     /* ══ 非有限浮点入参的拒绝（D-94 第三类浮点入参，rev4）══════════════════
      *
@@ -1548,7 +1701,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
             bad.minFeatRadius = kNan;
             XnHandle out = handleSentinel;
             const int64_t before = entityCount();
-            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, nullptr), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);          // 句柄出参哨兵未被改写
             XN_CHECK_EQ(entityCount(), before);        // 守卫在分配之前 ⇒ 实体数零增长
         }
@@ -1557,7 +1710,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
             XnDefeatOpts bad = MakeDefeatOpts();
             bad.minFeatRadius = -kInf;
             XnHandle out = handleSentinel;
-            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, nullptr), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);
         }
         /* ── ③ `minFeatRadius = +Inf`：既有守卫（`> 0` 分支内）原样保留 ───── */
@@ -1565,7 +1718,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
             XnDefeatOpts bad = MakeDefeatOpts();
             bad.minFeatRadius = kInf;
             XnHandle out = handleSentinel;
-            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, nullptr), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);
         }
         /* ── ④ `apMin = NaN`：改前**静默取引擎默认 0.5mm** ─────────────────── */
@@ -1573,7 +1726,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
             XnDefeatOpts bad = MakeDefeatOpts();
             bad.apMin = kNan;
             XnHandle out = handleSentinel;
-            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, nullptr), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);
         }
         /* ── ⑤ `apMin = −Inf`：改前**静默取引擎默认** ─────────────────────── */
@@ -1581,7 +1734,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
             XnDefeatOpts bad = MakeDefeatOpts();
             bad.apMin = -kInf;
             XnHandle out = handleSentinel;
-            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, nullptr), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);
         }
         /* ── ⑥ `apMin = +Inf`：既有守卫原样保留 ───────────────────────────── */
@@ -1589,7 +1742,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
             XnDefeatOpts bad = MakeDefeatOpts();
             bad.apMin = kInf;
             XnHandle out = handleSentinel;
-            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, nullptr), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);
         }
         /* ── ⑦ `slenderMax = NaN`：改前**静默取默认 5** ────────────────────── */
@@ -1597,7 +1750,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
             XnDefeatOpts bad = MakeDefeatOpts();
             bad.slenderMax = kNan;
             XnHandle out = handleSentinel;
-            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, nullptr), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);
         }
         /* ── ⑧ `slenderMax = −Inf`：改前**静默取默认** ─────────────────────── */
@@ -1605,7 +1758,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
             XnDefeatOpts bad = MakeDefeatOpts();
             bad.slenderMax = -kInf;
             XnHandle out = handleSentinel;
-            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, nullptr), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);
         }
         /* ── ⑨ `slenderMax = +Inf`：既有守卫原样保留 ───────────────────────── */
@@ -1613,7 +1766,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
             XnDefeatOpts bad = MakeDefeatOpts();
             bad.slenderMax = kInf;
             XnHandle out = handleSentinel;
-            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, nullptr), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);
         }
         /* ── ⑩ `toolREff = NaN / ±Inf`：既有守卫（`!isfinite || <= 0`）原样保留 ─ */
@@ -1621,21 +1774,21 @@ XN_TEST(Unit, GeomPrepFailureContract)
             XnDefeatOpts bad = MakeDefeatOpts();
             bad.toolREff = kNan;
             XnHandle out = handleSentinel;
-            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, nullptr), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);
         }
         {
             XnDefeatOpts bad = MakeDefeatOpts();
             bad.toolREff = kInf;
             XnHandle out = handleSentinel;
-            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, nullptr), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);
         }
         {
             XnDefeatOpts bad = MakeDefeatOpts();
             bad.toolREff = -kInf;
             XnHandle out = handleSentinel;
-            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out, nullptr), XN_BAD_PARAM);
             XN_CHECK_EQ(out, handleSentinel);
         }
         /* **几何路径是否真的执行**（D-144）：XK=OFF ⇒ 几何入口诚实降级
@@ -1653,7 +1806,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
         {
             XnDefeatOpts legal = MakeDefeatOpts();
             XnHandle outLegal = handleSentinel;
-            const XnStatus stLegal = XnDefeat_Analyze(fx.id, body, &legal, &outLegal);
+            const XnStatus stLegal = XnDefeat_Analyze(fx.id, body, &legal, &outLegal, nullptr);
             geoPathLive = (stLegal != XN_NOT_IMPLEMENTED);
 
             XnDefeatOpts edge = MakeDefeatOpts();
@@ -1661,7 +1814,7 @@ XN_TEST(Unit, GeomPrepFailureContract)
             edge.apMin = 0.0;                           // <= 0 ⇒ 取引擎默认
             edge.slenderMax = -2.0;                     // <= 0 ⇒ 取默认 5
             XnHandle outEdge = handleSentinel;
-            const XnStatus stEdge = XnDefeat_Analyze(fx.id, body, &edge, &outEdge);
+            const XnStatus stEdge = XnDefeat_Analyze(fx.id, body, &edge, &outEdge, nullptr);
 
             XN_CHECK_TRUE(stEdge == stLegal);           // 合法语义 ⇒ 行为与基线逐位相同
             XN_CHECK_TRUE(outEdge == outLegal);         // 句柄出参同样未被改写

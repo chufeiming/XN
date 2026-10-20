@@ -76,6 +76,22 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev8  **工位/换面标记 ⇒ 切换工件坐标系**（D-149）——并入既有用例
+ *                    `Unit.PostNcOutput`（**未新增用例名**；用例声明清单在
+ *                    `tests/Framework/TestMain.cpp`），补 ⑪ 段六条判据：
+ *                    ① **两工位**刀路 ⇒ 第二工位**之前**出现该档 G54 族字面量，且
+ *                    **第一工位不受影响**（去掉那两行切换行 ⇒ 与"同一条刀路但不带
+ *                    标记"的产出**逐字节相同**）；② **确定性**（同一刀路两次运行 ⇒
+ *                    文本**逐字节相同**，P6）；③ 方言**缺该档字面量** ⇒
+ *                    `XN_POST_DIALECT_UNKNOWN`（失败分类 = 方言类）且**该块不产出**
+ *                    （**不静默跳过**）；④ 方言**缺能力位** ⇒ 同上；⑤ **工位序号
+ *                    超出档数**（第 7 个工位）⇒ 报错而非静默；⑥ **无标记**的刀路 ⇒
+ *                    产出与**门面**（本波**未改动**的既有路径）**逐字节相同**
+ *                    （**不回归**）。
+ *                    **在状态机层实测**：`XnToolpath_Push` 的 `link` 值域清单
+ *                    （`src/Motion/Toolpath.cpp`，**他组路权**）尚未收录
+ *                    `XN_LINK_STATION` ⇒ 带该标记的 Move **进不了 IR** ⇒ 门面路径
+ *                    暂不可达（登记待裁，见 `src/Post/Emitter.cpp` 说明段 ⑭）。
  *      2026-10-20  rev6  W88：**D-94 第三类浮点入参审计（Post 批）**——并入既有用例，
  *                    **未新增用例名**（用例声明清单在 `tests/Framework/TestMain.cpp`）：
  *                    ① `Unit.PostModalDecide` 补 ⑩⑪：合法入参的判定结果**逐字节
@@ -2675,6 +2691,305 @@ XN_TEST(Unit, PostNcOutput)
                                                : "不拒（不读该字段）");
                 }
             }
+        }
+    }
+
+    /* ── ⑪ **工位/换面标记 ⇒ 切换工件坐标系**（D-149）────────────────────────
+     *
+     * 契约：`XnLinkKind` **枚举追加** `XN_LINK_STATION = 5`（既有值一个未动 ⇒ 零
+     * 布局变化）⇒ 写出器在**标记处**切换工件坐标系（G54 族）：**工位序号 = 该
+     * 标记在刀路中的出现序号**（0 起 ⇒ 第 k 个标记 ⇒ 第 k 档）；字面量**只**取自
+     * 方言表 `wcsWords`（**不臆造 G/M 码**）⇒ 缺能力位 / 缺字面量 / 工位号超档 ⇒
+     * `XN_POST_DIALECT_UNKNOWN` 且**该块不产出**（**不静默跳过**：跳过 ⇒ 程序落在
+     * 用户没指定的坐标系里跑 ⇒ **程序与刀路不一致 ⇒ 实际过切**）。
+     *
+     * **为什么在状态机层实测**：`XnToolpath_Push` 的 `link` 值域清单
+     * （`src/Motion/Toolpath.cpp`，**他组路权**）尚未收录 `XN_LINK_STATION` ⇒ 带
+     * 该标记的 Move **进不了 IR** ⇒ 门面路径暂不可达（本波的实现落在**状态机
+     * 层**）。登记待裁（见 `src/Post/Emitter.cpp` 说明段 ⑭）。
+     *
+     * **"收窄约定"（新）**：运行期副本携带 **0..最大工位号**（**只保留本程序实际
+     * 用到的档位**）⇒ 状态机按**工位序号**取档；**单工位**程序（副本至多一个非空
+     * 槽）的既有行为**逐字节不变**。 */
+    {
+        /* 运行期副本：**只保留本程序实际用到的档位**（两工位 ⇒ 0..1）。 */
+        XnDialectTable run2 = *fanuc;
+        run2.wcsWords[2] = nullptr;
+        run2.wcsWords[3] = nullptr;
+        run2.wcsWords[4] = nullptr;
+        run2.wcsWords[5] = nullptr;
+
+        /* ── ⑪.1 **两工位**刀路 ⇒ 第二工位**之前**出现该档 G54 族字面量 ─────
+         *   刀路：工位 0（快移 + 直线）→ 工位 1（直线 + 直线）。 */
+        XnEmitter* emSt = nullptr;
+        XN_CHECK_STATUS(XnEmitter_Create(arena, &emSt));
+        XN_REQUIRE_TRUE(emSt != nullptr);
+        XnEmitterOpts eoSt;
+        memset(&eoSt, 0, sizeof(eoSt));
+        XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoSt));
+        eoSt.machine = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnEmitter_Begin(emSt, &run2, &eoSt));
+
+        XnMove s0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+        s0.link = XN_LINK_STATION;                   // 工位 0 ⇒ 第 0 档（G54）
+        XN_CHECK_STATUS(XnEmitter_Move(emSt, &s0, 0));
+        XnMove s1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+        XN_CHECK_STATUS(XnEmitter_Move(emSt, &s1, 1));
+        XnMove s2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+        s2.link = XN_LINK_STATION;                   // 工位 1 ⇒ 第 1 档（G55）
+        XN_CHECK_STATUS(XnEmitter_Move(emSt, &s2, 2));
+        XnMove s3 = MakeMove(XN_MOVE_FEED, 30.0, 0.0, 0.0, 800.0, 1);
+        XN_CHECK_STATUS(XnEmitter_Move(emSt, &s3, 3));
+
+        XnNcText tSt;
+        memset(&tSt, 0, sizeof(tSt));
+        tSt.structSize = static_cast<int32_t>(sizeof(XnNcText));
+        XnEmitterStats stSt;
+        memset(&stSt, 0, sizeof(stSt));
+        stSt.structSize = static_cast<int32_t>(sizeof(XnEmitterStats));
+        XN_CHECK_STATUS(XnEmitter_End(emSt, &stSt, &tSt));
+        XN_REQUIRE_TRUE(tSt.text != nullptr);
+
+        const int32_t g54Idx = FindNcLine(tSt.text, "G54");
+        const int32_t g55Idx = FindNcLine(tSt.text, "G55");
+        XN_REQUIRE_TRUE(g54Idx > 0);                  // 工位 0 ⇒ 写出第 0 档
+        XN_REQUIRE_TRUE(g55Idx > 0);                  // 工位 1 ⇒ 写出第 1 档
+        XN_CHECK_TRUE(g54Idx < g55Idx);
+        /* **切换行排在该工位的第一个刀位之前**（否则这一刀会在旧坐标系里跑）。 */
+        const int32_t firstIdx = FindNcLineContaining(tSt.text, "X10");
+        const int32_t secondIdx = FindNcLineContaining(tSt.text, "X20");
+        XN_REQUIRE_TRUE(firstIdx > 0);
+        XN_REQUIRE_TRUE(secondIdx > 0);
+        XN_CHECK_TRUE(g54Idx < firstIdx);             // 工位 0 的刀位在 G54 之后
+        XN_CHECK_TRUE(firstIdx < g55Idx);             // 工位 0 的刀位在 G55 之前
+        XN_CHECK_TRUE(g55Idx < secondIdx);            // 工位 1 的刀位在 G55 之后
+        /* **第一工位不受影响**：把两行工位切换行去掉 ⇒ 与"同一条刀路但不带标记"
+         * 的产出**逐字节相同**（工位机制只加那两行，不动任何刀位块）。 */
+        {
+            XnEmitter* emNo = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &emNo));
+            XN_REQUIRE_TRUE(emNo != nullptr);
+            XnEmitterOpts eoNo;
+            memset(&eoNo, 0, sizeof(eoNo));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoNo));
+            eoNo.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(emNo, &run2, &eoNo));
+            XnMove n0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+            XN_CHECK_STATUS(XnEmitter_Move(emNo, &n0, 0));
+            XnMove n1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnEmitter_Move(emNo, &n1, 1));
+            XnMove n2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnEmitter_Move(emNo, &n2, 2));
+            XnMove n3 = MakeMove(XN_MOVE_FEED, 30.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnEmitter_Move(emNo, &n3, 3));
+            XnNcText tNo;
+            memset(&tNo, 0, sizeof(tNo));
+            tNo.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnEmitter_End(emNo, nullptr, &tNo));
+            XN_REQUIRE_TRUE(tNo.text != nullptr);
+
+            int32_t ia = 0;
+            int32_t ib = 0;
+            int32_t extra = 0;
+            bool same = true;
+            const char* la = nullptr;
+            const char* lb = nullptr;
+            for (;;) {
+                const bool hasA = NcLineAt(tSt.text, ++ia, &la);
+                if (hasA && ((ia == g54Idx) || (ia == g55Idx))) {
+                    ++extra;                            // 工位切换行（本波新增）
+                    continue;
+                }
+                const bool hasB = NcLineAt(tNo.text, ++ib, &lb);
+                if (!hasA || !hasB) {
+                    same = (hasA == hasB);              // 行数也必须一致
+                    break;
+                }
+                int32_t k = 0;
+                for (;;) {
+                    const char ca = la[k];
+                    const char cb = lb[k];
+                    if (ca != cb) {
+                        same = false;
+                        break;
+                    }
+                    if ((ca == '\n') || (ca == '\0')) {
+                        break;
+                    }
+                    ++k;
+                }
+                if (!same) {
+                    break;
+                }
+            }
+            XN_CHECK_TRUE(same);
+            XN_CHECK_EQ(extra, 2);
+        }
+
+        /* ── ⑪.2 **确定性**（P6）：同一刀路两次运行 ⇒ **逐字节相同** ─────────── */
+        {
+            XnEmitter* emSt2 = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &emSt2));
+            XN_REQUIRE_TRUE(emSt2 != nullptr);
+            XnEmitterOpts eoSt2;
+            memset(&eoSt2, 0, sizeof(eoSt2));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoSt2));
+            eoSt2.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(emSt2, &run2, &eoSt2));
+            XnMove d0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+            d0.link = XN_LINK_STATION;
+            XN_CHECK_STATUS(XnEmitter_Move(emSt2, &d0, 0));
+            XnMove d1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnEmitter_Move(emSt2, &d1, 1));
+            XnMove d2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+            d2.link = XN_LINK_STATION;
+            XN_CHECK_STATUS(XnEmitter_Move(emSt2, &d2, 2));
+            XnMove d3 = MakeMove(XN_MOVE_FEED, 30.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnEmitter_Move(emSt2, &d3, 3));
+            XnNcText tSt2;
+            memset(&tSt2, 0, sizeof(tSt2));
+            tSt2.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnEmitter_End(emSt2, nullptr, &tSt2));
+            XN_REQUIRE_TRUE(tSt2.text != nullptr);
+            XN_CHECK_EQ(tSt.bytes, tSt2.bytes);
+            XN_CHECK_EQ(memcmp(tSt.text, tSt2.text, static_cast<size_t>(tSt.bytes)), 0);
+        }
+
+        /* ── ⑪.3 **缺该档字面量** ⇒ 报错（`XN_POST_DIALECT_UNKNOWN`）且**该块
+         *   不产出**（**不静默跳过**）────────────────────────────────────────── */
+        {
+            XnDialectTable partial = run2;
+            partial.wcsWords[1] = nullptr;            // 该方言不支持 G55
+            XnEmitter* emBad = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &emBad));
+            XN_REQUIRE_TRUE(emBad != nullptr);
+            XnEmitterOpts eoBad;
+            memset(&eoBad, 0, sizeof(eoBad));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoBad));
+            eoBad.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(emBad, &partial, &eoBad));
+            XnMove b0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+            b0.link = XN_LINK_STATION;                // 工位 0（有字面量）⇒ 通过
+            XN_CHECK_STATUS(XnEmitter_Move(emBad, &b0, 0));
+            XnMove b1 = MakeMove(XN_MOVE_FEED, 77.0, 0.0, 0.0, 800.0, 1);
+            b1.link = XN_LINK_STATION;                // 工位 1（**无字面量**）⇒ 报错
+            XN_CHECK_STATUS_EQ(XnEmitter_Move(emBad, &b1, 1), XN_POST_DIALECT_UNKNOWN);
+            XnPostFault fBad = XN_POST_OK;
+            XN_CHECK_STATUS(XnEmitter_Fault(emBad, &fBad));
+            XN_CHECK_EQ(fBad, XN_POST_DIALECT);      // 失败分类 = 方言类
+            /* **该块不产出**：判据在**任何落笔之前** ⇒ 那条刀位根本没写出来，
+             * 且第二档的字面量**也没有**被静默省略地写出去。 */
+            XnNcText tBad;
+            memset(&tBad, 0, sizeof(tBad));
+            tBad.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnEmitter_End(emBad, nullptr, &tBad));
+            XN_REQUIRE_TRUE(tBad.text != nullptr);
+            XN_CHECK_TRUE(FindNcLineContaining(tBad.text, "X77") < 0);
+            XN_CHECK_TRUE(FindNcLine(tBad.text, "G55") < 0);
+        }
+
+        /* ── ⑪.4 **缺能力位** ⇒ 同样报错（方言压根不支持 G54 族选择）────────── */
+        {
+            XnDialectTable noCap = run2;
+            noCap.caps &= ~static_cast<uint32_t>(XN_DIALECT_CAP_WCS_SELECT);
+            XnEmitter* emNoCap = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &emNoCap));
+            XN_REQUIRE_TRUE(emNoCap != nullptr);
+            XnEmitterOpts eoNoCap;
+            memset(&eoNoCap, 0, sizeof(eoNoCap));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoNoCap));
+            eoNoCap.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(emNoCap, &noCap, &eoNoCap));
+            XnMove c0 = MakeMove(XN_MOVE_FEED, 88.0, 0.0, 0.0, 800.0, 1);
+            c0.link = XN_LINK_STATION;                // 工位 0 ⇒ 缺能力位 ⇒ 报错
+            XN_CHECK_STATUS_EQ(XnEmitter_Move(emNoCap, &c0, 0),
+                               XN_POST_DIALECT_UNKNOWN);
+            XnNcText tNoCap;
+            memset(&tNoCap, 0, sizeof(tNoCap));
+            tNoCap.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnEmitter_End(emNoCap, nullptr, &tNoCap));
+            XN_REQUIRE_TRUE(tNoCap.text != nullptr);
+            XN_CHECK_TRUE(FindNcLineContaining(tNoCap.text, "X88") < 0);
+        }
+
+        /* ── ⑪.5 **工位序号超出档数** ⇒ 报错而非静默（**不猜**哪一档）──────────
+         *   用**完整**方言表（6 档都有字面量）⇒ 前 6 个工位都表达得了，第 7 个
+         *   （序号 6）超出 `wcsWords[6]` ⇒ 不可表达 ⇒ 报错。 */
+        {
+            XnEmitter* emOver = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &emOver));
+            XN_REQUIRE_TRUE(emOver != nullptr);
+            XnEmitterOpts eoOver;
+            memset(&eoOver, 0, sizeof(eoOver));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoOver));
+            eoOver.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(emOver, fanuc, &eoOver));
+            for (int32_t i = 0; i < 7; ++i) {
+                XnMove ov = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+                ov.link = XN_LINK_STATION;
+                const XnStatus stOv = XnEmitter_Move(emOver, &ov, i);
+                if (i < 6) {
+                    XN_CHECK_STATUS_EQ(stOv, XN_OK);   // 前 6 档都表达得了
+                } else {
+                    XN_CHECK_STATUS_EQ(stOv, XN_POST_DIALECT_UNKNOWN);  // 超档 ⇒ 报错
+                }
+            }
+        }
+
+        /* ── ⑪.6 **无标记**的刀路 ⇒ 产出**逐字节不变**（**不回归**）────────────
+         *   判据：同一条刀路（不带任何工位标记）⇒ 状态机直跑与**门面**跑的产出
+         *   **逐字节相同**（门面那条路是本波**未改动**的既有路径 ⇒ 等价于"与改
+         *   前逐字节相同"）。 */
+        {
+            XnToolpath* tpPlain = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &tpPlain));
+            XN_REQUIRE_TRUE(tpPlain != nullptr);
+            XnMove p0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+            XN_CHECK_STATUS(XnToolpath_Push(tpPlain, &p0));
+            XnMove p1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnToolpath_Push(tpPlain, &p1));
+            XnMove p2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnToolpath_Push(tpPlain, &p2));
+            XnMove p3 = MakeMove(XN_MOVE_FEED, 30.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnToolpath_Push(tpPlain, &p3));
+
+            /* 门面路径（既有路径，本波未改动）。 */
+            XnPostOpts oPlain = MakePostOpts();
+            XnPostResult rPlain;
+            memset(&rPlain, 0, sizeof(rPlain));
+            rPlain.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tpPlain, &oPlain, arena, &rPlain));
+            XN_REQUIRE_TRUE(rPlain.text != nullptr);
+
+            /* 状态机直跑（同一条刀路、同一张方言表副本）。 */
+            XnEmitter* emPlain = nullptr;
+            XN_CHECK_STATUS(XnEmitter_Create(arena, &emPlain));
+            XN_REQUIRE_TRUE(emPlain != nullptr);
+            XnEmitterOpts eoPlain;
+            memset(&eoPlain, 0, sizeof(eoPlain));
+            XN_CHECK_STATUS(XnEmitter_DefaultOpts(&eoPlain));
+            eoPlain.machine = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnEmitter_Begin(emPlain, &run2, &eoPlain));
+            XnMove q0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+            XN_CHECK_STATUS(XnEmitter_Move(emPlain, &q0, 0));
+            XnMove q1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnEmitter_Move(emPlain, &q1, 1));
+            XnMove q2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnEmitter_Move(emPlain, &q2, 2));
+            XnMove q3 = MakeMove(XN_MOVE_FEED, 30.0, 0.0, 0.0, 800.0, 1);
+            XN_CHECK_STATUS(XnEmitter_Move(emPlain, &q3, 3));
+            XnNcText tPlain;
+            memset(&tPlain, 0, sizeof(tPlain));
+            tPlain.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnEmitter_End(emPlain, nullptr, &tPlain));
+            XN_REQUIRE_TRUE(tPlain.text != nullptr);
+
+            XN_CHECK_EQ(tPlain.bytes, rPlain.bytes);
+            XN_CHECK_EQ(memcmp(tPlain.text, rPlain.text,
+                               static_cast<size_t>(rPlain.bytes)), 0);
+            /* 且**不含**任何工位切换行（无标记 ⇒ 不凭空写 G54 族）。 */
+            XN_CHECK_TRUE(FindNcLine(tPlain.text, "G54") < 0);
+            XN_CHECK_TRUE(FindNcLine(tPlain.text, "G55") < 0);
         }
     }
 

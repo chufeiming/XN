@@ -34,6 +34,17 @@
  *  线程:   immutable（纯查表，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev3  `XnPrepFault` **只追加** `XN_PREPFAULT_NONFINITE = 8`
+ *                    （判据输入非有限：几何度量 / 有效容差为 NaN / ±Inf——**几何
+ *                    责任**）。既有值 0..7 **一个不动** ⇒ 对既有调用方零破坏。
+ *                    用途：0.2.0 清单第 9 项"去特征**失败分类**带出"的**失败期
+ *                    通道**——失败分类**不能**由 `XnDefeatReport.fault` 承载（报告
+ *                    只在成功路径被写 ⇒ 失败路径写它即违反失败契约，17 篇 §3.1）
+ *                    ⇒ 必须经**专门出参**带出（`XnDefeat_Analyze` 的 `faultOut`）。
+ *                    **文本表已同步**：`XnPrep_FaultText` 的登记表
+ *                    （`src/Core/Status.cpp`）**已加一行** `XN_PREPFAULT_NONFINITE`
+ *                    ⇒ 新值返回**登记短名**（不再是未登记哨兵串）；**既有 8 行的
+ *                    文本一个未改**（查表按值比对、不按序号 ⇒ 追加行零破坏）。
  *      2026-10-13  rev2  `XN_MAKE_STATUS` 的 C++ 侧改用 `static_cast`
  *                    （契约测试实跑才暴露的潜伏缺陷，见该宏处注记）；
  *                    补 `XnPrepFault` 段失败枚举（L4 跨头共用，C 不能前向声明
@@ -207,7 +218,9 @@ typedef enum XnPrepFault {
     XN_PREPFAULT_STOCK_SMALL    = 4,  ///< 毛坯装不下零件（棒料装不下 / 夹头夹不住）
     XN_PREPFAULT_MERGE_REJECTED = 5,  ///< 合并全部候选被保形约束否决
     XN_PREPFAULT_UNREACHABLE    = 6,  ///< 检出不可达特征（原因见 `XnUnreach` 出参）
-    XN_PREPFAULT_OTHER          = 7   ///< 其它
+    XN_PREPFAULT_OTHER          = 7,  ///< 其它
+    XN_PREPFAULT_NONFINITE      = 8   ///< 判据输入非有限（几何度量 / 有效容差为
+                                ///<   NaN / ±Inf）——**几何责任**
 } XnPrepFault;
 
 /** L6 刀路策略段的结构化失败分类（`XN_STRAT_FAULT` 的原因出参）。[STABLE]
