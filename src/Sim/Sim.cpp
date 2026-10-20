@@ -64,13 +64,45 @@
  *      **归属**归第 0 工位）⇒ 刀路里的**每一条**切削 Move 都**有且只有一个**主人
  *      ⇒ "全检"**不会**留下**没判**的刀位（否则覆盖位会谎报"已检且干净" ⇒ D-18）。
  *
- *      **待裁（负责人裁决）**：`XnSim_CheckGougeEx` 把"工件成品面"那一类计入
+ *      **门面级的多工位版本（W131）**：W123 那个逐工位入口**只做过切**（跳过材料
+ *      去除与工时），而**门面** `XnSim_Run` 的签名里**只有一份**包络（`stock`）与
+ *      **一把**刀（`op->tool`）⇒ 多工位刀路下它**永远不置**
+ *      `XN_CLASHCOV_GOUGE_STOCK` ⇒ **门面级**的多工位能力**不可达**。⇒ 本波
+ *      **追加** `XnSim_RunStations`（**请求结构体打包**——参数 > 5 ⇒ 用结构体，
+ *      同 `XnRemoveRequest` 先例；**旧入口 `XnSim_Run` 一个字节未改**）：调用方
+ *      **每工位给一份**毛坯包络与**一把**刀 ⇒ 门面按**每工位**的包络与刃径判 ⇒
+ *      **全检语义**在**门面级**同样**可兑现**。**复用** W123 的三个内部件
+ *      （`sCountStations` / `sPrepareStations` / `sJudgeStations` **一字未改**）
+ *      ⇒ 逐工位判定与 `XnSim_CheckGougeStations` **逐位一致**（**不另写一套**）。
+ *
+ *      **门面级与 W123 的两处刻意差异**（登记在案）：
+ *      ① **零标记 ⇒ 整条刀路归工位 0**（工位数 = 1）——W123 的"零标记 ⇒ 无工位
+ *         可判"是**低层**入口的口径；门面级必须能把**单工位**刀路也纳入"全检"
+ *         口径，否则单工位刀路在门面上**永远不置**覆盖位。
+ *      ② **工位数必须与刀路一致**（`nStations` == 工位数）——**不裁剪、不投影、
+ *         不静默忽略**：少给 ⇒ 有工位段**无人判**而覆盖位仍可能置位 ⇒ 谎报
+ *         "已检且干净"（D-18 反例）；多给 ⇒ 多出来的工位**并不存在**。
+ *
+ *      **工时与材料：本波只做"过切那一半"**（W128 的两条陷阱）：① 工时**仍按整条
+ *      刀路算一次**（复用 `sRunTimeline` ⇒ 与旧入口**同口径**；**不做**逐工位
+ *      工时 ⇒ 不触发"切片式分段每段首条长度恒 0 ⇒ 工时少算"的陷阱）；② 材料仍
+ *      按整条刀路（XK 未接入 ⇒ 未执行 ⇒ 计入 `nSkipped`）。**两套工时口径并存**
+ *      （门面私有 `sRunTimeline` vs 公共 `XnSimTime_Compute`）：W130 的**只读差分
+ *      实测**已查实二者**算法同源**（同输入 8/11 组**逐位相同**），差别只在**旋钮
+ *      面** ⇒ **仍未统一**（统一方向已定、执行押后到下一版本，见 23 篇 D-166 ②）。
+ *
+ *      **待裁（负责人裁决）**：① `XnSim_CheckGougeEx` 把"工件成品面"那一类计入
  *      `rep->nSkipped = 1`（**保守方向**：宁可多报"报告不完整"，不可让调用方把
  *      "已检且干净"读成"没有过切"）。若负责人认为"该类本就不在本入口范围内、
  *      不该计入 `nSkipped`"⇒ 改 `rep->nSkipped = 0` 即可（**一行**），
- *      **覆盖位语义不变**。
+ *      **覆盖位语义不变**。② `XnSim_RunStations` 的 `out == NULL`（"只取汇总"）
+ *      时 `outCap` 必须为 0（否则"容量非零却无缓冲"自相矛盾 ⇒ `XN_BAD_PARAM`），
+ *      而 `nStations` 可 > 0（逐工位明细**不外泄**、只出汇总）；`out != NULL` 时
+ *      `outCap < nStations` ⇒ `XN_BAD_PARAM`（**不截断**——截断会让调用方看不到
+ *      "哪些工位判过" ⇒ 覆盖位语义被架空）。
  *
- *      **工时与统计的口径**（本组自洽实现；`Sim/Time.h` 尚未落地，见缺口 ③）：
+ *      **工时与统计的口径**（本组自洽实现；**与公共端算法同源**——W130 实测同输入
+ *      8/11 组**逐位相同**，见缺口 ③）：
  *      ① 段长：直线段取前后点距离，圆弧/螺旋段取 `radius × |Δθ|`（Δθ 为起止
  *         点相对圆心的方位角差，带符号小角差，**不用 acos**），摆线段取弦长；
  *      ② 切削时间 = Σ(段长 / 实际进给)，实际进给按 `Sim/Time.h` 的公式反算
@@ -95,11 +127,24 @@
  *         （`XnSim_CheckGougeEx`：毛坯包围盒 + 刃径 ⇒ 纯算术，**不需 XK**）；
  *         **"越出工件成品面"那一类仍是诚实缺口**（该类**不置**覆盖位 ⇒ 调用方
  *         知道"这一类根本没检"）⇒ 待裁：为过切单列一个扫掠体查询契约（XK 侧）。
- *      ③ **工时模块尚未落地**：`Sim/Time.h` 的 `XnSimTime_Compute` /
- *         `XnSimTime_EffectiveFeed` 尚无实现（`src/Sim/Time.cpp` 属后续组）。
- *         本文件按上文的自洽公式实现同口径统计，**口径须与后续组一致**；待裁：
- *         后续组落地后门面改调 `XnSimTime_Compute`，本文件的内部引擎退化为
- *         薄封装。
+ *      ③ **工时模块：已落地**（本段原注记"工时模块尚未落地"**整段过期**，W131 依
+ *         D-166 ② 裁② 订正）：`src/Sim/Time.cpp` **早已实现**
+ *         `XnSimTime_Compute` / `XnSimTime_EffectiveFeed(Ex)`，且**已在 ABI 基线**
+ *         （`docs/ABI/XN_0.2.0-abi.txt`）里 ⇒ **公共工时入口是现成的**（顺带确认：
+ *         公共头 `Time.h` 的 `@note` 与实现**逐条兑现** ⇒ **过期的只是本段**）。
+ *         **本文件与公共端的关系（W130 只读差分实测）**：二者**不是两套算法，而是
+ *         "一个算法 + 两套输入面"** —— 同输入下 **8/11 组**场景的 `cutTimeSec` /
+ *         `totalTimeSec` **逐位相同**（Δ 恒为 `+0.000000000000e+00 s`）；**所有差值
+ *         都来自旋钮面不同**（快移倍率 / 换刀时长 / 定向时长 / 钻孔口径 /
+ *         `ARC_MORPH` 的 `nSpeedCapped` 计数 / 非有限入参口径），**不是**算法不同。
+ *         **仍未统一**（待裁部分**仍有效**）：统一方向**已定**为"以公共
+ *         `XnSimTime_Compute` 为**唯一权威**"（D-166 ② 裁①-a），但统一**属破坏性/
+ *         行为变更批** —— **A** `ARC_MORPH` 的 `nSpeedCapped` 会变既有数值；
+ *         **B** 门面缺换刀/定向旋钮 ⇒ **不能追加 `XnSimOpts`**（精确 `structSize`
+ *         + D-153 ③）⇒ 须**新结构体 + 新入口**（**动公共头**）；**C** 非有限入参
+ *         口径**相反**（门面 `XN_BAD_PARAM` vs 公共 NaN + 诊断）⇒ 选公共端须改
+ *         `Sim.h` 的 `@retval` ⇒ **归下一版本**执行（D-166 ② 裁①-b）⇒ **本波不改
+ *         任何代码**（门面私有 `sRunTimeline` 与公共端**并存**，**行为零变化**）。
  *      ④ **残料权威更新在本构建不可用**：`XnRemove_Apply` 的推进引擎依赖真实
  *         几何（扫掠体 ∩ 毛坯的布尔差集），XK 未接入 ⇒ 门面在调用方要求
  *         `updateStock` 时**返回 `XN_NOT_IMPLEMENTED` 且不写残料**——**绝不**
@@ -135,7 +180,7 @@
  *  依赖:   core/status、core/handle、math/pos、tool/tool、machine/machine、
  *           motion/toolpath、setup/setup、setup/stockquery、sim/sim、sim/remove、
  *           sim/clash
- *  导出:   XnSim_Run、XnSim_CheckGouge、XnSim_CheckGougeEx、
+ *  导出:   XnSim_Run、XnSim_RunStations、XnSim_CheckGouge、XnSim_CheckGougeEx、
  *          XnSim_CheckGougeStations、XnSim_CheckClash
  *  不变量: 成功路径下出参被完整写入；失败路径不改写调用方出参（`rep->fault`
  *          作为失败原因出参除外）；同一刀路 + 同一机床 ⇒ 逐位相同的统计；
@@ -150,6 +195,44 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev9  **W131：订正文件头缺口 ③ 的过期注记**（D-166 ② 裁②；**纯
+ *                      注记、零 ABI、零行为变化**）：原文称「**工时模块尚未落地**」
+ *                      ——**整段过期**：`src/Sim/Time.cpp` **早已实现**
+ *                      `XnSimTime_Compute` / `XnSimTime_EffectiveFeed(Ex)`，且**已在
+ *                      ABI 基线**（`docs/ABI/XN_0.2.0-abi.txt`）里 ⇒ 改写为「**已
+ *                      落地**」的表述，并**保留其仍然有效的待裁部分**：统一方向**已
+ *                      定**为「以公共 `XnSimTime_Compute` 为**唯一权威**」（D-166 ②
+ *                      裁①-a），但统一**属破坏性/行为变更批**（**A** `ARC_MORPH` 的
+ *                      `nSpeedCapped` 会变既有数值 / **B** 须**新结构体 + 新入口**补
+ *                      换刀与定向旋钮（**不能追加 `XnSimOpts`**：精确 `structSize`
+ *                      + D-153 ③）/ **C** 非有限入参口径**相反** ⇒ 选公共端须改
+ *                      `Sim.h` 的 `@retval`）⇒ **归下一版本**执行（D-166 ② 裁①-b）。
+ *                      另补记 W130 的**只读差分实测**结论：门面私有 `sRunTimeline`
+ *                      与公共 `XnSimTime_Compute` **不是两套算法，而是"一个算法 +
+ *                      两套输入面"**（同输入 **8/11** 组 `cutTimeSec` / `totalTimeSec`
+ *                      **逐位相同**，Δ 恒为 `+0.000000000000e+00 s`）；差值**全部**
+ *                      来自**旋钮面**（快移倍率 / 换刀时长 / 定向时长 / 钻孔口径 /
+ *                      `ARC_MORPH` 的 `nSpeedCapped` 计数 / 非有限入参口径）⇒ **不是**
+ *                      算法不同。**本波不改任何代码**（不改工时算法、不改
+ *                      `sRunTimeline`、不动 `Time.cpp`）。
+ *      2026-10-21  rev8  **W131：追加"门面级"的多工位入口**（D-153 ③ 的追加式纪律：
+ *                      **新请求结构体 + 新入口**；既有结构体**一个字段未加** ⇒ 零
+ *                      布局变化、零 ABI 破坏）：`XnSimStationsReq`（**请求结构体
+ *                      打包**——参数 > 5 ⇒ 用结构体，同 `XnRemoveRequest` 先例）
+ *                      + `XnSim_RunStations`（门面按**每工位**的毛坯包络与刃径判
+ *                      ⇒ W112-A / D-156 ① 的"**全检语义**"在**门面级****可兑现**
+ *                      ——此前门面 `XnSim_Run` 只收**一份**包络 + 工序的**一把**刀
+ *                      ⇒ 多工位下**永远不置位**）。**复用** W123 的三个内部件
+ *                      （`sCountStations` / `sPrepareStations` / `sJudgeStations`
+ *                      **一字未改**）⇒ 逐工位判定与 `XnSim_CheckGougeStations`
+ *                      **逐位一致**。**旧入口 `XnSim_Run` 一个字节未改**（仍是
+ *                      "一份包络 / 一把刀"的单工位用法）⇒ 单工位时新旧入口
+ *                      **逐字段一致**。**两遍结构**：**预检遍零写入**（参数 +
+ *                      逐工位输入 + 刀路可取性 + 标记计数 + 工时 + 体素规模）⇒
+ *                      失败时 `out` / `rep` / 命中缓冲**逐字节未改写**；**判定遍
+ *                      不再失败** ⇒ 无半写。**工时与材料仍按整条刀路算一次**
+ *                      （逐工位工时/材料属**另一波**，见 23 篇 D-164 ⇒ 不触发
+ *                      W128 的"切片式分段首条长度恒 0 ⇒ 工时少算"陷阱）。
  *      2026-10-21  rev7  **W123：追加"逐工位"过切校核**（D-153 ③ 的追加式纪律：
  *                      **新结构体 + 新入口**；`XnSimReport` / `XnSimHit` /
  *                      `XnSimOpts` / `XnStockModel` **一个字段未加** ⇒ 零布局变化）：
@@ -532,6 +615,19 @@ XnStatus sCheckHitsBuffer(const XnSimOpts* opts)
         return XN_BAD_PARAM;  // 有缓冲却无容量：截断语义无法判定
     }
     return XN_OK;
+}
+
+// ── 门面私有：悬空句柄 → 参数非法（**仅** `XnSim_RunStations` 用）────────────
+//
+// **为什么与同文件其它入口不同**（如实登记）：`XnSim_Run` / `XnSim_CheckGougeEx`
+// / `XnSim_CheckGougeStations` 都把 `XnTool_Ask` / `XnOperation_Ask` /
+// `XnMachine_Ask` 的返回码**原样传播**（悬空 ⇒ `XN_STALE_HANDLE`）；而
+// `XnSim_RunStations` 的**公开契约**把"**句柄悬空**"列在 `XN_BAD_PARAM` 名下 ⇒
+// 本入口把 `XN_STALE_HANDLE` **归一**为 `XN_BAD_PARAM`（**只归一悬空这一种病因**：
+// 跨分区仍是 `XN_WRONG_PARTITION`、其它失败码**原样传播**）。
+XnStatus sStaleToBadParam(XnStatus st)
+{
+    return (st == XN_STALE_HANDLE) ? XN_BAD_PARAM : st;
 }
 
 // ── 体素分辨率（`XnSimOpts.voxel`）的常量与网格规模核算 ───────────────────
@@ -1373,6 +1469,287 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
         // **返回码仍是成功**）⇒ 故障分类取更具体的 `XN_SIM_MEMORY`。
         rep->fault = XN_SIM_MEMORY;
     }
+    return XN_OK;
+}
+
+/**
+ * @brief 仿真门面的**多工位**版本：过切校核按**每工位的包络与刃径**逐工位判。[STABLE]
+ * @param[in,out] req 请求（`structSize` 必须为 `sizeof(XnSimStationsReq)`）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法（`part < 0` / `nStations < 0` / `out == NULL` 而 `outCap > 0`
+ *         / `outCap < nStations` / 句柄悬空 / `structSize` 不符）。
+ * @note **旧入口 `XnSim_Run` 一个字节未改**（仍是"一份包络/一把刀"的单工位用法）。
+ * @note **覆盖位沿用「全检语义」**（D-156 ①）：只有**每个工位段都判过**
+ *       （`out[i].judged == 1`）才置 `XN_CLASHCOV_GOUGE_STOCK`；否则**不置位**
+ *       ⇒ 调用方**不得**把"没有命中"读成"没切坏"。
+ * @note **逐工位缺包络或缺刀** ⇒ 该工位 `judged = 0`、**不判**；汇总覆盖位**不置位**；
+ *       `rep->nSkipped += 1`（**归因不可得**）。
+ * @note **本入口只改"过切"这一段**：工时与材料**仍按整条刀路**算一次
+ *       （逐工位工时/材料属**另一波**——先裁工时口径统一，见 23 篇 D-164）。
+ * @note **门面级**的多工位入口：**复用** W123 的逐工位内核（`sCountStations` /
+ *       `sPrepareStations` / `sJudgeStations` **一字未改**）⇒ 逐工位判定与
+ *       `XnSim_CheckGougeStations` **逐位一致**（**同一套判据**，不另写一套）。
+ * @note **工位数**：由 IR 的 `XN_LINK_STATION` 标记**自数**（**不依赖** L8；口径与
+ *       L8 **一致**：标记之前 = −1、标记本身及其后 = 该工位号，0 起）⇒ **零标记**
+ *       ⇒ 整条刀路归**工位 0**（工位数 = 1）；**n 个标记 = n 个工位** ⇒
+ *       `nStations` **必须**等于该工位数（不符 ⇒ `XN_BAD_PARAM`，**不裁剪、不投影、
+ *       不静默忽略**——否则会有工位段**无人判**而覆盖位仍置位 ⇒ 谎报"已检且干净"）。
+ * @note **命中缓冲**沿用门面的 `opts->hits` / `opts->capHits`（与 `XnSim_Run`
+ *       **同款口径**）；容量不足 ⇒ **截断** + `rep->fault = XN_SIM_MEMORY`
+ *       （**返回码仍是成功**）⇒ 命中数与 `maxGouge` **只覆盖已写入**的条目。
+ * @note **失败路径不改写调用方出参**：`out` / `rep` / 命中缓冲**逐字节未改写**
+ *       （**预检遍零写入**；判定遍**不再失败** ⇒ 无半写）。
+ */
+XnStatus XnSim_RunStations(XnSimStationsReq* req)
+{
+    // ══ 预检遍（**零写入**：不碰 `out` / `rep` / 命中缓冲）════════════════════
+    if (req == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (req->structSize != static_cast<int32_t>(sizeof(XnSimStationsReq))) {
+        return XN_BAD_PARAM;
+    }
+    if (req->part < 0) {
+        return XN_BAD_PARAM;
+    }
+    if (req->nStations < 0 || req->outCap < 0) {
+        return XN_BAD_PARAM;
+    }
+    if (req->tp == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (req->stations == nullptr && req->nStations > 0) {
+        return XN_BAD_PARAM;
+    }
+    if (req->out == nullptr && req->outCap > 0) {
+        return XN_BAD_PARAM;   // 容量非零却无缓冲：自相矛盾
+    }
+    if (req->out != nullptr && req->outCap < req->nStations) {
+        return XN_BAD_PARAM;   // 逐工位结果**不可截断**（截断 ⇒ "哪些工位判过"看不见）
+    }
+    if (req->rep != nullptr &&
+        req->rep->structSize != static_cast<int32_t>(sizeof(XnSimReport))) {
+        return XN_BAD_PARAM;
+    }
+    const XnSimOpts* opts = req->opts;
+    const XnStatus stHits = sCheckHitsBuffer(opts);
+    if (stHits != XN_OK) {
+        return stHits;
+    }
+    // ── 并行档位：本门面**只有串行档** ⇒ 请求并行档时**显式拒绝**（同 `XnSim_Run`）
+    if (opts != nullptr && opts->parallel > 1) {
+        return XN_NOT_IMPLEMENTED;  // 失败路径：不改写调用方出参
+    }
+    if (opts != nullptr && opts->voxel < 0) {
+        return XN_BAD_PARAM;        // 非法分辨率（负值）：在动手之前就拒
+    }
+    /* **第三类浮点入参（D-94）·进给倍率**：本门面**读** `opts->feedOverride`
+       （`sRunTimeline` → `sEffectiveFeed`）⇒ 非有限时的后果是**静默的错数** ⇒
+       非有限 ⇒ `XN_BAD_PARAM`（**不夹值、不换缺省**；与 `XnSim_Run` **同款判据**）。
+       判据置于**任何落笔之前** ⇒ `out` / `rep` 一个字节都不动。 */
+    if (opts != nullptr && !std::isfinite(opts->feedOverride)) {
+        return XN_BAD_PARAM;
+    }
+    if (req->op != XN_HANDLE_NULL && XN_HANDLE_PARTITION(req->op) != req->part) {
+        return XN_WRONG_PARTITION;
+    }
+    if (req->mach != XN_HANDLE_NULL && XN_HANDLE_PARTITION(req->mach) != req->part) {
+        return XN_WRONG_PARTITION;
+    }
+    if (XnToolpath_Count(req->tp) <= 0) {
+        return XN_SIM_FAULT;   // 空刀路（**不改写调用方出参**）
+    }
+
+    // ── 机床（可空）：快移速率 / 定位稳定时间 / 主轴转速上限 ────────────────
+    double rapidRate = 0.0;
+    double settleSec = 0.0;
+    double spindleRpmMax = 0.0;
+    if (req->mach != XN_HANDLE_NULL) {
+        XnMachine machData = {};
+        const XnStatus st = XnMachine_Ask(req->mach, &machData);
+        if (st != XN_OK) {
+            return sStaleToBadParam(st);  // 句柄悬空：如实上报，不改写调用方出参
+        }
+        rapidRate = sRapidRate(&machData);
+        settleSec = static_cast<double>(machData.settleTimeMs) / 1000.0;
+        spindleRpmMax = static_cast<double>(machData.spindle.rpmMax);
+    }
+
+    // ── 工序（可空）：**恒线速段的实际进给反算**需要刀径（**同一来源**，与旧
+    //    门面一致：工时**按整条刀路**算一次 ⇒ 与旧入口**同口径**）────────────
+    double toolDia = 0.0;
+    if (req->op != XN_HANDLE_NULL) {
+        XnOperation opAttr = {};
+        const XnStatus st = XnOperation_Ask(req->op, &opAttr);
+        if (st != XN_OK) {
+            return sStaleToBadParam(st);
+        }
+        if (opAttr.tool != XN_HANDLE_NULL) {
+            XnTool toolData = {};
+            const XnStatus stTool = XnTool_Ask(opAttr.tool, &toolData);
+            if (stTool != XN_OK) {
+                return sStaleToBadParam(stTool);
+            }
+            toolDia = toolData.dia;
+        }
+    }
+
+    // ── 阶段 A：时间轴与统计（**整条刀路算一次**；纯簿记，真做）────────────
+    XnSimTimeline tl;
+    const XnStatus stTl = sRunTimeline(req->tp, toolDia, spindleRpmMax, rapidRate,
+                                        settleSec,
+                                        (opts != nullptr) ? opts->feedOverride : 0.0,
+                                        &tl);
+    if (stTl != XN_OK) {
+        return stTl;
+    }
+
+    // ── 工位边界：**本层自数** IR 里的 `XN_LINK_STATION` 标记（**不依赖** L8 的
+    //    `XnIkMoveSolve.station`——仿真**不必然**先跑 IK；口径与 L8 **一致**：
+    //    标记之前 = −1、标记本身及其后 = 该工位号，0 起）──────────────────────
+    //    **零标记 ⇒ 整条刀路归工位 0** ⇒ 工位数 = 1（与 W123 的"零标记 ⇒ 无工位
+    //    可判"**刻意不同**：门面级必须能把**单工位**刀路也纳入"全检"口径）。
+    int32_t nMark = 0;
+    XnStatus st = sCountStations(req->tp, &nMark);
+    if (st != XN_OK) {
+        return st;   // 刀路取不到 / 切削类 Move 的刀尖坐标非有限（如实上报）
+    }
+    const int32_t nStationTotal = (nMark > 0) ? nMark : 1;
+    if (req->nStations != nStationTotal) {
+        // 工位数与刀路里的工位标记数不符 ⇒ **不裁剪、不投影、不静默忽略**：
+        // 若"少给"则有工位段**无人判**而覆盖位仍可能置位 ⇒ 谎报"已检且干净"
+        // （D-18 反例）；若"多给"则多出来的工位**并不存在**（`stations[k].station`
+        // 与"第 k 个工位"无从对应）⇒ 与 `sPrepareStations` 的 `station == k`
+        // 判据**同款**（照实报错）。
+        return XN_BAD_PARAM;
+    }
+
+    // ── 工位上下文（**临时 Arena**；分配失败**如实报** `XN_OOM`）───────────
+    XnArena* owned = nullptr;
+    st = XnArena_Create(&owned, nullptr);
+    if (st != XN_OK) {
+        return st;
+    }
+    XnGougeStationCtx* ctx = nullptr;
+    if (req->nStations > 0) {
+        st = XN_ARENA_NEW(owned, XnGougeStationCtx, req->nStations, &ctx);
+        if (st != XN_OK) {
+            XnArena_Destroy(owned);
+            return st;   // `XN_OOM`：如实上报，**不静默降级**为"不判"
+        }
+    }
+    // ── 预检遍 ②：逐工位输入的**校验与取数**（**不写调用方出参**）────────────
+    st = sPrepareStations(req->part, req->stations, req->nStations, ctx);
+    if (st != XN_OK) {
+        XnArena_Destroy(owned);
+        return sStaleToBadParam(st);   // 尚未落笔 ⇒ `out` / `rep` **逐字节未改写**
+    }
+
+    // ── 阶段 B：残料权威更新（**仅在调用方显式要求时**执行；**整条刀路**一次）─
+    //    （与 `XnSim_Run` **同款**：推进引擎依赖真实几何，XK 未接入 ⇒ 如实返回
+    //    `XN_NOT_IMPLEMENTED` 且**不写残料**——绝不静默降级。）
+    if (opts != nullptr && opts->updateStock != 0) {
+        if (req->stock == nullptr) {
+            XnArena_Destroy(owned);
+            return XN_SIM_FAULT;   // 无残料模型（**不改写调用方出参**）
+        }
+        XnRemoveRequest rq = {};
+        rq.structSize = static_cast<int32_t>(sizeof(XnRemoveRequest));
+        rq.tp = req->tp;
+        rq.opts = nullptr;
+        const XnStatus stRem = XnRemove_Apply(req->part, &rq, req->stock);
+        if (stRem != XN_OK) {
+            XnArena_Destroy(owned);
+            return stRem;
+        }
+    }
+
+    // ── 阶段 B'：体素分辨率与网格规模（**分辨率过高 ⇒ 失败**）──────────────
+    //    （与 `XnSim_Run` **同款**：`voxel` 是残料/干涉判定的分辨率 ⇒ 网格过密
+    //    即内存不足 ⇒ `XN_SIM_MEMORY` 的分类语义。本入口**不写** `rep->fault`
+    //    ⇒ **失败路径不改写调用方出参**。）
+    XnVec3 bbMin = {};
+    XnVec3 bbMax = {};
+    bool haveBox = false;
+    if (req->stock != nullptr &&
+        req->stock->structSize == static_cast<int32_t>(sizeof(XnStockModel))) {
+        bbMin = req->stock->bbMin;
+        bbMax = req->stock->bbMax;
+        haveBox = true;
+    }
+    if (!haveBox) {
+        const XnStatus stExt = sToolpathExtent(req->tp, &bbMin, &bbMax);
+        if (stExt == XN_OK) {
+            haveBox = true;
+        }
+    }
+    if (haveBox) {
+        const double voxel = sResolveVoxel(opts, bbMin, bbMax);
+        if (voxel > 0.0) {
+            const int64_t cells = sGridCells(bbMin, bbMax, voxel);
+            if (cells > kVoxelCellsMax) {
+                XnArena_Destroy(owned);
+                return XN_SIM_FAULT;   // 体素分辨率过高（**不改写调用方出参**）
+            }
+        }
+        // 分辨率不可解（范围不可得）时**不猜**：材料阶段照旧按"未执行"披露
+    }
+
+    // ══ 判定遍（**此后不再失败** ⇒ 出参不会被半写）══════════════════════════
+    XnGougeStationsOutcome oc;
+    st = sJudgeStations(req->tp, ctx, req->nStations,
+                        (opts != nullptr) ? opts->hits : nullptr,
+                        (opts != nullptr) ? opts->capHits : 0, &oc);
+    if (st != XN_OK) {
+        XnArena_Destroy(owned);
+        return st;   // 不可达（判定遍不再失败）⇒ 仍按"失败不改写出参"处置
+    }
+
+    // ── 交付：逐工位结果（成功路径一次性写全）──────────────────────────────
+    if (req->out != nullptr) {
+        for (int32_t k = 0; k < req->nStations; ++k) {
+            req->out[k].structSize = static_cast<int32_t>(sizeof(XnGougeStationResult));
+            req->out[k].station = k;
+            req->out[k].judged = ctx[k].judged;
+            req->out[k].nGouge = ctx[k].nGouge;
+            req->out[k].maxGouge = ctx[k].maxGouge;
+        }
+    }
+    // ── 交付：汇总报告（成功路径一次性写全；**与旧入口同口径**）────────────
+    if (req->rep != nullptr) {
+        sInitReport(req->rep);
+        req->rep->cutTimeSec = tl.cutTimeSec;
+        req->rep->totalTimeSec = tl.totalTimeSec;
+        req->rep->nSpeedCapped = tl.nSpeedCapped;
+        req->rep->nHits = oc.nWritten;
+        req->rep->nGouge = oc.nWritten;      // **等于**各工位 `nGouge` 之和
+        req->rep->maxGouge = oc.maxDepth;
+        /* **覆盖位的"全检语义"**（D-156 ①）：只有**每个工位段都判过**
+           （每个 `out[i].judged == 1`）才置位 ⇒ 否则"没判全"绝不读成"已检且
+           干净"（D-18）。**命中照常产出**（保守方向 D-98）。*/
+        if (req->nStations > 0 && oc.nUnjudged == 0) {
+            req->rep->coverage |= XN_CLASHCOV_GOUGE_STOCK;
+        }
+        /* `nSkipped` 的口径（与旧入口 `XnSim_Run` **同款**）：材料去除 + "工件
+           成品面"那一类（XK 未接入 ⇒ 未执行）+ 碰撞检测（**仅在请求集内**时）
+           ⇒ **另**加每个**未判**工位 **1** 项（**项**，不是工位数；**归因不可得**）。*/
+        int32_t nSkipped = 0;
+        nSkipped += 1;  // 材料去除（网格体素推进）：XK 未接入
+        nSkipped += 1;  // 过切检测（扫掠体 vs 工件成品面）：XK 未接入
+        if (opts == nullptr || opts->checkHolder != 0) {
+            nSkipped += 1;  // 碰撞检测（几何后端）：门面无注入点
+        }
+        nSkipped += oc.nUnjudged;  // **逐工位**缺包络/缺刀（各 1 项）
+        req->rep->nSkipped = nSkipped;
+        req->rep->fault = XN_SIM_OTHER;  // 部分未执行：报告不完整，不可作最终依据
+        if (oc.truncated != 0) {
+            // 命中清单**截断** ⇒ 结果不完整（**返回码仍是成功**，与旧入口同款口径）
+            req->rep->fault = XN_SIM_MEMORY;
+        }
+    }
+    XnArena_Destroy(owned);
+    // **命中不是失败**（全局铁律）：检出过切走 `rep->nGouge` / 覆盖位，**不**走
+    // 错误码（与门面 `XnSim_Run` **同款口径** ⇒ 单工位时**逐位一致**）。
     return XN_OK;
 }
 

@@ -431,6 +431,41 @@ XnStock MakeBlockStock()
     return s;
 }
 
+/// 填一份**合法的**多工位门面请求（`XnSim_RunStations`；W131）。
+///
+/// @note **逐字段**给出（不是零初始化后"补几个"）⇒ 用例改一个字段造非法入参时，
+///       其它字段**必然**仍是合法值 ⇒ 判据**只**盯住那一个被改的字段。
+/// @param req      接收请求
+/// @param part     分区号
+/// @param op       工序句柄
+/// @param tp       刀路
+/// @param opts     仿真选项
+/// @param stations 逐工位输入
+/// @param nStations 工位数
+/// @param stock    整条刀路的毛坯模型
+/// @param out      逐工位结果
+/// @param outCap   `out` 的容量
+/// @param rep      汇总报告
+void MakeStationsReq(XnSimStationsReq* req, int32_t part, XnHandle op, const XnToolpath* tp,
+                     const XnSimOpts* opts, const XnGougeStation* stations, int32_t nStations,
+                     XnStockModel* stock, XnGougeStationResult* out, int32_t outCap,
+                     XnSimReport* rep)
+{
+    memset(req, 0, sizeof(*req));
+    req->structSize = static_cast<int32_t>(sizeof(XnSimStationsReq));
+    req->part = part;
+    req->op = op;
+    req->tp = tp;
+    req->mach = XN_HANDLE_NULL;
+    req->opts = opts;
+    req->stations = stations;
+    req->nStations = nStations;
+    req->stock = stock;
+    req->out = out;
+    req->outCap = outCap;
+    req->rep = rep;
+}
+
 /// 造一份合法的**三轴机床**选项（工序链需要机床在位）。
 ///
 /// @note `limit` / `wcs` 留 0（与 `tests/Unit/TestProcess.cpp` 的
@@ -2048,6 +2083,398 @@ XN_TEST(Unit, SimFailureContract)
                 XN_CHECK_EQ(memcmp(hits, oldHits2, sizeof(hits)), 0);   // 命中集合逐字节相同
                 XN_CHECK_EQ(rep.nSkipped, 1);                            // 基线计数不变
                 XN_CHECK_TRUE((rep.coverage & XN_CLASHCOV_GOUGE_STOCK) != 0u);
+            }
+        }
+
+        /* ══════════════════════════════════════════════════════════════════════
+         * **W131：门面级的多工位过切校核**（`XnSim_RunStations`）
+         *
+         * **为什么并入本用例**：新增用例名须经 `tests/Framework/TestMain.cpp` 的
+         * **声明清单**（**不在本组路权**）⇒ 并入**已登记**用例可让判据**本轮即执行**。
+         *
+         * **判别数据**（与 W123 **同一套**：两个工位、两份不同的毛坯包络、两把不
+         * 同刃径的刀）：工位 0 = 块 20×20×10、原点 (0,0,0) ⇒ `bbMin = (-10,-10,0)`、
+         * `bbMax = (10,10,10)`，刀刃径 4 mm ⇒ **r = 2**；工位 1 = 同尺寸、原点
+         * (20,0,0) ⇒ `bbMin = (10,-10,0)`、`bbMax = (30,10,10)`，刀刃径 8 mm ⇒
+         * **r = 4**；刀路 4 条 Move、**工位标记落在序号 0 与 2** ⇒ 工位 0 =
+         * Move 0..1、工位 1 = Move 2..3。
+         *
+         * **关键判别**：用**一份**包络判**同一条刀路**会得到 **3** 条命中（工位 1
+         * 的 Move 2 也越界）⇒ **逐工位**判是 **2** 条（各 1 条）⇒ 断言**对"是否
+         * 真的各判各的"敏感**。
+         * ══════════════════════════════════════════════════════════════════════ */
+        {
+            // ── 两份**不同**的毛坯（包围盒不同 ⇒ 判别的前提）──────────────
+            XnStock stockSt0 = MakeBlockStock();            // 原点 (0,0,0)
+            XnStock stockSt1 = MakeBlockStock();            // 原点 (20,0,0) ⇒ 平移 20 mm
+            stockSt1.frame.origin = XnVec3{ 20.0, 0.0, 0.0 };
+            XnStockModel* modelSt0 = nullptr;
+            XnStockModel* modelSt1 = nullptr;
+            XN_CHECK_STATUS(XnStockModel_Create(partId, &stockSt0, arena, &modelSt0));
+            XN_CHECK_STATUS(XnStockModel_Create(partId, &stockSt1, arena, &modelSt1));
+            XN_REQUIRE_TRUE(modelSt0 != nullptr);
+            XN_REQUIRE_TRUE(modelSt1 != nullptr);
+
+            // ── 工位 1 的刀（**刃径不同** ⇒ 8 mm ⇒ r = 4 mm；刀号 3 避开他组）──
+            XnToolOpts toolOptsSt1;
+            memset(&toolOptsSt1, 0, sizeof(toolOptsSt1));
+            toolOptsSt1.structSize = static_cast<int32_t>(sizeof(XnToolOpts));
+            toolOptsSt1.number = 3;
+            toolOptsSt1.kind = XN_TOOL_MILL;
+            toolOptsSt1.geom = XN_GEOM_FLAT;
+            toolOptsSt1.dia = 8.0;
+            toolOptsSt1.cornerR = 0.0;
+            toolOptsSt1.fluteLen = 30;
+            toolOptsSt1.fluteZ = 3;
+            XnHandle toolHSt1 = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnTool_Create(partId, &toolOptsSt1, &toolHSt1));
+
+            // ── 刀路：4 条 Move，**两个**工位标记（序号 0 与 2）──────────────
+            const MoveSpec wSpecs[4] = {
+                // 0  **工位 0 的标记** + 在工位 0 的毛坯内 ⇒ 不命中
+                { XN_MOVE_FEED, XnVec3{ -5.0, 0.0, 5.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                // 1  工位 0 的刀位：+X 侧越出 4 mm（12+2−10）⇒ **命中**（工位 0）
+                { XN_MOVE_FEED, XnVec3{ 12.0, 0.0, 5.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                // 2  **工位 1 的标记** + 在工位 1 的毛坯内（25+4 ≤ 30）⇒ 不命中
+                { XN_MOVE_FEED, XnVec3{ 25.0, 0.0, 5.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                // 3  工位 1 的刀位：+X 侧越出 6 mm（32+4−30）⇒ **命中**（工位 1）
+                { XN_MOVE_FEED, XnVec3{ 32.0, 0.0, 5.0 }, XnVec3{ 0.0, 0.0, 0.0 }, 0.0 }
+            };
+            const int32_t wMarks[2] = { 0, 2 };
+            XnToolpath* tpW = nullptr;
+            XN_CHECK_STATUS(MakeMultiStationToolpath(arena, wSpecs, 4, wMarks, 2, &tpW));
+            XN_REQUIRE_TRUE(tpW != nullptr);
+            XN_CHECK_EQ(XnToolpath_Count(tpW), 4);
+
+            // ── 逐工位输入（**每工位一份**包络 + **一把**刀）─────────────────
+            XnGougeStation wIn[2];
+            memset(wIn, 0, sizeof(wIn));
+            wIn[0].structSize = static_cast<int32_t>(sizeof(XnGougeStation));
+            wIn[0].station = 0;
+            wIn[0].stock = modelSt0;
+            wIn[0].tool = toolH;        // 刃径 4 mm ⇒ r = 2 mm
+            wIn[1].structSize = static_cast<int32_t>(sizeof(XnGougeStation));
+            wIn[1].station = 1;
+            wIn[1].stock = modelSt1;
+            wIn[1].tool = toolHSt1;     // 刃径 8 mm ⇒ r = 4 mm
+
+            // ── ① **各判各的**（门面级）+ ② **覆盖位兑现** ──────────────────
+            XnGougeStationResult wOut[2];
+            memset(wOut, 0, sizeof(wOut));
+            XnSimHit wHits[8];
+            memset(wHits, 0, sizeof(wHits));
+            XnSimReport wRep;
+            PrepareReport(&wRep);
+            XnSimOpts wOpts = opts;      // `voxel` 合法 / `parallel = 1` / `checkHolder = 0`
+            wOpts.hits = wHits;
+            wOpts.capHits = 8;
+            XnSimStationsReq wReq;
+            MakeStationsReq(&wReq, partId, XN_HANDLE_NULL, tpW, &wOpts, wIn, 2, nullptr,
+                            wOut, 2, &wRep);
+            const XnStatus stW = XnSim_RunStations(&wReq);
+            XN_CHECK_STATUS(stW);   // **命中不是失败**（门面口径：走 `rep->nGouge`）
+            XN_CHECK_EQ(wOut[0].judged, 1);
+            XN_CHECK_EQ(wOut[1].judged, 1);
+            XN_CHECK_EQ(wOut[0].station, 0);
+            XN_CHECK_EQ(wOut[1].station, 1);
+            XN_CHECK_EQ(wOut[0].nGouge, 1);   // 工位 0 只命中**自己那段**的 Move 1
+            XN_CHECK_EQ(wOut[1].nGouge, 1);   // 工位 1 只命中**自己那段**的 Move 3
+            XN_CHECK_NEAR(wOut[0].maxGouge, 4.0, 0.0, "工位 0 的最大过切深度（容差 0）");
+            XN_CHECK_NEAR(wOut[1].maxGouge, 6.0, 0.0, "工位 1 的最大过切深度（容差 0）");
+            // ── ② **覆盖位兑现**（"全检语义"在**门面级**首次**可兑现**）──────
+            XN_CHECK_TRUE((wRep.coverage & XN_CLASHCOV_GOUGE_STOCK) != 0u);
+            XN_CHECK_EQ(static_cast<long long>(wRep.coverage),
+                        static_cast<long long>(XN_CLASHCOV_GOUGE_STOCK));
+            XN_CHECK_EQ(wRep.nGouge, 2);
+            XN_CHECK_EQ(wRep.nHits, 2);
+            XN_CHECK_NEAR(wRep.maxGouge, 6.0, 0.0, "汇总最大过切深度（容差 0）");
+            XN_CHECK_EQ(wHits[0].moveIndex, 1);
+            XN_CHECK_EQ(wHits[1].moveIndex, 3);
+            XN_CHECK_EQ(wHits[0].target, XN_SIM_STOCK);        // 命中对象：**毛坯**
+            XN_CHECK_EQ(wHits[1].kind, XN_HIT_CUTTING_EDGE);   // 命中部位：**切削刃口**
+            XN_CHECK_NEAR(wHits[0].depth, 4.0, 0.0, "工位 0 命中的深度（容差 0）");
+            XN_CHECK_NEAR(wHits[1].depth, 6.0, 0.0, "工位 1 命中的深度（容差 0）");
+            // `nSkipped` = 2（材料 + "工件成品面"；`checkHolder = 0` ⇒ 碰撞不在请求集内）
+            XN_CHECK_EQ(wRep.nSkipped, 2);
+            XN_CHECK_EQ(wRep.fault, XN_SIM_OTHER);   // 部分未执行 ⇒ 报告不完整
+
+            // ── **与 `XnSim_CheckGougeStations` 同结果**（**同一套内核** ⇒ 逐位一致）──
+            {
+                XnGougeStationResult rOut[2];
+                memset(rOut, 0, sizeof(rOut));
+                XnSimHit rHits[8];
+                memset(rHits, 0, sizeof(rHits));
+                XnSimReport rRep;
+                PrepareReport(&rRep);
+                const XnStatus stRef =
+                    XnSim_CheckGougeStations(partId, tpW, wIn, 2, rOut, 2, rHits, 8, &rRep);
+                XN_CHECK_STATUS_EQ(stRef, XN_SIM_GOUGE_FOUND);
+                XN_CHECK_EQ(memcmp(wOut, rOut, sizeof(wOut)), 0);      // 逐工位结果逐字节相同
+                XN_CHECK_EQ(memcmp(wHits, rHits, sizeof(wHits)), 0);  // 命中集合逐字节相同
+                XN_CHECK_EQ(wRep.nGouge, rRep.nGouge);
+                XN_CHECK_NEAR(wRep.maxGouge, rRep.maxGouge, 0.0, "汇总最大过切深度一致（容差 0）");
+                XN_CHECK_EQ(static_cast<long long>(wRep.coverage),
+                            static_cast<long long>(rRep.coverage));
+            }
+
+            // ── ③ **某工位缺包络** ⇒ 该工位未判、覆盖位**不置位**、其它工位照判 ──
+            {
+                XnGougeStation miss[2];
+                memcpy(miss, wIn, sizeof(miss));
+                miss[0].stock = nullptr;      // 工位 0 缺毛坯包络 ⇒ 该工位**不判**
+                XnGougeStationResult mOut[2];
+                memset(mOut, 0, sizeof(mOut));
+                XnSimHit mHits[8];
+                memset(mHits, 0, sizeof(mHits));
+                XnSimReport mRep;
+                PrepareReport(&mRep);
+                XnSimOpts mOpts = opts;
+                mOpts.hits = mHits;
+                mOpts.capHits = 8;
+                XnSimStationsReq mReq;
+                MakeStationsReq(&mReq, partId, XN_HANDLE_NULL, tpW, &mOpts, miss, 2, nullptr,
+                                mOut, 2, &mRep);
+                const XnStatus stM = XnSim_RunStations(&mReq);
+                XN_CHECK_STATUS(stM);
+                // 工位 0 **未判** ⇒ 它的刀位**不判**（**不得**读成"干净"）
+                XN_CHECK_EQ(mOut[0].judged, 0);
+                XN_CHECK_EQ(mOut[0].nGouge, 0);
+                XN_CHECK_NEAR(mOut[0].maxGouge, 0.0, 0.0, "未判工位 ⇒ 深度 0（容差 0）");
+                // 工位 1 **照判**（不因一个工位缺资料就整体不判）
+                XN_CHECK_EQ(mOut[1].judged, 1);
+                XN_CHECK_EQ(mOut[1].nGouge, 1);
+                XN_CHECK_NEAR(mOut[1].maxGouge, 6.0, 0.0, "其它工位照判（容差 0）");
+                // 汇总覆盖位**不置位**（"没判全"绝不读成"已检且干净"，D-18）
+                XN_CHECK_EQ(static_cast<long long>(mRep.coverage), 0);
+                XN_CHECK_EQ(mRep.nSkipped, 3);   // 2（基线）+ 1（未判工位）
+                // 命中**照常产出**（保守方向 D-98）：工位 1 的命中**仍在**
+                XN_CHECK_EQ(mRep.nGouge, 1);
+                XN_CHECK_EQ(mHits[0].moveIndex, 3);
+            }
+
+            // ── ④ `stations[k].station` 与工位号不匹配 ⇒ `XN_BAD_PARAM`，
+            //    出参（`rep` / `out` / 命中缓冲）**逐字节未改写** ──────────────
+            {
+                XnGougeStation bad[2];
+                memcpy(bad, wIn, sizeof(bad));
+                bad[1].station = 5;            // ≠ 工位号 1 ⇒ 不一致
+                XnGougeStationResult bOut[2];
+                memset(bOut, 0, sizeof(bOut));
+                bOut[0].station = 777;         // 哨兵
+                bOut[0].structSize = 999;      // 哨兵
+                XnSimHit bHits[2];
+                memset(bHits, 0, sizeof(bHits));
+                bHits[0].moveIndex = 4242;     // 哨兵
+                XnSimReport bRep;
+                PrepareReport(&bRep);
+                XnSimOpts bOpts = opts;
+                bOpts.hits = bHits;
+                bOpts.capHits = 2;
+                XnSimStationsReq bReq;
+                MakeStationsReq(&bReq, partId, XN_HANDLE_NULL, tpW, &bOpts, bad, 2, nullptr,
+                                bOut, 2, &bRep);
+                const XnStatus stB = XnSim_RunStations(&bReq);
+                XN_CHECK_STATUS_EQ(stB, XN_BAD_PARAM);
+                XN_CHECK_EQ(bRep.nGouge, 222);                        // 哨兵未被改写
+                XN_CHECK_NEAR(bRep.maxGouge, -7.5, 0.0, "失败路径不改写调用方出参（容差 0）");
+                XN_CHECK_EQ(static_cast<long long>(bRep.coverage), 0x5A5A5A5AL);
+                XN_CHECK_EQ(bOut[0].station, 777);                    // 哨兵未被改写
+                XN_CHECK_EQ(bOut[0].structSize, 999);
+                XN_CHECK_EQ(bHits[0].moveIndex, 4242);                // 命中缓冲未被改写
+            }
+
+            // ── ⑦ **失败路径**（参数非法 ⇒ `XN_BAD_PARAM`；出参**逐字节未改写**）─
+            {
+                // (a) `structSize` 不符
+                XnGougeStationResult fOut[2];
+                memset(fOut, 0, sizeof(fOut));
+                fOut[0].station = 777;         // 哨兵
+                XnSimHit fHits[2];
+                memset(fHits, 0, sizeof(fHits));
+                fHits[0].moveIndex = 4242;     // 哨兵
+                XnSimReport fRep;
+                PrepareReport(&fRep);
+                XnSimOpts fOpts = opts;
+                fOpts.hits = fHits;
+                fOpts.capHits = 2;
+                XnSimStationsReq fReq;
+                MakeStationsReq(&fReq, partId, XN_HANDLE_NULL, tpW, &fOpts, wIn, 2, nullptr,
+                                fOut, 2, &fRep);
+                fReq.structSize = static_cast<int32_t>(sizeof(XnSimStationsReq)) + 1;
+                XN_CHECK_STATUS_EQ(XnSim_RunStations(&fReq), XN_BAD_PARAM);
+                XN_CHECK_EQ(static_cast<long long>(fRep.coverage), 0x5A5A5A5AL);
+                XN_CHECK_EQ(fOut[0].station, 777);
+                XN_CHECK_EQ(fHits[0].moveIndex, 4242);
+
+                // (b) `part < 0`
+                PrepareReport(&fRep);
+                MakeStationsReq(&fReq, -1, XN_HANDLE_NULL, tpW, &fOpts, wIn, 2, nullptr,
+                                fOut, 2, &fRep);
+                XN_CHECK_STATUS_EQ(XnSim_RunStations(&fReq), XN_BAD_PARAM);
+                XN_CHECK_EQ(static_cast<long long>(fRep.coverage), 0x5A5A5A5AL);
+                XN_CHECK_EQ(fOut[0].station, 777);
+
+                // (c) `nStations < 0`
+                PrepareReport(&fRep);
+                MakeStationsReq(&fReq, partId, XN_HANDLE_NULL, tpW, &fOpts, wIn, -1, nullptr,
+                                fOut, 2, &fRep);
+                XN_CHECK_STATUS_EQ(XnSim_RunStations(&fReq), XN_BAD_PARAM);
+                XN_CHECK_EQ(static_cast<long long>(fRep.coverage), 0x5A5A5A5AL);
+
+                // (d) `out == NULL` 而 `outCap > 0`（自相矛盾）
+                PrepareReport(&fRep);
+                MakeStationsReq(&fReq, partId, XN_HANDLE_NULL, tpW, &fOpts, wIn, 2, nullptr,
+                                nullptr, 2, &fRep);
+                XN_CHECK_STATUS_EQ(XnSim_RunStations(&fReq), XN_BAD_PARAM);
+                XN_CHECK_EQ(static_cast<long long>(fRep.coverage), 0x5A5A5A5AL);
+
+                // (e) `outCap < nStations`（**不截断** ⇒ 参数非法）
+                PrepareReport(&fRep);
+                MakeStationsReq(&fReq, partId, XN_HANDLE_NULL, tpW, &fOpts, wIn, 2, nullptr,
+                                fOut, 1, &fRep);
+                XN_CHECK_STATUS_EQ(XnSim_RunStations(&fReq), XN_BAD_PARAM);
+                XN_CHECK_EQ(static_cast<long long>(fRep.coverage), 0x5A5A5A5AL);
+                XN_CHECK_EQ(fOut[0].station, 777);   // 哨兵未被改写
+
+                // (f) **句柄悬空**（世代/槽位不匹配 ⇒ 该实体查不到）
+                {
+                    XnGougeStation stale[2];
+                    memcpy(stale, wIn, sizeof(stale));
+                    stale[0].tool = toolH ^ static_cast<XnHandle>(0x1000000);
+                    PrepareReport(&fRep);
+                    MakeStationsReq(&fReq, partId, XN_HANDLE_NULL, tpW, &fOpts, stale, 2,
+                                    nullptr, fOut, 2, &fRep);
+                    XN_CHECK_STATUS_EQ(XnSim_RunStations(&fReq), XN_BAD_PARAM);
+                    XN_CHECK_EQ(static_cast<long long>(fRep.coverage), 0x5A5A5A5AL);
+                    XN_CHECK_EQ(fOut[0].station, 777);
+                }
+
+                // (g) 工位数与刀路里的工位标记数不符 ⇒ `XN_BAD_PARAM`
+                //     （**不裁剪、不投影**；否则有工位段**无人判**而覆盖位仍置位）
+                PrepareReport(&fRep);
+                MakeStationsReq(&fReq, partId, XN_HANDLE_NULL, tpW, &fOpts, wIn, 1, nullptr,
+                                fOut, 2, &fRep);
+                XN_CHECK_STATUS_EQ(XnSim_RunStations(&fReq), XN_BAD_PARAM);
+                XN_CHECK_EQ(static_cast<long long>(fRep.coverage), 0x5A5A5A5AL);
+                XN_CHECK_EQ(fOut[0].station, 777);
+            }
+
+            // ── ⑤ **单工位**（零标记）⇒ 归**工位 0**；与旧入口 `XnSim_Run`
+            //    **同输入同结果**（**报告逐字节**对照 ⇒ 旧入口行为逐位不变）──
+            {
+                // 工序链（工序提供**刀具** ⇒ 旧门面的过切判据来源）
+                XnHandle strat = XN_HANDLE_NULL;
+                XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_ZLEVEL, &strat));
+                XnMachineOpts machOpts = MakeTestMachineOpts();
+                machOpts.name = "W131_TEST_MACHINE";   // 避开他组用的同名机床
+                XnHandle machH = XN_HANDLE_NULL;
+                XN_CHECK_STATUS(XnMachine_Create(partId, &machOpts, &machH));
+                XnSetup setupOpts;
+                memset(&setupOpts, 0, sizeof(setupOpts));
+                setupOpts.machine = machH;
+                setupOpts.stock = stockDef;
+                setupOpts.fixture.solid = XN_HANDLE_NULL;
+                setupOpts.fixture.clearance = XnVec3{ 0.0, 0.0, 0.0 };
+                setupOpts.fixture.clampPt = -1;
+                setupOpts.fixture.active = 0;
+                setupOpts.fixtureSetup = XN_HANDLE_NULL;
+                setupOpts.seq = 0;
+                setupOpts.name = "W131_SETUP";
+                XnHandle setupH = XN_HANDLE_NULL;
+                XN_CHECK_STATUS(XnSetup_Create(partId, &setupOpts, &setupH));
+                XnHandle groupH = XN_HANDLE_NULL;
+                XN_CHECK_STATUS(XnGroup_Create(partId, setupH, XN_HANDLE_NULL, &groupH));
+                XnOperation opAttr;
+                memset(&opAttr, 0, sizeof(opAttr));
+                opAttr.number = 0;
+                opAttr.strategy = strat;
+                opAttr.tool = toolH;
+                opAttr.group = XN_HANDLE_NULL;
+                opAttr.seq = 0;
+                opAttr.enabled = 1;
+                opAttr.simulated = 0;
+                opAttr.stockAllow = 0.0;
+                opAttr.comment = nullptr;
+                opAttr.skipReason = XN_SKIP_NONE;
+                XnHandle opH = XN_HANDLE_NULL;
+                XN_CHECK_STATUS(XnOperation_Create(partId, groupH, &opAttr, &opH));
+
+                // 旧入口（`tpGouge` **零标记** ⇒ 单工位；`model` = 工位 0 的包络）
+                XnSimHit oldHits[8];
+                memset(oldHits, 0, sizeof(oldHits));
+                XnSimOpts oldOpts = opts;
+                oldOpts.hits = oldHits;
+                oldOpts.capHits = 8;
+                XnSimReport oldRep;
+                PrepareReport(&oldRep);
+                const XnStatus stOld =
+                    XnSim_Run(partId, opH, tpGouge, XN_HANDLE_NULL, &oldOpts, model, &oldRep);
+                XN_CHECK_STATUS(stOld);
+                XN_CHECK_EQ(oldRep.nGouge, 3);
+                XN_CHECK_TRUE((oldRep.coverage & XN_CLASHCOV_GOUGE_STOCK) != 0u);
+
+                // 新入口（**同一输入**：单工位 ⇒ 归**工位 0**）
+                XnGougeStation oneIn[1];
+                memset(oneIn, 0, sizeof(oneIn));
+                oneIn[0].structSize = static_cast<int32_t>(sizeof(XnGougeStation));
+                oneIn[0].station = 0;
+                oneIn[0].stock = model;
+                oneIn[0].tool = toolH;
+                XnGougeStationResult oneOut[1];
+                memset(oneOut, 0, sizeof(oneOut));
+                XnSimHit oneHits[8];
+                memset(oneHits, 0, sizeof(oneHits));
+                XnSimReport oneRep;
+                PrepareReport(&oneRep);
+                XnSimOpts oneOpts = opts;
+                oneOpts.hits = oneHits;
+                oneOpts.capHits = 8;
+                XnSimStationsReq oneReq;
+                MakeStationsReq(&oneReq, partId, opH, tpGouge, &oneOpts, oneIn, 1, model,
+                                oneOut, 1, &oneRep);
+                const XnStatus stOne = XnSim_RunStations(&oneReq);
+                XN_CHECK_STATUS(stOne);
+                // **逐字段对照**：报告**逐字节**相同（⇒ 旧入口行为逐位不变）
+                XN_CHECK_EQ(memcmp(&oldRep, &oneRep, sizeof(oldRep)), 0);
+                // 命中集合**逐字节**相同
+                XN_CHECK_EQ(memcmp(oldHits, oneHits, sizeof(oldHits)), 0);
+                // 逐工位结果：**工位 0** 已判、命中数与旧入口一致
+                XN_CHECK_EQ(oneOut[0].judged, 1);
+                XN_CHECK_EQ(oneOut[0].station, 0);
+                XN_CHECK_EQ(oneOut[0].nGouge, oldRep.nGouge);
+                XN_CHECK_NEAR(oneOut[0].maxGouge, oldRep.maxGouge, 0.0, "单工位深度一致（容差 0）");
+                XN_CHECK_TRUE((oneRep.coverage & XN_CLASHCOV_GOUGE_STOCK) != 0u);
+
+                // 零标记刀路**只能**给 1 个工位（多给 ⇒ 参数非法，**不裁剪**）
+                XnSimReport twoRep;
+                PrepareReport(&twoRep);
+                XnGougeStationResult twoOut[2];
+                memset(twoOut, 0, sizeof(twoOut));
+                XnSimStationsReq twoReq;
+                MakeStationsReq(&twoReq, partId, opH, tpGouge, &oneOpts, oneIn, 2, model,
+                                twoOut, 2, &twoRep);
+                XN_CHECK_STATUS_EQ(XnSim_RunStations(&twoReq), XN_BAD_PARAM);
+                XN_CHECK_EQ(static_cast<long long>(twoRep.coverage), 0x5A5A5A5AL);
+            }
+
+            // ── ⑧ **确定性**（P6）：同一输入连跑两次 ⇒ **逐字节**相同 ─────────
+            {
+                XnGougeStationResult out2[2];
+                memset(out2, 0, sizeof(out2));
+                XnSimHit hits2[8];
+                memset(hits2, 0, sizeof(hits2));
+                XnSimReport rep2;
+                PrepareReport(&rep2);
+                XnSimOpts opts2 = opts;
+                opts2.hits = hits2;
+                opts2.capHits = 8;
+                XnSimStationsReq req2;
+                MakeStationsReq(&req2, partId, XN_HANDLE_NULL, tpW, &opts2, wIn, 2, nullptr,
+                                out2, 2, &rep2);
+                XN_CHECK_STATUS(XnSim_RunStations(&req2));
+                XN_CHECK_EQ(memcmp(wOut, out2, sizeof(wOut)), 0);      // 逐工位结果逐字节相同
+                XN_CHECK_EQ(memcmp(wHits, hits2, sizeof(wHits)), 0);  // 命中集合逐字节相同
+                XN_CHECK_EQ(memcmp(&wRep, &rep2, sizeof(wRep)), 0);   // 汇总报告逐字节相同
             }
         }
 
