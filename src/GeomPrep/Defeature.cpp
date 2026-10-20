@@ -58,6 +58,31 @@
  *           "只增内存不增信息量"（占用：2048 条 × 40 B = 80 KiB / 实体，仅在调用方
  *           显式要求时才有）。实现侧同步归一：私有 typedef 已删，载荷改用公共类型
  *           `XnDefeatLogEntry`（`sizeof` 仍 40 ⇒ 载荷字节数逐字节不变）。
+ *
+ *      **判据输入的非有限守卫（rev5；D-139 ③ 移交项）**：判据（`sJudgeRec`）只读
+ *      六个量——`rec->size`（**XK** 的量化尺寸）、`tolEff`（**XK** 的有效容差）、
+ *      `eff.minFeatRadius` / `eff.apMin` / `eff.toolREff` / `eff.slenderMax`
+ *      （**调用方** `XnDefeatOpts` 派生）。**非有限 ⇒ 拒；只报错、绝不修正**
+ *      （不夹值、不换缺省、不静默投影，AGENTS.md §3.3）：
+ *        ① **调用方侧**（`minFeatRadius` / `apMin` / `slenderMax`）⇒
+ *           **`XN_BAD_PARAM`**（调用方责任）。改前 `NaN > 0.0` 为假 ⇒ 会**静默
+ *           落到缺省分支**（把垃圾值换成引擎缺省 = **静默钳制**）⇒ 本次把既有
+ *           `isfinite` 判据**提到**「`<= 0` 取默认」语义**之前**（判据与错误码
+ *           **都是既有的** ⇒ 只补漏、不改判据，D-102 ①）；**有限但越界仍不拒**
+ *           （`<= 0` = 取默认是**合法**语义 ⇒ 不越权加值域判据）。
+ *        ② **几何侧**（`size` / `tolEff`）⇒ **`XN_PREP_FAULT`**（几何责任；用
+ *           **既有**段码，未自造枚举值）。守在**比较发生处**（`sJudgeRec`）：
+ *           非有限的比较**恒假** ⇒ 特征恒被判成"**可达**" ⇒ **漏报 ⇒ 过切**
+ *           （D-98 方向判据：漏报 = 过切）⇒ 这是本层最危险的一类坏值。
+ *        ③ **守卫一律置于落笔/分配之前**：opts 侧与 `tolEff` 侧在**建实体之前**；
+ *           `size` 侧在**记录落笔之前** ⇒ 失败时 `recs[]` 逐字节未改写。
+ *      **不参与判据的量不判**（D-94 的 `NA` 口径）：`XnDefeatRec.at`（位置代表
+ *      点）只作报告用，**不读入任何比较** ⇒ 不加守卫；`keepLog` 是整型开关。
+ *      **读出口不重复加守卫**（rev5 查实结论）：`XnDefeat_AskRecs` /
+ *      `XnDefeat_AskLogs` 回出的浮点**全部由本层产出**（`size` / `reqREff` /
+ *      `tolEff`）⇒ rev5 的上游守卫已保证其有限 ⇒ 读出口**无需**复检（借用视图
+ *      由本层独占写入，调用方无法事后改写）。`at` 的有限性取决于 XK 的面度量
+ *      （**未验证**：无 XK 构型下不可达）——**待裁**。
  *------------------------------------------------------------------------------
  *  依赖:   core/diag、core/handle、core/status、core/store、core/thread、
  *          math/pos、tool/tool、geomprep/defeature、geomprep/geomset
@@ -70,10 +95,32 @@
  *          且不发诊断；`keepLog != 0` ⇒ 日志条数与记录条数一一对应且同序
  *          （`logs[i].elem == recs[i].elem`）；
  *          **每个面至多一条记录**（圆角 / 窄槽 / 壁三选一）⇒ 记录数 ≤ 面数；
+ *          **判据输入非有限 ⇒ 拒**（调用方侧 `XN_BAD_PARAM` / 几何侧
+ *          `XN_PREP_FAULT`）且失败时出参逐字节未改写；
+ *          **记录与日志的浮点字段恒有限**（`size` / `reqREff` / `tolEff`）；
  *          失败路径不改写调用方出参（XN_OVERFLOW 除外，它必须写需求数）
  *  线程:   partition-confined（分区即锁域；调用线程须已绑定目标分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev5  **判据侧的非有限守卫**（D-139 ③ 移交项；判据输入逐个查实
+ *                    ⇒ 调用方 opts 侧 / 几何侧分责，错误码按责任方定）：
+ *                    ① **调用方侧**（`XnDefeatOpts.minFeatRadius` / `.apMin` /
+ *                    `.slenderMax`）：把既有 `isfinite` 判据**提到**「`<= 0` 取
+ *                    默认」语义之前 ⇒ 改前 `NaN` / `−Inf` 会**静默落到缺省分支**
+ *                    （静默钳制，违反 AGENTS §3.3）⇒ 现**一律 `XN_BAD_PARAM`**
+ *                    （判据与错误码都是既有的 ⇒ 只补漏、不改判据，D-102 ①）。
+ *                    `toolREff` 的既有守卫**原样保留**。
+ *                    ② **几何侧**（`rec->size` / `tolEff`）：**`XN_PREP_FAULT`**
+ *                    （几何责任；用既有段码，未自造枚举值）——守在**比较发生处**
+ *                    （`sJudgeRec`）⇒ 非有限比较恒假 ⇒ 特征恒被判成"可达"
+ *                    ⇒ 漏报 ⇒ 过切（D-98 方向判据）⇒ 拒。`sJudgeRec` 的返回类型
+ *                    由判决枚举改为**状态码**（判决改由出参承载；**公共枚举不变**、
+ *                    **判据算术一字未改** ⇒ 合法路径的判决逐位不变）。
+ *                    ③ **守卫位置**：opts 侧与 `tolEff` 侧在**建实体之前**（无分配、
+ *                    无落笔）；`size` 侧在**记录落笔之前**（`recs[]` 逐字节未改写）
+ *                    ⇒ 失败时调用方出参（句柄 / 报告 / 记录 / 日志）**逐字节未改写**。
+ *                    ④ **不参与判据的量不判**（D-94 的 `NA` 口径）：`XnDefeatRec.at`
+ *                    只作报告用 ⇒ 不加守卫；`keepLog` 是整型开关。
  *      2026-10-20  rev4  **兑现冻结头的"记录含'可加工'者"**（D-121 ④）+ **修好
  *                    薄壁/台阶的"平面成对"判据**（D-121 ⑤）：
  *                    ① **识别与判定分离**：`sCollectFeatures` 把**不违规**的壁
@@ -334,16 +381,28 @@ XnStatus sLookupDefeat(XnPartition* partition, XnHandle h, XnDefeatPayload** out
 }
 
 // ── 解析生效判据（可空 / <= 0 ⇒ 取默认；不自动修正非法值）───────────────
+//
+// **非有限一律拒（rev5；调用方责任 ⇒ `XN_BAD_PARAM`）**：`NaN` / `±Inf` 是
+// "**无法比较**"的值，**不是**"小于等于 0"——`NaN > 0.0` 为假 ⇒ 改前会**静默落到
+// 缺省分支**（把调用方的垃圾值换成引擎缺省 ⇒ **静默钳制**，违反 AGENTS.md §3.3
+// 「不自动修正」）；`−Inf` 同理（`-Inf > 0.0` 亦为假）。故把 `isfinite` 判据
+// **提到**「`<= 0` 取默认」语义**之前**：判据（"非有限 ⇒ 拒"）与错误码
+// （`XN_BAD_PARAM`）**都是既有的**，只是原先只在 `> 0` 分支内可达 ⇒ 本次**只补漏、
+// 不改判据**（D-102 ①）。
+//
+// **有限但越界的值一律不拒**：`minFeatRadius <= 0` = "取 `toolREff`"、
+// `apMin <= 0` = "取引擎默认"、`slenderMax <= 0` = "取默认 5"都是**合法**语义
+// ⇒ 本处**只判非有限**，不越权加值域判据（D-94 的 `NA` 口径：不读 ⇒ 不判）。
 XnStatus sResolveOpts(const XnDefeatOpts* opts, XnDefeatEff* out)
 {
     if (!isfinite(opts->toolREff) || opts->toolREff <= 0.0) {
         return XN_BAD_PARAM;                       // 判据必须给出正的刀具有效半径
     }
     out->toolREff = opts->toolREff;
+    if (!isfinite(opts->minFeatRadius)) {
+        return XN_BAD_PARAM;                       // 非有限：不得静默取缺省
+    }
     if (opts->minFeatRadius > 0.0) {
-        if (!isfinite(opts->minFeatRadius)) {
-            return XN_BAD_PARAM;
-        }
         if (opts->minFeatRadius < opts->toolREff) {
             return XN_BAD_PARAM;                   // 判据不得宽于刀具能力
         }
@@ -351,18 +410,18 @@ XnStatus sResolveOpts(const XnDefeatOpts* opts, XnDefeatEff* out)
     } else {
         out->minFeatRadius = opts->toolREff;       // 零留量：判据 = 刀具有效半径
     }
+    if (!isfinite(opts->apMin)) {
+        return XN_BAD_PARAM;                       // 非有限：不得静默取缺省
+    }
     if (opts->apMin > 0.0) {
-        if (!isfinite(opts->apMin)) {
-            return XN_BAD_PARAM;
-        }
         out->apMin = opts->apMin;
     } else {
         out->apMin = kDefaultApMin;
     }
+    if (!isfinite(opts->slenderMax)) {
+        return XN_BAD_PARAM;                       // 非有限：不得静默取缺省
+    }
     if (opts->slenderMax > 0.0) {
-        if (!isfinite(opts->slenderMax)) {
-            return XN_BAD_PARAM;
-        }
         out->slenderMax = opts->slenderMax;
     } else {
         out->slenderMax = kDefaultSlenderMax;
@@ -452,6 +511,14 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
     st = XnGpTolEff(&ref, &tolEff);
     if (st != XN_OK) {
         return st;
+    }
+    // **有效容差非有限 ⇒ 拒（rev5；几何责任 ⇒ `XN_PREP_FAULT`）**：本函数用
+    // `tolEff` 做**特征识别**的两处判据（锥面滤除 `fabs(r - r2) > tolEff`、
+    // 重合/退化滤除 `!(gap > tolEff)`）——若它非有限，第二处的 `!(gap > NaN)`
+    // **恒真** ⇒ **所有**成对平行平面都被当作"重合"跳过 ⇒ 薄壁/台阶**一条不产**
+    // ⇒ 漏报 ⇒ 过切（D-98 方向判据）⇒ 一律拒（不夹值、不换缺省）。
+    if (!isfinite(tolEff)) {
+        return XN_PREP_FAULT;
     }
     XkTol tol = XkTol_Default();
     st = XnGpAskTol(&ref, &tol);
@@ -713,6 +780,28 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
         kinds[ip] = (nearest < eff.apMin) ? XN_UNREACH_STEP : XN_UNREACH_THINWALL;
         sizes[ip] = nearest;
     }
+    // ⑥' 判据输入的非有限守卫（rev5；几何责任 ⇒ `XN_PREP_FAULT`）
+    //
+    // `size` 是**判据的直接输入**（`sJudgeRec` 的每一条比较都读它）⇒ 非有限 ⇒
+    // 比较恒假 ⇒ 特征被判成"可达" ⇒ 漏报 ⇒ 过切 ⇒ 一律拒（只报错、不修正）。
+    //
+    // **既有采集判据能滤掉 NaN、却滤不掉 `+Inf`**：④ 的锥面滤除是
+    // `fabs(r - r2) > tolEff`——若 `r` 与 `r2` **同时**为 `+Inf`，则
+    // `fabs(Inf - Inf) = NaN` ⇒ `NaN > tolEff` 为假 ⇒ 滤除**失效** ⇒
+    // `sizes[i] = +Inf` 被当成圆角尺寸产出；⑥ 的间隙 `gap` 同理（`fabs` 之后
+    // 仍可能是 `+Inf`）⇒ 记录里会出现 `+Inf` 的量化尺寸 ⇒ 判据恒假 ⇒ 漏报。
+    //
+    // **置于任何记录落笔之前** ⇒ 失败时 `recs[]`（调用方可见的记录数组）
+    // **逐字节未改写**（AGENTS.md §3.3）。
+    for (int32_t i = 0; i < nFace; ++i) {
+        if (kinds[i] == XN_UNREACH_NONE) {
+            continue;                               // 无特征 ⇒ 无量化值
+        }
+        if (!isfinite(sizes[i])) {
+            XnArena_Destroy(owned);
+            return XN_PREP_FAULT;                   // 量化尺寸非有限：拒（不修正）
+        }
+    }
     // ⑦ 输出（按面下标升序）
     //    **不静默截断**：特征数超记录容量 ⇒ 如实报 `XN_OOM`（头契约的档位），
     //    **不产出实体**（调用方拿到的是错误码，不是一份"少判了几百处"的报告）
@@ -788,48 +877,73 @@ XnStatus sCollectFeatures(XnPartition* partition, XnHandle body, const XnDefeatE
 // 并给出结论。判定一律在有效容差内进行：临界值按容差让开，避免浮点末位
 // 差异把同一特征判成"可达"或"不可达"两种结论。
 //
-// **返回类型是公共枚举 `XnDefeatVerdict`**（rev3）：返回值直接进日志条目的
-// `verdict` 字段 ⇒ 两处若类型不同就得靠整型强转缝合（强转会掩盖"枚举域变了"
-// 这类契约漂移）。
-XnDefeatVerdict sJudgeRec(XnDefeatRec* rec, const XnDefeatEff& eff, double tolEff)
+// **判决结论用公共枚举 `XnDefeatVerdict`**（rev3）：判决值直接进日志条目的
+// `verdict` 字段 ⇒ 公共枚举是判决取值的**唯一真值源**（两处若类型不同就得靠整型
+// 强转缝合，强转会掩盖"枚举域变了"这类契约漂移）。**rev5 起本函数返回状态码**，
+// 判决由出参承载（公共枚举本身**一字未改**）。
+//
+// **判据自守：非有限一律拒（rev5；几何责任 ⇒ `XN_PREP_FAULT`）**——
+// `size`（**XK** 给出的量化尺寸）与 `tolEff`（**XK** 的有效容差）是**比较的两端**：
+// 任一非有限，该比较**恒假**（`NaN` 的任何比较都为假）⇒ 特征恒被判成"**可达**"
+// ⇒ **漏报** ⇒ **过切**（D-98 的方向判据：漏报 = 过切）⇒ 必须拒。
+// **只报错、绝不修正**：不夹值、不换缺省、不静默投影（AGENTS.md §3.3）。
+//
+// **返回类型由判决枚举改为状态码（rev5）**：非有限是**失败**而非判决 ⇒ 需要一条
+// 错误通道把"拒绝"传回调用方；判决结论改由 `outVerdict` 承载（**公共枚举不变**，
+// 判决取值域与逐条判定的算术**一字未改** ⇒ 合法路径的判决逐位不变）。
+XnStatus sJudgeRec(XnDefeatRec* rec, const XnDefeatEff& eff, double tolEff,
+                   XnDefeatVerdict* outVerdict)
 {
+    if (!isfinite(rec->size) || !isfinite(tolEff)) {
+        return XN_PREP_FAULT;                      // 判据输入非有限：拒（不修正）
+    }
     rec->tolEff = tolEff;
     rec->reqREff = 0.0;
+    XnDefeatVerdict verdict = XN_DEFEAT_VERDICT_REACHABLE;
     switch (rec->kind) {
     case XN_UNREACH_INFILLET:
         // 内圆角：刀具半径必须 <= 圆角半径 ρ，否则刀具进不去
         rec->reqREff = rec->size;
-        return (rec->size < eff.minFeatRadius - tolEff) ? XN_DEFEAT_VERDICT_UNREACHABLE
-                                                         : XN_DEFEAT_VERDICT_REACHABLE;
+        verdict = (rec->size < eff.minFeatRadius - tolEff) ? XN_DEFEAT_VERDICT_UNREACHABLE
+                                                           : XN_DEFEAT_VERDICT_REACHABLE;
+        break;
     case XN_UNREACH_OUTFILLET:
         // 外圆角：锐边保留下限（缺口 ③：以 minFeatRadius 兼任）
         rec->reqREff = rec->size;
-        return (rec->size < eff.minFeatRadius - tolEff) ? XN_DEFEAT_VERDICT_UNREACHABLE
-                                                         : XN_DEFEAT_VERDICT_REACHABLE;
+        verdict = (rec->size < eff.minFeatRadius - tolEff) ? XN_DEFEAT_VERDICT_UNREACHABLE
+                                                           : XN_DEFEAT_VERDICT_REACHABLE;
+        break;
     case XN_UNREACH_STEP:
         // 台阶：约束是切深而非刀半径；低于最小切深即不可分层（颤振源）
         rec->reqREff = 0.0;
-        return (rec->size < eff.apMin - tolEff) ? XN_DEFEAT_VERDICT_UNLAYERABLE
-                                                 : XN_DEFEAT_VERDICT_REACHABLE;
+        verdict = (rec->size < eff.apMin - tolEff) ? XN_DEFEAT_VERDICT_UNLAYERABLE
+                                                   : XN_DEFEAT_VERDICT_REACHABLE;
+        break;
     case XN_UNREACH_SLOT:
         // 窄槽：刀具直径必须 <= 槽宽 w
         rec->reqREff = 0.5 * rec->size;
-        return (rec->size < 2.0 * eff.toolREff - tolEff) ? XN_DEFEAT_VERDICT_UNREACHABLE
-                                                         : XN_DEFEAT_VERDICT_REACHABLE;
+        verdict = (rec->size < 2.0 * eff.toolREff - tolEff) ? XN_DEFEAT_VERDICT_UNREACHABLE
+                                                             : XN_DEFEAT_VERDICT_REACHABLE;
+        break;
     case XN_UNREACH_SLENDER:
         // 深径比：size 承载比值 h/w（缺口 ⑤）
         rec->reqREff = eff.slenderMax;
-        return (rec->size > eff.slenderMax + tolEff) ? XN_DEFEAT_VERDICT_UNREACHABLE
-                                                      : XN_DEFEAT_VERDICT_REACHABLE;
+        verdict = (rec->size > eff.slenderMax + tolEff) ? XN_DEFEAT_VERDICT_UNREACHABLE
+                                                        : XN_DEFEAT_VERDICT_REACHABLE;
+        break;
     case XN_UNREACH_THINWALL:
         // 薄壁：两侧不可同时加工 ⇒ 刀半径 <= 壁厚的一半
         rec->reqREff = 0.5 * rec->size;
-        return (rec->size < 2.0 * eff.toolREff - tolEff) ? XN_DEFEAT_VERDICT_UNREACHABLE
-                                                         : XN_DEFEAT_VERDICT_REACHABLE;
+        verdict = (rec->size < 2.0 * eff.toolREff - tolEff) ? XN_DEFEAT_VERDICT_UNREACHABLE
+                                                           : XN_DEFEAT_VERDICT_REACHABLE;
+        break;
     case XN_UNREACH_NONE:
     default:
-        return XN_DEFEAT_VERDICT_REACHABLE;           // 哨兵不是有效记录
+        verdict = XN_DEFEAT_VERDICT_REACHABLE;      // 哨兵不是有效记录
+        break;
     }
+    *outVerdict = verdict;
+    return XN_OK;
 }
 
 }  // namespace
@@ -885,6 +999,13 @@ extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
     if (st != XN_OK) {
         return st;
     }
+    // **有效容差非有限 ⇒ 拒（rev5；几何责任 ⇒ `XN_PREP_FAULT`）**：容差是**每一条**
+    // 判据比较的"让开量"（`size < 判据 - tolEff`）⇒ 它非有限则**每条比较恒假**
+    // ⇒ 所有特征都被判成"可达" ⇒ 漏报 ⇒ 过切（D-98 方向判据）⇒ 一律拒。
+    // **置于建实体之前** ⇒ 失败时**无分配、无落笔**，`*out` 逐字节未改写。
+    if (!isfinite(tolEff)) {
+        return XN_PREP_FAULT;
+    }
     // 建实体：载荷一次性分配（定容记录数组 + 可选的定容日志区）
     const int32_t logCap = (keepLog != 0) ? kDefeatMaxLogs : 0;
     const int64_t logBytes = static_cast<int64_t>(logCap) *
@@ -931,7 +1052,15 @@ extern "C" XnStatus XnDefeat_Analyze(int32_t part, XnHandle body,
     int32_t nUnreach = 0;
     int32_t nUnlayerable = 0;
     for (int32_t i = 0; i < scan.nRec; ++i) {
-        const XnDefeatVerdict verdict = sJudgeRec(&payload->recs[i], eff, tolEff);
+        XnDefeatVerdict verdict = XN_DEFEAT_VERDICT_REACHABLE;
+        st = sJudgeRec(&payload->recs[i], eff, tolEff, &verdict);
+        if (st != XN_OK) {
+            // 判据输入非有限 ⇒ 拒：**回收槽位**，不留半成品实体 ⇒ 失败时调用方
+            // 看不到任何报告 / 记录 / 日志（`XnDefeat_Ask*` 无实体可读），
+            // 且 `*out` **未写**（逐字节未改写，AGENTS.md §3.3）。
+            (void)XnStore_Destroy(partition, h);
+            return st;
+        }
         if (verdict == XN_DEFEAT_VERDICT_UNREACHABLE) {
             ++nUnreach;
         } else if (verdict == XN_DEFEAT_VERDICT_UNLAYERABLE) {

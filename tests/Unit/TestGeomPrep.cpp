@@ -55,6 +55,18 @@
  *  线程:   单线程（测试工具；每个用例自建上下文与分区，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-20  rev6  W101：**判据侧的非有限守卫**（D-139 ③ 移交项；**并入既有用例**
+ *                    `Unit.GeomPrepFailureContract`，未新增 `XN_TEST` 名）：
+ *                    ① `XnDefeatOpts.minFeatRadius` / `.apMin` / `.slenderMax` 带
+ *                    `NaN` / `−Inf` ⇒ `XN_BAD_PARAM`（改前**静默落到缺省分支** =
+ *                    静默钳制）⇒ 句柄出参哨兵**逐字节未改写**且**实体表用量零增长**
+ *                    （守卫在分配之前）；`+Inf` 与 `toolREff` 的既有守卫**原样保留**。
+ *                    ② **反向判据**：有限但越界（`minFeatRadius = −1` / `apMin = 0` /
+ *                    `slenderMax = −2`）⇒ 与"全合法基线"**行为逐位相同** ⇒ 证明本批
+ *                    **只判非有限**、未越权加值域判据。
+ *                    ③ 几何侧守卫（`rec->size` / `tolEff` ⇒ `XN_PREP_FAULT`）在本
+ *                    构型**不可达**（几何入口诚实降级）⇒ 以 `XN_NOTE` **如实登记为
+ *                    未验证**，不写成"没有"。
  *      2026-10-20  rev4  补 L4 几何准备层的**第三类浮点入参**（D-94）回归覆盖
  *                    （**并入既有用例**，未新增 `XN_TEST` 名）：
  *                    ① `Unit.GeomPrepStockValidate`：`+Inf` 毛坯尺寸 ⇒
@@ -1489,6 +1501,168 @@ XN_TEST(Unit, GeomPrepFailureContract)
             XN_CHECK_TRUE(BitwiseEqual(rep.tCam, -999.0));
         }
         XnArena_Destroy(arena);
+    }
+
+    /* ══ 判据侧的非有限守卫（D-139 ③ 移交项；W101）══════════════════════════
+     *
+     * **判据输入逐个查实**（`sJudgeRec` 只读六个量，来源逐个分责）：
+     *   ① `XnDefeatOpts.minFeatRadius` / `.apMin` / `.slenderMax` —— **调用方责任**
+     *      ⇒ `XN_BAD_PARAM`。**改前缺陷**：`NaN > 0.0` 为假 ⇒ **静默落到"取缺省"
+     *      分支**（把调用方的垃圾值换成引擎缺省 = **静默钳制**，违反 AGENTS §3.3
+     *      "不自动修正"）；`−Inf` 同理。⇒ 本次把**既有**的 `isfinite` 判据**提到**
+     *      「`<= 0` 取默认」语义**之前**（判据与错误码**都是既有的** ⇒ 只补漏、
+     *      不改判据，D-102 ①）。
+     *   ② `XnDefeatOpts.toolREff` —— **调用方责任** ⇒ `XN_BAD_PARAM`；既有守卫
+     *      （`!isfinite || <= 0`）**原样保留**（D-102 ①）⇒ 处置 = `PRE-EXISTING`。
+     *   ③ `rec->size` / `tolEff` —— **几何责任** ⇒ `XN_PREP_FAULT`（用既有段码，
+     *      未自造枚举值）。**无 XK 构型下不可达**（几何入口诚实降级为
+     *      `XN_NOT_IMPLEMENTED`）⇒ 本段**未验证**，如实登记（报告的待裁项）。
+     *
+     * **为什么这些断言与几何内核在否无关**：opts 侧守卫在 `sResolveOpts` 里，而
+     * `sResolveOpts` 在 `sResolveTolEff`（唯一的 XK 依赖点）**之前**调用 ⇒ 出厂
+     * 构型 `-DXN_WITH_XK=OFF` 也受保护（AGENTS.md §3.4 诚实桩原则）。
+     *
+     * **哨兵**：句柄出参用**不可能**被正常写出的位模式 `0x10000000030`；失败时
+     * 它必须**逐字节未改写**（AGENTS.md §3.3"失败路径不改写调用方出参"）。
+     * **另测"无分配"**：守卫置于建实体之前 ⇒ 失败后实体表用量**零增长**。
+     */
+    {
+        const double kInf = std::numeric_limits<double>::infinity();
+        const double kNan = std::numeric_limits<double>::quiet_NaN();
+        const XnHandle handleSentinel = static_cast<XnHandle>(0x10000000030ull);
+
+        /* 实体表存活实体数（只读；用于证明"守卫在分配之前"） */
+        auto entityCount = [&fx]() -> int64_t {
+            XnStoreUsage u;
+            memset(&u, 0, sizeof(u));
+            u.structSize = static_cast<int32_t>(sizeof(XnStoreUsage));
+            if (XnContext_Stats(fx.ctx, &u) != XN_OK) {
+                return int64_t(-1);
+            }
+            return u.nEntities;
+        };
+
+        /* ── ① `minFeatRadius = NaN`：改前**静默取 `toolREff`**（静默钳制）─── */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.minFeatRadius = kNan;
+            XnHandle out = handleSentinel;
+            const int64_t before = entityCount();
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);          // 句柄出参哨兵未被改写
+            XN_CHECK_EQ(entityCount(), before);        // 守卫在分配之前 ⇒ 实体数零增长
+        }
+        /* ── ② `minFeatRadius = −Inf`：改前**静默取 `toolREff`** ───────────── */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.minFeatRadius = -kInf;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── ③ `minFeatRadius = +Inf`：既有守卫（`> 0` 分支内）原样保留 ───── */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.minFeatRadius = kInf;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── ④ `apMin = NaN`：改前**静默取引擎默认 0.5mm** ─────────────────── */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.apMin = kNan;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── ⑤ `apMin = −Inf`：改前**静默取引擎默认** ─────────────────────── */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.apMin = -kInf;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── ⑥ `apMin = +Inf`：既有守卫原样保留 ───────────────────────────── */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.apMin = kInf;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── ⑦ `slenderMax = NaN`：改前**静默取默认 5** ────────────────────── */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.slenderMax = kNan;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── ⑧ `slenderMax = −Inf`：改前**静默取默认** ─────────────────────── */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.slenderMax = -kInf;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── ⑨ `slenderMax = +Inf`：既有守卫原样保留 ───────────────────────── */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.slenderMax = kInf;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── ⑩ `toolREff = NaN / ±Inf`：既有守卫（`!isfinite || <= 0`）原样保留 ─ */
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.toolREff = kNan;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.toolREff = kInf;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        {
+            XnDefeatOpts bad = MakeDefeatOpts();
+            bad.toolREff = -kInf;
+            XnHandle out = handleSentinel;
+            XN_CHECK_STATUS_EQ(XnDefeat_Analyze(fx.id, body, &bad, &out), XN_BAD_PARAM);
+            XN_CHECK_EQ(out, handleSentinel);
+        }
+        /* ── ⑪ **反向判据**：有限但越界**不拒**（`<= 0` = 取默认是合法语义）──
+         *     判别口径：与"全合法基线"**行为逐位相同**（同一状态码、句柄同样
+         *     未被改写）⇒ 证明本批**只判非有限**、没有越权加值域判据
+         *     （D-94 的 `NA` 口径：不读 ⇒ 不判；不做过度校验）。
+         *     `minFeatRadius = −1` ⇒ 生效值 = `toolREff`（同基线的 0）；
+         *     `apMin = 0` ⇒ 生效值 = 引擎默认（同基线）；`slenderMax = −2`
+         *     ⇒ 生效值 = 默认 5（同基线）⇒ 生效判据**逐位相同**。 */
+        {
+            XnDefeatOpts legal = MakeDefeatOpts();
+            XnHandle outLegal = handleSentinel;
+            const XnStatus stLegal = XnDefeat_Analyze(fx.id, body, &legal, &outLegal);
+
+            XnDefeatOpts edge = MakeDefeatOpts();
+            edge.minFeatRadius = -1.0;                  // <= 0 ⇒ 取 toolREff
+            edge.apMin = 0.0;                           // <= 0 ⇒ 取引擎默认
+            edge.slenderMax = -2.0;                     // <= 0 ⇒ 取默认 5
+            XnHandle outEdge = handleSentinel;
+            const XnStatus stEdge = XnDefeat_Analyze(fx.id, body, &edge, &outEdge);
+
+            XN_CHECK_TRUE(stEdge == stLegal);           // 合法语义 ⇒ 行为与基线逐位相同
+            XN_CHECK_TRUE(outEdge == outLegal);         // 句柄出参同样未被改写
+            XN_CHECK_TRUE(stEdge != XN_BAD_PARAM);      // **不得**越权拒合法值
+        }
+        XN_NOTE("几何侧守卫（`rec->size` / `tolEff` ⇒ XN_PREP_FAULT）在本构型"
+                "**不可达**（几何入口诚实降级为 XN_NOT_IMPLEMENTED）⇒ 未验证。");
     }
 
     TeardownPartition(&fx);
