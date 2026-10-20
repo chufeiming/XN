@@ -780,7 +780,7 @@ XnZLevelRef.XN_ZLEVEL_REF_REGION = 2
 XnZLevelRef.XN_ZLEVEL_REF_STOCK = 3
 XnZLevelRef.XN_ZLEVEL_REF_TOP = 1
 
-[STRUCT] 217
+[STRUCT] 218
 XnAllowOpts { int32_t structSize ; int32_t nFaceWeight ; int32_t nFaces ; int32_t pad0 ; double toolREff ; double apMin ; double tSurface ; const int32_t* faces ; const double* faceWeight ; XnHandle stock }
 XnArcFit { int32_t structSize ; int32_t arcFull ; int32_t reserved0 ; int32_t reserved1 ; XnVec3 center ; double radius ; double maxDevMm ; double sweepDeg ; double sweepErrDeg }
 XnArchiveContent { int32_t structSize ; XnArchiveMeta meta ; int32_t nMarks ; int32_t reserved0 ; const XnArchiveMark* marks ; XnBytes payload }
@@ -878,6 +878,7 @@ XnModalState { int32_t structSize ; XnArcPlane plane ; XnMoveKind motion ; XnCom
 XnMove { int32_t structSize ; XnMoveKind kind ; int32_t tool ; XnVec3 pt ; XnAxis axis ; double feed ; XnSpeedMode speedMode ; double rpm ; double rpmMax ; XnArcPlane arcPlane ; XnArcSense arcSense ; int32_t arcFull ; XnVec3 center ; double radius ; XnCompMode comp ; XnLinkKind link ; int32_t jointValid ; int32_t pad0 ; double a ; double b ; double c }
 XnMultiAxisOpts { int32_t structSize ; int32_t probeStride ; int32_t pad0 ; XnAxis fixedAxis ; double coneAngle ; double leadAngle ; double maxAxisTurn ; double blendWeight ; XnMultiAxisStrategy strategy ; XnMultiAxisStrategy secondary ; XnMultiAxisProbe probe ; int32_t pad1 }
 XnNcBlock { int32_t structSize ; int32_t blockNo ; int32_t lineNo ; int32_t moveIndex ; XnPostEvent event ; uint32_t flags ; int32_t nWords ; int32_t reserved0 ; const XnNcWord* words ; const char* text ; int32_t textLen ; int32_t reserved1 }
+XnNcBlockInfo { int32_t structSize ; int32_t blockNo ; int32_t event ; int32_t flags ; int32_t wordCount }
 XnNcCheckReport { int32_t structSize ; XnNcCheckLevel level ; XnNcCheckCode code ; int32_t line ; int32_t blockNo ; int32_t col ; const char* message }
 XnNcCompareResult { int32_t structSize ; int32_t equivalent ; int32_t nOpsA ; int32_t nOpsB ; int32_t firstDiff ; int32_t lineA ; int32_t lineB ; XnNcDiffKind diffKind }
 XnNcNorm { int32_t structSize ; int32_t nOps ; int32_t reserved0 ; int32_t reserved1 ; XnNcOp* ops }
@@ -1015,7 +1016,7 @@ XnSimAirCutProbe = int32_t (*)(void* ctx, int32_t moveIndex)
 XnSimClashQueryFn = int32_t (*)(void* ctx, const XnSimClashQuery* q, XnSimClashAnswer* ans)
 XnStatus = int32_t
 
-[FUNC] 330
+[FUNC] 331
 XnArchive_AskMarks(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArchiveMark* buf, int32_t cap, int32_t* n)
 XnArchive_Read(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArena* arena, XnArchiveContent* out)
 XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId, const XnFormatLimits* limits, XnArena* arena, XnArchiveContent* out)
@@ -1182,6 +1183,7 @@ XnNcCompare(const XnNcNorm* a, const XnNcNorm* b, XnNcCompareResult* out)
 XnNcNormalize(XnArena* arena, const char* text, int64_t bytes, const XnDialectTable* dialect, XnNcNorm* out)
 XnNcWriter_Append(XnNcWriter* w, const XnNcBlock* block, XnPostFault* fault)
 XnNcWriter_Begin(XnNcWriter* w, const XnDialectTable* dialect, const XnNcWriterOpts* opts)
+XnNcWriter_BlockInfo(const XnNcWriter* w, XnNcBlockInfo* out, int32_t cap, int32_t* nOut)
 XnNcWriter_Create(XnArena* arena, XnNcWriter** out)
 XnNcWriter_DefaultOpts(XnNcWriterOpts* opts)
 XnNcWriter_Finish(XnNcWriter* w, XnNcText* out)
