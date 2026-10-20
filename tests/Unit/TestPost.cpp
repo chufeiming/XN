@@ -49,6 +49,18 @@
  *      **已知缺口（如实登记）**：块的 `event` / `flags` **没有公共可观测面** ⇒
  *      **运行期**的逐块元数据断言不可写（须动本组路权外的文件）⇒ 见交付报告待裁项。
  *
+ *      **事件 → 处理器名的"一一对应"**（rev12，D-91 的契约补齐，W124）：公共头的
+ *      `XnPostEvent` 已有 **13 个**事件（W113' 追加 `XN_EV_STATION = 12`），但
+ *      `src/Post/Macro.cpp` 的 `XnMacro_HandlerName` 查名表**只登记了 12 个** ⇒ 查
+ *      `XN_EV_STATION` 得 `XN_BAD_PARAM` ⇒ 与 `Macro.h` 的"事件与处理器名**一一
+ *      对应**"（稳定契约）**分叉**。本波**只追加**第 13 个名字（`on_station`）⇒ 本用例
+ *      补 ⑮ 段四条判据：① **既有 12 个事件的名字逐个不变**（**硬判据**：逐条**逐字节**
+ *      等于**改动前**实测的黄金 + 12 个名字拼接后的指纹 ≡ **改动前**常量，零容差位模式
+ *      判据）；② **`XN_EV_STATION` 已登记**且名字 ≡ 规律推出的 `on_station`（规律见
+ *      `Macro.h:186`：`on_` + 事件名的**小写下划线形式**）；③ **未登记的事件仍报
+ *      `XN_BAD_PARAM`** 且**不改写调用方出参**（哨兵原样；出参为 NULL 亦然）；④ **确定性**
+ *      （P6）：同一输入连查两次 ⇒ **同一指针**、同一文本、同一状态码。
+ *
  *      **契约缺口（现象 → 依据 → 处置 → 待裁）**：
  *      ① 现象——`XnModal_Join` 在冻结签名内**永远判不可合并**：共线判据需要"段起点"，
  *         而 `XnMove` 只带终点，起点在签名内不可得 ⇒ 共线不可证明 ⇒ 拒绝合并。
@@ -82,7 +94,7 @@
  *  依赖:   Framework/Assert.h、Framework/Runner.h、
  *           XN/Core/{Diag,Handle,Mem,Status,Store,Thread}.h、XN/Math/Pos.h、
  *           XN/Machine/Machine.h、XN/Motion/Toolpath.h、
- *           XN/Post/{Dialect,Emitter,Modal,NcWriter,Post}.h
+ *           XN/Post/{Dialect,Emitter,Macro,Modal,NcWriter,Post}.h
  *  导出:   用例 Unit.PostModalDecide、Unit.PostModalJoin、Unit.PostDialectCapability、
  *          Unit.PostNcOutput
  *  不变量: 压缩开关不改变程序语义；坐标字格式合法；模态闭合；
@@ -90,6 +102,20 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev12 W124：**事件 → 处理器名的"一一对应"**（D-91 的契约补齐）——
+ *                    并入既有用例 `Unit.PostNcOutput`（**未新增用例名**），补 ⑮ 段
+ *                    四条判据：① **既有 12 个事件的名字逐个不变**（**硬判据**：逐条
+ *                    **逐字节**等于**改动前**实测的黄金 + 12 个名字拼接后的 FNV-1a-64
+ *                    指纹 ≡ **改动前**常量 `0xc0a5b7852f93249f`（139 字节，零容差位
+ *                    模式判据，证据 `build/wave/w124_baseline_names.txt`）；②
+ *                    **`XN_EV_STATION` 已登记** ⇒ 查名成功、名字 ≡ `on_station`（规律：
+ *                    `on_` + 事件名的**小写下划线形式**，见 `Macro.h:186`）；③ **未登记的
+ *                    事件仍报 `XN_BAD_PARAM`** 且**不改写调用方出参**（哨兵原样；出参为
+ *                    NULL 亦然）；④ **确定性**（P6）：同一输入连查两次 ⇒ **同一指针**、
+ *                    同一文本、同一状态码。**越界枚举按位注入**（`memcpy`，**不写
+ *                    `= 13`**——W66 / D-109 ③：把越界的整数转成枚举**本身就是第二处
+ *                    UB**）。**本段与"宏的派发路径"无关**（派发在 `m->loaded == 0` 时
+ *                    短路 ⇒ 核心构建**不查名**），本段只钉**查名入口本身**的契约。
  *      2026-10-21  rev11 W113' / D-157：**工件坐标系偏置的"二选一"守卫**——并入既有
  *                    用例 `Unit.PostNcOutput`（**未新增用例名**），补 ⑭ 段四组判据：
  *                    ① **两路都零** ⇒ 放行（挂机床与不挂机床**逐字节相同**）；
@@ -271,6 +297,7 @@
 #include "XN/Motion/Toolpath.h"
 #include "XN/Post/Dialect.h"
 #include "XN/Post/Emitter.h"
+#include "XN/Post/Macro.h"
 #include "XN/Post/Modal.h"
 #include "XN/Post/NcWriter.h"
 #include "XN/Post/Post.h"
@@ -3642,6 +3669,91 @@ XN_TEST(Unit, PostNcOutput)
             XN_CHECK_TRUE(r4.text == kSentinelText);
             XN_CHECK_EQ(r4.nBlocks, 0x5A5A5A5A);
             XN_CHECK_EQ(r4.bytes, 0x5A5A5A5A);
+        }
+
+        /* ── ⑮ **W124：事件 → 处理器名的"一一对应"**（`XN_EV_STATION` 补名）──────
+         *   背景：`include/XN/Post/Post.h` 的 `XnPostEvent` 已有 **13 个**事件（W113'
+         *   追加 `XN_EV_STATION = 12` ⇒ 既有 0..11 一个未动），但 `src/Post/Macro.cpp`
+         *   的 `XnMacro_HandlerName` 的查名表**只登记了 12 个** ⇒ 查 `XN_EV_STATION`
+         *   得 `XN_BAD_PARAM`（"未登记的事件"）⇒ 而 `include/XN/Post/Macro.h:186-189`
+         *   把"事件与处理器名**一一对应**"写成**稳定契约** ⇒ **契约与实现分叉**（D-91）。
+         *   本波**只追加**第 13 行 ⇒ 本段钉住四条判据：
+         *   ⑮.1 **既有 12 个事件的名字逐个不变**（**硬判据**）：下表是**改动前**实测的
+         *        黄金（证据 `build/wave/w124_baseline_names.txt`）⇒ 逐条**逐字节**相等，
+         *        且 12 个名字**拼接**后的指纹 ≡ **改动前**实测常量（零容差位模式判据）。
+         *   ⑮.2 **`XN_EV_STATION` 已登记** ⇒ 查名成功、名字 ≡ 规律推出的 `on_station`
+         *        （规律见 `Macro.h:186`：`on_` + 事件名的**小写下划线形式**）。
+         *   ⑮.3 **未登记的事件仍报 `XN_BAD_PARAM`**，且**不改写调用方出参**（哨兵原样）；
+         *        出参为 NULL 亦仍 `XN_BAD_PARAM`（既有判据未动）。
+         *   ⑮.4 **确定性**（P6）：同一输入连查两次 ⇒ **同一指针**、同一文本、同一状态码。 */
+        {
+            /* 黄金表：**既有 12 个**事件的名字（**改动前**实测值，逐字手写 ⇒ 不自证）
+             *   + 本波新增的第 13 个。**顺序 = 事件值域顺序**（P6：按索引升序）。 */
+            struct HandlerCase {
+                XnPostEvent ev;    /**< 事件（值域顺序） */
+                const char* name;  /**< 处理器名（黄金） */
+            };
+            static const HandlerCase kHandlers[13] = {
+                { XN_EV_PROGRAM_BEGIN, "on_program_begin" },
+                { XN_EV_PROGRAM_END,   "on_program_end"   },
+                { XN_EV_TOOL_CHANGE,   "on_tool_change"   },
+                { XN_EV_CUT_BEGIN,     "on_cut_begin"     },
+                { XN_EV_CUT_END,       "on_cut_end"       },
+                { XN_EV_ARC,           "on_arc"           },
+                { XN_EV_LEAD,          "on_lead"          },
+                { XN_EV_CYCLE,         "on_cycle"         },
+                { XN_EV_DWELL,         "on_dwell"         },
+                { XN_EV_SUB_BEGIN,     "on_sub_begin"     },
+                { XN_EV_SUB_END,       "on_sub_end"       },
+                { XN_EV_COMMENT,       "on_comment"       },
+                { XN_EV_STATION,       "on_station"       }   /* **本波新增** */
+            };
+
+            /* ⑮.1 + ⑮.2：逐个查名 ⇒ 逐字节等于黄金；⑮.4：两次查名同指针。 */
+            char catBuf[256];          /* 既有 12 个名字的拼接（指纹的输入） */
+            size_t nCat = 0;
+            for (int32_t i = 0; i < 13; ++i) {
+                const char* nm = nullptr;
+                XN_CHECK_STATUS(XnMacro_HandlerName(kHandlers[i].ev, &nm));
+                XN_REQUIRE_TRUE(nm != nullptr);
+                XN_CHECK_EQ(strcmp(nm, kHandlers[i].name), 0);   // 逐字节相等
+                /* 确定性（P6）：同一输入连查两次 ⇒ 同一指针（借用视图指向静态常量）。 */
+                const char* nm2 = nullptr;
+                XN_CHECK_STATUS(XnMacro_HandlerName(kHandlers[i].ev, &nm2));
+                XN_CHECK_TRUE(nm == nm2);
+                XN_CHECK_EQ(strcmp(nm, nm2), 0);
+                if (i < 12) {            // 指纹只覆盖**既有 12 个**（"不变"侧）
+                    const size_t len = strlen(nm);
+                    memcpy(catBuf + nCat, nm, len);
+                    nCat += len;
+                    catBuf[nCat] = '\n';
+                    ++nCat;
+                }
+            }
+            /* **改动前**实测的常量（零容差位模式判据，D-93）：12 个名字 + 换行 = 139 字节 /
+             * `0xc0a5b7852f93249f`（证据 `build/wave/w124_baseline_names.txt`）⇒ 本波
+             * **只追加**第 13 行 ⇒ 前 12 行的**字节一个未变**。 */
+            XN_CHECK_EQ(nCat, 139);
+            XN_CHECK_TRUE(Fnv1a64(catBuf, nCat) == 0xc0a5b7852f93249fULL);
+            XN_NOTE("W124 handler-names：既有 12 个名字指纹=%016llx（≡ 改动前实测常量）；"
+                    "XN_EV_STATION ⇒ %s",
+                    static_cast<unsigned long long>(Fnv1a64(catBuf, nCat)),
+                    kHandlers[12].name);
+
+            /* ⑮.3 **未登记的事件仍报 `XN_BAD_PARAM`**，且**不改写调用方出参**。
+             *   越界值**按位**注入（**不写 `= 13`**——把越界的整数转成枚举**本身就是
+             *   第二处 UB**，W66 / D-109 ③）：13 = 13 个事件之后的第一个值。 */
+            {
+                const int32_t oob = 13;
+                XnPostEvent evOob;
+                memcpy(&evOob, &oob, sizeof(oob));
+                static const char kSentinelName[] = "XN_TEST_SENTINEL";
+                const char* nmOob = kSentinelName;
+                XN_CHECK_STATUS_EQ(XnMacro_HandlerName(evOob, &nmOob), XN_BAD_PARAM);
+                XN_CHECK_TRUE(nmOob == kSentinelName);   // 失败路径不改写调用方出参
+            }
+            /* 出参为 NULL ⇒ 仍 `XN_BAD_PARAM`（既有判据**未动**）。 */
+            XN_CHECK_STATUS_EQ(XnMacro_HandlerName(XN_EV_STATION, nullptr), XN_BAD_PARAM);
         }
 
         XnThread_Unbind();
