@@ -8,7 +8,8 @@
  *------------------------------------------------------------------------------
  *  说明:
  *      **残料模型在本实现里是什么**：一个**逐列高度场**——毛坯包围盒切成 `nx × ny`
- *      列，每列记"材料顶面 `topZ`"/"已加工基准面 `floorZ`"+ 切过标记；契约的
+ *      列，每列记"材料顶面 `topZ`"/"已加工基准面 `floorZ`"/"该列自身切到的最低面
+ *      `baseZ`"（**双底列**，rev9 / W147）+ 切过标记；契约的
  *      `XnStockProbe.topZ`/`floorZ`/`capThk` **本就是列语义**（`StockQuery.h:112-121`）。
  *      《06 篇》§4.3 的**分层体素 + RLE** 是存储层优化（内部结构未冻结），不冒充。
  *
@@ -34,6 +35,21 @@
  *      ⚠️ **精度 O(cellXY)**（0.25mm）：阶梯壁**不是**精确曲面距离 ⇒ **不得**用它
  *      分辨小于 `cellXY` 的特征。⚠️ **零消费者**：仓内**无生产调用方**（清根族本身
  *      是几何桩）⇒ **本波的实现是"为未来铺路"**，**不是"功能已交付"**。
+ *
+ *      **残料列是「双底列」（rev9 / W147）**：列单元由 `{topZ, floorZ, machined}`
+ *      改为 `{topZ(T), floorZ(F), baseZ(B), machined}`——`T` = **残料总顶**、
+ *      `F` = **本地已加工基准面**（毛坯下界或实测基准）、`B` = **该列自身切到
+ *      的最低面**。**为什么必须分开**：工具"没够到"的**角区列**自身从未被切 ⇒
+ *      `B` = 毛坯底（0），而**邻域**的已加工面已到 30 ⇒ 该列的本地基准面
+ *      `F` = 30 ⇒ **`F ≠ B`** ⇒ 残料帽厚 `T − F` 在角区列上**才有意义**
+ *      （单底列把二者压成一个量 ⇒ 帽厚恒 0 ⇒ **角区残料无处可存**）。
+ *      **零 ABI**：公共头的结构体与既有签名**一字未动**（`B` 是**内部量**，
+ *      **不对外暴露**）⇒ 不触发 D-153 ③；代价是列单元 24 B ⇒ 32 B（+8 B/列）。
+ *      **写面分离**：`TrimColumn` = **回填**（材料只减不增，`T`/`F`/`B` 三者
+ *      同步下移，体积账扣减）；**新增** `XnStockModel_SetFloor` = **抬高基准面**
+ *      （**只写 F**，材料账与体积账一概不动）。
+ *      ⚠️ **零消费者**：`SetFloor` 在本波**无生产调用方**（消费路径是机测量
+ *      回写，下一波接线）⇒ **不是"功能已交付"**。
  *
  *      **契约缺口登记（现象 → 依据 → 处置 → 待裁）**：
  *
@@ -166,12 +182,18 @@
  *          校验）、setup/setup（`XnStockModel` 摘要类型）、setup/stockquery（本层头）
  *  导出:   XnStockModel_Create、XnStockModel_Stats、XnStockModel_SetSource、
  *          XnStockModel_MarkMachinedFace、XnStockModel_MarkMachinedColumn、
- *          XnStockModel_TrimColumn；XnStockQuery_Source / _IsAuthoritative /
+ *          XnStockModel_TrimColumn、XnStockModel_SetFloor；XnStockQuery_Source /
+ *          _IsAuthoritative /
  *          _Info / _Probe / _TopZ / _Thickness / _Machined / _FaceMachined /
  *          _Region / _Corner / _Reach / _WallDist / _Boundary / _LayerContour
  *  不变量: 同一残料状态必给出同一答案（列遍历按索引升序、体积按列序累加）；
  *          `source == XN_STOCKSRC_PREDICTED` 当且仅当 `predicted != 0`；
  *          除 `XN_OVERFLOW` 外，一切失败**不写**出参；残料推进单调（回填拒绝）；
+ *          **双底列（W147）**：`B ≤ F ≤ T`（`B` = 该列自身切到的最低面、
+ *          `F` = 本地已加工基准面、`T` = 残料总顶）⇒ `capThk = T − F ≥ 0`；
+ *          **`SetFloor` 只写 F**：材料账与体积账（`residualVol`/`removedVol`）
+ *          与 `machined` 标记**一概不动**（它记的是"已加工到哪个面"，不是
+ *          "切掉了多少材料"）
  *          **逐列"还有没有料"与体量账同口径**（列顶相对毛坯底面，见说明 ⑥）；
  *          **读出面（`Info`/`Stats`）向外给出的 double 必有限**——被转发的模型
  *          可写字段（包围盒 / 体量）非有限 ⇒ `XN_BAD_PARAM` 且出参未改写
@@ -183,6 +205,29 @@
  *          派生壁暂存区**线程局部**（分区间互不干扰）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev9  W147：**残料列改为「双底列」**（`{T, F, B}`）——列单元
+ *                    由 `{topZ, floorZ, machined}` 改为 `{topZ, floorZ, baseZ,
+ *                    machined}`（**内部量**，24 B ⇒ 32 B）；**公共头的结构体与既有
+ *                    签名一字未动** ⇒ 零公共头布局变更（不触发 D-153 ③）。
+ *                    ① `TrimColumn` 的**下界守卫由 `floorZ` 改为 `baseZ`** ⇒
+ *                    **对今天的数据逐位同**（单底列时期 `B ≡ F`）⇒ 既有断言与
+ *                    既有行为**一条未变**；② **新增写面** `XnStockModel_SetFloor`
+ *                    （**只写 F**：`T`/`B`/`machined`/`residualVol`/`removedVol`
+ *                    一概不动 ⇒ 材料账不变）；③ 查询面**只变语义、不变公式**：
+ *                    `capThk = T − F` 在**角区列上**由"恒 0"变为真值、
+ *                    `floorZ` 在角区列上返回 **F**（不是 `B`）；④ `minPocketR`
+ *                    **不动**（它走 `T` 场 ⇒ 帽会把自己的角藏起来 ⇒ **不可**
+ *                    用于 P6 判据 ⇒ P6 须另用 F 场台阶估计器 ⇒ **本波只做
+ *                    判据的文档化，不实现**）；⑤ P6 的**保守带判据已文档化**
+ *                    （判"角区/未清"：`r_ub = r_est + cellXY < prevToolR`；
+ *                    判"已清"：`r_est ≥ prevToolR`；带内 ⇒ 判"不可清" ⇒
+ *                    **宁可漏清不可过切**；带宽 = 1 格 = `cellXY` = 0.25mm）。
+ *                    ⚠️ **`XnStockQuery_Corner` 仍是诚实桩**，但**桩的原因已
+ *                    收窄**：由"列模型表达不了"改为"**角区列尚无生产者**"
+ *                    （分类路径依赖 XK 的扫掠体求交）+ "记录级聚合不可得"。
+ *                    ⚠️ **零消费者**：`SetFloor` 本波**无生产调用方** ⇒
+ *                    **不是"功能已交付"**。派生壁**行为零变化**（仍走 `T` 场 ⇒
+ *                    壁集与壁距**逐位同**），仅**注记**补"壁含帽的侧面"。
  *      2026-10-21  rev8  W141：**派生壁**（06 篇 §4.2"边界曲线"那半边的**可实现
  *                    子集**）——`XnStockQuery_WallDist`（P4）与
  *                    `XnStockQuery_Boundary`（P5）由**诚实桩**改为**真实实现**。
@@ -399,10 +444,21 @@ bool regionBoxFinite(const XnStockRegion* r)
     return vec3Finite(&r->bbMin) && vec3Finite(&r->bbMax);
 }
 
-/// 残料列（逐列高度场的最小单元）
+/// 残料列（逐列高度场的最小单元；**双底列**，rev9 / W147）
+///
+/// @note **三个高度各司其职**（W147「双底列」）：`topZ`（**T**）= 该列**残料总顶**；
+///       `floorZ`（**F**）= **本地已加工基准面**（毛坯下界或实测基准）；
+///       `baseZ`（**B**）= **该列自身切到的最低面**。
+/// @note **为什么 F 与 B 必须分开**：工具"没够到"的**角区列**自身从未被切 ⇒
+///       `B` = 毛坯底（0），而**邻域**的已加工面已到 30 ⇒ 该列的本地基准面
+///       `F` = 30 ⇒ `F ≠ B` ⇒ 残料帽厚 `T − F` 在角区列上**有意义**
+///       （此前单底列把二者压成一个量 ⇒ 帽厚恒 0 ⇒ 角区残料无处可存）。
+/// @note **`B` 是内部量**（**不对外暴露**）：公共头的结构体**一字未动** ⇒
+///       零公共头布局变更（不触发 D-153 ③）；代价是列单元 24 B ⇒ 32 B。
 struct XnStockColumn {
-    double  topZ;      ///< 该列当前材料顶面高度（工件系 Z，mm）
-    double  floorZ;    ///< 该列已加工基准面高度（工件系 Z，mm）
+    double  topZ;      ///< **T**：该列当前材料顶面高度（工件系 Z，mm）
+    double  floorZ;    ///< **F**：该列**本地已加工基准面**高度（工件系 Z，mm）
+    double  baseZ;     ///< **B**：该列**自身切到的最低面**高度（工件系 Z，mm）
     int32_t machined;  ///< 非 0 = 该列被前序工序切削过
 };
 
@@ -889,10 +945,12 @@ XnStatus XnStockModel_Create(int32_t part, const XnStock* stock, XnArena* arena,
     model->head.bbMin = bbMin;
     model->head.bbMax = bbMax;
     model->head.source = static_cast<int32_t>(XN_STOCKSRC_NONE);        // 待调用方声明
-    // 初始化列：未加工 ⇒ 顶面在毛坯顶、基准面在毛坯底
+    // 初始化列：未加工 ⇒ 顶面在毛坯顶、基准面在毛坯底、该列自身切到的最低面同在毛坯底
+    // （**双底列**，W147：初始 `B = F = bbMin.z`、`T = bbMax.z` ⇒ `capThk` = 毛坯全高）
     for (int64_t k = 0; k < nCol; ++k) {
         cols[k].topZ = bbMax.z;
         cols[k].floorZ = bbMin.z;
+        cols[k].baseZ = bbMin.z;
         cols[k].machined = 0;
     }
     model->head.residualVol = initialVolume(model);
@@ -1045,6 +1103,17 @@ XnStatus XnStockQuery_Info(const XnStockModel* model, XnStockModelInfo* out)
 // **`machined` 的三态**：只有**权威来源**（仿真权威 / 实测）携带该信息；预测
 // 来源与**来源未指定**（`XN_STOCKSRC_NONE`）都不携带 ⇒ `XN_MACHINED_NA`，
 // 调用方不得据此推断"已加工"或"未加工"（文件头说明 ⑦）。
+//
+// **【rev9 / W147 · 双底列】`capThk` 与 `floorZ` 的读法**：
+//   公式**一字未改**（`capThk = col->topZ − col->floorZ`）⇒ **语义变真**：
+//   `floorZ` 现在是**本地已加工基准面 F** ⇒ ① **被 `TrimColumn` 切过的列**：
+//   `T = F` ⇒ `capThk` **仍恒为 0**（既有断言逐位不变）；② **角区列**（自身
+//   未被切、经 `SetFloor` 抬过本地基准面）：`F ≠ B` ⇒ `capThk = T − F` **为真
+//   值**（此前恒 0 ⇒ 角区残料无处可存）；③ **未加工列**：`F` = 毛坯底 ⇒
+//   `capThk` = **毛坯全高**（**事实，不是缺陷**；调用方须先按 `machined` 过滤）。
+//   `out->floorZ` 报的是 **F**（**不是**"该列自身切到的最低面" `B`——那是内部
+//   量，**不对外暴露**）⇒ 角区列上 `floorZ` 报的是**本地基准面**（如 30），
+//   而非该列自身的底面（0）。
 //
 // **【D-88 登记】非有限浮点入参（现象 → 依据 → 处置 → 待裁）**：
 //   现象——`x`/`y` 为 `NaN` 时，`locateColumn` 的下标换算给出的是**未定义
@@ -1392,6 +1461,21 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
 // 只给得出下界估计（见文件头缺口 ③）——用下界去判"前一刀进不去"会**误判**
 // （把其实进得去的地方当成角区），那正是过切的来源。故本入口整体降级。
 //
+// **【rev9 / W147 · 桩的原因已收窄】**——**原因一（列模型）已消解**：双底列
+// （`{T, F, B}`）落地后，**角区残料在模型层已可表达**（`F ≠ B` ⇒ 帽厚
+// `T − F` 在角区列上为真值）⇒ 公共头此前那句"**当前列模型无法表达"已加工面
+// 之上的余料"（角区残料）**"**已不再成立**。
+// **剩余的桩原因（两条，均如实登记）**：
+//   ① **角区列尚无生产者**：分类路径（"哪些列是角区列"）依赖 XK 的**扫掠体
+//      求交** ⇒ XK 未接入 ⇒ **零生产调用方**（本波零消费者登记）。
+//   ② **记录级聚合不可得**：`XnStockCorner` 的 `center` / `normal` / `area` 是
+//      **跨列聚合**的结果（角区是一片列的集合，不是单列）⇒ 属**边界曲线**那
+//      半边 ⇒ **不得**用单列的 `center` / `normal` / `area = 0` 去冒充（那是
+//      **假几何**，与 `XnStockQuery_Boundary` 的"不返回空集合冒充没有壁面"
+//      同类缺陷）。
+// ⇒ ⇒ **判据本身（逐列、充分条件方向、含保守带）已可算**（见公共头的 @note），
+// **但入口仍为诚实桩**（`XN_NOT_IMPLEMENTED`）——**不是"功能已交付"**。
+//
 // 接上边界曲线后要做的事：按列高度场筛出厚度落在窗口内的列 → 对每列求精确
 // 最小内切圆半径 → 半径小于 `minPocketR` 且小于 `prevToolR` 的列聚成角区 →
 // 按面归属输出 `XnStockCorner`（代表点 / 外法向 / 面积）。
@@ -1727,6 +1811,20 @@ XnStatus XnStockModel_MarkMachinedColumn(XnStockModel* model, double x, double y
 // **以下**的材料**不被移除**、**仍在体量账上** —— 这正是"还有没有料"要按
 // **列顶相对毛坯底面**判定的原因（文件头说明 ⑥）。
 //
+// **【rev9 / W147 · 双底列】下界守卫由 `floorZ` 改为 `baseZ`**：
+//   旧——`zFloor < col->floorZ` ⇒ 拒（"低于该列底面"）；新——`zFloor < col->baseZ`
+//   ⇒ 拒（"低于该列**自身**切到的最低面"）。语义从"材料底面"变成"该列自身
+//   被切到的最低面"。**对今天的数据逐位同**（单底列时期 `B ≡ F` 恒成立 ⇒ 既有
+//   断言与既有行为**一条未变**）⇒ **零行为变化**。
+//   **为什么必须分开**：角区列（工具没够到、自身从未被切）经 `SetFloor` 抬高了
+//   **本地基准面 F**（如 30）而自身底面 **B** 仍是 0 ⇒ 若守卫还用 `F`，则"继续
+//   切深到 20"的**合法**推进会被误拒 ⇒ **角区列被永久楔死**（D-93 同族）。
+//   ⇒ 守卫守 **B**（材料只减不增的底线），而 **F** 随本次切深同步下移到
+//   `zFloor`（切到哪，本地基准面就是哪 ⇒ `F ≤ T` 恒成立 ⇒ `capThk ≥ 0`）。
+//   **回滚 ≠ 回填**：回滚是**整列状态的还原**（快照回灌，方向相反）；本入口的
+//   "回填禁令"针对的是**推进方向**的调用（把 `zFloor` 抬到已推进到的高度之上
+//   ⇒ 让残料凭空长回去）⇒ 两者**不是**一回事（公共头同处已补注记）。
+//
 // 体积同步维护：`residualVol` 减去本次移除的量，`removedVol` 加上同一量
 // （按列序累加，保证同一状态同一结果）。⇒ 体量账的口径恒为
 // "**各列材料高度**（列顶 − 毛坯底面）× 单元面积"之和，且
@@ -1768,8 +1866,8 @@ XnStatus XnStockModel_TrimColumn(XnStockModel* model, double x, double y,
         return XN_BAD_PARAM;                      // 列坐标越界
     }
     XnStockColumn* col = columnAt(internal, i, j);
-    if (zFloor < col->floorZ) {
-        return XN_BAD_PARAM;                      // 低于该列底面
+    if (zFloor < col->baseZ) {
+        return XN_BAD_PARAM;                      // 低于该列**自身**切到的最低面（B）
     }
     if (zFloor > col->topZ) {
         return XN_BAD_PARAM;                      // 回填：高于已推进到的高度
@@ -1778,10 +1876,69 @@ XnStatus XnStockModel_TrimColumn(XnStockModel* model, double x, double y,
                            internal->cellXY;
     col->topZ = zFloor;
     col->floorZ = zFloor;
+    col->baseZ = zFloor;
     model->residualVol -= removed;
     model->removedVol += removed;
     if (model->residualVol < 0.0) {
         model->residualVol = 0.0;                // 浮点累计误差的收口（不制造负料）
     }
+    return XN_OK;
+}
+
+// ── 抬高某列的本地已加工基准面（写入面；**不切材料**）─────────────────────────
+//
+// **语义（rev9 / W147）**：把该列的**本地已加工基准面 F**（`floorZ`）抬到 `z`，
+// **材料一概不动** ⇒ `T`（残料总顶）、`B`（该列自身切到的最低面）、`machined`
+// 标记、`residualVol` / `removedVol` **全部不写**。
+//
+// **它表达的是"这里已加工到某个面"的实测事实**，**不是**"这里被切掉了多少材料"
+// ⇒ ⇒ **回滚 ≠ 回填**：`TrimColumn` 是**回填**语义（材料只减不增）；本入口是
+// **抬高基准面**语义（材料量不变）⇒ 两者**不是**一回事。
+//
+// **它不是"自动修正"**（AGENTS.md §3.3）：① **不增加任何材料**（`T` 不动 ⇒
+// 体积账不动）⇒ 不是"补料"；② **不做任何几何判断**（不判"哪列是角区"、不判
+// 半径、不判可达性）⇒ 分类责任仍在 L9（与 `TrimColumn` 同一句话："分类由 L9
+// 判定，本入口只执行已判定的结果"）；③ 写的是**记录**（本地已加工基准面），
+// 不是**运动** ⇒ 不触犯"不自动修正运动"。
+//
+// **守卫（对称、单调、不造料）**：
+//   ① `model == nullptr` / `x`、`y`、`z` 任一**非有限** ⇒ `XN_BAD_PARAM`
+//      （沿用 D-93 / D-102 的非有限拒绝；**校验置于任何落笔之前** ⇒ 失败时
+//      模型**逐字节未改写**）；
+//   ② 列坐标越界（模型外）⇒ `XN_BAD_PARAM`（与 `TrimColumn` 一致）；
+//   ③ `z < col->floorZ`（F）⇒ `XN_BAD_PARAM`（**基准面只能升不能降** ⇒ 禁止
+//      "把基准面拉低"这一回填方向）；
+//   ④ `z > col->topZ`（T）⇒ `XN_BAD_PARAM`（**基准面不得高于该列的材料顶**
+//      ⇒ 否则等于凭空造出一段材料 ⇒ 也会让 `capThk = T − F` 变负）；
+//   ⑤ `z == col->floorZ` ⇒ `XN_OK` 且**无副作用**（幂等，与 `TrimColumn` 一致）。
+//
+// **零消费者（2026-10-21，负责人登记）**：本入口在本波**无生产调用方**（其消费
+// 路径是机测量回写，下一波接线）⇒ **不是"功能已交付"**。
+XnStatus XnStockModel_SetFloor(XnStockModel* model, double x, double y, double z)
+{
+    if (model == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (!pointFinite(x, y) || !std::isfinite(z)) {
+        return XN_BAD_PARAM;                      // 非有限入参：模型一律不动
+    }
+    XnStockModelInternal* internal = internalOf(model);
+    if (internal->magic != kModelMagic) {
+        return XN_BAD_PARAM;
+    }
+    int32_t i = 0;
+    int32_t j = 0;
+    if (!locateColumn(internal, x, y, &i, &j)) {
+        return XN_BAD_PARAM;                      // 列坐标越界
+    }
+    XnStockColumn* col = columnAt(internal, i, j);
+    if (z < col->floorZ) {
+        return XN_BAD_PARAM;                      // 基准面只能升不能降
+    }
+    if (z > col->topZ) {
+        return XN_BAD_PARAM;                      // 不得高于该列的材料顶（不造料）
+    }
+    col->floorZ = z;                             // **只写 F**：T / B / machined /
+                                                // 体积账一概不动
     return XN_OK;
 }

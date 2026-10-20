@@ -1016,7 +1016,7 @@ XnSimAirCutProbe = int32_t (*)(void* ctx, int32_t moveIndex)
 XnSimClashQueryFn = int32_t (*)(void* ctx, const XnSimClashQuery* q, XnSimClashAnswer* ans)
 XnStatus = int32_t
 
-[FUNC] 333
+[FUNC] 334
 XnArchive_AskMarks(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArchiveMark* buf, int32_t cap, int32_t* n)
 XnArchive_Read(const uint8_t* data, int64_t len, const XnFormatLimits* limits, XnArena* arena, XnArchiveContent* out)
 XnArchive_ReplayToMark(const uint8_t* data, int64_t len, int64_t markId, const XnFormatLimits* limits, XnArena* arena, XnArchiveContent* out)
@@ -1262,6 +1262,7 @@ XnStep_ChordHeight(double radius, double chordTol, double* stepOut)
 XnStockModel_Create(int32_t part, const XnStock* stock, XnArena* arena, XnStockModel** out)
 XnStockModel_MarkMachinedColumn(XnStockModel* model, double x, double y)
 XnStockModel_MarkMachinedFace(XnStockModel* model, XnHandle geomSet, int32_t face)
+XnStockModel_SetFloor(XnStockModel* model, double x, double y, double z)
 XnStockModel_SetSource(XnStockModel* model, XnStockSource src)
 XnStockModel_Stats(const XnStockModel* model, XnStockModel* stats)
 XnStockModel_TrimColumn(XnStockModel* model, double x, double y, double zFloor)

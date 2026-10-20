@@ -45,6 +45,20 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev13 W147：并入 **残料列「双底列」**（W147：`{T, F, B}`）与
+ *                    **新增写面** `XnStockModel_SetFloor` 的断言（**并入既有用例**
+ *                    `Unit.ProcessStockModelRuntime`，**未新增用例名字**）：① **角区
+ *                    列**（工具没够到、自身从未被切，而邻域被切到 20）的帽厚由
+ *                    **毛坯全高 30** 变为 **T − F = 10**（**不再是恒 0** ⇒ 角区
+ *                    残料在模型层可表达）；② `SetFloor` **只抬高本地基准面 F** ⇒
+ *                    **残料顶 / 体积账 / 已加工标记一概不动**（逐项钉死）；③
+ *                    **判别性**：角区列的**合法深切**（低于 F、但不低于 B）必须被
+ *                    **接受**（守卫守 **B** ⇒ 否则角区列被永久楔死）；④ `SetFloor`
+ *                    的**五条守卫**（不得拉低 / 不得高于材料顶 / 越界 / 空模型 /
+ *                    非有限）⇒ `XN_BAD_PARAM` 且**模型逐字节未改写**；⑤ 幂等。
+ *                    **既有断言一条未改**（既有的 `capThk` / `floorZ` / 体积账 /
+ *                    坏值次序 / 两处写死 `XN_NOT_IMPLEMENTED` 的 P6 断言**原样
+ *                    保留**）；新段用**独立模型实例** ⇒ 不动既有用例的模型状态。
  *      2026-10-21  rev12 W141：并入 **派生壁**（W141：06 篇 §4.2"边界曲线"那半边的
  *                    **可实现子集**——从**相邻列台阶**导出的**轴对齐阶梯壁**）的断言
  *                    （**并入既有用例** `Unit.ProcessStockModelRuntime`，**未新增用例
@@ -2457,6 +2471,102 @@ XN_TEST(Unit, ProcessStockModelRuntime)
     XN_CHECK_NEAR(legAfter.topZ, 30.0, 1e-12, "未加工列的柱顶仍 = 毛坯顶面");
     XN_CHECK_NEAR(thkAfter, 5.0, 1e-12, "自 z=25 向上量测仍 = 5mm");
     XN_CHECK_NEAR(topZAfter, 30.0, 1e-12, "柱顶高度仍 = 毛坯顶面");
+
+    /* ── ⑱ W147 · 双底列（`{T, F, B}`）：角区残料在**模型层**可表达 ───────────
+     *
+     * 背景（W143′ 规格 + 负责人裁定）：单底列把**本地已加工基准面 F** 与
+     * **该列自身切到的最低面 B** 压成一个量 ⇒ 角区列（工具没够到、自身从未被
+     * 切，而邻域已加工到 20）的帽厚**恒 0** ⇒ **角区残料无处可存**。双底列把
+     * 二者分开 ⇒ 角区列 `F = 20 ≠ B = 0` ⇒ 帽厚 `T − F` 是**真值**。
+     *
+     * 本段用**独立模型实例**（不动既有用例的模型状态 ⇒ **既有断言一条未改**）。
+     * 场景（毛坯 10×20×30，`bbMin` = (−5,−10,0)，`cellXY` = 0.25）：
+     *   列 (20,40)（x ∈ [0,0.25)、y ∈ [0,0.25)）⇒ 被切到 20mm（**邻域**）；
+     *   列 (19,40)（x ∈ [−0.25,0)、y ∈ [0,0.25)）⇒ **角区列**：工具没够到，
+     *     自身从未被切 ⇒ `T` 仍 = 毛坯顶 30、`F` = `B` = 毛坯底 0。
+     */
+    XnStockModel* modelCorner = nullptr;
+    XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arena, &modelCorner));
+    XN_REQUIRE_TRUE(modelCorner != nullptr);
+    XN_CHECK_STATUS(XnStockModel_SetSource(modelCorner, XN_STOCKSRC_MEASURED));
+
+    /* 邻域被切到 20（`TrimColumn` ⇒ 该列 `T = F = B = 20`）。 */
+    XN_CHECK_STATUS(XnStockModel_TrimColumn(modelCorner, 0.0, 0.0, 20.0));
+    /* **角区列**：自身未被切 ⇒ `T` = 毛坯顶、`F` = `B` = 毛坯底 ⇒ 帽厚 = 毛坯全高
+     * （**事实，不是缺陷**；调用方须先按 `machined` 过滤）。 */
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(modelCorner, -0.25, 0.0, &probe));
+    XN_CHECK_NEAR(probe.topZ, 30.0, 1e-12, "角区列：自身未被切 ⇒ 残料总顶 = 毛坯顶");
+    XN_CHECK_NEAR(probe.floorZ, 0.0, 1e-12, "角区列：未被写过 ⇒ 本地基准面 = 毛坯底");
+    XN_CHECK_NEAR(probe.capThk, 30.0, 1e-12, "角区列：未被写过 ⇒ 帽厚 = 毛坯全高");
+
+    /* **SetFloor：只抬高本地基准面 F** ⇒ 帽厚由 30 变 10（**角区残料有值了**），
+     * 而**材料账与体积账一概不动**（它记的是"已加工到哪个面"，不是"切掉多少"）。 */
+    const double volBeforeFloor = modelCorner->residualVol;
+    const double remBeforeFloor = modelCorner->removedVol;
+    XN_CHECK_STATUS(XnStockModel_SetFloor(modelCorner, -0.25, 0.0, 20.0));
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(modelCorner, -0.25, 0.0, &probe));
+    XN_CHECK_NEAR(probe.topZ, 30.0, 1e-12, "SetFloor **不改**残料总顶");
+    XN_CHECK_NEAR(probe.floorZ, 20.0, 1e-12, "SetFloor 抬高**本地基准面 F**");
+    XN_CHECK_NEAR(probe.capThk, 10.0, 1e-12, "角区列的帽厚 = T − F = 10（不再是恒 0）");
+    XN_CHECK_EQ(probe.hasResidual, 1);
+    XN_CHECK_NEAR(modelCorner->residualVol, volBeforeFloor, 1e-12,
+                  "SetFloor **不改**残料体积（材料账不动）");
+    XN_CHECK_NEAR(modelCorner->removedVol, remBeforeFloor, 1e-12,
+                  "SetFloor **不改**已去除体积（材料账不动）");
+    /* 写面**正交**：`machined` 标记也不动（该列从未被标记 ⇒ 仍是 NO）。 */
+    XnMachinedState stFloor = XN_MACHINED_NA;
+    XN_CHECK_STATUS(XnStockQuery_Machined(modelCorner, -0.25, 0.0, &stFloor));
+    XN_CHECK_EQ(static_cast<long long>(stFloor), static_cast<long long>(XN_MACHINED_NO));
+    /* 幂等：重复写同一个基准面不改结果。 */
+    XN_CHECK_STATUS(XnStockModel_SetFloor(modelCorner, -0.25, 0.0, 20.0));
+    XN_CHECK_NEAR(modelCorner->residualVol, volBeforeFloor, 1e-12,
+                  "SetFloor 幂等 ⇒ 残料体积仍不变");
+
+    /* **判别性（撤掉双底列 ⇒ 本断言转红）**：角区列的**合法深切**（`zFloor` 低于
+     * F、但不低于 B）必须被**接受** ⇒ 守卫守的是 **B**（该列自身切到的最低面），
+     * **不是** F（本地基准面）⇒ 否则角区列会被**永久楔死**（D-93 同族）。 */
+    XN_CHECK_STATUS(XnStockModel_TrimColumn(modelCorner, -0.25, 0.0, 10.0));
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(modelCorner, -0.25, 0.0, &probe));
+    XN_CHECK_NEAR(probe.topZ, 10.0, 1e-12, "角区列可继续切深到 10（不被 F 误拒）");
+    XN_CHECK_NEAR(probe.floorZ, 10.0, 1e-12, "切深 ⇒ 本地基准面随切深同步下移");
+    XN_CHECK_NEAR(probe.capThk, 0.0, 0.0, "切到哪 ⇒ 帽厚归零（切过的列恒为 0）");
+    XN_CHECK_EQ(probe.hasResidual, 1);       // 10 > 毛坯底 ⇒ 仍有残料
+    /* 体积账：切深移除 (30 − 10) × 0.0625 = 1.25mm³。 */
+    XN_CHECK_NEAR(modelCorner->residualVol, volBeforeFloor - 1.25, 1e-9,
+                  "切深扣减材料账（SetFloor 不曾扣过）");
+    XN_CHECK_NEAR(modelCorner->removedVol, remBeforeFloor + 1.25, 1e-9,
+                  "切深累加已去除体积");
+
+    /* **SetFloor 的守卫**：① 基准面只能升不能降；② 不得高于该列的材料顶（否则
+     * 凭空造料）；③ 越界坐标 / 空模型 / 非有限入参一律拒 ⇒ **失败路径不改写
+     * 模型**（模型与出参逐字节未变）。 */
+    XN_CHECK_STATUS_EQ(XnStockModel_SetFloor(modelCorner, 0.0, 0.0, 10.0),
+                        XN_BAD_PARAM);       // 低于该列当前 F = 20 ⇒ 拒（不得拉低）
+    XN_CHECK_STATUS_EQ(XnStockModel_SetFloor(modelCorner, 0.0, 0.0, 25.0),
+                        XN_BAD_PARAM);       // 高于该列材料顶 T = 20 ⇒ 拒（不造料）
+    XN_CHECK_STATUS_EQ(XnStockModel_SetFloor(modelCorner, 100.0, 100.0, 10.0),
+                        XN_BAD_PARAM);       // 列坐标越界 ⇒ 拒
+    XN_CHECK_STATUS_EQ(XnStockModel_SetFloor(nullptr, 0.0, 0.0, 10.0),
+                        XN_BAD_PARAM);       // 空模型 ⇒ 拒
+    XN_CHECK_STATUS_EQ(XnStockModel_SetFloor(modelCorner, -0.25, 0.0, nanVal),
+                        XN_BAD_PARAM);       // 非有限高度 ⇒ 拒（D-88 / D-102 ①）
+    XN_CHECK_STATUS_EQ(XnStockModel_SetFloor(modelCorner, nanVal, 0.0, 10.0),
+                        XN_BAD_PARAM);       // 非有限坐标 ⇒ 拒
+    /* 坏值调用**之后**，模型与合法查询结果**逐位未变**（失败路径不改写出参）。 */
+    XN_CHECK_NEAR(modelCorner->residualVol, volBeforeFloor - 1.25, 1e-9,
+                  "SetFloor 的坏值调用未改写残料体积");
+    probe.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+    XN_CHECK_STATUS(XnStockQuery_Probe(modelCorner, -0.25, 0.0, &probe));
+    XN_CHECK_NEAR(probe.topZ, 10.0, 1e-12, "SetFloor 的坏值调用未改写残料总顶");
+    XN_CHECK_NEAR(probe.floorZ, 10.0, 1e-12, "SetFloor 的坏值调用未改写本地基准面");
+    XN_CHECK_NEAR(probe.capThk, 0.0, 0.0, "SetFloor 的坏值调用未改写帽厚");
+    /* 幂等（写回同一个高度 ⇒ `XN_OK` 且无副作用）。 */
+    XN_CHECK_STATUS(XnStockModel_SetFloor(modelCorner, -0.25, 0.0, 10.0));
+    XN_CHECK_NEAR(modelCorner->residualVol, volBeforeFloor - 1.25, 1e-9,
+                  "SetFloor 幂等 ⇒ 残料体积仍不变");
 
     /* ── ⑯ 派生壁（W141）：P5 取壁集 / P4 沿方向量壁距 ───────────────────────
      *
