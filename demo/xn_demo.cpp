@@ -16,8 +16,9 @@
  *           - 非有限进给在**IR 写入门**被拒，且刀路**长度逐字节未变** ⇒ 不会
  *             静默产出一份"没有 F 字"的程序；
  *           - 连刀后 Move 数**多于**输入 ⇒ Motion 层确实补了抬刀/横移段。
- *        ③ **不证明**：依赖 XK 真实几何的路径（实体/网格毛坯、真实零件过切校核）
- *           在本 demo 里**如实显示为"未执行 / 覆盖位未置位"**，绝不假装通过。
+ *        ③ **不证明**：依赖 XK 真实几何的路径（实体/网格毛坯、**工件成品面**过切）
+ *           在本 demo 里**如实显示为"未执行 / 覆盖位未置位 / nSkipped ≥ 1"**，
+ *           绝不假装通过；**毛坯边界过切**这一类**真能跑**（且带"能报出"的越界探针）。
  *
  *      **为何用方料毛坯**：`XN_STOCK_BLOCK` 由引擎原生解析（不经 XK）⇒ demo 在
  *      **无 XK** 构型下也能完整跑通几何无关的那条链（刀路/连刀/后处理/工时/材料）。
@@ -43,6 +44,7 @@
 #include "XN/Post/Post.h"
 #include "XN/Setup/Setup.h"
 #include "XN/Setup/StockQuery.h"
+#include "XN/Sim/Clash.h"
 #include "XN/Sim/Material.h"
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Time.h"
@@ -164,8 +166,12 @@ int32_t BuildZigzag(XnToolpath* tp, double z, double feed, int32_t nLanes, doubl
     int32_t n = 0;
     for (int32_t i = 0; i < nLanes; ++i) {
         const double y = y0 + (y1 - y0) * static_cast<double>(i) / static_cast<double>(nLanes - 1);
-        const double x0 = (i % 2 == 0) ? 2.0 : 18.0;
-        const double x1 = (i % 2 == 0) ? 18.0 : 2.0;
+        /* X 范围取 −10..10 ⇒ **Ø10 刀刃（±5）完全在毛坯内部**（毛坯 XY 以原点
+         * 为中心，见步骤 [2] 打印的包络）⇒ 合法路径零命中。
+         * ⚠️ 毛坯的 XY 是**以原点为中心**、Z 从**底面**起算（本步骤打印的包络即
+         * 判据的真值）⇒ 刀路坐标必须按它算，否则刀会走在毛坯之外。 */
+        const double x0 = (i % 2 == 0) ? -10.0 : 10.0;
+        const double x1 = (i % 2 == 0) ? 10.0 : -10.0;
         const XnMove cut0 = MakeMove(XN_MOVE_FEED, x0, y, z, feed);
         const XnMove cut1 = MakeMove(XN_MOVE_FEED, x1, y, z, feed);
         if (XnToolpath_Push(tp, &cut0) != XN_OK || XnToolpath_Push(tp, &cut1) != XN_OK) {
@@ -217,7 +223,7 @@ int main()
     std::memset(&stock, 0, sizeof(stock));
     stock.type = XN_STOCK_BLOCK;
     stock.frame = BaseFrame();
-    stock.size = XnVec3{ 20.0, 20.0, 10.0 };
+    stock.size = XnVec3{ 40.0, 40.0, 10.0 };
     stock.solid = XN_HANDLE_NULL;
     XnHandle stockH = XN_HANDLE_NULL;
     XnStatus st = XnStock_Build(partId, &stock, arena, &stockH);
@@ -247,7 +253,9 @@ int main()
         }
         std::printf("      毛坯实体 OK · 残料模型 OK · 网格 %d×%d · 单元格 %.2f mm\n",
                     info.nx, info.ny, info.cellXY);
-        std::printf("      原始体积 = %.3f mm³（= 20×20×10）\n", 20.0 * 20.0 * 10.0);
+        std::printf("      过切判据用的毛坯包络：bbMin = (%.3f, %.3f, %.3f) · bbMax = (%.3f, %.3f, %.3f)\n",
+                    info.bbMin.x, info.bbMin.y, info.bbMin.z, info.bbMax.x, info.bbMax.y, info.bbMax.z);
+        std::printf("      原始体积 = %.3f mm³（= 40×40×10）\n", 40.0 * 40.0 * 10.0);
     }
 
     // ── [3] 刀具与机床 ────────────────────────────────────────────────────
@@ -324,8 +332,8 @@ int main()
     }
     /* **输入流 = 两段纯切削**（连刀的过渡段由算法自己补 ⇒ 才看得出连刀的贡献），
      * 且**块计划精确平铺**输入流（`XnLink_Connect` 的契约：块首尾相接、覆盖全流）。*/
-    const int32_t nLayer1 = BuildZigzag(tp, 8.0, kFeed, 2, 5.0, 12.0);
-    const int32_t nLayer2 = BuildZigzag(tp, 3.0, kFeed, 2, 12.0, 5.0);
+    const int32_t nLayer1 = BuildZigzag(tp, 8.0, kFeed, 2, -8.0, 8.0);
+    const int32_t nLayer2 = BuildZigzag(tp, 3.0, kFeed, 2, 8.0, -8.0);
     const int32_t nMovesIn = XnToolpath_Count(tp);
     std::printf("      刀路写入 OK：%d 条 Move（第 1 层 %d 条 + 第 2 层 %d 条纯切削）\n",
                 nMovesIn, nLayer1, nLayer2);
@@ -617,17 +625,60 @@ int main()
     XnSimReport gouge;
     std::memset(&gouge, 0, sizeof(gouge));
     gouge.structSize = static_cast<int32_t>(sizeof(XnSimReport));
-    st = XnSim_CheckGouge(partId, linked, &simOpts, hits, &gouge);
-    if (st != XN_OK) {
-        std::printf("      过切校核未执行：%s（**如实报告，不假装通过**）\n", StatusName(st));
+    if (model == nullptr) {
+        std::printf("      过切校核未执行：无残料模型（几何内核未接入）⇒ **诚实降级**\n");
     } else {
-        std::printf("      过切校核：命中 %d（过切 %d / 碰撞 %d）· 最大过切深度 %.4f mm\n",
-                    gouge.nHits, gouge.nGouge, gouge.nClash, gouge.maxGouge);
-        std::printf("            覆盖位 = 0x%08x%s\n", gouge.coverage,
-                    (gouge.coverage == 0u) ? "（**一个检查都没执行** ⇒ 不得读成\"检查过且干净\"）" : "");
-        if (gouge.coverage == 0u) {
-            std::printf("            跳过 %d 项（能力缺失）——本 demo 不为未执行的检查背书\n",
-                        gouge.nSkipped);
+        st = XnSim_CheckGougeEx(partId, linked, model, toolH, &simOpts, hits, &gouge);
+        /* **"检出过切"是"执行成功且检出了问题"**，不是"执行失败"（AGENTS §3.3：
+         * 检出问题 ≠ 执行失败）⇒ 报告照常读，**不**当成未执行。 */
+        if (st != XN_OK && st != XN_SIM_GOUGE_FOUND) {
+            std::printf("      过切校核未执行：%s（%d）（**如实报告，不假装通过**）\n",
+                        StatusName(st), static_cast<int>(st));
+        } else {
+            std::printf("      过切校核（**已执行**）：命中 %d（过切 %d）· 最大过切深度 %.4f mm\n",
+                        gouge.nHits, gouge.nGouge, gouge.maxGouge);
+            std::printf("            覆盖位 = 0x%08x（**已判定**的类）· 跳过 %d 项（**未判定**的类）\n",
+                        gouge.coverage, gouge.nSkipped);
+            Check((gouge.coverage & XN_CLASHCOV_GOUGE_STOCK) != 0u,
+                  "过切校核**确实执行过**（覆盖位置位 ⇒ 不把\"没命中\"读成\"没检查\"）");
+            Check(gouge.nSkipped >= 1,
+                  "**未判定**的类（工件成品面过切）如实计入 nSkipped ⇒ 不把\"没命中\"读成\"没切坏\"");
+            Check(gouge.nGouge == 0, "本场景刀刃未越出毛坯边界 ⇒ 零命中（合法路径）");
+        }
+        /* **"能报出"探针**：把刀尖放到毛坯之外（X = 30 ⇒ Ø10 刀刃圆盘落在
+         * 20 mm 毛坯之外）⇒ **必须**命中 ⇒ 证明这个检查**不是恒零的空检查**。 */
+        {
+            /* 三个探针（毛坯 XY 以原点为���心 ⇒ 半宽 20）：
+             * ① **贴边**（刀尖 X=15 ⇒ 刀刃 10..20 **恰好贴住**边界）⇒ **不命中**
+             *    （贴边是正常加工状态，判成过切会产生大量假阳性）；
+             * ② **出界**（刀尖 X=18 ⇒ 刀刃 13..23）⇒ 命中；
+             * ③ **远出界**（刀尖 X=30）⇒ 命中且更深。 */
+            struct Probe { const char* name; double x; bool expectHit; };
+            const Probe probes[3] = {
+                {"贴边（X=15 ⇒ 刀刃 10..20 恰好贴住）", 15.0, false},
+                {"出界（X=18 ⇒ 刀刃 13..23 越出）", 18.0, true},
+                {"远出界（X=30）", 30.0, true},
+            };
+            for (int pi = 0; pi < 3; ++pi) {
+                XnToolpath* tpP = nullptr;
+                XnToolpath_Create(arena, &tpP);
+                /* Z 取 8（**在材料内部**）⇒ 隔离 **XY 侧**判据（若给 −2 则刀尖在
+                 * 毛坯**底面之下** ⇒ 会命中"穿出底面"那一类 ⇒ 测的就不是 XY 了）。 */
+                const XnMove pm = MakeMove(XN_MOVE_FEED, probes[pi].x, 0.0, 8.0, kFeed);
+                XnToolpath_Push(tpP, &pm);
+                XnSimReport pr;
+                std::memset(&pr, 0, sizeof(pr));
+                pr.structSize = static_cast<int32_t>(sizeof(XnSimReport));
+                const XnStatus sp = XnSim_CheckGougeEx(partId, tpP, model, toolH, &simOpts, hits, &pr);
+                std::printf("      探针 %s：%s · 命中 %d · 深度 %.4f mm\n",
+                            probes[pi].name, StatusName(sp), pr.nHits, pr.maxGouge);
+                const bool got = (sp == XN_OK || sp == XN_SIM_GOUGE_FOUND) && (pr.nGouge >= 1);
+                if (probes[pi].expectHit) {
+                    Check(got, "刀刃**越出毛坯边界**能被检出（检查非空转、判据真的在咬）");
+                } else {
+                    Check(!got, "**贴边不算越界**（正常加工状态不报过切 ⇒ 不制造假阳性）");
+                }
+            }
         }
     }
 
