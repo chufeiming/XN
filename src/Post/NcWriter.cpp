@@ -87,6 +87,13 @@
  *  线程:   ctx-confined（写出器实例由调用方独占；方言表只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev8  **W170：定点量化与生效 decimals 的算式提成共享实现**
+ *                     （层内内部头 `<Post/Format.h>`）——① `FormatValue` 的量化算术
+ *                     改调共享实现（**语义逐条不变** ⇒ NC 产出**逐字节不变**）；
+ *                     ② 生效 decimals 的算式与两道检查改调共享实现 ⇒ 与判据侧
+ *                     （钻削支路的旋转模态判据）**共用同一份** ⇒ 「写出的分辨率」
+ *                     与「比较用的分辨率」**不可能**分叉。**既有入口与既有结构体
+ *                     一个字节未改** ⇒ 零 ABI。
  *      2026-10-21  rev7  **块的字数组缺失 ⇒ 响亮失败**（W138）：`XnNcWriter_Append`
  *                     新增一条**新增覆盖**——`nWords > 0` 而 `words == nullptr` ⇒
  *                     `XN_BAD_PARAM`（**与既有的非法输入口径同款**：形参为 NULL /
@@ -149,6 +156,8 @@
 #include "XN/Post/NcWriter.h"
 #include "XN/Post/Post.h"
 
+#include <Post/Format.h>
+
 #include <math.h>
 #include <string.h>
 
@@ -179,8 +188,8 @@ namespace {
 constexpr int64_t kChunkData = 4096;   ///< 文本缓冲初始容量（字节）
 constexpr int64_t kInfoChunk = 32;     ///< 块摘要数组初始容量（元素数）
 constexpr int32_t kMaxWords = 48;      ///< 单块最大词数（防御上限）
-constexpr int32_t kMaxDecimals = 6;    ///< 小数位上限（与方言 `decimalsMax` 同域）
-constexpr int32_t kMinDecimals = 2;    ///< 小数位下限（方言契约）
+// ★ 小数位上下限**不再本地定义**：它们与定点量化、生效 decimals 的算式同属
+//   `<Post/Format.h>`（层内内部头）⇒ **只有一份** ⇒ 两侧**不可能**漂移。
 constexpr double kUnitInch = 25.4;     ///< 毫米→英寸换算因子
 constexpr double kEps = 1e-6;          ///< 等价性比较容差（`NcWriter.h` 的 1e-6）
 constexpr double kGeomTol = 1e-3;      ///< 圆弧几何自洽容差（mm）
@@ -307,28 +316,26 @@ int32_t WriteU64(char* buf, uint64_t v) {
 /// @param decimals 小数位（0 = 整数）。
 /// @param integral 非 0 = 强制整数输出（忽略 decimals）。
 /// @return 写入字符数；0 = 失败（值非有限或越界）。
+/// @note ★ **W170**：量化算术**不再本地实现** ⇒ 改调共享实现
+///       （`<Post/Format.h>` 的 `xn_post_format::Quantize`）⇒ 「写出的文本」与
+///       「判据侧比较用的量化值」**在算术层面就是同一次计算** ⇒ **不可能漂移**。
+///       **既有语义逐条保持不变**：① 非有限 ⇒ 失败（返回 0）；② `dec` 越界 ⇒
+///       失败；③ **先乘后舍**；④ **逢半远离零**；⑤ **负零归一**（舍入后幅值为 0
+///       ⇒ 不带负号）；⑥ **小数位恒定**（补零 ⇒ 同值不会异形）。
+///       ⇒ **NC 产出逐字节不变**（本波以 demo 的 sha256 逐字节对照证明）。
 int32_t FormatValue(char* buf, int32_t cap, double value, int32_t decimals,
                     int32_t integral) {
-    if (!isfinite(value)) {
+    const int32_t dec = integral ? 0 : decimals;
+    xn_post_format::XnPostFixed fx;
+    if (xn_post_format::Quantize(value, dec, &fx) == 0) {
         return 0;
     }
-    int32_t dec = integral ? 0 : decimals;
-    if (dec < 0 || dec > kMaxDecimals) {
-        return 0;
-    }
-    int64_t p10 = 1;
-    for (int32_t i = 0; i < dec; ++i) {
-        p10 *= 10;
-    }
-    double scaled = value * static_cast<double>(p10);
-    if (scaled > 9.0e15 || scaled < -9.0e15) {
-        return 0;
-    }
-    double mag = (scaled < 0.0) ? -scaled : scaled;
-    int64_t n = static_cast<int64_t>(mag + 0.5);
-    int32_t neg = (scaled < 0.0 && n != 0) ? 1 : 0;
-    uint64_t ip = static_cast<uint64_t>(n / p10);
-    uint64_t fp = static_cast<uint64_t>(n - (n / p10) * p10);
+    // 量化值 `units` 是**带符号**的；幅值取绝对值（负零已在量化时归一 ⇒ 0）。
+    const int32_t neg = (fx.units < 0) ? 1 : 0;
+    const uint64_t n = static_cast<uint64_t>(neg ? -fx.units : fx.units);
+    const uint64_t p10 = static_cast<uint64_t>(fx.scale);
+    const uint64_t ip = n / p10;
+    uint64_t fp = n - (n / p10) * p10;
 
     int32_t k = 0;
     if (neg != 0) {
@@ -973,7 +980,7 @@ extern "C" XnStatus XnNcWriter_Create(XnArena* arena, XnNcWriter** out) {
     }
     w->arena = arena;
     w->dialect = nullptr;
-    w->decimals = kMinDecimals;
+    w->decimals = xn_post_format::kMinDecimals;
     w->maxLen = 0;
     w->lineNo = 0;
     w->noStart = 1;
@@ -1036,12 +1043,13 @@ extern "C" XnStatus XnNcWriter_Begin(XnNcWriter* w, const XnDialectTable* dialec
         o.reserved2 = 0;
     }
     // 小数位：选项优先，其次方言默认；越界按"控制器表达不了"报不可表达。
-    int32_t dec = (o.decimals > 0) ? o.decimals : dialect->decimals;
-    if ((dec < kMinDecimals) || (dec > kMaxDecimals)) {
-        return XN_BAD_PARAM;
-    }
-    if ((dialect->decimalsMax > 0) && (dec > dialect->decimalsMax)) {
-        return XN_POST_UNREPRESENTABLE;
+    // ★ **W170**：算式与两道检查**改调共享实现**（`<Post/Format.h>` 的
+    //   `xn_post_format::EffectiveDecimals`）⇒ 与判据侧（G2）**共用同一份**
+    //   ⇒ 「写出的分辨率」与「比较用的分辨率」**不可能**分叉。
+    int32_t dec = 0;
+    const XnStatus decSt = xn_post_format::EffectiveDecimals(o.decimals, dialect, &dec);
+    if (!XN_SUCCEEDED(decSt)) {
+        return decSt;
     }
     w->dialect = dialect;
     w->decimals = dec;

@@ -206,6 +206,17 @@
  *  线程:   ctx-confined（状态机实例由调用方独占；方言表与机床句柄只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev14 **G2 的「一致」判据改为按控制器分辨率量化后相等**
+ *              （W170 / D-197 ⑤①）：钻削支路的旋转模态继承判据由**未舍入的浮点
+ *              逐位相等**改为「**两侧用生效 decimals 量化成整数后精确相等**」。
+ *              口径 = 「一致」⟺ **控制器分辨不出**（两个角渲染成**同一段文本**）
+ *              ⇒ **零 fail-open 窗口**（不存在「控制器看得见差异却被放过」的
+ *              点）；量化算术与生效 decimals 的算式**改调共享实现**
+ *              （`<Post/Format.h>`）⇒ 与写出器**同源** ⇒ 不可能漂移。
+ *              **未改**：`rotVal` 仍存**未舍入**的原始 double（量化在**比较时**
+ *              做）；`RotaryCount == -1`（**不可知**）**仍不据此报错**；生效
+ *              decimals 越界仍**在写出器 Begin 期早失败**（错误码次序不变）。
+ *              **既有入口与既有结构体一个字节未改** ⇒ 零 ABI。
  *      2026-10-21  rev13 **补偿号 `D` 的两处缺陷**（W160 / D-191 ⑦）：① **取值滞后**
  *                    （D-a）：补偿号改取该 Move 的**有效刀号**（`EffectiveTool`，与模态
  *                    事件的 `mev.tool` **同源**）⇒ 不再取**上一状态**的 `em->tool` ⇒
@@ -353,6 +364,8 @@
 #include "XN/Post/Modal.h"
 #include "XN/Post/NcWriter.h"
 #include "XN/Post/Post.h"
+
+#include <Post/Format.h>
 
 #include <math.h>
 #include <string.h>
@@ -1602,8 +1615,10 @@ XnStatus BuildArc(XnEmitter* em, const XnMove* mv, XnWordList* l,
 ///          - 机床**无旋转关节**（0 个）⇒ 旋转模态**不适用** ⇒ 放行；
 ///          - **从未发出过**旋转字 ⇒ 控制器的初始旋转位姿**不可假定**（本层既有
 ///            纪律："控制器的初态不可假定"）⇒ 报错（W163 的 D1：首块即钻孔）；
-///          - 已发出的旋转字与所需姿态**逐轴不相等** ⇒ 模态继承给不出所需姿态 ⇒
-///            报错。
+///          - 已发出的旋转字与所需姿态**按控制器分辨率量化后不相等** ⇒ 模态继承
+///            给不出所需姿态 ⇒ 报错（W170：**不再**用未舍入的浮点逐位相等 ⇒
+///            渲染后同文本的两个角不再被误拒；**量化相等** ⇔ 控制器分辨不出 ⇒
+///            **零 fail-open 窗口**）。
 /// @note **零告警不变**：一致时**一个字都不多写**（本块依旧**不写**旋转字）⇒ 既有
 ///       产出**逐字节不变**。
 /// @note **不静默钳位**：不一致时**报错**而非"补写旋转字"或"改用当前位姿"（铁律）。
@@ -1639,8 +1654,54 @@ XnStatus CheckCycleRotary(XnEmitter* em, const XnMove* mv) {
         em->fault = XN_POST_LIMIT;                    // 已发出的位姿不完整
         return XN_POST_UNREPRESENTABLE;
     }
+    /* ── **G2 的"一致"判据**：按**控制器分辨率**量化后精确相等（W170）───────────
+     *
+     * **口径**（D-197 ⑤①）：「一致」⟺ **控制器分辨不出**（两个角渲染成**同一段
+     * 文本**）⇒ 判据 = **两侧用生效 decimals 量化成整数后精确相等**。
+     *
+     * **为什么不能是别的**（安全论证**靠结构、不靠量级**）：
+     *   - **未舍入的浮点相等**（改前）⇒ 把**渲染后同文本**的两个角判成不一致 ⇒
+     *     **误拒合法程序**（假报错：控制器看得见的是同一个姿态）；
+     *   - **容差** ⇒ 留出一个「控制器**看得见**差异却被放过」的**窗口**
+     *     ⇒ **fail-open**（钻孔在**错误位姿**执行 ⇒ 过切/撞机）⇒ **一律禁止**；
+     *   - **量化后精确相等** ⇒ 窗口 = **0** ⇒ 不存在「控制器看得见却放过」的点。
+     *
+     * **量化必须与写出器同源**：`xn_post_format::Quantize` 就是写出器
+     * `FormatValue` 用的那一份算术（`<Post/Format.h>`）⇒ 「比较用的量化值」与
+     * 「写进 NC 的文本」**在算术层面就是同一次计算** ⇒ 不可能漂移。
+     * **生效 decimals 也同源**：`xn_post_format::EffectiveDecimals` 就是写出器
+     * `XnNcWriter_Begin` 固化分辨率时用的那一份算式 ⇒ 与写出器**喂同一对入参**
+     * （`em->opts.decimals` == 写出器收到的 `o.decimals`；`em->dialect` == 写出器
+     * 收到的方言表）⇒ 两处算出的分辨率**不可能不同**。
+     *
+     * **四条边界**：
+     *   ① **非有限**（NaN/Inf）⇒ 量化失败 ⇒ 判「不一致」⇒ **fail-closed**
+     *      （与写出器的行为一致：`FormatValue` 对非有限返回失败 ⇒ 整块
+     *      `XN_POST_UNREPRESENTABLE`；**不得**因此放过）；
+     *   ② **负零** ⇒ 量化后**都是 0** ⇒ 判「一致」⇒ 与写出器渲染出的
+     *      **同一段文本**相符（`-0.0004` 在 3 位下渲染成 `0.000`）；
+     *   ③ **旋转关节数不可知**（`RotaryCount == -1`）⇒ **不据此报错**
+     *      （"不可知" ≠ "不可表达"）⇒ 本判据**不新增**任何基于它的错误；
+     *   ④ **生效 decimals 越界** ⇒ **在写出器 Begin 期就整次翻译早失败**
+     *      （`XN_BAD_PARAM` / `XN_POST_UNREPRESENTABLE`）⇒ **本函数根本不会被
+     *      调到** ⇒ **不会**产生第二个错误码（错误码次序不变）。
+     */
+    int32_t dec = 0;
+    if (!XN_SUCCEEDED(xn_post_format::EffectiveDecimals(em->opts.decimals, em->dialect,
+                                                         &dec))) {
+        /* ★ 理论不可达（写出器 Begin 已用**同一个函数**校验过同一对入参）
+         *   ⇒ 若真到这里 ⇒ **fail-closed**（保守方向：宁可误拒，不可放过）。 */
+        em->fault = XN_POST_LIMIT;
+        return XN_POST_UNREPRESENTABLE;
+    }
     for (int32_t i = 0; i < nCap; ++i) {
-        if (em->rotVal[i] != req[i]) {
+        xn_post_format::XnPostFixed fxEm;
+        xn_post_format::XnPostFixed fxReq;
+        const int32_t okEm = xn_post_format::Quantize(em->rotVal[i], dec, &fxEm);
+        const int32_t okReq = xn_post_format::Quantize(req[i], dec, &fxReq);
+        /* 量化失败（**非有限**等）⇒ 判「不一致」⇒ fail-closed；
+         * 量化成功 ⇒ **带符号**量化值**精确**相等才算一致。 */
+        if ((okEm == 0) || (okReq == 0) || (fxEm.units != fxReq.units)) {
             em->fault = XN_POST_LIMIT;                // 模态继承给不出所需姿态
             return XN_POST_UNREPRESENTABLE;
         }

@@ -155,6 +155,17 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev16 **W170 / D-197 ⑤①：G2 的「一致」判据改为按控制器分辨率
+ *                    量化后相等**——并入既有用例 `Unit.PostNcOutput`（**未新增用例
+ *                    名**），补 ⑧′ 段（**两个方向**逐对断言）与 ⑧″ 段（不可表达
+ *                    ⇒ fail-closed）：⑧′.1 **方向一**（渲染**同文本** ⇒ 假报错 ⇒
+ *                    必须**放行**）：7 对（含跨整数边界 10.9996/11.0004、负零
+ *                    0.0004/-0.0004、dec=2 的 11.0004/11.0005）；⑧′.2 **方向二**
+ *                    （渲染**不同文本** ⇒ 控制器**看得见** ⇒ 必须**报错**）：4 对
+ *                    （含跨量化边界的 straddle 对 11.00049/11.00051 与符号相反对
+ *                    1.0004/-1.0004）；⑧″ 所需角 1e300（量化失败）⇒ **报错**
+ *                    （fail-closed）。**期望值取自探针实测**（`build/wave/w170/
+ *                    probe.cpp`）。**既有断言一条未改**。
  *      2026-10-21  rev15 W160 / D-191 ⑦：**补偿号 `D` 的两处缺陷**（D-a 取值滞后 /
  *                    D-b 不随换刀重发）——并入既有用例 `Unit.PostNcOutput`
  *                    （**未新增用例名**；用例声明清单在 `tests/Framework/TestMain.cpp`），
@@ -4372,6 +4383,151 @@ XN_TEST(Unit, PostNcOutput)
                 rm.b = 22.0;
                 XnMove dm = MakeMove(XN_MOVE_DRILL, 10.0, 0.0, -5.0, 800.0, 1);
                 dm.jointValid = 1;
+                XN_CHECK_STATUS(XnToolpath_Push(dtp, &rm));
+                XN_CHECK_STATUS(XnToolpath_Push(dtp, &dm));
+                XnPostOpts o = MakePostOpts();
+                o.machine = hTT;
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS_EQ(XnPost_Run(hTT, dtp, &o, arena, &r),
+                                   XN_POST_UNREPRESENTABLE);
+                XN_CHECK_EQ(r.fault, XN_POST_LIMIT);
+            }
+
+            /* ── ⑧′ **G2 的「一致」判据：按**控制器分辨率**量化后相等**（W170）──────
+             *
+             * **口径**（D-197 ⑤①）：「一致」⟺ **控制器分辨不出**（两个角渲染成
+             * **同一段文本**）⇒ 判据 = **两侧用生效 decimals 量化成整数后精确
+             * 相等** ⇒ **零 fail-open 窗口**（不存在「控制器看得见差异却被放过」
+             * 的点）。
+             *
+             * **修前**的判据是**未舍入的浮点逐位相等** ⇒ 把**渲染后同文本**的
+             * 两个角判成不一致 ⇒ **误拒合法程序**（假报错）。
+             *
+             * **本段必须同时覆盖两个方向**（否则一个"总是接受"的判据也能骗过测
+             * 试——它会把方向二也一起放过）：
+             *   - **方向一（假报错 ⇒ 现在必须放行）**：两个角**渲染成同一段文本**
+             *     ⇒ 控制器分辨不出 ⇒ 必须**放行**；
+             *   - **方向二（真差异 ⇒ 现在必须仍然被拒）**：两个角**渲染成不同
+             *     文本** ⇒ 控制器**看得见**差异 ⇒ 必须**报错**（**不得**放过）。
+             *
+             * **表里的 `text` 是探针**实测**的控制器所见**（`build/wave/w170/
+             * probe.cpp`，走真实写出器）⇒ 本段的期望值不是"照抄派工单"，而是
+             * **实测值**。
+             *
+             * **机器**：台台机 `hTT`（2 个旋转关节 ⇒ 只写 A/B）。**前置块**（RAPID）
+             * 写旋转字 ⇒ 写出器记下的是**未舍入**的原始角；**钻削块**（DRILL）
+             * **不写**旋转字 ⇒ 靠模态继承 ⇒ 触发 G2 判据。
+             */
+            {
+                struct RotCase {
+                    const char* what;    ///< 该对的说明（失败时据此定位）
+                    double      emitted;  ///< 前置块**写出的**角（未舍入）
+                    double      required; ///< 钻削块**要求**的角（未舍入）
+                    int32_t     decimals; ///< 生效小数位（0 = 用方言默认 3）
+                    bool        accept;   ///< true = 必须放行；false = 必须报错
+                    const char* text;     ///< 前置块渲染出的 A 字（= 控制器所见）
+                };
+                static const RotCase kRot[] = {
+                    /* ── **方向一**：渲染**同文本** ⇒ 控制器分辨不出 ⇒ 必须**放行** ── */
+                    { "dec=3 (11.0000, 11.0004)",  11.0000,  11.0004,  0, true,
+                      "A11.000" },
+                    { "dec=3 (10.9996, 11.0004)",  10.9996,  11.0004,  0, true,
+                      "A11.000" },
+                    { "dec=3 (11.0004, 10.9996)",  11.0004,  10.9996,  0, true,
+                      "A11.000" },
+                    { "dec=3 (0.0004, -0.0004)",    0.0004,  -0.0004,  0, true,
+                      "A0.000" },
+                    { "dec=3 (-0.0004, 0.0004)",   -0.0004,   0.0004,  0, true,
+                      "A0.000" },
+                    { "dec=2 (11.0004, 11.0005)",  11.0004,  11.0005,  2, true,
+                      "A11.00" },
+                    { "dec=2 (11.0004, 11.0006)",  11.0004,  11.0006,  2, true,
+                      "A11.00" },
+                    /* ── **方向二**：渲染**不同文本** ⇒ 控制器**看得见** ⇒ 必须**报错** ── */
+                    { "dec=3 (11.0004, 11.0005)",  11.0004,  11.0005,  0, false,
+                      "A11.000" },
+                    { "dec=3 (11.0000, 11.0006)",  11.0000,  11.0006,  0, false,
+                      "A11.000" },
+                    { "dec=3 (11.00049, 11.00051)",11.00049, 11.00051, 0, false,
+                      "A11.000" },
+                    { "dec=3 (1.0004, -1.0004)",    1.0004,  -1.0004,  0, false,
+                      "A1.000" },
+                };
+                for (size_t ci = 0; ci < (sizeof(kRot) / sizeof(kRot[0])); ++ci) {
+                    const RotCase& c = kRot[ci];
+                    XN_NOTE("W170 G2 %s ⇒ 期望%s", c.what, c.accept ? "放行" : "报错");
+                    XnToolpath* dtp = nullptr;
+                    XN_CHECK_STATUS(XnToolpath_Create(arena, &dtp));
+                    XN_REQUIRE_TRUE(dtp != nullptr);
+                    XnMove rm = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0, 1);
+                    rm.jointValid = 1;
+                    rm.a = c.emitted;
+                    rm.b = 22.0;
+                    XnMove dm = MakeMove(XN_MOVE_DRILL, 10.0, 0.0, -5.0, 800.0, 1);
+                    dm.jointValid = 1;
+                    dm.a = c.required;
+                    dm.b = 22.0;
+                    XN_CHECK_STATUS(XnToolpath_Push(dtp, &rm));
+                    XN_CHECK_STATUS(XnToolpath_Push(dtp, &dm));
+                    XnPostOpts o = MakePostOpts();
+                    o.machine = hTT;
+                    o.decimals = c.decimals;
+                    XnPostResult r;
+                    memset(&r, 0, sizeof(r));
+                    r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                    const XnStatus st = XnPost_Run(hTT, dtp, &o, arena, &r);
+                    if (c.accept) {
+                        /* 方向一：控制器**分辨不出** ⇒ 模态继承成立 ⇒ 必须**放行**
+                         * （修前此处**误拒**合法程序 ⇒ 假报错）。 */
+                        XN_CHECK_STATUS_EQ(st, XN_OK);
+                        XN_CHECK_EQ(r.fault, XN_POST_OK);
+                        /* ★ 这里**刻意用 CHECK（不是 REQUIRE）** ⇒ 修前**逐对**判红
+                         *   时**不中止**本用例 ⇒ 11 对**全部**跑到（否则只暴露第一
+                         *   对，看不出"判据整条错在哪"）。 */
+                        XN_CHECK_TRUE(r.text != nullptr);
+                        if (r.text != nullptr) {
+                            XN_CHECK_TRUE(strstr(r.text, c.text) != nullptr);
+                            /* 放行时钻削块**依旧不写**旋转字 ⇒ 靠模态继承。 */
+                            const char* g81 = strstr(r.text, "G81");
+                            XN_CHECK_TRUE(g81 != nullptr);
+                            if (g81 != nullptr) {
+                                bool drillHasRot = false;
+                                for (const char* q = g81; (*q != '\0') && (*q != '\n'); ++q) {
+                                    if ((*q == 'A') || (*q == 'B') || (*q == 'C')) {
+                                        drillHasRot = true;
+                                    }
+                                }
+                                XN_CHECK_TRUE(!drillHasRot);
+                            }
+                        }
+                    } else {
+                        /* 方向二：控制器**看得见**差异 ⇒ 必须**报错**（不得放过 ⇒
+                         * 那就是 fail-open ⇒ 钻孔在错误位姿执行）。 */
+                        XN_CHECK_STATUS_EQ(st, XN_POST_UNREPRESENTABLE);
+                        XN_CHECK_EQ(r.fault, XN_POST_LIMIT);
+                    }
+                }
+            }
+
+            /* ── ⑧″ **G2：所需姿态**不可表达** ⇒ fail-closed**（W170）─────────────
+             * 所需角大到**量化不出来**（1e300：有限，但超出可表达范围）⇒ 量化
+             * 失败 ⇒ 判「不一致」⇒ **报错**。
+             * ★ **方向是保守的**：量化失败**绝不能**被当成"两者相同"而放过
+             * （那正是 fail-open）。 */
+            {
+                XnToolpath* dtp = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &dtp));
+                XN_REQUIRE_TRUE(dtp != nullptr);
+                XnMove rm = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0, 1);
+                rm.jointValid = 1;
+                rm.a = 11.0;
+                rm.b = 22.0;
+                XnMove dm = MakeMove(XN_MOVE_DRILL, 10.0, 0.0, -5.0, 800.0, 1);
+                dm.jointValid = 1;
+                dm.a = 1.0e300;
+                dm.b = 22.0;
                 XN_CHECK_STATUS(XnToolpath_Push(dtp, &rm));
                 XN_CHECK_STATUS(XnToolpath_Push(dtp, &dm));
                 XnPostOpts o = MakePostOpts();
