@@ -185,6 +185,12 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev12 W192（D-203 ④ 2 的 **D5**）：**修线性段"双计下游旋转"**——
+ *                    系数列由 `after[i]·before[i]·dir_i` 改为 **`before[i]·dir_i`**
+ *                    （= FK 对平移角的偏导；下游旋转**不**参与位移的再次旋转）
+ *                    ⇒ STRADDLE / BACK 布局的刀尖位置误差由 2.025068341 /
+ *                    4.747624082 mm 降到 ≤ 1e-6 mm；FRONT（旋转全在平移之前）
+ *                    `after[i] ≡ I` ⇒ **逐位不变**。**零 ABI**（未动公共头）。
  *      2026-10-21  rev11 W184：**修 MIXED（3 旋转关节）旋转解的三处缺陷**——
  *                    ① **单位混用**（`theta` 是**弧度**却被写进**度制**的 `q[]`
  *                    与行程限 ⇒ 关节角小了 57.2958 倍 ⇒ 可解倾角被压到
@@ -2285,43 +2291,26 @@ extern "C" XnStatus XnIk_LinSolve(XnIkLinCtx* ctx)
     p0 = xn_ik::Add(p0, xn_ik::MatApply(r, chain.toolFrame.origin));
 
     // ② 系数列：平移关节 i 对最终刀尖位置的贡献系数
-    //    = (i 之后的旋转连乘) · (i 之前的旋转连乘) · dir_i
-    //    —— 链连乘下，平移量先被"之前的旋转"转到关节 i 的局部系，
-    //       再被"之后的旋转"带到机床系。
-    double after[3][9];
-    {
-        double acc[9];
-        xn_ik::MatIdentity(acc);
-        for (int32_t j = chain.nJoints - 1; j >= 0; --j) {
-            const XnJoint& jt = chain.joints[j];
-            int32_t li = -1;
-            for (int32_t i = 0; i < nLin && i < 3; ++i) {
-                if (linIdx[i] == j) {
-                    li = i;
-                }
-            }
-            if (li >= 0) {
-                for (int32_t i = 0; i < 9; ++i) {
-                    after[li][i] = acc[i];
-                }
-            }
-            if (sEnumRaw(jt.type) != XN_JOINT_LINEAR) {   // **按位取值**（不读枚举值）
-                double rr[9];
-                xn_ik::MatRotAxis(rr, jt.dir, xn_ik::DegToRad(joints[j]));
-                double tmp[9];
-                xn_ik::MatMul(rr, acc, tmp);
-                for (int32_t i = 0; i < 9; ++i) {
-                    acc[i] = tmp[i];
-                }
-            }
-        }
-    }
+    //    = (i 之前的旋转连乘) · dir_i
+    //
+    //    **推导**（《09 篇》§2.1 的链连乘 `T_chain = T_0·T_1·…·T_{n-1}·toolFrame`）：
+    //    平移关节 i 的变换是 `Trans(origin_i) · Trans(q_i·dir_i)` ⇒ 它对刀尖的
+    //    贡献恒为 `R_{<i} · (q_i · dir_i)`（`R_{<i}` = i **之前**的旋转连乘）——
+    //    **下游旋转不参与**：位移随刚体一起带走，不会再被下游旋转转一次。
+    //    ⇒ 系数列（FK 对 q_i 的偏导）**就是** `R_{<i} · dir_i`。
+    //
+    //    ⚠️ **W192（D-203 ④ 2 的 D5）**：改前这里算的是
+    //    `after[i] · before[i] · dir_i`（`after[i]` = i **之后**的旋转连乘）
+    //    ⇒ **双计下游旋转**：旋转关节夹在平移关节之间（STRADDLE）或排在平移关节
+    //    之后（BACK）时 `after[i] ≠ I` ⇒ 系数列被多乘了一个下游旋转 ⇒ 线性解与
+    //    FK **不自洽** ⇒ 刀尖位置系统性错（实测 2.025068341 / 4.747624082 mm）
+    //    ⇒ 求解层的 FK 往返校核（候选淘汰判据）把候选**全部作废** ⇒
+    //    T-H / H-T / H-H 几乎全废（**解不出**，不是给错姿态）。
+    //    FRONT（旋转全在平移之前）`after[i] ≡ I` ⇒ 该布局原本就对 ⇒ **逐位不变**。
     double a[3][3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
     for (int32_t i = 0; i < nLin && i < 3; ++i) {
         const XnVec3 d = chain.joints[linIdx[i]].dir;
-        double mid[9];
-        xn_ik::MatMul(after[i], before[i], mid);
-        const XnVec3 col = xn_ik::MatApply(mid, d);
+        const XnVec3 col = xn_ik::MatApply(before[i], d);
         a[0][i] = col.x;
         a[1][i] = col.y;
         a[2][i] = col.z;

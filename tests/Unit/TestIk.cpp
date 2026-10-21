@@ -336,6 +336,68 @@ XnMachineOpts TableTableOpts()
     return o;
 }
 
+/// 构造 **STRADDLE** 布局的 T-H（台转 + 头摆）机：物理串联序 [旋Y][X][Y][Z][旋X]。
+///
+/// @note 旋转轴**夹在平移块中间**（第一根在平移之前、第二根在平移之后）⇒ 每个
+///       平移关节的「**下游旋转**」非平凡 ⇒ W192 的 D5（线性段双计下游旋转）
+///       在这台机器上**必现**。
+/// @note 旋转轴取 **Y、X**，与离屏探针 `build/wave/w184/probe.cpp` 的 `TH2`
+///       **同构** ⇒ 两边的数字可比。
+XnMachineOpts TableHeadStraddleOpts()
+{
+    XnMachineOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnMachineOpts));
+    o.name = "W192_TH_STRADDLE";
+    o.chain.nJoints = 5;
+    o.chain.joints[0] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+    o.chain.joints[1] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+    o.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+    o.chain.joints[3] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+    o.chain.joints[4] = MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);
+    o.chain.kin = XN_KIN_TABLE_HEAD;
+    o.chain.toolFrame = BaseFrame();
+    o.chain.partFrame = BaseFrame();
+    o.spindle.rpmMin = 100;
+    o.spindle.rpmMax = 10000;
+    o.spindle.powerKw = 15.0;
+    o.spindle.torqueNm = 50.0;
+    o.atc.capacity = 20;
+    o.atc.nStations = 10;
+    o.atc.initSta = 1;
+    return o;
+}
+
+/// 构造 **BACK** 布局的 H-H（双摆动主轴头）机：物理串联序 [X][Y][Z][旋Y][旋X]。
+///
+/// @note 旋转轴**全部排在平移块之后** ⇒ 每个平移关节的「下游旋转」= **全部**
+///       旋转 ⇒ W192 的 D5 在这台机器上误差**最大**（离屏探针实测 4.747624082 mm）。
+/// @note 与离屏探针的 `HH2` **同构** ⇒ 两边的数字可比。
+XnMachineOpts HeadHeadBackOpts()
+{
+    XnMachineOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnMachineOpts));
+    o.name = "W192_HH_BACK";
+    o.chain.nJoints = 5;
+    o.chain.joints[0] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+    o.chain.joints[1] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+    o.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+    o.chain.joints[3] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+    o.chain.joints[4] = MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);
+    o.chain.kin = XN_KIN_HEAD_HEAD;
+    o.chain.toolFrame = BaseFrame();
+    o.chain.partFrame = BaseFrame();
+    o.spindle.rpmMin = 100;
+    o.spindle.rpmMax = 10000;
+    o.spindle.powerKw = 15.0;
+    o.spindle.torqueNm = 50.0;
+    o.atc.capacity = 20;
+    o.atc.nStations = 10;
+    o.atc.initSta = 1;
+    return o;
+}
+
 /// 构造 MIXED（**3 旋转关节**）机：物理串联序 [旋Y][旋X][旋Z][X][Y][Z]。
 ///
 /// @note 三根旋转轴取 **Y、X、Z**（台摆 / 头摆 / 附加轴），与离屏探针
@@ -380,6 +442,58 @@ XnIkOpts BaseIkOpts()
     o.nPrev = 0;       // 长度不符 ⇒ prev 全 0（首刀位）
     o.tolDeg = 0.0;    // <= 0 ⇒ 用默认 0.01
     return o;
+}
+
+/// W192（D5）的**直接**判据：公开 `XnIk_LinSolve` 解出平移 ⇒ 按**链内顺序**装配
+/// 关节角 ⇒ 交给**公开 FK** `XnIk_Forward` ⇒ 看 FK 复现的刀尖与目标差多少。
+///
+/// @param mach 机床句柄。
+/// @param nRot 链内旋转关节数（`rotAngle[]` 按链序填）。
+/// @param target 目标刀尖（机床系，mm）。
+/// @return FK 复现刀尖与目标的距离（mm）；**-1 表示调用链自身失败**（不可解）。
+/// @note 这是**与布局无关**的判决：线性解与 FK 不自洽 ⇒ 位置误差大。
+/// @note 旋转角固定取 **30° / 20°**（与离屏探针 `build/wave/w184/probe.cpp` 的
+///       G8 组**同值** ⇒ 两边的数字可直接对照）。
+double LinSolveFkRoundTrip(XnHandle mach, int32_t nRot, const XnVec3& target)
+{
+    XnMachine mi;
+    memset(&mi, 0, sizeof(mi));
+    if (XnMachine_Ask(mach, &mi) != XN_OK) {
+        return -1.0;
+    }
+    XnIkLinCtx lc;
+    memset(&lc, 0, sizeof(lc));
+    lc.structSize = static_cast<int32_t>(sizeof(XnIkLinCtx));
+    lc.nLin = 3;
+    lc.nRot = nRot;
+    lc.pad0 = 0;
+    lc.chain = &mi.chain;
+    lc.rotAngle[0] = 30.0;          // 链内**第一**根旋转轴
+    lc.rotAngle[1] = 20.0;          // 链内**第二**根旋转轴
+    lc.rotAngle[2] = 0.0;
+    lc.target = target;
+    if (XnIk_LinSolve(&lc) != XN_OK) {
+        return -1.0;
+    }
+    /* 按**链内顺序**装配：旋转取 `rotAngle[链序]`、平移取 `value[链序]`。 */
+    double joints[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    int32_t ro = 0;
+    int32_t lo = 0;
+    for (int32_t j = 0; j < mi.chain.nJoints; ++j) {
+        if (mi.chain.joints[j].type == XN_JOINT_LINEAR) {
+            joints[j] = lc.value[lo];
+            ++lo;
+        } else {
+            joints[j] = lc.rotAngle[ro];
+            ++ro;
+        }
+    }
+    XnVec3 tip;
+    XnAxis axis;
+    if (XnIk_Forward(mach, joints, mi.chain.nJoints, &tip, &axis) != XN_OK) {
+        return -1.0;
+    }
+    return Dist(tip, target);
 }
 
 /// D-88 非有限浮点入参矩阵的断言体（由 `Unit.IkFailureContract` 调用）。
@@ -790,6 +904,141 @@ XN_TEST(Unit, IkFkIkRoundTrip)
                 XN_CHECK_NEAR(r.joints[j], 0.0, 1e-12,
                               "W184 D3：零倾斜 ⇒ 零位候选（三根旋转轴全 0）");
             }
+        }
+    }
+
+    /* ══════════════════════════════════════════════════════════════════════
+     * W192（D-203 ④ 2 的 **D5**）：线性段**双计下游旋转**的回归断言。
+     *
+     * **缺陷**：线性解的系数列曾是 `after[i]·before[i]·dir_i`（`after[i]` = 平移
+     * 关节**之后**的旋转连乘）⇒ **下游旋转被计了两次** ⇒ 线性解与 FK 不自洽。
+     * **FRONT**（旋转全在平移之前）`after[i] ≡ I` ⇒ 该布局原本就对；**STRADDLE**
+     * （旋转夹在平移中间）与 **BACK**（旋转排在平移之后）⇒ 系统性错
+     * （离屏探针实测 2.025068341 / 4.747624082 mm）。
+     *
+     * **判据**（**公开 API**；夹具落在**真正被跑的路径**上）：
+     *   ① **直接**：公开 `XnIk_LinSolve` 解出平移 ⇒ 按链内顺序装配 ⇒ 交给公开
+     *      FK `XnIk_Forward` ⇒ 复现刀尖与目标之差 ≤ 1e-6 mm
+     *      （**改前**：STRADDLE / BACK 必红 ⇒ 这就是 D5 的"牙齿"）。
+     *   ② **端到端**：`XnIk_Solve` 对这两种布局必须**解出**且刀尖还原
+     *      （**改前**：候选被求解层**自己**的 FK 往返校核作废 ⇒ 报
+     *      `XN_IK_NO_SOLUTION` ⇒ 是"解不出"，不是"给错姿态"）。
+     *   ③ 每个解都过**独立** FK 校核（`XnIk_VerifyFk`）⇒ 不给错姿态。
+     * ══════════════════════════════════════════════════════════════════════ */
+    {
+        /* 目标刀尖（机床系，mm）：与离屏探针 `build/wave/w184/probe.cpp` 的 G8 组
+         * **同值** ⇒ 两边的数字可直接对照。 */
+        const XnVec3 tipT{ 10.0, 3.0, -5.0 };
+
+        XnMachineOpts moS = TableHeadStraddleOpts();
+        XnHandle machS = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &moS, &machS));
+        XnMachineOpts moB = HeadHeadBackOpts();
+        XnHandle machB = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &moB, &machB));
+
+        /* ── ① 直接判据（线性解 ↔ 公开 FK 的自洽性）── */
+        const double errS = LinSolveFkRoundTrip(machS, 2, tipT);
+        const double errB = LinSolveFkRoundTrip(machB, 2, tipT);
+        XN_CHECK_NEAR(errS, 0.0, 1e-6,
+                      "W192 D5：STRADDLE（旋转夹在平移中间）的线性解须与 FK 自洽；"
+                      "改前实测 2.025068341 mm");
+        XN_CHECK_NEAR(errB, 0.0, 1e-6,
+                      "W192 D5：BACK（旋转排在平移之后）的线性解须与 FK 自洽；"
+                      "改前实测 4.747624082 mm");
+
+        /* ── ② 端到端：STRADDLE（[旋Y][X][Y][Z][旋X]）── */
+        const double qS[5] = { 20.0, 100.0, 200.0, -50.0, 15.0 };
+        XnVec3 tipS;
+        XnAxis axisS;
+        XN_CHECK_STATUS(XnIk_Forward(machS, qS, 5, &tipS, &axisS));
+        XnIkResult resS;
+        memset(&resS, 0, sizeof(resS));
+        resS.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+        XN_CHECK_STATUS(XnIk_Solve(machS, &tipS, &axisS, &opts, &resS));
+        /* 刀尖还原：把解出的关节角代回**公开 FK**（`XnIkResult` 不带刀尖字段） */
+        XnVec3 tipS2;
+        XnAxis axisS2;
+        XN_CHECK_STATUS(XnIk_Forward(machS, resS.joints, 5, &tipS2, &axisS2));
+        XN_CHECK_NEAR(Dist(tipS2, tipS), 0.0, 1e-6,
+                      "W192 D5：STRADDLE 端到端解的刀尖须还原目标（改前：无解）");
+        XN_CHECK_NEAR(resS.joints[1], 100.0, 1e-9, "W192 D5：STRADDLE 的 X 平移角还原");
+        XN_CHECK_NEAR(resS.joints[2], 200.0, 1e-9, "W192 D5：STRADDLE 的 Y 平移角还原");
+        XN_CHECK_NEAR(resS.joints[3], -50.0, 1e-9, "W192 D5：STRADDLE 的 Z 平移角还原");
+        /* ③ 独立 FK 校核（**不信任**本层自报的 `axisErr`） */
+        XnIkVerify vfS;
+        memset(&vfS, 0, sizeof(vfS));
+        vfS.structSize = static_cast<int32_t>(sizeof(XnIkVerify));
+        vfS.nJoints = 5;
+        vfS.tip = tipS;
+        vfS.axis = axisS;
+        for (int32_t j = 0; j < 5; ++j) {
+            vfS.joints[j] = resS.joints[j];
+        }
+        XN_CHECK_STATUS(XnIk_VerifyFk(machS, &vfS));
+        XN_CHECK_NEAR(vfS.posErr, 0.0, 1e-6, "W192 D5：STRADDLE 的独立 FK 位置误差为 0");
+        XN_CHECK_TRUE(vfS.axisErr <= 0.01);
+
+        /* ── ② 端到端：BACK（[X][Y][Z][旋Y][旋X]）── */
+        const double qB[5] = { 100.0, 200.0, -50.0, 20.0, 15.0 };
+        XnVec3 tipB;
+        XnAxis axisB;
+        XN_CHECK_STATUS(XnIk_Forward(machB, qB, 5, &tipB, &axisB));
+        XnIkResult resB;
+        memset(&resB, 0, sizeof(resB));
+        resB.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+        XN_CHECK_STATUS(XnIk_Solve(machB, &tipB, &axisB, &opts, &resB));
+        XnVec3 tipB2;
+        XnAxis axisB2;
+        XN_CHECK_STATUS(XnIk_Forward(machB, resB.joints, 5, &tipB2, &axisB2));
+        XN_CHECK_NEAR(Dist(tipB2, tipB), 0.0, 1e-6,
+                      "W192 D5：BACK 端到端解的刀尖须还原目标（改前：无解）");
+        XN_CHECK_NEAR(resB.joints[0], 100.0, 1e-9, "W192 D5：BACK 的 X 平移角还原");
+        XN_CHECK_NEAR(resB.joints[1], 200.0, 1e-9, "W192 D5：BACK 的 Y 平移角还原");
+        XN_CHECK_NEAR(resB.joints[2], -50.0, 1e-9, "W192 D5：BACK 的 Z 平移角还原");
+        XnIkVerify vfB;
+        memset(&vfB, 0, sizeof(vfB));
+        vfB.structSize = static_cast<int32_t>(sizeof(XnIkVerify));
+        vfB.nJoints = 5;
+        vfB.tip = tipB;
+        vfB.axis = axisB;
+        for (int32_t j = 0; j < 5; ++j) {
+            vfB.joints[j] = resB.joints[j];
+        }
+        XN_CHECK_STATUS(XnIk_VerifyFk(machB, &vfB));
+        XN_CHECK_NEAR(vfB.posErr, 0.0, 1e-6, "W192 D5：BACK 的独立 FK 位置误差为 0");
+        XN_CHECK_TRUE(vfB.axisErr <= 0.01);
+
+        /* ── ④ **FRONT 逐位不变**的护栏（同一用例内、同一条线性解路径）──
+         * T-T（旋转全在平移之前）的线性解**必须**逐位复现离屏探针的基线
+         * （0x4059000000000000 / 0x4069000000000000 / 0xc049000000000000，
+         * 与本文件 ⑬a′ 的基线同源）⇒ 若本波误扰了 FRONT，这三条**必红**。 */
+        {
+            XnMachineOpts moT = TableTableOpts();
+            XnHandle machT = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnMachine_Create(fx.id, &moT, &machT));
+            XnMachine miT;
+            memset(&miT, 0, sizeof(miT));
+            XN_CHECK_STATUS(XnMachine_Ask(machT, &miT));
+            const double qT[5] = { 10.0, 15.0, 100.0, 200.0, -50.0 };
+            XnVec3 tipT2;
+            XnAxis axisT2;
+            XN_CHECK_STATUS(XnIk_Forward(machT, qT, 5, &tipT2, &axisT2));
+            XnIkLinCtx lcT;
+            memset(&lcT, 0, sizeof(lcT));
+            lcT.structSize = static_cast<int32_t>(sizeof(XnIkLinCtx));
+            lcT.nLin = 3;
+            lcT.nRot = 2;
+            lcT.pad0 = 0;
+            lcT.chain = &miT.chain;
+            lcT.rotAngle[0] = 10.0;
+            lcT.rotAngle[1] = 15.0;
+            lcT.rotAngle[2] = 0.0;
+            lcT.target = tipT2;
+            XN_CHECK_STATUS(XnIk_LinSolve(&lcT));
+            XN_CHECK_NEAR(lcT.value[0], 100.0, 1e-9, "W192：FRONT 的 X 平移角逐位不变");
+            XN_CHECK_NEAR(lcT.value[1], 200.0, 1e-9, "W192：FRONT 的 Y 平移角逐位不变");
+            XN_CHECK_NEAR(lcT.value[2], -50.0, 1e-9, "W192：FRONT 的 Z 平移角逐位不变");
         }
     }
 
