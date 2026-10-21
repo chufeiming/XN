@@ -155,6 +155,15 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev17 **W175 / C-1：`XN_OVERFLOW` 二义由**诊断**消歧（零 ABI）**
+ *                    ——并入既有用例 `Unit.PostDialectCapability`（**未新增用例名**；
+ *                    清单在 `tests/Framework/TestMain.cpp`），补 ㉑ 段：成功 ⇒ **零**
+ *                    诊断；同名 ⇒ `XN_OVERFLOW` ＋ **恰好一条**含"同名"的 WARN
+ *                    （`XN_DIAG_WARN`、status `XN_OK`、**不含**"已满"）；门面
+ *                    `XnPost_RegisterDialect`（**转发**）⇒ **只**一条（**不重复**）。
+ *                    **"表满"路径不在本组**（注册表**进程级全局**、**无清空入口** ⇒
+ *                    填满会**污染其后所有用例**）⇒ 由**独立探针**（专用进程）实测。
+ *                    **既有断言一条未改**。
  *      2026-10-21  rev16 **W170 / D-197 ⑤①：G2 的「一致」判据改为按控制器分辨率
  *                    量化后相等**——并入既有用例 `Unit.PostNcOutput`（**未新增用例
  *                    名**），补 ⑧′ 段（**两个方向**逐对断言）与 ⑧″ 段（不可表达
@@ -1599,6 +1608,61 @@ XN_TEST(Unit, PostDialectCapability)
     XN_CHECK_STATUS_EQ(XnDialect_Find(nullptr, &found), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnDialect_Register(nullptr, mine), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnDialect_Register("w31_nofull", nullptr), XN_BAD_PARAM);
+
+    /* ── W175：`XN_OVERFLOW` 的二义由**诊断**消歧（**诊断不是出参**）────────────
+     * 契约（公共头 `Dialect.h` 的 `XnDialect_Register` @retval）：**同名方言已注册**
+     * 与**方言注册表已满（上限 64）** ⇒ **两条路径共用 `XN_OVERFLOW`** ⇒ 宿主
+     * **无法仅凭返回码**区分这两种失败 ⇒ 本层在**每条**溢出路径上**各发一条 WARN
+     * 诊断**说明原因 ⇒ 宿主**读诊断**即可确认"我注册成功了吗"。
+     * 本组断言四条：① **成功路径零诊断**（成功不得发噪声告警）；② **同名**那条路径
+     * ⇒ **恰好一条**含"同名"的 WARN（**不多不少**）；③ 门面 `XnPost_RegisterDialect`
+     * 是本入口的**公开外壳**（转发）⇒ 诊断**只在底层发一次** ⇒ 宿主**不会**看到
+     * 重复诊断；④ 诊断的**级别/状态码**符合 `XnDiag_Record` 的契约（WARN ⇒ `XN_OK`）。
+     * ⚠️ **诊断缓冲是进程级的** ⇒ 每组断言前先 `XnDiag_Clear()`（只数本组自己触发
+     * 的记录）——沿用本文件既有惯例（见 `CountDiagWarn` 的 @note）。
+     * ⚠️ **"注册表已满"那条路径不在本组**：注册表是**进程级全局**且**无清空入口**
+     * ⇒ 在共享测试进程里把它填到 64 会**污染其后所有用例** ⇒ 该路径由**独立探针**
+     * （专用进程）实测，见 `build/wave/w175/probe_w175.cpp`。 */
+    {
+        XnDiagRecord recs[4];
+        int32_t nRec = 0;
+        int32_t nDrop = 0;
+
+        /* ① 注册**成功** ⇒ **零**诊断（成功路径不得发任何诊断）。 */
+        XnDiag_Clear();
+        XN_CHECK_STATUS(XnDialect_Register("w175_ok", mine));
+        XN_CHECK_STATUS(XnDiag_Read(recs, 4, &nRec, &nDrop));
+        XN_CHECK_EQ(nRec, 0);
+
+        /* ② **同名**再注册 ⇒ `XN_OVERFLOW` ＋ **恰好一条** WARN（含"同名"）。 */
+        XnDiag_Clear();
+        XN_CHECK_STATUS_EQ(XnDialect_Register("w175_ok", mine), XN_OVERFLOW);
+        XN_CHECK_STATUS(XnDiag_Read(recs, 4, &nRec, &nDrop));
+        XN_CHECK_EQ(nRec, 1);                       // **恰好一条**（不多不少）
+        XN_REQUIRE_TRUE(nRec >= 1);
+        XN_REQUIRE_TRUE(recs[0].msg != nullptr);
+        XN_CHECK_EQ(recs[0].level, XN_DIAG_WARN);  // 级别 = WARN
+        XN_CHECK_EQ(recs[0].status, XN_OK);         // WARN 级 ⇒ status 传 XN_OK
+        XN_CHECK_TRUE(strstr(recs[0].msg, "同名") != nullptr);
+        /* "同名"这条**不得**混进"已满"的措辞（否则宿主无法机器判别）。 */
+        XN_CHECK_TRUE(strstr(recs[0].msg, "已满") == nullptr);
+        XN_NOTE("W175 dialect-overflow：同名再注册 ⇒ XN_OVERFLOW ＋ 恰好 1 条 WARN 诊断"
+                "（文本含『同名』）");
+
+        /* ③ 门面 `XnPost_RegisterDialect`（公开外壳，转发）⇒ 诊断**只发一次**
+         *   ⇒ 宿主**不会**看到重复诊断（同一次注册**不得**产生两条诊断）。 */
+        XnDiag_Clear();
+        XN_CHECK_STATUS(XnPost_RegisterDialect("w175_facade", mine));
+        XN_CHECK_STATUS(XnDiag_Read(recs, 4, &nRec, &nDrop));
+        XN_CHECK_EQ(nRec, 0);                       // 门面成功路径同样零诊断
+        XnDiag_Clear();
+        XN_CHECK_STATUS_EQ(XnPost_RegisterDialect("w175_facade", mine), XN_OVERFLOW);
+        XN_CHECK_STATUS(XnDiag_Read(recs, 4, &nRec, &nDrop));
+        XN_CHECK_EQ(nRec, 1);                       // **恰好一条**（门面不重复发）
+        XN_REQUIRE_TRUE(recs[0].msg != nullptr);
+        XN_CHECK_TRUE(strstr(recs[0].msg, "同名") != nullptr);
+        XN_NOTE("W175 dialect-overflow：门面转发 ⇒ 同一次注册**只**一条诊断（无重复）");
+    }
 
     /* ── `XnDialectTable.feedMax` / `rapidMax`：**上限字段的有限性由本入口判** ────
      * 审计结论（D-94 第三类，W88）：这两个 double 此前在**全树**内**只被初始化**

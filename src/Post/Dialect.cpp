@@ -38,6 +38,18 @@
  *      **本层只判"表是否合法"**：上限**如何作用于运动**属写出器的读点（那边才
  *      知道进给值），故本层**不**比较、**不**夹值。
  *
+ *      **`XN_OVERFLOW` 的二义由诊断消歧（零 ABI）**：`XnDialect_Register` 的两条
+ *      失败路径——**同名方言已注册**（不覆盖）与**方言注册表已满**（上限 64）——
+ *      **共用**同一返回码 ⇒ 宿主**无法仅凭返回码**区分 ⇒ "我注册成功了吗"这个问题
+ *      无从回答。本层**返回码不动**（既有 ABI 零漂移、既有调用方的判据零变化）⇒
+ *      改在**两条路径上各发一条 WARN 诊断**说明原因（**诊断不是出参**）⇒ 宿主
+ *      **读诊断**即可区分。**诊断文本是宿主可 grep 的契约面** ⇒ 两条文本各带一个
+ *      **稳定关键词**（"同名" / "已满"＋"上限 64"）且**互不相同** ⇒ 机器可判别；
+ *      文本**不内嵌**会漂的行号/数量（上限 64 是**常量**，由 `static_assert` 与
+ *      `kMaxDialects` 钉死）。**判据顺序固定**（重名先于表满）⇒ 同一输入 ⇒ 同一
+ *      诊断序列（确定性 P6）。**零行为变化**：返回码、注册表内容与
+ *      `XnDialect_Find` 的结果**一字不改**。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① **HEIDENHAIN 的原生对话式程序格式无法由本表结构表达**：该格式用
  *         `L`/`CC`/`C` 块与 `BEGIN PGM`/`END PGM` 头尾，而本表的 `modalRapid`/
@@ -71,7 +83,7 @@
  *         （`XnDialect_Validate` / `XnDialect_Register` 的 @retval **明列**了
  *         "`structSize` 不符"⇒ 该两条路径**仍严格校验**。）
  *------------------------------------------------------------------------------
- *  依赖:   core/status、post/post
+ *  依赖:   core/diag、core/status、post/post
  *  导出:   XnDialect_DefaultOpts、XnDialect_Validate、XnDialect_Register、
  *          XnDialect_Find、XnDialect_Builtin、XnDialect_Capable
  *  不变量: 已注册方言名全局唯一；**重名注册必被拒绝（不覆盖）**；方言表的
@@ -94,7 +106,15 @@
  *                    `XnDialect_Register` 转交本入口 ⇒ 注册路径**同步拒**。
  *                    **既有判据与错误码一字不动**（D-102 ①）；合法表**逐位不变**
  *                    （七张内置表的上限恒为 0.0 = "不限"）。
+ *      2026-10-21  rev5  **W175：`XN_OVERFLOW` 二义由诊断消歧（零 ABI）**——`XnDialect_Register`
+ *                    的两条失败路径（**同名方言已注册** / **方言注册表已满（上限 64）**）
+ *                    **各发一条 WARN 诊断**说明原因（`XnDiag_Record`；**诊断不是出参**）
+ *                    ⇒ 宿主**读诊断**即可区分这两种失败。两条文本各带**稳定关键词**
+ *                    （"同名" / "已满"＋"上限 64"）且**互不相同** ⇒ 机器可判别。
+ *                    **返回码不动**（既有 ABI 零漂移、既有调用方判据零变化）⇒ 注册表
+ *                    内容、`XnDialect_Find` 结果与全部既有判据**一字未改**。
  *============================================================================*/
+#include "XN/Core/Diag.h"
 #include "XN/Core/Status.h"
 #include "XN/Post/Post.h"
 #include "XN/Post/Dialect.h"
@@ -553,6 +573,11 @@ bool TokensOk(const XnDialectToken* toks) {
 
 } // namespace
 
+/* **诊断文本里写死的"上限 64"必须与 `kMaxDialects` 一致**：诊断文本是宿主可
+ * grep 的**契约面** ⇒ 上限一旦改动而文本没改，宿主就会读到过期的数字 ⇒ 用
+ * **编译期**判据钉住（零运行期成本、零 ABI 变化）。 */
+static_assert(kMaxDialects == 64, "诊断文本里的『上限 64』须与 kMaxDialects 同步");
+
 extern "C" XnStatus XnDialect_DefaultOpts(XnDialectOpts* opts) {
     if (opts == nullptr) {
         return XN_BAD_PARAM;
@@ -688,10 +713,28 @@ extern "C" XnStatus XnDialect_Register(const char* name,
     // 重名注册**必被拒绝**（不覆盖）：静默覆盖会让已存档工艺文件指向错误的方言表
     for (int32_t i = 0; i < g_count; ++i) {
         if (strcmp(g_slots[i].name, name) == 0) {
+            /* **同名已注册** ⇒ `XN_OVERFLOW`（路径①）：本路径与"注册表已满"**共用**
+             * 同一返回码（公共头 `Dialect.h` 的 `XnDialect_Register` @retval 已明列
+             * 二者）⇒ 宿主**无法仅凭返回码**区分这两种失败 ⇒ 本层在**每条**溢出
+             * 路径上**各发一条 WARN 诊断**说明原因（**诊断不是出参**）⇒ 宿主**读
+             * 诊断**即可确认"我注册成功了吗"。
+             * **文本是宿主可 grep 的契约面** ⇒ 用**稳定关键词**（"同名"）＋ 不内嵌
+             * 会漂的行号/数量（**注册表上限 64 是常量** ⇒ 可写，见下 `static_assert`）。 */
+            XnDiag_Record(XN_DIAG_WARN, XN_OK,
+                          "后处理：同名方言已注册（**不覆盖**）⇒ 注册被拒"
+                          "（XN_OVERFLOW）；请改用新名字重新注册");
             return XN_OVERFLOW;
         }
     }
     if (g_count >= kMaxDialects) {
+        /* **注册表已满** ⇒ `XN_OVERFLOW`（路径②）：与路径①**共用**同一返回码 ⇒
+         * 同理发一条 WARN 诊断说明原因（关键词"已满"＋"上限 64" ⇒ 与路径①的文本
+         * **互不相同** ⇒ 宿主可机器判别）。
+         * **判据顺序固定**（① 先 ② 后）⇒ 同一输入 ⇒ 同一诊断序列（确定性 P6）：
+         * 表满且**又同名**时出的是路径①的诊断（重名优先），不随实现细节漂移。 */
+        XnDiag_Record(XN_DIAG_WARN, XN_OK,
+                      "后处理：方言注册表已满（上限 64）⇒ 注册被拒"
+                      "（XN_OVERFLOW）；请减少注册数或复用已注册方言");
         return XN_OVERFLOW;       // 注册表已满
     }
     const size_t n = strlen(name);
