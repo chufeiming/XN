@@ -53,6 +53,25 @@
  *           一个同名 `#define` ⇒ 守卫名必然也是宏 ⇒ 被 core 档先取到。
  *           实测（`--sources=guard` 与全源同判红数）证实：本树里守卫源**零贡献**。
  *           它作为显式来源保留（形态正确的树里它才是该名字的取证出处）。
+ *
+ *      ── rev4（W178，2026-10-21）：C4 的「整文件豁免」盲区已关 ──
+ *
+ *      起因：rev3 之前，C4 对**含「待新增契约」字样的文件整体豁免**
+ *      （`check_docs` 里的 `if "待新增契约" in src: continue`）⇒ ⇒
+ *      **最需要被检查的正本**（`txt/XN/11_后处理设计.md` 恰好含该字样）
+ *      **完全不被检查** ⇒ ⇒ 符号名写错不会被任何门禁拦住
+ *      （`lint` 的 L013 只扫 `include/` 与 `src/` ⇒ `txt/` 没有第二道网）。
+ *
+ *      rev4 的修法：**去掉整文件豁免**，改由**逐符号**的「待冻结登记」豁免承担：
+ *      只有**该文档自己登记为未冻结**的那些符号（登记语境 = 标题行或
+ *      某一行含「待…契约」）才被豁免，**文件其余部分照常检查**。
+ *      ⇒ 判据**更强**（受检面从 9 个文件扩到全部 22 个），
+ *        且**拼错的符号仍判红**（登记的是 `XnFoo`，写错成 `XnFooBar`
+ *        是**另一个符号**）⇒ 判据的鉴别力**未被削弱**。
+ *
+ *      ⚠️ **残留盲区（如实登记）**：登记语境**内部**的符号名不再被检查
+ *      （例如「## 9. 待新增契约」整节）—— 这比原先的「整文件」小两个数量级，
+ *      但仍是盲区；本条登记为**已知盲区 ⑤**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status（无；纯文本分析，零第三方依赖）
  *  导出:   无（命令行工具）
@@ -65,6 +84,8 @@
  *      2026-10-21  rev3  W132：符号表扩为多来源并集（6 个扩展源）+ 归档报告
  *                         + --selftest 鉴别力护栏 + --baseline A/B 对照
  *                         + 删掉 rev2 的"公共头正文子串"兜底（判据收紧）
+ *      2026-10-21  rev4  W178：C4 去掉「待新增契约」**整文件豁免**（门禁盲区）
+ *                         ⇒ 改「待冻结登记」**逐符号**豁免 ＋ 新增 7 组鉴别力自测
  *============================================================================*/
 
 """
@@ -85,6 +106,7 @@ SOURCE_TEST = "test"          # tests/Framework 的宏
 SOURCE_PRIVATE = "private"    # src/ 里的非公共（文件内 / 层内）符号
 SOURCE_STRING = "string"      # 字符串字面量里的哨兵串
 SOURCE_NARRATIVE = "narrative"  # 文档里的否定式 / 假想式 / 示例式 / 引用式提及
+SOURCE_PENDING = "pending"    # 文档**自己登记**为「未冻结 / 待新增」的契约符号
 
 EXTENDED_SOURCES = (SOURCE_BUILD, SOURCE_GUARD, SOURCE_TEST,
                     SOURCE_PRIVATE, SOURCE_STRING, SOURCE_NARRATIVE)
@@ -97,10 +119,12 @@ SOURCE_LABEL = {
     SOURCE_PRIVATE: "非公共源",
     SOURCE_STRING: "字符串值",
     SOURCE_NARRATIVE: "叙事性",
+    SOURCE_PENDING: "待冻结登记",
 }
 
 # 冲突时的取证优先级：数值小者胜（core 最强，narrative 最弱）。
-SOURCE_RANK = {name: i for i, name in enumerate((SOURCE_CORE,) + EXTENDED_SOURCES)}
+SOURCE_RANK = {name: i for i, name in
+               enumerate((SOURCE_CORE,) + EXTENDED_SOURCES + (SOURCE_PENDING,))}
 
 # ── 叙事性引用的行内标记词 ───────────────────────────────────────────────────
 # ⚠️ **只收"明确不主张该符号存在"的词**，且**必须与被引名同行**。
@@ -154,6 +178,10 @@ RE_CMAKE_COMPILE_DEF = re.compile(
 RE_CMAKE_OPTION = re.compile(r"^[ \t]*option[ \t]*\([ \t]*([A-Za-z_][\w]*)", re.M)
 RE_CMAKE_SET = re.compile(r"^[ \t]*set[ \t]*\([ \t]*([A-Za-z_][\w]*)", re.M)
 RE_GUARD = re.compile(r"^[ \t]*#[ \t]*ifndef[ \t]+([A-Za-z_]\w*)", re.M)
+# ATX 标题行（Markdown 章节边界）——「待冻结登记」语境判定要用。
+RE_ATX_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]")
+# 「待…契约」登记语句：待 与 契约 之间最多隔 12 个字符（跨句号 / 换行不算）。
+PENDING_RE = re.compile(r"待[^。\n；;]{0,12}契约")
 
 # rev2（W132 之前）的抽取器：仅用于 `--baseline` 的 A/B 对照，逐字复刻。
 LEGACY_DEFINE_RE = re.compile(
@@ -499,6 +527,38 @@ def narrative_marker(text: str, tok: str) -> tuple[str, int]:
     return ("", 0)
 
 
+# ── 待冻结登记（文档自己登记的未冻结契约）────────────────────────────────────
+def pending_registrations(text: str) -> dict[str, tuple[int, str]]:
+    """文档**自己登记**为「未冻结 / 待新增」的契约符号 → {符号: (登记行号, 摘要)}。
+
+    语境只有**两种**形态（缺一不可，故不会外溢）：
+      ① **章节语境**：ATX 标题行含「待…契约」⇒ 该**整节**（标题 + 正文）；
+      ② **行语境**：某一行含「待…契约」⇒ 该**行**。
+
+    ⚠️ 豁免是**逐符号**的：登记的是 `XnFoo`，写错成 `XnFooBar` 是**另一个符号**
+    ⇒ 仍判红（这正是本判据的鉴别力所在，勿把它改成"按行跳过"）。
+    """
+    lines = text.split("\n")
+    heads = [i for i, ln in enumerate(lines) if RE_ATX_HEADING.match(ln)]
+    ctx: set[int] = set()
+    for k, h in enumerate(heads):
+        if not PENDING_RE.search(lines[h]):
+            continue
+        end = heads[k + 1] - 1 if k + 1 < len(heads) else len(lines) - 1
+        ctx.update(range(h, end + 1))
+    for i, ln in enumerate(lines):
+        if PENDING_RE.search(ln):
+            ctx.add(i)
+    out: dict[str, tuple[int, str]] = {}
+    for i in sorted(ctx):
+        snippet = lines[i].strip()
+        for m in REF_RE.finditer(lines[i]):
+            tok = m.group(1)
+            if tok not in out:
+                out[tok] = (i + 1, snippet[:48])
+    return out
+
+
 # ── 扫描结果 ─────────────────────────────────────────────────────────────────
 class ScanResult:
     """一次扫描的产物：问题表 + 归档表。
@@ -592,15 +652,27 @@ def check_refs(headers: list[Path], known: set[str], index: SymbolIndex, corpus:
 
 # ── C4 文档引用 ─────────────────────────────────────────────────────────────
 def check_docs(txt: Path, known: set[str], index: SymbolIndex, corpus: str | None,
-               use_corpus: bool, use_narrative: bool, root: Path, res: ScanResult) -> None:
-    """C4：文档里反引号引用的 XN 符号必须解析得出来。"""
+               use_corpus: bool, use_narrative: bool, use_pending: bool,
+               file_exempt: bool, root: Path, res: ScanResult) -> None:
+    """C4：文档里反引号引用的 XN 符号必须解析得出来。
+
+    ⚠️ **rev4（W178）：不再整文件豁免。**
+    旧规则是「文档含「待新增契约」字样 ⇒ 整个文件不扫」⇒ ⇒ 最需要被检查的
+    正本（`txt/XN/11_后处理设计.md` 恰好含该字样）**完全不被检查**（门禁盲区）。
+    新规则：**只豁免该文档自己登记为「未冻结 / 待新增」的那些符号**（逐符号），
+    文件其余部分照常检查 ⇒ 判据**更强**，且**拼错的符号仍判红**。
+
+    `file_exempt=True` 是**旧规则**的逐字复刻，**仅供 `--baseline`（rev2 A/B 对照）**
+    使用；正式判据路径不走它。
+    """
     if not txt.is_dir():
         return
     for md in sorted(txt.rglob("*.md")):
         src = md.read_text(encoding="utf-8")
         rel = md.relative_to(root).as_posix()
-        if "待新增契约" in src:          # 该文档已声明存在未冻结契约，跳过全量校验
+        if file_exempt and "待新增契约" in src:   # rev2 复刻路径（--baseline）专用
             continue
+        pending = pending_registrations(src) if use_pending else {}
         for tok in sorted(set(REF_RE.findall(src))):
             if tok.startswith("XN_SEG_") or tok in ("XN_NOT_IMPLEMENTED",):
                 continue
@@ -611,7 +683,14 @@ def check_docs(txt: Path, known: set[str], index: SymbolIndex, corpus: str | Non
             hit = resolve_token(tok, known, index, corpus,
                                 use_corpus, use_narrative, src)
             if hit is None:
-                res.fail("C4", md, root, f"引用了契约头中不存在的符号 `{tok}`")
+                reg = pending.get(tok)
+                if reg is not None:
+                    # 该文档自己登记的未冻结契约 ⇒ 不主张它存在 ⇒ 归档而非判红。
+                    res.archive(SOURCE_PENDING, tok,
+                                f"{rel}:{reg[0]}（待冻结契约登记：{reg[1]}）",
+                                rel, line_no)
+                else:
+                    res.fail("C4", md, root, f"引用了契约头中不存在的符号 `{tok}`")
             elif hit[0] != SOURCE_CORE:
                 res.archive(hit[0], tok, hit[1], rel, line_no)
 
@@ -669,7 +748,10 @@ def scan(root: Path, sources: frozenset[str], legacy: bool) -> ScanResult:
     if legacy:
         c2_known, c4_known, corpus = legacy_known(headers)
         check_refs(headers, c2_known, SymbolIndex(), corpus, False, False, root, res)
-        check_docs(txt, c4_known, SymbolIndex(), corpus, True, False, root, res)
+        # rev2 逐字复刻：旧判据的「待新增契约 ⇒ 整文件豁免」在此**原样保留**，
+        # 使 `--baseline` 的 A/B 对照基线不因本波改动而漂移。
+        check_docs(txt, c4_known, SymbolIndex(), corpus, True, False,
+                   False, True, root, res)
     else:
         core = build_core_index(headers, root)
         index = SymbolIndex()
@@ -691,7 +773,9 @@ def scan(root: Path, sources: frozenset[str], legacy: bool) -> ScanResult:
         # （判别力自测实测到了这一条）。保留它只会掩盖拼错的公共 API 名。
         # `--baseline` 仍逐字复刻旧行为，供 A/B 对照。
         check_refs(headers, known, index, corpus, False, use_narrative, root, res)
-        check_docs(txt, known, index, corpus, False, use_narrative, root, res)
+        # 正式判据路径：**无整文件豁免**；只逐符号豁免「该文档自己登记为未冻结」的符号。
+        check_docs(txt, known, index, corpus, False, use_narrative,
+                   True, False, root, res)
 
     check_guards(headers, inc, root, res)
     check_includes(headers, inc, root, res)
@@ -766,6 +850,31 @@ FIXTURE: dict[str, str] = {
         "\n"
         "**真·未定义样例**：本行引用一个确实不存在的公共 API 名 `XnSelftest_Ghost`\n"
         "⇒ 必判红。\n",
+}
+
+# ── rev4（W178）夹具：「待冻结登记」豁免的鉴别力用例 ──────────────────────────
+# 与上面的 FIXTURE **分开**（独立临时树）⇒ 原 18 组的夹具与断言逐字不变。
+FIXTURE_PENDING: dict[str, str] = {
+    "include/XN/Pending/Fixture.h":
+        "#ifndef XN_PENDING_FIXTURE_H\n"
+        "#define XN_PENDING_FIXTURE_H\n"
+        "typedef int32_t XnPendingType;\n"
+        "#endif /* XN_PENDING_FIXTURE_H */\n",
+    "txt/XN/Pending.md":
+        "# 待冻结契约登记\n"
+        "\n"
+        "## 1. 待新增契约\n"
+        "\n"
+        "| # | 缺口 | 建议 |\n"
+        "|---|---|---|\n"
+        "| D-01 | 缺一个入口 | 建议 L8 增 `XnPending_Planned` |\n"
+        "\n"
+        "## 2. 正本\n"
+        "\n"
+        "公共头已有的类型 `XnPendingType` 不得判红。\n"
+        "\n"
+        "**真·未定义样例**：本节（登记语境**之外**）引用一个确实不存在的符号\n"
+        "`XnPending_Typo` ⇒ 必判红。\n",
 }
 
 
@@ -844,12 +953,72 @@ def selftest() -> int:
         r2 = render(scan(root, all_src, legacy=False), 2, root, legacy=False)
         chk("同一输入两次报告逐字节相同", r1 == r2)
 
+    # ── rev4（W178）：登记豁免**收窄**后的鉴别力护栏 ──────────────────────────
+    bad_p, groups_p = pending_selftest()
+    bad += bad_p
+
     if bad:
         print(f"selftest FAILED: {bad} 条判据未达预期")
         return 1
     print("selftest OK: 6 个扩展源 + 公共头抽取 + 真·未定义判红 + 判别性 + 确定性，"
-          "共 18 组正反例全部命中预期")
+          "共 18 组正反例全部命中预期"
+          f"；W178 新增 {groups_p} 组「待冻结登记」正反例全部命中预期"
+          f"（共 {18 + groups_p} 组）")
     return 0
+
+
+def pending_selftest() -> tuple[int, int]:
+    """rev4（W178）鉴别力护栏：登记豁免**收窄**后，错符号名仍须判红。
+
+    返回 (失败数, 组数)。0 失败 = 全过。
+    """
+    import tempfile
+
+    bad = 0
+    groups = 0
+
+    def chk(name: str, ok: bool, detail: str = "") -> None:
+        nonlocal bad, groups
+        groups += 1
+        if not ok:
+            print(f"selftest FAILED {name}" + (f"：{detail}" if detail else ""))
+            bad += 1
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        for rel, body in sorted(FIXTURE_PENDING.items()):
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body, encoding="utf-8")
+
+        res = scan(root, frozenset(EXTENDED_SOURCES), legacy=False)
+        reported = [(cid, msg) for cid, _p, msg in res.problems]
+        rtext = "\n".join(f"{cid}|{msg}" for cid, msg in reported)
+        doc = (root / "txt" / "XN" / "Pending.md").read_text(encoding="utf-8")
+        reg_line = lineno(doc, doc.find("`XnPending_Planned`"))
+
+        # ① 登记语境内的规划符号 ⇒ 不得判红（豁免生效）
+        chk("登记语境内的规划符号不得判红", "XnPending_Planned" not in rtext, rtext)
+        # ② **核心鉴别力**：登记语境**之外**的错符号名 ⇒ 必须判红
+        chk("登记语境外的错符号名必判红", "XnPending_Typo" in rtext, rtext)
+        # ③ 公共头已有符号 ⇒ 不得判红
+        chk("公共头符号不得判红", "XnPendingType" not in rtext, rtext)
+        # ④ 判红的**只有**那一条（其余一律不得误红）
+        chk("判红条目恰好 1 条（无假红）", len(reported) == 1, rtext)
+        # ⑤ 归档表里必须有「待冻结登记」档，且只登记规划符号
+        arch = [a for a in res.archives if a[0] == SOURCE_PENDING]
+        chk("归档含 pending 档且只含规划符号",
+            len(arch) == 1 and arch[0][1] == "XnPending_Planned", str(res.archives))
+        # ⑥ 登记档的取证须指向**登记行**（可审计）
+        chk("pending 档取证指向登记行",
+            bool(arch) and f":{reg_line}（" in arch[0][2], str(arch))
+        # ⑦ 确定性：两次扫描的报告逐字节相同
+        r1 = render(res, 1, root, legacy=False)
+        r2 = render(scan(root, frozenset(EXTENDED_SOURCES), legacy=False),
+                    1, root, legacy=False)
+        chk("同一输入两次报告逐字节相同", r1 == r2)
+
+    return bad, groups
 
 
 # ── 主流程 ───────────────────────────────────────────────────────────────────
