@@ -26,6 +26,9 @@
  *           ⚠️ **真正的换面需要机床侧的换刀/换装夹动作**；`XN_LINK_STATION`
  *           **只切工件坐标系、不产生换刀动作** ⇒ 换面处会有一次**坐标跳变**
  *           （连刀/进刀层只能最小化）⇒ 本场景**如实展示**该跳变，不掩盖。
+ *        ⑤ **产物落盘**（rev3 新增）：三份 NC 程序（模态压缩版 / 全量版 / 两工位
+ *           版）**逐字节**写到仓库根的 `artifacts/nc/` ⇒ 门禁 **G8** 能对**本引擎
+ *           自己的产物**做二次解析校验（不是"校验 0 个产物"的**空转绿**）。
  *
  *      **为何用方料毛坯**：`XN_STOCK_BLOCK` 由引擎原生解析（不经 XK）⇒ demo 在
  *      **无 XK** 构型下也能完整跑通几何无关的那条链（刀路/连刀/后处理/工时/材料）。
@@ -33,12 +36,23 @@
  *      ⇒ 步骤 [12] 的**逐工位过切校核**在 XK=OFF 构型下**同样真跑**（未判定的
  *      只有"工件成品面过切"那一类 ⇒ `nSkipped ≥ 1`，如实披露）。
  *  依赖:   XN 公共头（include/XN/ 下的全部契约头）+ 引擎静态库
+ *           + C++ 标准库 `<filesystem>`（仅为**定位仓库根与建目录**）
  *  导出:   main
  *  不变量: demo **只读公开入口**，不改写引擎的全局状态；自检失败只体现在
  *          本文件的计数与返回值里
  *  线程:   单线程（分区绑定在主线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev3  **W195 / D-206 ⑤：把 NC 产物落盘到 `artifacts/nc/`**
+ *                   ——门禁 G8（`tools/ncsyntax.py`）判的是**产物**，而产物必须
+ *                   由**生成步骤真的写出来** ⇒ 否则门禁在源码树里**无对象可判**
+ *                   （"本次校验 0 个产物"＝**空转绿**，**不是**判据通过）⇒ 本次
+ *                   让 demo 把**三份** NC 程序（模态压缩版 / 全量版 / 两工位版）
+ *                   **逐字节**落盘到**仓库根**的 `artifacts/nc/`（**不在** G8 的
+ *                   排除目录里 ⇒ 门禁**自动**收进 ⇒ `tools/ncsyntax.py` 一个字
+ *                   都不用改）。⚠️ **stdout 逐字节不变**：落盘**不是"演示输出"**
+ *                   ⇒ 诊断只写 **stderr**，且**成功路径不新增任何 stdout 输出**；
+ *                   落盘失败会如实计成**一项失败**（不静默）。
  *      2026-10-21  rev2  W127 / D-163：**新增换面（多工位）端到端场景**（步骤
  *                    [10]–[12]）——两个装夹 → `XnWorkflow_PlanStations`（**故意
  *                    反序传入工序** ⇒ 计划仍按**装夹序**编号）→ `XnWorkflow_
@@ -75,6 +89,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 
 namespace {
 
@@ -202,6 +217,103 @@ int32_t ScanNcLines(const char* text, int64_t bytes, const char* needle, int mod
         i = e + 1;
     }
     return (want != 0) ? 0 : count;
+}
+
+// ── NC 产物落盘（G8 门禁的**被测对象**）─────────────────────────────────────
+//
+// **为什么 demo 必须落盘**：门禁 G8（`tools/ncsyntax.py`）判的是**产物**，不是
+// 源码。产物必须由**生成步骤真的写出来** ⇒ 否则门禁在源码树里**无对象可判**
+// （"树内未发现 NC 产物 ⇒ 本次校验 0 个产物"）⇒ 那是**空转绿**，不是判据通过。
+// ⇒ 落盘目录取**仓库根的 `artifacts/nc/`**：它**不在** G8 的排除目录里
+// （排除的是 `build/` 等**生成目录**）⇒ G8 的现有树扫描**自动**把它收进来。
+//
+// **为什么不写进 `build/`**：`build/` 按规则被 G8 排除 ⇒ 写进去等于又回到
+// "校验 0 个产物" ⇒ 正是本段要消灭的**空转绿**。
+
+/// 判断某目录是否为**仓库根**（三个标记齐备才算）。
+///
+/// @param dir 待判目录。
+/// @return 非 0 = 是仓库根。
+///
+/// @note 失败路径：本入口是纯查询，无出参可改写。
+bool LooksLikeRepoRoot(const std::filesystem::path& dir)
+{
+    std::error_code ec;
+    return std::filesystem::exists(dir / "CMakeLists.txt", ec) &&
+           std::filesystem::exists(dir / "include" / "XN", ec) &&
+           std::filesystem::exists(dir / "tools" / "ncsyntax.py", ec);
+}
+
+/// 从当前工作目录**向上**找仓库根。
+///
+/// @return 仓库根路径；找不到 ⇒ 返回**空路径**。
+///
+/// @note 为什么要向上找：demo 常在**构建目录**里跑（构建目录在仓库内）⇒ 只看
+///       当前目录会把产物写进构建目录 ⇒ G8 扫不到 ⇒ 又一次**空转绿**。
+/// @note 失败路径：本入口是纯查询，无出参可改写。
+std::filesystem::path FindRepoRoot()
+{
+    std::error_code ec;
+    std::filesystem::path cur = std::filesystem::current_path(ec);
+    if (ec) {
+        return std::filesystem::path();
+    }
+    for (int depth = 0; depth < 16; ++depth) {
+        if (LooksLikeRepoRoot(cur)) {
+            return cur;
+        }
+        const std::filesystem::path parent = cur.parent_path();
+        if (parent.empty() || parent == cur) {
+            break;
+        }
+        cur = parent;
+    }
+    return std::filesystem::path();
+}
+
+/// 把一段 NC 程序文本**逐字节**落盘到 `<仓库根>/artifacts/nc/<name>.nc`。
+///
+/// @param name  产物文件名（不含目录）。
+/// @param text  NC 文本（**必须就是引擎本次产出的那段**）。
+/// @param bytes 文本字节数（不含结尾 NUL）。
+/// @return 非 0 = 落盘成功。
+///
+/// @note **不改写任何字节** ⇒ 产物与引擎产出**逐字节相同**（G8 判的是产物本身）。
+/// @note 诊断只写 **stderr** ⇒ demo 的 **stdout 逐字节不变**（落盘不是"演示输出"）。
+int WriteNcArtifact(const char* name, const char* text, int64_t bytes)
+{
+    if (name == nullptr || text == nullptr || bytes <= 0) {
+        return 0;
+    }
+    const std::filesystem::path root = FindRepoRoot();
+    if (root.empty()) {
+        std::fprintf(stderr,
+                     "[xn_demo] **未能定位仓库根** ⇒ 产物落在当前目录 ⇒ "
+                     "G8 门禁可能扫不到（请在仓库根或仓库内的构建目录里运行）\n");
+    }
+    const std::filesystem::path dir = root.empty()
+        ? (std::filesystem::path("artifacts") / "nc")
+        : (root / "artifacts" / "nc");
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        std::fprintf(stderr, "[xn_demo] NC 产物目录创建失败：%s\n", dir.string().c_str());
+        return 0;
+    }
+    const std::filesystem::path out = dir / name;
+    std::FILE* fp = std::fopen(out.string().c_str(), "wb");
+    if (fp == nullptr) {
+        std::fprintf(stderr, "[xn_demo] NC 产物打开失败：%s\n", out.string().c_str());
+        return 0;
+    }
+    const std::size_t n = std::fwrite(text, 1, static_cast<std::size_t>(bytes), fp);
+    const bool wrote = (n == static_cast<std::size_t>(bytes));
+    const bool closed = (std::fclose(fp) == 0);
+    if (!wrote || !closed) {
+        std::fprintf(stderr, "[xn_demo] NC 产物写入失败：%s\n", out.string().c_str());
+        return 0;
+    }
+    return 1;
 }
 
 /// 标准刀尖参考系（z = +Z，x = +X，右手系）。
@@ -553,6 +665,12 @@ int main()
                 emitStats.nBlocks, emitStats.nLines, emitStats.nModalSaved);
     PrintProgram("NC 程序（模态压缩）", textModal.text, textModal.bytes);
     Check(textModal.bytes > 0 && textModal.text != nullptr, "NC 程序非空");
+    /* **落盘**：G8（NC 语义门禁）判的是**产物** ⇒ 产物必须真的写出来 ⇒ 否则门禁
+     * 在源码树里**无对象可判**（"本次校验 0 个产物"）⇒ 那是**空转绿**。
+     * ⚠️ 落盘**不改写任何字节** ⇒ 产物与上面打印的这段**逐字节相同**。 */
+    if (!WriteNcArtifact("xn_demo_modal.nc", textModal.text, textModal.bytes)) {
+        Check(false, "NC 产物落盘（模态压缩版 → artifacts/nc/xn_demo_modal.nc）");
+    }
     {
         bool hasFeed = false;
         for (int64_t i = 0; i < textModal.bytes; ++i) {
@@ -597,6 +715,11 @@ int main()
     std::printf("      全量版：%lld 字节（模态压缩省 %lld 字节）\n",
                 static_cast<long long>(textFull.bytes),
                 static_cast<long long>(textFull.bytes - textModal.bytes));
+    /* **全量版也是引擎的真实产物**（同一写出器、仅关掉模态压缩）⇒ 一并落盘 ⇒
+     * G8 对**两种渲染**都做二次解析校验（而非只校一种）。 */
+    if (!WriteNcArtifact("xn_demo_full.nc", textFull.text, textFull.bytes)) {
+        Check(false, "NC 产物落盘（全量版 → artifacts/nc/xn_demo_full.nc）");
+    }
 
     // ── [7] 回读等价（G8 等价门的实操版）─────────────────────────────────
     Step(7, 12, "回读等价：把两份程序都归一后**逐算子**比对");
@@ -1099,6 +1222,10 @@ int main()
     std::printf("      多工位 NC：%d 块 / %d 行 / %lld 字节\n", pres.nBlocks, pres.nLines,
                 static_cast<long long>(pres.bytes));
     PrintProgram("NC 程序（两工位）", pres.text, pres.bytes);
+    /* **两工位版也是引擎的真实产物**（`XnPost_Run` 门面出的那份）⇒ 一并落盘。 */
+    if (!WriteNcArtifact("xn_demo_multistation.nc", pres.text, pres.bytes)) {
+        Check(false, "NC 产物落盘（两工位 → artifacts/nc/xn_demo_multistation.nc）");
+    }
 
     const int32_t iG54 = ScanNcLines(pres.text, pres.bytes, "G54", 0, 1);
     const int32_t iG55 = ScanNcLines(pres.text, pres.bytes, "G55", 0, 1);
