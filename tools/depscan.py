@@ -84,7 +84,7 @@
  *                   的 XK 仓定位**只认** `root/../XK`（两仓同级的旧布局）⇒ 仓根
  *                   迁到 `<父>/123/XN` 后该路径不存在 ⇒ **静默跳过**，而报告
  *                   仍打印「全部通过」⇒ **假绿**（且该规则的自测覆盖 = 0 ⇒
- *                   **不可自证判红**）。⇒ 处置：① 定位顺序 = `XN_XK_ROOT` 环境变量
+ *                   **不可自证判红**）。⇒ 处置：① 定位顺序 = `xn_xk_root` 环境变量
  *                   → `root/../XK` → `root/../../XK` → 逐级向上（≤3 层）；
  *                   ② **找不到时显式报「本条本次未生效」并**不计入「全部通过」**
  *                   （`skipped_rules`）；③ 补 **D006 的生产级夹具**（真树 + 同级
@@ -692,7 +692,7 @@ def iter_scanned(root: str) -> list[tuple[str, str, str]]:
 def _find_xk_root(root: str) -> Optional[str]:
     """定位 XK 仓（D006 的扫描对象）；找不到返回 `None`。
 
-    **定位顺序**（rev4，2026-10-21）：① 环境变量 `XN_XK_ROOT`（显式优先）；
+    **定位顺序**（rev4，2026-10-21）：① 环境变量 `xn_xk_root`（显式优先）；
     ② `root/../XK`（**原布局**：两仓同级）；③ `root/../../XK`（**仓根迁移后**的
     布局：`<父>/123/XN` 与 `<父>/XK`）；④ 逐级向上（最多 3 层）找同名目录。
 
@@ -701,7 +701,7 @@ def _find_xk_root(root: str) -> Optional[str]:
     ⇒ **找不到时必须显式报"本条未生效"**（见 `scan()` 的 `skipped_rules`），
     **不得**把没跑过的判据算进"通过"。
     """
-    env = os.environ.get("XN_XK_ROOT")
+    env = os.environ.get("xn_xk_root")
     if env and os.path.isdir(env):
         return os.path.abspath(env)
     base = os.path.abspath(root)
@@ -777,7 +777,7 @@ def scan(root: str, strict: bool = False) -> int:
     # `<父>/123/XN` 后该路径不存在 ⇒ D006 **静默跳过**，而报告仍打印
     # 「全部通过」⇒ **假绿**（W197 查实：XK 仓在 `<父>/XK`，是 `123/` 的
     # **上一层**；真跑该判据 382 文件 / 6.7 s / **0 命中** ⇒ 约束本身成立，
-    # 但**门禁此前从未真正跑过**）。⇒ 处置：① 定位顺序 = 环境变量 `XN_XK_ROOT`
+    # 但**门禁此前从未真正跑过**）。⇒ 处置：① 定位顺序 = 环境变量 `xn_xk_root`
     # → `root/../XK` → `root/../../XK` → 逐级向上找同名目录；② **找不到时显式
     # 报「本条本次未生效」**，**不计入「全部通过」** ⇒ ⇒ 假绿被关掉。
     xk = _find_xk_root(root)
@@ -858,7 +858,7 @@ def scan(root: str, strict: bool = False) -> int:
     if skipped_rules:
         print("\n  ⚠️ **本次未生效的规则**（判据对象不存在 ⇒ 无从判；"
               "**不计入「全部通过」**）：" + "、".join(skipped_rules)
-              + " ⇒ 补上对象后本门禁才会真的判它（D006 需 XK 仓：设 `XN_XK_ROOT`"
+              + " ⇒ 补上对象后本门禁才会真的判它（D006 需 XK 仓：设 `xn_xk_root`"
                 " 或放在本仓同级/上两级）")
 
     if debt:
@@ -1182,9 +1182,9 @@ def selftest_production() -> tuple[int, int]:
     # ★ rev4：**D006 的生产级用例**（此前 D006 的自测覆盖 = 0 ⇒ 它**不可自证判红**，
     #   而它又恰好是"静默跳过 ⇒ 假绿"的那一条 ⇒ 最该有夹具）。
     #   夹具布局：`<tmp>/XN`（本仓）+ `<tmp>/XK`（**同级**）⇒ 验证 `root/../XK` 定位。
-    #   ⚠️ 必须**临时清掉** `XN_XK_ROOT`（否则会被环境变量指向真实 XK ⇒ 夹具不被执行）。
+    #   ⚠️ 必须**临时清掉** `xn_xk_root`（否则会被环境变量指向真实 XK ⇒ 夹具不被执行）。
     tmp = tempfile.mkdtemp(prefix="w197_selftest_d006_")
-    saved_env = os.environ.pop("XN_XK_ROOT", None)
+    saved_env = os.environ.pop("xn_xk_root", None)
     try:
         repo = os.path.join(tmp, "XN")
         xk = os.path.join(tmp, "XK")
@@ -1206,7 +1206,7 @@ def selftest_production() -> tuple[int, int]:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         if saved_env is not None:
-            os.environ["XN_XK_ROOT"] = saved_env
+            os.environ["xn_xk_root"] = saved_env
 
     # ★ rev4：**D007 的函数级用例**（此前 D007 的自测覆盖 = 0）
     if not check_geometry_reinvention("X.h", "class XnBvhTree { public: int n; };"):
