@@ -287,38 +287,15 @@ STRATEGY_FAMILY_FACE: set[str] = {
 # `tools/*.py`），故不另立台账文件。台账格式沿用本仓既有惯例
 # （`tools/lint-bless.txt` / `tools/ghostapi-bless.txt` 的"带编号与清偿计划"）。
 PREEXISTING_DEBT: list[tuple[str, str, str, str]] = [
-    ("D002", "src/GeomPrep/Stock.cpp", "XN/Setup/Setup.h",
-     "L4 实现需要 L5 `XnStock` 的**值布局**（字段不可见）；处置已写在"
-     "src/GeomPrep/Stock.cpp 文件头：仅在本 TU 向上 include，公共头保持零"
-     "向上依赖。是否把 `XnStock` 值定义下沉到 L4 独立头 ⇒ 待裁（D-2xx 待登记）"),
-    ("D005", "src/Strategy/Strategy.cpp", "XN/Strategy/ZLevel.h",
-     "注册表实现（21 篇 §5.5 判为**核心**）静态 include 了族头以取族键宏；"
-     "与 §5.5『新增策略不需要改核心』矛盾 ⇒ 待裁"),
-    ("D005", "src/Strategy/Strategy.cpp", "XN/Strategy/Parallel.h",
-     "同上（注册表实现静态 include 族头）"),
-    ("D005", "src/Strategy/Strategy.cpp", "XN/Strategy/Pocket.h",
-     "同上（注册表实现静态 include 族头）"),
-    ("D005", "src/Strategy/Strategy.cpp", "XN/Strategy/Trochoid.h",
-     "同上（注册表实现静态 include 族头）"),
-    ("D005", "src/Strategy/Strategy.cpp", "XN/Strategy/Swarf.h",
-     "同上（注册表实现静态 include 族头）"),
-    ("D005", "src/Strategy/Strategy.cpp", "XN/Strategy/Spiral.h",
-     "同上（注册表实现静态 include 族头）"),
-    ("D005", "src/Strategy/Strategy.cpp", "XN/Strategy/Contour.h",
-     "同上（注册表实现静态 include 族头）"),
-    ("D005", "src/Strategy/Strategy.cpp", "XN/Strategy/Flowline.h",
-     "同上（注册表实现静态 include 族头）"),
-    ("D005", "src/Strategy/Strategy.cpp", "XN/Strategy/Rest.h",
-     "同上（注册表实现静态 include 族头）"),
-    ("D005", "src/Strategy/Strategy.cpp", "XN/Strategy/MultiAxis.h",
-     "同上（注册表实现静态 include 族头）"),
-    ("D005", "src/Strategy/Strategy.cpp", "XN/Strategy/HSM.h",
-     "同上（注册表实现静态 include 族头）"),
+    # ── D008：**已裁定的设计**（负责人裁定：登记为窄口径例外，P3）────────────
+    #   07 篇 §13 的架构裁定：HSM 族与摆线族**共用同一 opts 结构体**
+    #   （`XnHsmOpts` 是 `XnTrochoidOpts` 的**类型别名**，非副本）⇒ 族间直连是
+    #   **已裁定的设计**，不是误写 ⇒ 比照 `IR_CONTRACT_HEADS` 的做法登记。
+    #   ★ **清偿状态**：**长期登记**（不清偿）——除非 07 篇 §13 的裁定被改。
     ("D008", "include/XN/Strategy/HSM.h", "XN/Strategy/Trochoid.h",
-     "HSM 族与摆线族**共用同一 opts 结构体**（`XnHsmOpts` 是 `XnTrochoidOpts`"
-     "的**类型别名**，非副本）⇒ 07 篇 §13 的架构裁定 ⇒ 族间直连是**已裁定的"
-     "设计**，不是误写。是否登记为窄口径例外（比照 IR_CONTRACT_HEADS 的做法）"
-     "⇒ 待裁"),
+     "07 篇 §13 已裁定的设计（`XnHsmOpts` 是 `XnTrochoidOpts` 的**类型别名**，非副本）"
+     "⇒ 族间直连是**已裁定的设计**，不是误写 ⇒ **负责人裁定：登记为窄口径例外**"
+     "（比照 IR_CONTRACT_HEADS 的做法）⇒ **长期登记**，除非 07 篇 §13 被改"),
 ]
 
 # ── 正则 ───────────────────────────────────────────────────────────────────
