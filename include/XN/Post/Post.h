@@ -127,7 +127,11 @@ typedef enum XnDialect {
     XN_DIALECT_MAZAK     = 4,  ///< Mazak（MAZATROL 兼容 + G 代码）
     XN_DIALECT_HAAS      = 5,  ///< Haas（紧凑型 5 轴）
     XN_DIALECT_OKUMA     = 6,  ///< Okuma（OSP-P）
-    XN_DIALECT_CUSTOM    = 7   ///< 用户自定义方言（经 Lua 宏或表文件定义）
+    XN_DIALECT_CUSTOM    = 7   ///< 用户自定义方言（**当前无实现**：**既无** Lua 宏路径
+                              ///<   **也无**"表文件"加载器 ⇒ 门面用此值**恒**报
+                              ///<   `XN_POST_DIALECT_UNKNOWN`；自定义方言的**注册**入口是
+                              ///<   `XnPost_RegisterDialect`，但**门面按名选用**的路径
+                              ///<   **尚不存在** ⇒ 见 23 篇 D-199 ⑤）
 } XnDialect;
 
 /// 后处理结构化失败分类 [STABLE]

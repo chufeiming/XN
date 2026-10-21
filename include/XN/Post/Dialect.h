@@ -204,8 +204,13 @@ typedef struct XnDialectTable {
 
 /** 方言表解析选项（版本化）[EVOLVING]
  *
- *  @note 本结构是门面 `XnPostOpts` 的**内部细化**：门面把用户选项翻译成本结构，
- *        本层的其余三个子模块只认本结构，从而不反向依赖门面的公开选项布局。
+ *  @note ⚠️ **当前无人生产、无人消费本结构**（W174 实测：门面**不产**、本层其余子模块
+ *        **不收**；全仓仅 `XnDialect_DefaultOpts` 填它的默认值）⇒ ⇒ 原注记所述
+ *        「门面把用户选项翻译成本结构、本层其余三个子模块只认本结构」描述的是
+ *        **设计意图，不是现状** ⇒ 本注记改为**如实陈述现状**。
+ *        ⇒ **登记为「死契约」待裁**（删除公共头里的结构体 = **ABI 破坏** ⇒ 须走解冻批
+ *        ⇒ 本波**不动它**，只把话说准）；⇒ ⇒ **它也不能作为「给方言选项加名字字段」
+ *        的落点**（无消费者 ⇒ 加了字段仍然无人读）。
  */
 typedef struct XnDialectOpts {
     int32_t  structSize;  ///< 必须为 `sizeof(XnDialectOpts)`；版本化打头
@@ -249,7 +254,10 @@ XnStatus XnDialect_Validate(const XnDialectTable* table);
  *                      **生命周期须覆盖引擎进程的运行期**）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM `name`/`table` 为空、名字过长或表不合法。
- * @retval XN_OVERFLOW 同名方言已注册（**不覆盖**）。
+ * @retval XN_OVERFLOW 同名方言已注册（**不覆盖**）**或**方言注册表已满（上限 64）
+ *         ⇒ ★ **两者共用此码**（`src/Post/Dialect.cpp` 的两条返回路径）⇒ 宿主**无法
+ *         仅凭返回码**区分这两种失败 ⇒ 本层在两条路径上**各发一条 WARN 诊断**说明
+ *         原因（**诊断不是出参**）⇒ 宿主**读诊断**即可确认"我注册成功了吗"。
  * @note **不覆盖是刻意的**：静默覆盖会让已存档的工艺文件指向错误的方言表，
  *       而这类错误要等到上机才暴露。既有方言的更换应换名字重新注册。
  * @note 门面 `XnPost_RegisterDialect` 是本入口的公开外壳（`const void*` 语义），
