@@ -128,8 +128,13 @@
  *          **同号**；计划**只出元数据**（不改 IR、不替调用方打标）；
  *          **工位装配**：拼接顺序**由本层定**（与计划**同一排序口径**）⇒ 调用方
  *          不能自行决定工序先后；**每个产出 Move 的工位恰好一个** `XN_LINK_STATION`
- *          **标记**（出现序 == 工位号，0 起）；除该标记的 `link` 外，**所有 Move
- *          字段逐位原样搬运**（坐标 / 刀轴 / 进给 / 转速 / 补偿一概不动）；
+ *          **标记**（出现序 == 工位号，0 起）；除该标记的 `link` 与（必要时）`tool`
+ *          外，**所有 Move 字段逐位原样搬运**（坐标 / 刀轴 / 进给 / 转速 / 补偿一概
+ *          不动）；`tool`（T 号）**仅当原值为 0 时补写本工序的刀号**，**原值非 0 者
+ *          一律不改写**（查不到刀号 ⇒ 不写，保持 0 = 「不换刀」，**不臆造**）；
+ *          **刀具读的两种病因可分**：「**刀具实体已删**」⇒ 不写、不失败（真实状态）；
+ *          「**调用方分区用错了**」⇒ **报 `XN_WRONG_PARTITION`**（兑现 `@retval` 的
+ *          **既有**承诺，**不是新增契约**）；
  *          **工位缺口对账**：**只报告、绝不代偿**（不改刀路、不补标记、不重排工位）；
  *          工位归属与工位号**复用**计划 / 装配的**同一份**口径 ⇒ 报出的 `station`
  *          是**计划工位号**（0 起），**不是**标记出现序；**缺口为零是合法结果**
@@ -137,6 +142,34 @@
  *  线程:   ctx-confined（数据；说明文本侧表在引擎级共享，初始化期写、运行期读写）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev15 W159 rev2：装配层**刀具查号的两病因分离**（D-69 的兑现）——
+ *                         rev1 的 `sToolNumberOf` 把 `XnTool_Ask` 的**任何**失败都折成
+ *                         0（"查不到 ⇒ 不写、不失败"）⇒ **跨分区这一病因被静默吞掉**。
+ *                         **改法**：`sToolNumberOf` 改判 `XnStatus`——`XN_STALE_HANDLE`
+ *                         （**刀具实体已删**，**真实状态**）⇒ 仍返回 0、**不写、不失败**
+ *                         （D-191 ⑥ **不变**）；`XN_WRONG_PARTITION`（**调用方分区用错
+ *                         了**）⇒ **上报**，由 `XnWorkflow_AssembleStations` 返回
+ *                         `XN_WRONG_PARTITION`（**兑现 `@retval` 的既有承诺**，**不是
+ *                         新增契约**）；其它错误码 ⇒ 仍按"查不到"处理（**登记为待裁**）。
+ *                         失败**发生在预检遍（零写入）** ⇒ `out` **逐字节未改写**
+ *                         ⇒ 本层"半写"语义**不受影响**。**零 ABI**（不新增字段 /
+ *                         枚举 / `structSize`；`XnMove.tool` 已在基线内）。
+ *      2026-10-21  rev14 W159：装配层**补写 `XnMove.tool`（T 号）**（D-191 ③ ④ ⑤ ⑥）——
+ *                         **IR 绑定缺口**的落地（与 D-190 ② 同一根因的下一处受害面）：
+ *                         此前 IR **不携带「Move → 刀」绑定** ⇒ 策略层 / 连刀层 / 装配层
+ *                         都不产生刀号 ⇒ 写出器的 T 字唯一真源 `XnMove.tool` **恒为 0**
+ *                         ⇒ NC 里**一条 T 指令都不出** ⇒ **漏换刀 100%**（三道工序三把刀
+ *                         ⇒ 漏 3 次）。**修法**：装配层在 `copy.tool == 0` 时**补写本工序
+ *                         的刀号**（取号路径 `XnOpPathPair.op` ⇒ `XnOperation_Ask` ⇒
+ *                         `op.tool` ⇒ `XnTool_Ask` ⇒ `XnTool.number`；**不新增字段、
+ *                         不新增入口、不新增层依赖**）。**只写不改**：原值非 0（CL 读入器 /
+ *                         宿主注入）⇒ **一律不改写**。**查不到 ⇒ 不写、不失败、不臆造**
+ *                         （保持 0 = 「不换刀」）⇒ 本层**半写**语义之上不叠失败。
+ *                         **逐条 Move 打标**（不只工序首条）⇒ 与「工序边界」解耦。
+ *                         **零 ABI**（`XnMove.tool` 已在基线内 ⇒ 只写值、不改布局）。
+ *                         **公共头解冻批**：`include/XN/Plan/Workflow.h` 的 @note 与
+ *                         `include/XN/Motion/Toolpath.h` 的 `XnMove.tool` 尾随注记
+ *                         **逐字改写**（契约必须说真话）——**只改注释、零布局、零枚举**。
  *      2026-10-21  rev7  W152：新增**工位缺口对账**入口 `XnWorkflow_ReportStationGaps`
  *                         （`XnStationGap` 为记录载体）——**只报告、绝不代偿**的
  *                         **只读**入口：报告哪些**计划工位一条 Move 都不产** ⇒ 其
@@ -325,6 +358,52 @@ bool sToolAvailable(XnHandle tool)
     return XnTool_Ask(tool, &t) == XN_OK;
 }
 
+/// 取一道工序的**刀号（T 号）**（**查不到 ⇒ 0** ⇒ 调用方保持 `tool = 0`）。
+///
+/// @note **取号路径**（**不新增字段、不新增入口**，D-191 ③）：`XnOpPathPair.op`
+///       ⇒ `XnOperation_Ask` ⇒ `op.tool`（**刀具句柄**）⇒ `XnTool_Ask` ⇒
+///       `XnTool.number`（**T 号**，1 起）。本层已有这两个读入口（`XnOperation_Ask`
+///       与 `XnTool_Ask`）⇒ **不新增层依赖**。
+/// @note **两病因必须可分**（rev2，W159；D-69）：刀具读的失败**不是一种病**——
+///       ① **`XN_STALE_HANDLE` = 刀具实体已删**（**真实状态**）⇒ **不写、不失败**
+///          （保持 `tool = 0` = 「不换刀」，**不臆造**；D-191 ⑥ **不变**）；
+///       ② **`XN_WRONG_PARTITION` = 调用方分区用错了**（`XnTool_Ask` 按**线程当前
+///          绑定的分区**解析句柄，见 `src/Tool/Tool.cpp` 的 `sCurrentPartition` ⇒
+///          `XnStore_Lookup` 先校分区归属，见 `src/Core/Store.cpp` 的 `sResolve`）
+///          ⇒ **必须上报**：调用方把 `XN_WRONG_PARTITION` 交回宿主 ⇒ 本入口的
+///          `@retval`（`include/XN/Plan/Workflow.h`）**兑现**（**不是新增契约**）。
+/// @note **其它错误码 ⇒ 一律按「查不到」处理**（不写、不失败）——**登记为待裁**
+///       （交付报告 ⑧ 列出实测到的错误码与处置理由）。
+/// @note **只读**：不写任何实体、不改任何出参（出参是返回值，不是调用方的缓冲）。
+/// @param[in]  op        工序句柄。
+/// @param[out] outToolNo 接收刀号（**查不到时为 0** ⇒ 调用方保持 `tool = 0`）。
+/// @return XnStatus 成功返回 `XN_OK`；`XN_WRONG_PARTITION`（**调用方分区用错了**）。
+XnStatus sToolNumberOf(XnHandle op, int32_t* outToolNo)
+{
+    *outToolNo = 0;                               // 失败路径也不写调用方出参之外的东西
+    XnOperation o;
+    const XnStatus stOp = XnOperation_Ask(op, &o);
+    if (stOp == XN_WRONG_PARTITION) {
+        return XN_WRONG_PARTITION;                // 调用方分区用错了 ⇒ 必须上报
+    }
+    if (stOp != XN_OK) {
+        return XN_OK;                             // 句柄悬空等 ⇒ 查不到 ⇒ 不写、不失败
+    }
+    if (o.tool == XN_HANDLE_NULL) {
+        return XN_OK;                             // 未给刀具 ⇒ 查不到
+    }
+    XnTool t;
+    const XnStatus stTool = XnTool_Ask(o.tool, &t);
+    if (stTool == XN_WRONG_PARTITION) {
+        return XN_WRONG_PARTITION;                // 调用方分区用错了 ⇒ 必须上报
+    }
+    if (stTool != XN_OK) {
+        return XN_OK;                             // 实体已删（XN_STALE_HANDLE）⇒ 查不到
+    }
+    *outToolNo = (t.number > 0) ? t.number : 0;   // 刀号从 1 起 ⇒ <= 0 视为查不到
+    return XN_OK;
+}
+
 /// 排序键比较（装夹序 → 组序 → 工序序 → 工序号；全等则保持原序 ⇒ 稳定）。
 ///
 /// @note **工序号不在 `XnOpOrderItem` 里**（冻结头的结构体没有该字段），故
@@ -435,6 +514,7 @@ void sSortStations(XnStationRec* recs, int32_t n)
 struct XnAsmInfo {
     int32_t nMoves; ///< 该工序的 Move 数（0 = 空刀路 ⇒ 不产 Move）
     int32_t isMark; ///< 1 = 该工序的**第一条 Move** 是本工位的**标记落点**
+    int32_t toolNo; ///< 该工序的**刀号（T 号）**；0 = **查不到** ⇒ 不写（`tool` 保持 0）
 };
 
 /// 逐工序取装夹归属（**只走 L5 的读入口**：不碰存储层载荷）⇒ 填 `recs`。
@@ -1113,12 +1193,16 @@ extern "C" XnStatus XnWorkflow_PlanStations(int32_t part, const XnHandle* ops, i
 // **某工位若一条 Move 都不产**（其工序刀路全空）⇒ 该工位**无标记**（如实登记；
 // **绝不**把标记打到别工位的刀位上——那是别工位的坐标系）。
 //
-// **只改那一条 `link`**：其余 Move 字段（坐标 / 刀轴 / 进给 / 转速 / 补偿 / 关节角……）
-// **逐位原样搬运**（`XnMove` 整块拷贝后只改 `link` 一个字段）。
+// **只改那一条 `link` 与（必要时）`tool`**：除"每个新工位的第一条 Move"的 `link` 被置为
+// `XN_LINK_STATION` 外，**不改动任何 Move 的任何其它字段**（坐标、刀轴、进给、
+// 转速、补偿……一律**原样搬运**）；**唯一的另一个例外**是 `tool`（T 号）：当它
+// **原值为 0** 时**补写**本工序的刀号（`XnOperation.tool` ⇒ `XnTool.number`），
+// **原值非 0 者一律不改写**（⇒ CL 读入器 / 宿主已注入的刀号**不受影响**）；
+// **查不到刀号时不写**（保持 0 = "不换刀"，**不臆造**）。
 //
 // **两遍**：
-//   ① **预检遍（零写入）**：参数 / 句柄 / 刀路可读 / 排序 / 标记落点 ⇒ 失败时
-//      `out` **逐字节未改写**；
+//   ① **预检遍（零写入）**：参数 / 句柄 / 刀路可读 / 排序 / 标记落点 / 本工序刀号
+//      ⇒ 失败时 `out` **逐字节未改写**；
 //   ② **落笔遍**：只 append（**不清空** `out`）。
 // **落笔遍的半写（如实登记）**：落笔只可能因 **Arena 配额不足**（`XnToolpath_Push`
 // 内部扩容）而中止 ⇒ 此时 `out` **可能已含部分 Move**。这是 IR 层 `XnToolpath_Push`
@@ -1193,7 +1277,7 @@ extern "C" XnStatus XnWorkflow_AssembleStations(int32_t part, const XnOpPathPair
     /* ── ④ 排序（**复用** `sSortStations`）⇒ 拼接顺序**由本层定** ────────── */
     sSortStations(recs, nItems);
 
-    /* ── ⑤ 预检遍（**零写入**）：刀路可读 + 算出标记落点 ──────────────────── */
+    /* ── ⑤ 预检遍（**零写入**）：刀路可读 + 算出标记落点 + 取本工序刀号 ───── */
     XnHandle curSetup = XN_HANDLE_NULL;
     int32_t stationOpen = 0;
     int32_t pendingMark = 0;                   // 1 = 本工位尚待打标记
@@ -1218,6 +1302,17 @@ extern "C" XnStatus XnWorkflow_AssembleStations(int32_t part, const XnOpPathPair
         }
         infos[k].nMoves = cnt;
         infos[k].isMark = 0;
+        /* **刀号（T 号）**：逐工序取一次（**查不到 ⇒ 0 ⇒ 不写**，D-191 ⑥）。
+         * 取号走 `XnOperation_Ask` ⇒ `op.tool` ⇒ `XnTool_Ask` ⇒ `XnTool.number`；
+         * **只读**，不写任何实体（预检遍仍是**零写入**）。
+         * **rev2（W159）**：刀具读的**两种病因可分**——「**刀具实体已删**」⇒ 不写、
+         * 不失败；「**调用方分区用错了**」⇒ **报 `XN_WRONG_PARTITION`**（兑现本入口
+         * `@retval` 的**既有**承诺，**不是新增契约**）。失败**发生在预检遍（零写入）**
+         * ⇒ `out` **逐字节未改写** ⇒ 本层的"半写"语义**不受影响**。*/
+        const XnStatus stTool = sToolNumberOf(items[r.callerIdx].op, &infos[k].toolNo);
+        if (stTool != XN_OK) {
+            return stTool;                         // XN_WRONG_PARTITION（预检遍 ⇒ 零写入）
+        }
         if (pendingMark != 0 && cnt > 0) {
             /* 本工位的**第一条 Move**（首道工序刀路为空时顺延到本工位的下一条
              * 实际 Move）= 标记落点。**绝不**跨工位顺延（下一个工位会重置
@@ -1227,7 +1322,7 @@ extern "C" XnStatus XnWorkflow_AssembleStations(int32_t part, const XnOpPathPair
         }
     }
 
-    /* ── ⑥ 落笔遍：首尾相接 append；标记落点覆盖 `link` ──────────────────── */
+    /* ── ⑥ 落笔遍：首尾相接 append；标记落点覆盖 `link`；`tool` 原值 0 时补写 ── */
     for (int32_t k = 0; k < nItems; ++k) {
         const XnStationRec& r = recs[k];
         const XnToolpath* p = items[r.callerIdx].path;
@@ -1241,6 +1336,12 @@ extern "C" XnStatus XnWorkflow_AssembleStations(int32_t part, const XnOpPathPair
             XnMove copy = *mv;                 // **原样搬运**（整块逐位拷贝）
             if (infos[k].isMark != 0 && i == 0) {
                 copy.link = XN_LINK_STATION;    // **覆盖**：STATION 胜出（D-153 ⑥）
+            }
+            /* **补写刀号（T 号）**：**仅当原值为 0** 时写**本工序**的刀号（D-191 ④）。
+             * 原值非 0（CL 读入器 / 宿主已注入的刀号）⇒ **一律不改写**；
+             * 查不到刀号（`toolNo == 0`）⇒ **不写**（保持 0 = 「不换刀」，**不臆造**）。*/
+            if (copy.tool == 0 && infos[k].toolNo > 0) {
+                copy.tool = infos[k].toolNo;    // **逐条**打标（不只工序首条，D-191 ⑤）
             }
             const XnStatus stPush = XnToolpath_Push(out, &copy);
             if (stPush != XN_OK) {

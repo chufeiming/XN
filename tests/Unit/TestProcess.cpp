@@ -45,6 +45,22 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev14 W159：并入 **L11 装配层补写 `XnMove.tool`（T 号）**的断言
+ *                    （**并入既有用例** `Unit.ProcessTreeRoundTrip`，**未新增用例
+ *                    名字**）：⑥ **IR 绑定缺口**（D-191 ③ ④ ⑤ ⑥）——IR 此前**不携带
+ *                    「Move → 刀」绑定** ⇒ 写出器的 T 字唯一真源恒为 0 ⇒ NC 里**一条
+ *                    T 指令都不出**（漏换刀 100%）。本段钉死四条判据：① **逐条
+ *                    Move** 补写**本工序**的刀号（两个工序 ⇒ 两个不同 T 号 5 / 9 ⇒
+ *                    证明取的是"本工序那把刀"）；② **原值非 0 一律不改写**（宿主
+ *                    注入 `tool = 7` ⇒ 装配后仍是 7）；③ **查不到刀号 ⇒ 不写、
+ *                    不失败**（刀具实体已删 ⇒ `tool` 保持 0，装配仍 `XN_OK`）；④
+ *                    **其余字段逐位未改**（`memcmp` 硬判据，0 容差：坐标 / 刀轴 /
+ *                    进给 / 转速 / 补偿 / 关节角），且 `link` **只在标记落点**被覆盖。
+ *                    **突变体自证**（实测）：去掉 `copy.tool == 0` 判据 ⇒ ② 变红；
+ *                    查不到刀号时臆造 ⇒ ③ 变红；两者合并 ⇒ ② ③ 同时变红；复原 ⇒ 绿。
+ *                    **既有断言一条未改**（既有 `BaseMove` 的 `tool = 1` **恒非 0**
+ *                    ⇒ 本规则在既有用例上**永不触发** ⇒ 既有 `SameExceptLink`
+ *                    断言全部保持原样有效）。
  *      2026-10-21  rev13 W147：并入 **残料列「双底列」**（W147：`{T, F, B}`）与
  *                    **新增写面** `XnStockModel_SetFloor` 的断言（**并入既有用例**
  *                    `Unit.ProcessStockModelRuntime`，**未新增用例名字**）：① **角区
@@ -73,6 +89,16 @@
  *                    未改**（3 个坏值用例与 2 处写死 `XN_NOT_IMPLEMENTED` 的 P6
  *                    断言原样保留）。⚠️ 点访问经**哨兵数组兜底** ⇒ 实现缺失时断言
  *                    **转红**而非让测试进程**崩掉**（判别性实验的硬要求）。
+ *      2026-10-21  rev12 W159 rev2：并入 **刀具查号两病因分离**（D-69 兑现）的断言
+ *                    （**并入既有用例 `Unit.ProcessTreeRoundTrip`，未新增用例名**）：
+ *                    **机制探针**——刀具读按**线程当前绑定的分区**解析句柄 ⇒ 绑到别的
+ *                    分区 ⇒ `XnTool_Ask` 报 `XN_WRONG_PARTITION`（而**实体已删** ⇒
+ *                    `XN_STALE_HANDLE`，rev1 的 ③ 已钉）⇒ **两病因本来可分**；失败路径
+ *                    **不改写调用方出参**（哨兵 `memcmp` 为 0）；**入口级**——线程绑在
+ *                    别的分区 ⇒ `XnWorkflow_AssembleStations` 报 `XN_WRONG_PARTITION`
+ *                    （**兑现 `@retval` 的既有承诺**）；**句柄属别的分区**（`part` 传
+ *                    分区 1 而工序在分区 0）⇒ 同码；两条路径下 **`out` 逐字节未改写**
+ *                    （哨兵 Move 仍在、条数未增）。**既有断言一条未改**。
  *      2026-10-21  rev11 W125：并入 **L11 工位程序装配**（`XnWorkflow_AssembleStations`）
  *                    的断言（**并入既有用例**，**未新增用例名**）：`Unit.ProcessTreeRoundTrip`
  *                    放**语义**——两装夹各**恰好一个** `XN_LINK_STATION` 标记（工位 0
@@ -468,6 +494,20 @@ bool SameExceptLink(const XnMove& got, const XnMove& want)
 {
     XnMove g = got;
     g.link = want.link;
+    return memcmp(&g, &want, sizeof(XnMove)) == 0;
+}
+
+/// 判"装配结果与源 Move **除 `link` 与 `tool` 外逐位相同**"（`memcmp` 硬判据）。
+///
+/// @note 做法：把装配结果那条的 `link` / `tool` **还原**成源值 ⇒ 整块 `memcmp` 必须
+///       为 0 ⇒ 坐标 / 刀轴 / 进给 / 转速 / 补偿 / 关节角……**一个字节都没动**。
+/// @note `link`（**打标**：标记落点被 `XN_LINK_STATION` 覆盖）与 `tool`（**补写刀号**）
+///       是装配层**唯一**允许改写的两个字段；其余字段一律**原样搬运**。
+bool SameExceptLinkAndTool(const XnMove& got, const XnMove& want)
+{
+    XnMove g = got;
+    g.link = want.link;
+    g.tool = want.tool;
     return memcmp(&g, &want, sizeof(XnMove)) == 0;
 }
 
@@ -1068,6 +1108,258 @@ XN_TEST(Unit, ProcessTreeRoundTrip)
             XN_CHECK_EQ(plan[2].station, 1);
             /* 计划里 2 个工位（0 / 1）⇒ 装配结果里 2 个标记，出现序号 0 / 1。 */
             XN_CHECK_EQ(CountStationMarks(out), plan[2].station + 1);
+        }
+
+        /* ⑥ **W159（D-191 ③ ④ ⑤ ⑥）**：装配层**补写 `XnMove.tool`（T 号）**——
+         *    **IR 绑定缺口**：IR 此前**不携带「Move → 刀」绑定**（全仓只有 CL 读入器
+         *    写 `mv->tool`）⇒ 写出器的 T 字唯一真源 `XnMove.tool` **恒为 0** ⇒ NC 里
+         *    **一条 T 指令都不出**（⇒ 漏换刀 100%）。本段钉死四条判据：
+         *      ① **逐条 Move** 补写**本工序**的刀号（两个工序 ⇒ 两个不同 T 号 ⇒ 证明
+         *         取的是"**本工序**那把刀"，不是全局一个）；
+         *      ② **原值非 0 一律不改写**（宿主注入 `tool = 7` ⇒ 装配后仍是 7）；
+         *      ③ **查不到刀号 ⇒ 不写、不失败**（刀具实体已删 ⇒ `tool` 保持 0，装配
+         *         仍 `XN_OK`）；
+         *      ④ **其余字段逐位未改**（坐标 / 刀轴 / 进给 / 转速 / 补偿 / 关节角），
+         *         且 `link` **只在标记落点**被覆盖、其余原样搬运。*/
+        {
+            /* 三个刀具实体：**刀号互不相同**（5 / 9 / 4）⇒ 可区分"取的是哪把刀"。*/
+            XnToolOpts tOpts5 = BaseToolOpts();
+            tOpts5.number = 5;
+            XnToolOpts tOpts9 = BaseToolOpts();
+            tOpts9.number = 9;
+            XnToolOpts tOpts4 = BaseToolOpts();
+            tOpts4.number = 4;
+            XnHandle tool5 = XN_HANDLE_NULL;
+            XnHandle tool9 = XN_HANDLE_NULL;
+            XnHandle tool4 = XN_HANDLE_NULL;
+            XN_REQUIRE_TRUE(XnTool_Create(fx.id, &tOpts5, &tool5) == XN_OK);
+            XN_REQUIRE_TRUE(XnTool_Create(fx.id, &tOpts9, &tool9) == XN_OK);
+            XN_REQUIRE_TRUE(XnTool_Create(fx.id, &tOpts4, &tool4) == XN_OK);
+            {
+                /* **刀号确已落库**（否则下面的期望值没有意义）。*/
+                XnTool probe5;
+                XnTool probe9;
+                XN_REQUIRE_TRUE(XnTool_Ask(tool5, &probe5) == XN_OK);
+                XN_REQUIRE_TRUE(XnTool_Ask(tool9, &probe9) == XN_OK);
+                XN_CHECK_EQ(probe5.number, 5);
+                XN_CHECK_EQ(probe9.number, 9);
+            }
+
+            /* **每道工序各占一个组** ⇒ 组内只有一道工序 ⇒ 装配顺序**无歧义**
+             * （排序键：装夹序 → 组序 → 工序序 → 工序号 → 调用方下标）。*/
+            XnHandle groupT1 = XN_HANDLE_NULL;
+            XnHandle groupT2 = XN_HANDLE_NULL;
+            XnHandle groupT3 = XN_HANDLE_NULL;
+            XnHandle groupT4 = XN_HANDLE_NULL;
+            XN_REQUIRE_TRUE(XnGroup_Create(fx.id, setupA, XN_HANDLE_NULL, &groupT1) == XN_OK);
+            XN_REQUIRE_TRUE(XnGroup_Create(fx.id, setupB, XN_HANDLE_NULL, &groupT2) == XN_OK);
+            XN_REQUIRE_TRUE(XnGroup_Create(fx.id, setupA, XN_HANDLE_NULL, &groupT3) == XN_OK);
+            XN_REQUIRE_TRUE(XnGroup_Create(fx.id, setupA, XN_HANDLE_NULL, &groupT4) == XN_OK);
+            XnHandle ophT1 = XN_HANDLE_NULL;
+            XnHandle ophT2 = XN_HANDLE_NULL;
+            XnHandle ophT3 = XN_HANDLE_NULL;
+            XnHandle ophT4 = XN_HANDLE_NULL;
+            {
+                XnOperation op1 = BaseOperation(strat, tool5);
+                XnOperation op2 = BaseOperation(strat, tool9);
+                XnOperation op3 = BaseOperation(strat, tool4);
+                XnOperation op4 = BaseOperation(strat, tool5);
+                XN_REQUIRE_TRUE(XnOperation_Create(fx.id, groupT1, &op1, &ophT1) == XN_OK);
+                XN_REQUIRE_TRUE(XnOperation_Create(fx.id, groupT2, &op2, &ophT2) == XN_OK);
+                XN_REQUIRE_TRUE(XnOperation_Create(fx.id, groupT3, &op3, &ophT3) == XN_OK);
+                XN_REQUIRE_TRUE(XnOperation_Create(fx.id, groupT4, &op4, &ophT4) == XN_OK);
+            }
+
+            XnToolpath* pathT1 = nullptr;
+            XnToolpath* pathT2 = nullptr;
+            XnToolpath* pathT3 = nullptr;
+            XnToolpath* pathT4 = nullptr;
+            XnToolpath* outTool = nullptr;
+            XnToolpath* outHost = nullptr;
+            XnToolpath* outDead = nullptr;
+            XN_REQUIRE_TRUE(XnToolpath_Create(arena, &pathT1) == XN_OK);
+            XN_REQUIRE_TRUE(XnToolpath_Create(arena, &pathT2) == XN_OK);
+            XN_REQUIRE_TRUE(XnToolpath_Create(arena, &pathT3) == XN_OK);
+            XN_REQUIRE_TRUE(XnToolpath_Create(arena, &pathT4) == XN_OK);
+            XN_REQUIRE_TRUE(XnToolpath_Create(arena, &outTool) == XN_OK);
+            XN_REQUIRE_TRUE(XnToolpath_Create(arena, &outHost) == XN_OK);
+            XN_REQUIRE_TRUE(XnToolpath_Create(arena, &outDead) == XN_OK);
+
+            /* 源刀路：`tool` **原值 0**（引擎产出形态）⇒ 装配层**应当补写**。
+             * `srcT1_0` 带 `XN_LINK_CUT`、`srcT1_1` 带 `XN_COMP_LEFT` ⇒ 用来证明
+             * "除 `link` / `tool` 外**逐位**未改"。*/
+            XnMove srcT1_0 = BaseMove(11.0, 1.0, 2.0, 210.0);
+            srcT1_0.tool = 0;
+            srcT1_0.link = XN_LINK_CUT;
+            XnMove srcT1_1 = BaseMove(12.0, 1.5, 2.5, 220.0);
+            srcT1_1.tool = 0;
+            srcT1_1.comp = XN_COMP_LEFT;
+            XnMove srcT2_0 = BaseMove(111.0, 3.0, 4.0, 230.0);
+            srcT2_0.tool = 0;
+            XnMove srcT3_0 = BaseMove(211.0, 5.0, 6.0, 240.0);
+            srcT3_0.tool = 0;
+            XnMove srcT4_0 = BaseMove(311.0, 7.0, 8.0, 250.0);
+            srcT4_0.tool = 7;                        // **宿主已注入的刀号** ⇒ 不得被覆盖
+            XN_CHECK_STATUS(XnToolpath_Push(pathT1, &srcT1_0));
+            XN_CHECK_STATUS(XnToolpath_Push(pathT1, &srcT1_1));
+            XN_CHECK_STATUS(XnToolpath_Push(pathT2, &srcT2_0));
+            XN_CHECK_STATUS(XnToolpath_Push(pathT3, &srcT3_0));
+            XN_CHECK_STATUS(XnToolpath_Push(pathT4, &srcT4_0));
+
+            /* ① **逐条 Move 补写本工序的刀号**：工序 T1（刀号 5，装夹 A）两条 +
+             *    工序 T2（刀号 9，装夹 B）一条 ⇒ 装配序 = 装夹序 ⇒ 5 / 5 / 9。*/
+            {
+                XnOpPathPair itemsTool[2];
+                memset(itemsTool, 0, sizeof(itemsTool));
+                for (int32_t i = 0; i < 2; ++i) {
+                    itemsTool[i].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+                }
+                itemsTool[0].op = ophT1;
+                itemsTool[0].path = pathT1;
+                itemsTool[1].op = ophT2;
+                itemsTool[1].path = pathT2;
+                XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, itemsTool, 2, outTool, arena));
+                XN_CHECK_EQ(XnToolpath_Count(outTool), 3);
+                const XnMove* t0 = MoveAt(outTool, 0);
+                const XnMove* t1 = MoveAt(outTool, 1);
+                const XnMove* t2 = MoveAt(outTool, 2);
+                XN_REQUIRE_TRUE(t0 != nullptr && t1 != nullptr && t2 != nullptr);
+                /* **逐条**都写上了（T1 的两条都是 5）⇒ 不是"只给工序首条打标"。*/
+                XN_CHECK_EQ(t0->tool, 5);
+                XN_CHECK_EQ(t1->tool, 5);
+                /* **本工序**的刀号（T2 的刀号是 9，不是 T1 的 5）。*/
+                XN_CHECK_EQ(t2->tool, 9);
+                /* ④ **其余字段逐位未改**（`memcmp` 硬判据，0 容差）。*/
+                XN_CHECK_TRUE(SameExceptLinkAndTool(*t0, srcT1_0));
+                XN_CHECK_TRUE(SameExceptLinkAndTool(*t1, srcT1_1));
+                XN_CHECK_TRUE(SameExceptLinkAndTool(*t2, srcT2_0));
+                /* ④ **逐字段**再钉一遍（坐标 / 刀轴 / 进给 / 转速 / 补偿）。*/
+                XN_CHECK_NEAR(t0->pt.x, 11.0, 0.0, "坐标原样搬运（0 容差 = 位型硬判据）");
+                XN_CHECK_NEAR(t1->pt.y, 1.5, 0.0, "坐标原样搬运（0 容差 = 位型硬判据）");
+                XN_CHECK_NEAR(t1->axis.z, 1.0, 0.0, "刀轴原样搬运（0 容差 = 位型硬判据）");
+                XN_CHECK_NEAR(t1->feed, 220.0, 0.0, "进给原样搬运");
+                XN_CHECK_NEAR(t2->rpm, 800.0, 0.0, "转速原样搬运");
+                XN_CHECK_EQ(static_cast<long long>(t1->comp),
+                            static_cast<long long>(XN_COMP_LEFT));
+                /* ④ **`link` 只在标记落点被覆盖**：工位 0 首条 ⇒ STATION 胜出 CUT；
+                 *    其余两条原样搬运。*/
+                XN_CHECK_EQ(static_cast<long long>(t0->link),
+                            static_cast<long long>(XN_LINK_STATION));
+                XN_CHECK_EQ(static_cast<long long>(t1->link),
+                            static_cast<long long>(XN_LINK_NONE));
+                XN_CHECK_EQ(static_cast<long long>(t2->link),
+                            static_cast<long long>(XN_LINK_STATION));
+            }
+
+            /* ② **宿主已注入的刀号不被覆盖**（`tool = 7` ⇒ 装配后仍是 7）。*/
+            {
+                XnOpPathPair itemsHost[1];
+                memset(itemsHost, 0, sizeof(itemsHost));
+                itemsHost[0].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+                itemsHost[0].op = ophT4;
+                itemsHost[0].path = pathT4;
+                XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, itemsHost, 1, outHost, arena));
+                XN_CHECK_EQ(XnToolpath_Count(outHost), 1);
+                const XnMove* h0 = MoveAt(outHost, 0);
+                XN_REQUIRE_TRUE(h0 != nullptr);
+                XN_CHECK_EQ(h0->tool, 7);
+                XN_CHECK_TRUE(SameExceptLinkAndTool(*h0, srcT4_0));
+            }
+
+            /* ③ **查不到刀号 ⇒ 不写、不失败**：刀具实体已删（世代号推进 ⇒ 句柄悬空）
+             *    ⇒ `XnTool_Ask` 不可读 ⇒ `tool` **保持 0**（= 「不换刀」）⇒ 装配
+             *    **仍成功**（不臆造刀号、不叠一层失败）。*/
+            {
+                XN_REQUIRE_TRUE(XnStore_Destroy(fx.part, tool4) == XN_OK);
+                XnTool dead;
+                XN_CHECK_STATUS_EQ(XnTool_Ask(tool4, &dead), XN_STALE_HANDLE);
+                XnOpPathPair itemsDead[1];
+                memset(itemsDead, 0, sizeof(itemsDead));
+                itemsDead[0].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+                itemsDead[0].op = ophT3;
+                itemsDead[0].path = pathT3;
+                XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, itemsDead, 1, outDead, arena));
+                XN_CHECK_EQ(XnToolpath_Count(outDead), 1);
+                const XnMove* d0 = MoveAt(outDead, 0);
+                XN_REQUIRE_TRUE(d0 != nullptr);
+                XN_CHECK_EQ(d0->tool, 0);            // **保持 0** = 「不换刀」
+                XN_CHECK_TRUE(SameExceptLinkAndTool(*d0, srcT3_0));
+            }
+
+            /* ④ **W159 rev2（D-69 兑现）**：刀具查号的**两种病因可分**——
+             *    ① 「**刀具实体已删**」⇒ 不写不失败（**本块 ③ 已钉**）；
+             *    ② 「**调用方分区用错了**」⇒ **报 `XN_WRONG_PARTITION`**（**兑现**入口
+             *       `@retval` 的**既有**承诺，**不是新增契约**）且 **`out` 逐字节未改写**
+             *       （失败发生在**预检遍** ⇒ 零写入 ⇒ 本层的"半写"语义**不受影响**）。*/
+            {
+                /* **机制探针**：刀具读**按线程当前绑定的分区**解析句柄（`XnTool_Ask`
+                 * ⇒ `sCurrentPartition` ⇒ `XnStore_Lookup` **先校分区归属**）⇒ 绑到
+                 * 别的分区 ⇒ `XN_WRONG_PARTITION`；而**实体已删** ⇒ `XN_STALE_HANDLE`
+                 * （本块 ③ 已钉）⇒ **两病因本来可分**（D-69）⇒ 装配层**必须**分别
+                 * 处置：前者不写不失败，后者**必须上报**。*/
+                XN_REQUIRE_TRUE(CreateSecondPartition(&fx));
+                XN_REQUIRE_TRUE(XnThread_Bind(fx.part2) == XN_OK);
+                {
+                    XnTool probe;
+                    memset(&probe, 0xA5, sizeof(probe));
+                    XnTool sentinelProbe = probe;
+                    XN_CHECK_STATUS_EQ(XnTool_Ask(tool5, &probe), XN_WRONG_PARTITION);
+                    /* 失败路径**不改写调用方出参**。*/
+                    XN_CHECK_EQ(memcmp(&probe, &sentinelProbe, sizeof(probe)), 0);
+                }
+
+                /* **入口级**：线程绑在**别的分区** ⇒ 装配报 `XN_WRONG_PARTITION`。*/
+                XnToolpath* outCross = nullptr;
+                XN_REQUIRE_TRUE(XnToolpath_Create(arena, &outCross) == XN_OK);
+                /* **哨兵**：先往 `out` 里写一条 Move ⇒ 失败后必须**逐字节未变**
+                 * （`XnToolpath` 不透明 ⇒ 按**可观测面**核对：条数 + 每条 Move 的字节）。*/
+                XnMove sentinel = BaseMove(999.0, 9.0, 9.0, 99.0);
+                sentinel.tool = 42;
+                XN_CHECK_STATUS(XnToolpath_Push(outCross, &sentinel));
+                XN_REQUIRE_TRUE(XnToolpath_Count(outCross) == 1);
+                {
+                    XnOpPathPair itemsCross[1];
+                    memset(itemsCross, 0, sizeof(itemsCross));
+                    itemsCross[0].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+                    itemsCross[0].op = ophT1;             // 工序在分区 0
+                    itemsCross[0].path = pathT1;
+                    XN_CHECK_STATUS_EQ(XnWorkflow_AssembleStations(fx.id, itemsCross, 1,
+                                                                    outCross, arena),
+                                       XN_WRONG_PARTITION);
+                    /* **`out` 逐字节未改写**（条数未增 + 哨兵逐字节未变）。*/
+                    XN_CHECK_EQ(XnToolpath_Count(outCross), 1);
+                    const XnMove* s0 = MoveAt(outCross, 0);
+                    XN_REQUIRE_TRUE(s0 != nullptr);
+                    XN_CHECK_EQ(memcmp(s0, &sentinel, sizeof(XnMove)), 0);
+                }
+
+                /* **入口级（同一病因的另一条触发路径）**：**句柄属别的分区**
+                 * （工序在分区 0，而 `part` 传分区 1）⇒ 同样 `XN_WRONG_PARTITION`
+                 * 且 `out` 同样零写入。*/
+                {
+                    XnToolpath* outCross2 = nullptr;
+                    XN_REQUIRE_TRUE(XnToolpath_Create(arena, &outCross2) == XN_OK);
+                    XnMove sentinel2 = BaseMove(888.0, 8.0, 8.0, 88.0);
+                    sentinel2.tool = 43;
+                    XN_CHECK_STATUS(XnToolpath_Push(outCross2, &sentinel2));
+                    XN_REQUIRE_TRUE(XnToolpath_Count(outCross2) == 1);
+                    XnOpPathPair itemsCross2[1];
+                    memset(itemsCross2, 0, sizeof(itemsCross2));
+                    itemsCross2[0].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+                    itemsCross2[0].op = ophT1;            // 工序在分区 0
+                    itemsCross2[0].path = pathT1;
+                    XN_CHECK_STATUS_EQ(XnWorkflow_AssembleStations(fx.id2, itemsCross2, 1,
+                                                                    outCross2, arena),
+                                       XN_WRONG_PARTITION);
+                    XN_CHECK_EQ(XnToolpath_Count(outCross2), 1);
+                    const XnMove* s2 = MoveAt(outCross2, 0);
+                    XN_REQUIRE_TRUE(s2 != nullptr);
+                    XN_CHECK_EQ(memcmp(s2, &sentinel2, sizeof(XnMove)), 0);
+                }
+
+                /* **线程绑定复位**（后续断言都在分区 0 上做）。*/
+                XN_REQUIRE_TRUE(XnThread_Bind(fx.part) == XN_OK);
+            }
         }
 
         XnArena_Destroy(arena);

@@ -193,7 +193,10 @@ typedef enum XnLinkKind {
 typedef struct XnMove {
     int32_t     structSize; ///< 必须为 `sizeof(XnMove)`；版本化打头（ABI 契约）
     XnMoveKind  kind;       ///< Move 类型
-    int32_t     tool;       ///< 刀具号（1 起，0 = 不换刀）
+    int32_t     tool;       ///< 刀具号（**T 号**，1 起，0 = 不换刀）；**由
+                           ///< `XnWorkflow_AssembleStations` 在原值为 0 时补写**
+                           ///< （本工序的刀号；原值非 0 者**不改写**）⇒ 策略层直接
+                           ///< 产出的刀路里它**恒为 0**
     XnVec3      pt;         ///< 刀尖位置（工件坐标系，mm）
     XnAxis      axis;       ///< 刀轴单位向量（工件坐标系）
     double      feed;       ///< 进给（mm/min）；RAPID/DWELL 不参与
