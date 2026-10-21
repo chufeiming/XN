@@ -159,7 +159,7 @@
  *         + D-153 ③）⇒ 须**新结构体 + 新入口**（**动公共头**）；**C** 非有限入参
  *         口径**相反**（门面 `XN_BAD_PARAM` vs 公共 NaN + 诊断）⇒ 选公共端须改
  *         `Sim.h` 的 `@retval` ⇒ **归下一版本**执行（D-166 ② 裁①-b）。
- *         ⚠️ **A 已由 W168 执行（D-197 ③）**：门面的 `sIsCutting` 改为**白名单**
+ *         ⚠️ **A 已由 W168 执行（D-197 ③）**：门面的切削口径改为**白名单**
  *            ⇒ `ARC_MORPH` 不再计入 `nSpeedCapped` ⇒ **"A"不再是未统一项**；
  *            **B / C 仍未统一**（**仍有效**）。
  *      ④ **残料权威更新在本构建不可用**：`XnRemove_Apply` 的推进引擎依赖真实
@@ -224,6 +224,8 @@
  *                    `ARC_MORPH` 的刀路上**减少其条数**，条件性）；**`cutTimeSec` /
  *                    `totalTimeSec` 逐位不变**（段长恒 0）⇒ **工时类输出零变化**；
  *                    其余统计逐项不变。**零 ABI**；公共端与公共头**一字未动**。
+ *      2026-10-21  rev16 **W173：「切削类」判据提到层内内部头 `src/Sim/CutKind.h`**——本文件
+ *                    `sIsCutting` 的本地副本**删除** ⇒ 三处**共用一份**（case 集合一字未改 ⇒ 零行为变化）
  *      2026-10-21  rev14 **W167（执行契约缺口 ⑥ / 台账 D-174 ⑥）：段长 / 弧长算法
  *                    提到层内内部头 `src/Sim/SegmentLength.h`**——本文件原先复制的
  *                    `sDist` / `sAzimuthDeg` / `sArcLength` / `sSegmentLength` **四份**
@@ -423,6 +425,12 @@
    （理由同上：路径与 CWD 无关，且不进 lint / depscan 的引号 include 扫描）。 */
 #include <Sim/SegmentLength.h>
 
+/* **层内内部头**（「切削类」判据的**唯一**实现；**非公共头** ⇒ 不进 ABI 面）：
+   门面的私有时间轴与工时侧（`src/Sim/Time.cpp`）、材料侧（`src/Sim/Material.cpp`）
+   **共用同一份**切削类判据 ⇒ 三处**不可能**再分叉（W173）。同样用**尖括号**
+   （理由同上：路径与 CWD 无关，且不进 lint / depscan 的引号 include 扫描）。 */
+#include <Sim/CutKind.h>
+
 #include <cmath>
 #include <math.h>
 #include <string.h>
@@ -469,43 +477,28 @@ typedef struct XnSimTimeline {
     double  spindleRevs;   ///< 主轴转数（rev）
 } XnSimTimeline;
 
-// ── 该 Move 是否参与切削（**白名单**；与公共工时层 `sIsCutKind` 同款）────────
+// ── 该 Move 是否参与切削（**口径已收敛为一份**）────────────────────────────
 //
-// ⚠️ **W168（D-197 ③）：口径分叉已闭合**——本助手此前用**排除法**（≠ RAPID 且
-// ≠ DWELL ⇒ 算切削）⇒ 把 `XN_MOVE_ARC_MORPH`（刀轴渐变；**只动 axis 不动 pt**
-// ⇒ **不参与材料去除**）算成切削类 ⇒ 与公共端 `src/Sim/Time.cpp` 的 `sIsCutKind`
-// （**白名单**，**刻意不含** `ARC_MORPH`）**分叉** ⇒ 表现为门面的 `nSpeedCapped`
-// 比公共端**多出 `ARC_MORPH` 的条数**（**工时不受影响**：`ARC_MORPH` 段长恒 0 ⇒
-// 不贡献任何工时）。
-// **D-197 ③ 已裁定：以公共端 `XnSimTime_Compute` 为唯一权威** ⇒ 本助手改为
-// **白名单** ⇒ 两端口径统一。
+// ⚠️ **W173：本地实现已删除** ⇒ 本文件的切削类判定改用层内内部头
+// `src/Sim/CutKind.h` 的 `xn_sim_cut::IsCutKind`（**唯一**实现）⇒ 门面、公共工时层
+// （`src/Sim/Time.cpp`）与材料层（`src/Sim/Material.cpp`）**三处共用一份** ⇒
+// **分叉不可能**再发生（同款机制：`src/Sim/SegmentLength.h` / W167）。
 //
-// ★ **本白名单与公共端 `sIsCutKind` 的 case 集合必须逐字相同**：
-// `FEED` / `ARC` / `HELIX` / `TROCHOID` / `LEAD_IN` / `LEAD_OUT` / `DRILL`。
-// **改一处必须同步另一**。
-// ⚠️ **两份拷贝仍可能再分叉**：W167 已把"段长算法"收敛为**一份**实现
-// （`src/Sim/SegmentLength.h`），本判据**没有**那个待遇 ⇒ 公共端与本文件**各有一份**
-// ⇒ **登记待裁**：把该判据提到 L9 的层内内部头（`src/Sim/SegmentLength.h` 的同款
-// 机制），由两边**共用一份** ⇒ 分叉**不可能**再发生。
+// **判据一字未改**（白名单）：`FEED` / `ARC` / `HELIX` / `TROCHOID` / `LEAD_IN` /
+// `LEAD_OUT` / `DRILL` ⇒ 切削类；其余 ⇒ 非切削类。
+// ⚠️ **`XN_MOVE_ARC_MORPH` 刻意排除**（只动 axis 不动 pt ⇒ **不参与材料去除**）——
+// W168（D-197 ③）已裁定以公共端 `XnSimTime_Compute` 为**唯一权威**，门面的旧
+// 「排除法」（≠ 快移 且 ≠ 停留）已随之改为**白名单**；本波**不**再改动该口径。
 //
-// ★ **"非切削" ≠ "快移"**：本助手判成非切削的 Move **不**落进快移分支
-// （`sRunTimeline` 的快移分支判的是 `mv->kind == XN_MOVE_RAPID`）⇒ `ARC_MORPH`
-// 归"**其它**"（既不切削、也不快移、也不计工时）⇒ 与公共端**逐类相同**。
-bool sIsCutting(XnMoveKind kind)
-{
-    switch (xn_sim_station::EnumRaw(kind)) {   // **按位取值**（不读枚举值；D-109 ③）
-    case XN_MOVE_FEED:
-    case XN_MOVE_ARC:
-    case XN_MOVE_HELIX:
-    case XN_MOVE_TROCHOID:
-    case XN_MOVE_LEAD_IN:
-    case XN_MOVE_LEAD_OUT:
-    case XN_MOVE_DRILL:
-        return true;
-    default:
-        return false;
-    }
-}
+// **与公共契约面的关系**：公共头 `XN/Sim/Time.h` 的 `nCutMoves` 明写**含**
+// `LEAD_IN` / `LEAD_OUT` / `DRILL` ⇒ 本判据与该契约**逐项一致**（`ARC_MORPH`
+// 不在其列）。**与公共端的关系**：三处**同一份**判据 ⇒ "门面的工时"与"工时的
+// 工时"**必然**一致；唯 `DRILL` 的**有效**切削归类在公共端另受 `countDrillAsCut`
+// 开关控制（默认 1 ⇒ 默认配置下**两侧同款**）——那是**调用方选项**，不是判据分叉。
+//
+// ★ **"非切削" ≠ "快移"**（不变）：本判据判成非切削的 Move **不**落进快移分支
+// （`sRunTimeline` 的快移分支判的是 `mv->kind == XN_MOVE_RAPID`）⇒ `DWELL` /
+// `ARC_MORPH` 归"**其它**"（既不切削、也不快移、也不计工时）⇒ 与公共端**逐类相同**。
 
 // ── 实际进给反算（恒线速封顶后的真实值；`capped` ⟺ 因封顶降速）────────────
 //
@@ -690,7 +683,7 @@ XnStatus sRunTimeline(const XnToolpath* tp, double toolDia, double spindleRpmMax
 
         // ── 工时累加 ────────────────────────────────────────────────────────
         double segTime = 0.0;
-        if (sIsCutting(mv->kind)) {
+        if (xn_sim_cut::IsCutKind(mv->kind)) {
             int32_t capped = 0;
             const double feed = sEffectiveFeed(mv, toolDia, spindleRpmMax,
                                                feedOverride, &capped);

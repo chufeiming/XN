@@ -175,6 +175,20 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev10 **W173：「切削类」判据提到层内内部头
+ *                    `src/Sim/CutKind.h`（**零行为变化**）**——本文件复制的
+ *                    `sIsCutKind` **一份**拷贝（与 `src/Sim/Sim.cpp` 的
+ *                    `sIsCutting` / `src/Sim/Material.cpp` 的 `sIsCutKind`
+ *                    **逐 case 相同**）收敛为**一份**实现 ⇒ 三处**不可能**再分叉
+ *                    （抄三份必然分叉，分叉后"门面的工时"与"工时的工时"对不上 ⇒
+ *                    宿主拿到两个矛盾的数，而**没有任何机制**会报出来）。
+ *                    ① **case 集合与判定顺序一字未改**（白名单 = {`FEED`, `ARC`,
+ *                    `HELIX`, `TROCHOID`, `LEAD_IN`, `LEAD_OUT`, `DRILL`}）⇒
+ *                    **零行为变化**；**`XN_MOVE_ARC_MORPH` 仍刻意排除**（只动 axis
+ *                    不动 pt ⇒ 不参与材料去除；D-197 ③ 已裁定以本层为**唯一权威**）。
+ *                    ② 本文件**本地**的 `sEnumRaw` **保留不动**（它还服务
+ *                    `speedMode` / `kind` 的其余按位取值点）⇒ **不扩大**改动面。
+ *                    ③ 公共头（`include/` 目录）**一字未动** ⇒ **零 ABI**。
  *      2026-10-21  rev9  **W167（执行契约缺口 ⑥ / 台账 D-174 ⑥）：段长 / 弧长算法
  *                    提到层内内部头 `src/Sim/SegmentLength.h`**——本文件复制的
  *                    `sDist` / `sAzimuthDeg` / `sArcLength` / `sSegmentLength`（与
@@ -268,6 +282,12 @@
    include 扫描）。 */
 #include <Sim/SegmentLength.h>
 
+/* **层内内部头**（「切削类」判据的**唯一**实现；**非公共头** ⇒ 不进 ABI 面）：
+   公共工时层与门面侧（`src/Sim/Sim.cpp`）、材料侧（`src/Sim/Material.cpp`）
+   **共用同一份**切削类判据 ⇒ 三处**不可能**再分叉（W173）。同样用**尖括号**
+   （理由同上：路径与 CWD 无关，且不进 lint / depscan 的引号 include 扫描）。 */
+#include <Sim/CutKind.h>
+
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -308,26 +328,29 @@ double sNaN()
     return std::numeric_limits<double>::quiet_NaN();
 }
 
-// ── 该 Move 是否为**切削类**（参与切削工时与空切判读）────────────────────────
+// ── 该 Move 是否为**切削类**（**口径已收敛为一份**）──────────────────────────
 //
-// 口径：**排除** RAPID（快移不是切削）、DWELL（无运动）、ARC_MORPH（只动刀轴
-// 不动刀尖）。LEAD_IN / LEAD_OUT 计入（`Time.h` 的 `nCutMoves` 明写含之），
-// DRILL 计入（是否计入工时另由 `countDrillAsCut` 开关控制）。
-bool sIsCutKind(const XnMoveKind& kind)
-{
-    switch (sEnumRaw(kind)) {          // **按位取值**（不读枚举值）
-    case XN_MOVE_FEED:
-    case XN_MOVE_ARC:
-    case XN_MOVE_HELIX:
-    case XN_MOVE_TROCHOID:
-    case XN_MOVE_LEAD_IN:
-    case XN_MOVE_LEAD_OUT:
-    case XN_MOVE_DRILL:
-        return true;
-    default:
-        return false;
-    }
-}
+// ⚠️ **W173：本地实现已删除** ⇒ 本文件的切削类判定改用层内内部头
+// `src/Sim/CutKind.h` 的 `xn_sim_cut::IsCutKind`（**唯一**实现）⇒ 公共工时层、门面
+// （`src/Sim/Sim.cpp`）与材料层（`src/Sim/Material.cpp`）**三处共用一份** ⇒
+// **分叉不可能**再发生（同款机制：`src/Sim/SegmentLength.h` / W167）。
+//
+// **判据一字未改**（白名单）：`FEED` / `ARC` / `HELIX` / `TROCHOID` / `LEAD_IN` /
+// `LEAD_OUT` / `DRILL` ⇒ 切削类；其余 ⇒ 非切削类。
+// ⚠️ **`XN_MOVE_ARC_MORPH` 刻意排除**（只动 axis 不动 pt ⇒ **不参与材料去除**）——
+// D-197 ③ 已裁定以本层 `XnSimTime_Compute` 为**唯一权威**（W168 据此把门面的旧
+// 「排除法」改为**白名单**）；本波**不**再改动该口径。
+// **与公共契约面的关系**：公共头 `XN/Sim/Time.h` 的 `nCutMoves` 明写**含**
+// `LEAD_IN` / `LEAD_OUT` / `DRILL` ⇒ 本判据与该契约**逐项一致**（`ARC_MORPH`
+// 不在其列）。
+//
+// ⚠️ **`DRILL` 的"有效切削归类"另受选项控制**（`sAccumulateTime` 里
+// `cutMove = drill ? (countDrillAsCut != 0) : sIsCutKind(...)`）⇒ **判据**本身
+// 恒把 `DRILL` 判成切削类，而**是否计入工时**由**调用方选项**决定（默认 1 ⇒
+// 默认配置下与门面 / 材料层**同款**）——那是**选项**，不是判据分叉。
+//
+// ⚠️ **形参取 const 引用**（共享实现）⇒ 调用点**不触发** lvalue-to-rvalue 转换
+// （读越界的枚举对象本身即 UB，D-109 ③）；函数体内部再按位取值。
 
 // ── 快移速率：机床 `limit.rapidMax` 的**各线性轴最小值**（保守取值）────────
 //
@@ -390,7 +413,7 @@ double sEffectiveFeed(const XnMove* mv, const XnTool* tool, const XnSpindle* spi
     if (capped != nullptr) {
         *capped = 0;
     }
-    if (mv == nullptr || !sIsCutKind(mv->kind)) {
+    if (mv == nullptr || !xn_sim_cut::IsCutKind(mv->kind)) {
         return 0.0;  // 不参与切削
     }
     const double fNom = mv->feed;
@@ -836,7 +859,7 @@ XnStatus sAccumulateTime(const XnToolpath* tp, const XnTimeCtx& ctx,
         }
         const double len = xn_sim_segment::SegmentLength(prev, mv);
         const bool drill = (sEnumRaw(mv->kind) == XN_MOVE_DRILL);   // **按位取值**
-        const bool cutMove = drill ? (ctx.o.countDrillAsCut != 0) : sIsCutKind(mv->kind);
+        const bool cutMove = drill ? (ctx.o.countDrillAsCut != 0) : xn_sim_cut::IsCutKind(mv->kind);
 
         // ── 工位归属（**逐工位**模式的归集目标；与门面**同一份判据**）──────
         if (xn_sim_station::IsStationMark(mv)) {

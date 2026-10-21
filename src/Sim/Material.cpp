@@ -103,6 +103,20 @@
  *  线程:   partition-confined（只读刀路与残料模型；本地场随调用创建与销毁）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev7  **W173：「切削类」判据提到层内内部头
+ *                    `src/Sim/CutKind.h`（**零行为变化**）**——本文件复制的
+ *                    `sIsCutKind` **一份**拷贝（与 `src/Sim/Time.cpp` 的
+ *                    `sIsCutKind` / `src/Sim/Sim.cpp` 的 `sIsCutting` **逐 case
+ *                    相同**）收敛为**一份**实现 ⇒ 三处**不可能**再分叉（抄三份必然
+ *                    分叉，分叉后"门面的工时"与"工时的工时"对不上 ⇒ 宿主拿到两个
+ *                    矛盾的数，而**没有任何机制**会报出来）。
+ *                    ① **case 集合与判定顺序一字未改**（白名单 = {`FEED`, `ARC`,
+ *                    `HELIX`, `TROCHOID`, `LEAD_IN`, `LEAD_OUT`, `DRILL`}）⇒
+ *                    **零行为变化**；**`XN_MOVE_ARC_MORPH` 仍刻意排除**（只动 axis
+ *                    不动 pt ⇒ 不参与材料去除 ⇒ 空切判读不把它算进去）。
+ *                    ② 本文件**本地**的 `sEnumRaw` **保留不动**（它还服务
+ *                    `sHasArcFields` 的按位取值）⇒ **不扩大**改动面。
+ *                    ③ 公共头（`include/` 目录）**一字未动** ⇒ **零 ABI**。
  *      2026-10-21  rev6  **W167（执行契约缺口 ⑥ / 台账 D-174 ⑥）：段长 / 弧长算法
  *                    提到层内内部头 `src/Sim/SegmentLength.h`**——本文件复制的
  *                    `sDist` / `sAzimuthDeg` / `sArcLength` / `sSegmentLength`（与
@@ -152,6 +166,12 @@
    段长算法 ⇒ 三处**不可能**分叉（W167）。同样用**尖括号**（理由同上：路径与 CWD
    无关，且不进 lint / depscan 的引号 include 扫描）。 */
 #include <Sim/SegmentLength.h>
+
+/* **层内内部头**（「切削类」判据的**唯一**实现；**非公共头** ⇒ 不进 ABI 面）：
+   材料判读与门面侧（`src/Sim/Sim.cpp`）、工时侧（`src/Sim/Time.cpp`）**共用同一份**
+   切削类判据 ⇒ 三处**不可能**再分叉（W173）。同样用**尖括号**（理由同上：路径与
+   CWD 无关，且不进 lint / depscan 的引号 include 扫描）。 */
+#include <Sim/CutKind.h>
 
 #include <cmath>
 #include <math.h>
@@ -210,28 +230,23 @@ XnStatus sCheckPartition(int32_t part)
     return XnThread_CheckPartition(bound, part);
 }
 
-// ── 该 Move 是否**参与判读**（切削类；RAPID / DWELL / ARC_MORPH 不参与）──────
+// ── 该 Move 是否**参与判读**（**口径已收敛为一份**）──────────────────────────
 //
-// 口径与 `Time.cpp` 的 `sIsCutKind` 一致：空切是"切削段没切到料"，快移与停留
-// 本来就不切，把它们算成空切会让"空切工时"虚高（快移时间另有其段）。
+// ⚠️ **W173：本地实现已删除** ⇒ 本文件的切削类判定改用层内内部头
+// `src/Sim/CutKind.h` 的 `xn_sim_cut::IsCutKind`（**唯一**实现）⇒ 材料判读、工时层
+// （`src/Sim/Time.cpp`）与门面（`src/Sim/Sim.cpp`）**三处共用一份** ⇒
+// **分叉不可能**再发生（同款机制：`src/Sim/SegmentLength.h` / W167）。
 //
-// **形参取 const 引用** ⇒ 调用点 `sIsCutKind(mv->kind)` **不做** lvalue-to-rvalue
-// 转换（读越界的枚举对象本身即 UB，D-109 ③）；函数体内部再按位取值。
-bool sIsCutKind(const XnMoveKind& kind)
-{
-    switch (sEnumRaw(kind)) {         // **按位取值**（不读枚举值）
-    case XN_MOVE_FEED:
-    case XN_MOVE_ARC:
-    case XN_MOVE_HELIX:
-    case XN_MOVE_TROCHOID:
-    case XN_MOVE_LEAD_IN:
-    case XN_MOVE_LEAD_OUT:
-    case XN_MOVE_DRILL:
-        return true;
-    default:
-        return false;
-    }
-}
+// **判据一字未改**（白名单）：`FEED` / `ARC` / `HELIX` / `TROCHOID` / `LEAD_IN` /
+// `LEAD_OUT` / `DRILL` ⇒ 参与判读；其余 ⇒ 不参与。
+// 口径与工时层**同款**：空切是"切削段没切到料"，快移与停留本就不切，把它们算成
+// 空切会让"空切工时"虚高（快移时间另有其段）。
+// ⚠️ **`XN_MOVE_ARC_MORPH` 刻意排除**（只动 axis 不动 pt ⇒ **不参与材料去除**
+// ⇒ 不参与判读）；**`DRILL` 参与判读**（是否计入工时另由 `countDrillAsCut`
+// 开关控制——那是**调用方选项**，不是判据分叉；默认 1 ⇒ 默认配置下与工时层**同款**）。
+//
+// ⚠️ **形参取 const 引用**（共享实现）⇒ 调用点**不触发** lvalue-to-rvalue 转换
+// （读越界的枚举对象本身即 UB，D-109 ③）；函数体内部再按位取值。
 
 // ── 该 Move 是否**带圆弧场**（`center` / `radius` 在此才被读）────────────────
 //
@@ -487,7 +502,7 @@ XnStatus sJudgeRun(XnMaterialField* field, const XnToolpath* tp, const XnTool* t
             return XN_BAD_PARAM;
         }
         const double len = xn_sim_segment::SegmentLength(prev, mv);
-        if (!sIsCutKind(mv->kind)) {
+        if (!xn_sim_cut::IsCutKind(mv->kind)) {
             prev = mv;
             continue;  // 不参与判读的 Move
         }
