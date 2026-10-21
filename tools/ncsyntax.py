@@ -48,6 +48,18 @@
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev3  **让「真被扫到」自带证据 ＋ 订正自测计数**（W195 落地后由
+ *                   负责人补；**判据一字未改**）：
+ *                   ① **绿路径也逐个列出产物文件名** ⇒ 此前只有**有违规**时才打印
+ *                   文件名 ⇒ 绿路径下"被扫到了"这件事**不可见**（只能靠数量 0→N
+ *                   间接推断）；② `--selftest` 的计数算式**订正**（此前自报 9 项
+ *                   但实印 **10** 行 ok ⇒ `selftest_scope` 的 2 条被当成 1 条计）
+ *                   ⇒ 现为 10，与实印行数一致。
+ *                   ⚠️ **"0 产物"的处置**（负责人裁定）：**不判红**，但输出**必须**
+ *                   显式说明「**本次校验 0 个产物 ⇒ 无对象可判，不是判据通过**」
+ *                   ⇒ ⇒ 与 `depscan.py` 对 D006 的**同构处置**（对象不存在 ⇒
+ *                   **不计入「通过」**）。⇒ **不采纳**「把 demo 注册进 ctest」——
+ *                   `demo/CMakeLists.txt:10` 明文「demo **不参与**任何门禁判定」。
  *      2026-10-21  rev2  **修 G8 的扫描范围（判据一字未动）**——W189 交卷时
  *                   报「`xn_gate_ncsyntax` 红、418 条违规」⇒ 专项复核查明：
  *                   ① `find_nc_files` 用 `rglob` 扫**整棵树**（含 `build/`），
@@ -765,7 +777,11 @@ def selftest(verbose: bool = True) -> int:
     if failed:
         print(f"[selftest] FAIL：{failed} 项不通过")
         return 1
-    print(f"[selftest] PASS：全部 {len(SELFTEST_CASES) + 3} 项通过")
+    # ★ rev3：**计数算式订正**（W195 指出「自报 9 项但实印 10 行 ok」）⇒
+    #   6 条 `SELFTEST_CASES` ＋ 2 条等价性对照 ＋ `selftest_scope` 的 **2** 条
+    #   （**分别**计数，此前被当成 1 条）＝ **10**。
+    print(f"[selftest] PASS：全部 {len(SELFTEST_CASES) + 4} 项通过"
+          f"（`selftest_scope` 的 2 条**分别**计数 ⇒ 与实印 ok 行数一致）")
     return 0
 
 
@@ -885,7 +901,12 @@ def run_root(root: Path, as_json: bool) -> int:
     if total:
         print(f"[ncsyntax] FAIL：{len(files)} 个 NC 产物共 {total} 条违规")
         return 1
+    # ★ rev3：**绿路径也逐个列出产物文件名** ⇒ 「真被扫到」的证据**自带**在输出里
+    #   （此前只有**有违规**时才打印文件名 ⇒ 绿路径下"被扫到了"这件事**不可见**
+    #   ⇒ 只能靠"数量 0→N"间接推断）。
     print(f"[ncsyntax] PASS：{len(files)} 个 NC 产物 0 违规")
+    for p in files:
+        print(f"  已校验：{p.relative_to(root).as_posix()}")
     return 0
 
 

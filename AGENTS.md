@@ -148,6 +148,8 @@ tools/          abi / depscan / plancheck / lint / contract_check / xn_watch
 cmake/          XNPlatform（平台假设审计）· XNGates（门禁注册）
 docs/ABI/       ABI 快照基线
 txt/XN/         设计事实源（00–23 + refs/）
+artifacts/      **产物落盘区**（不入库）：nc/ ＝ 引擎自己产出的 NC 程序
+                （G8 门禁的**判据对象**；跑 demo 即生成 ⇒ **G8 前先跑一次 demo**）
 ```
 
 - **公共头永远留在模块父级**（D-12：作废的"建 `Strategy/families/` 聚合子目录"）。

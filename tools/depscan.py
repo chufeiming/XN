@@ -80,6 +80,16 @@
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev4  **修 D006 的「假绿」**（W197 查实）：D006（XN→XK 单向）
+ *                   的 XK 仓定位**只认** `root/../XK`（两仓同级的旧布局）⇒ 仓根
+ *                   迁到 `<父>/123/XN` 后该路径不存在 ⇒ **静默跳过**，而报告
+ *                   仍打印「全部通过」⇒ **假绿**（且该规则的自测覆盖 = 0 ⇒
+ *                   **不可自证判红**）。⇒ 处置：① 定位顺序 = `XN_XK_ROOT` 环境变量
+ *                   → `root/../XK` → `root/../../XK` → 逐级向上（≤3 层）；
+ *                   ② **找不到时显式报「本条本次未生效」并**不计入「全部通过」**
+ *                   （`skipped_rules`）；③ 补 **D006 的生产级夹具**（真树 + 同级
+ *                   XK 仓）＋ **D007 的函数级夹具** ⇒ ⇒ 自测覆盖 0 → 各 ≥1。
+ *                   ——**判据一字未改**（只改**对象定位**与**报告口径**）。
  *      2026-10-21  rev3  W190：覆盖面补全 + 死规则复活 + 生产级鉴别力。
  *                   ① 扫描面扩到 `include/XN/**`（.h）+ `src/**`
  *                      （.cpp/.h/.hpp/.cxx/.cc）；源模块按**层目录**映射，
@@ -679,6 +689,30 @@ def iter_scanned(root: str) -> list[tuple[str, str, str]]:
     return sorted(out)
 
 
+def _find_xk_root(root: str) -> Optional[str]:
+    """定位 XK 仓（D006 的扫描对象）；找不到返回 `None`。
+
+    **定位顺序**（rev4，2026-10-21）：① 环境变量 `XN_XK_ROOT`（显式优先）；
+    ② `root/../XK`（**原布局**：两仓同级）；③ `root/../../XK`（**仓根迁移后**的
+    布局：`<父>/123/XN` 与 `<父>/XK`）；④ 逐级向上（最多 3 层）找同名目录。
+
+    ⚠️ **为什么要这么多**：D006 此前**只认** `root/../XK`，而仓根迁移（`123/`）
+    把这条假设打断了 ⇒ D006 **静默跳过**却仍报「全部通过」⇒ **假绿**。
+    ⇒ **找不到时必须显式报"本条未生效"**（见 `scan()` 的 `skipped_rules`），
+    **不得**把没跑过的判据算进"通过"。
+    """
+    env = os.environ.get("XN_XK_ROOT")
+    if env and os.path.isdir(env):
+        return os.path.abspath(env)
+    base = os.path.abspath(root)
+    for up in range(1, 4):
+        cand = os.path.join(base, *([".."] * up), "XK")
+        cand = os.path.abspath(cand)
+        if os.path.isdir(cand):
+            return cand
+    return None
+
+
 def scan(root: str, strict: bool = False) -> int:
     inc = os.path.join(root, "include", "XN")
     if not os.path.isdir(inc):
@@ -688,6 +722,8 @@ def scan(root: str, strict: bool = False) -> int:
     errors: list[tuple[str, str, str, str]] = []
     debt: list[tuple[str, str, str, str]] = []
     warns: list[str] = []
+    # ★ rev4：**本次未生效的规则**（对象不存在 ⇒ 无从判）⇒ **不计入「全部通过」**
+    skipped_rules: list[str] = []
     files = iter_scanned(root)
 
     n_edge = 0
@@ -736,18 +772,36 @@ def scan(root: str, strict: bool = False) -> int:
     # 按网络盘速度计。更要紧的是**这个扫描在语义上就没必要**：
     # D006 要证的是"XK 的**契约与实现**不反向依赖 XN"，扫 XK 的 docs/tests/tools
     # 里出现 `XnXxx` 字样毫无意义——那些是**文档在讲 XN**，不是依赖。
-    xk = os.path.abspath(os.path.join(root, "..", "XK"))
-    if os.path.isdir(xk):
+    # ⚠️ **rev4（2026-10-21）：路径假设被"仓根迁移"打断 ⇒ D006 变假绿** ——
+    # 本仓原在 `<父>/XN`（与 XK 同级）⇒ `root/../XK` 恰好命中；迁到
+    # `<父>/123/XN` 后该路径不存在 ⇒ D006 **静默跳过**，而报告仍打印
+    # 「全部通过」⇒ **假绿**（W197 查实：XK 仓在 `<父>/XK`，是 `123/` 的
+    # **上一层**；真跑该判据 382 文件 / 6.7 s / **0 命中** ⇒ 约束本身成立，
+    # 但**门禁此前从未真正跑过**）。⇒ 处置：① 定位顺序 = 环境变量 `XN_XK_ROOT`
+    # → `root/../XK` → `root/../../XK` → 逐级向上找同名目录；② **找不到时显式
+    # 报「本条本次未生效」**，**不计入「全部通过」** ⇒ ⇒ 假绿被关掉。
+    xk = _find_xk_root(root)
+    if xk is None:
+        skipped_rules.append("D006")
+    else:
         skip = {"build", ".git", "__pycache__", "references", "docs",
                 "tests", "tools", "bench", "txt", ".probe", "cmake"}
         for sub in ("include", "src"):
             base = os.path.join(xk, sub)
             if not os.path.isdir(base):
                 continue
-            for dirpath, dirs, files in os.walk(base):
-                dirs[:] = [d for d in sorted(dirs)
-                           if d not in skip and not d.startswith(".probe")]
-                for name in sorted(files):
+            # ⚠️ **rev4**：此处**不得**复用 `files` / `dirs` 这两个名字——它们是
+            #   **外层**的（`files` = 扫描面文件列表）。rev3 写成
+            #   `for dirpath, dirs, files in os.walk(base)` ⇒ **变量遮蔽** ⇒
+            #   D006 一旦真跑，外层 `files` 被换成 walk 的文件名字符串列表 ⇒
+            #   随后的 `n_head = sum(... for r, k, _ in files ...)` 解包炸掉。
+            #   ★ 这条潜伏 bug **能存在**，正是因为 rev3 里 D006 **从未真跑过**
+            #   （XK 定位失败 ⇒ 静默跳过）⇒ ⇒ 「没跑过的代码路径，其正确性未被证明」
+            #   ——与「假绿」同族。
+            for dirpath, xdirs, xfiles in os.walk(base):
+                xdirs[:] = [d for d in sorted(xdirs)
+                            if d not in skip and not d.startswith(".probe")]
+                for name in sorted(xfiles):
                     if not name.endswith((".h", ".hpp", ".cpp", ".cxx", ".cc")):
                         continue
                     full = os.path.join(dirpath, name)
@@ -787,10 +841,12 @@ def scan(root: str, strict: bool = False) -> int:
           f" / 组件 {len(COMPONENT_FACES)} 个 / 策略族实现 "
           f"{len(_families_in_tree(files))} 个")
 
+    _ALL = ("D001 路径白名单", "D002 层间只向下", "D003 同层不横向", "D004 IR 例外",
+            "D005 Component 依赖面", "D006 XN→XK 单向", "D007 不重造几何",
+            "D008 族间不直连", "D009 公共头禁 C++ 标准库")
+    _ran = [n for n in _ALL if n.split()[0] not in skipped_rules]
     if not errors and not debt:
-        print("D001 路径白名单 / D002 层间只向下 / D003 同层不横向 / D004 IR 例外 / "
-              "D005 Component 依赖面 / D006 XN→XK 单向 / D007 不重造几何 / "
-              "D008 族间不直连 / D009 公共头禁 C++ 标准库：全部通过")
+        print(" / ".join(_ran) + "：全部通过")
     else:
         by: dict[str, list[tuple[str, str]]] = {}
         for rule, rel, _inc, msg in errors:
@@ -799,6 +855,11 @@ def scan(root: str, strict: bool = False) -> int:
             print(f"\n[{rule}] {RULES[rule]} —— {len(by[rule])} 项")
             for rel, msg in by[rule]:
                 print(f"  {rel}: {msg}")
+    if skipped_rules:
+        print("\n  ⚠️ **本次未生效的规则**（判据对象不存在 ⇒ 无从判；"
+              "**不计入「全部通过」**）：" + "、".join(skipped_rules)
+              + " ⇒ 补上对象后本门禁才会真的判它（D006 需 XK 仓：设 `XN_XK_ROOT`"
+                " 或放在本仓同级/上两级）")
 
     if debt:
         print(f"\n[既有违规登记] {len(debt)} 项（逐指纹登记，**不判红**；"
@@ -1118,7 +1179,44 @@ def selftest_production() -> tuple[int, int]:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    return bad, len(cases) + 1
+    # ★ rev4：**D006 的生产级用例**（此前 D006 的自测覆盖 = 0 ⇒ 它**不可自证判红**，
+    #   而它又恰好是"静默跳过 ⇒ 假绿"的那一条 ⇒ 最该有夹具）。
+    #   夹具布局：`<tmp>/XN`（本仓）+ `<tmp>/XK`（**同级**）⇒ 验证 `root/../XK` 定位。
+    #   ⚠️ 必须**临时清掉** `XN_XK_ROOT`（否则会被环境变量指向真实 XK ⇒ 夹具不被执行）。
+    tmp = tempfile.mkdtemp(prefix="w197_selftest_d006_")
+    saved_env = os.environ.pop("XN_XK_ROOT", None)
+    try:
+        repo = os.path.join(tmp, "XN")
+        xk = os.path.join(tmp, "XK")
+        os.makedirs(os.path.join(repo, "include", "XN", "Core"), exist_ok=True)
+        os.makedirs(os.path.join(xk, "src"), exist_ok=True)
+        with open(os.path.join(repo, "include", "XN", "Core", "Ok.h"), "w",
+                  encoding="utf-8") as f:
+            f.write("#include <stdint.h>\n")
+        with open(os.path.join(xk, "src", "Bad.cpp"), "w", encoding="utf-8") as f:
+            f.write("int Bad() { return XnFoo; }\n")   # XK 侧引用 XN 符号 ⇒ D006
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = scan(repo)
+        out = buf.getvalue()
+        if rc != 1 or "[D006]" not in out:
+            print(f"selftest FAILED 生产级 D006 用例：期望 rc=1 且报 D006，"
+                  f"实得 rc={rc}\n{out}")
+            bad += 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if saved_env is not None:
+            os.environ["XN_XK_ROOT"] = saved_env
+
+    # ★ rev4：**D007 的函数级用例**（此前 D007 的自测覆盖 = 0）
+    if not check_geometry_reinvention("X.h", "class XnBvhTree { public: int n; };"):
+        print("selftest FAILED D007 用例：自建 BVH 类应被判红（该能力属 XK）")
+        bad += 1
+    if check_geometry_reinvention("X.h", "class XnPlainThing { public: int n; };"):
+        print("selftest FAILED D007 放行用例：普通类不该被判红")
+        bad += 1
+
+    return bad, len(cases) + 3
 
 
 def main() -> int:
