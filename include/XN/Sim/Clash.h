@@ -172,9 +172,11 @@ typedef struct XnSimClashQuery {
     double       compLength;  ///< 组件沿刀轴的长度（mm；半无限时取约定上限）
     double       compRadius;  ///< 组件半径（mm）
     double       compOffset;  ///< 组件近端距刀尖的距离（mm）
-    double       jointA;      ///< A 轴角（度；`jointValid` 为 0 时无意义）
-    double       jointB;      ///< B 轴角（度；`jointValid` 为 0 时无意义）
-    double       jointC;      ///< C 轴角（度；`jointValid` 为 0 时无意义）
+    double       jointA;      ///< 第 1 个旋转关节角（度；**位置序** = 链中物理串联序的
+                              ///<   第 1 个旋转关节，**非**机床轴名；`jointValid` 为 0
+                              ///<   时无意义）
+    double       jointB;      ///< 第 2 个旋转关节角（度；同上）
+    double       jointC;      ///< 第 3 个旋转关节角（度；同上）
     int32_t      jointValid;  ///< 非 0 = 上述关节角有效（5 轴姿态由其重建）
     int32_t      pad1;        ///< 显式填充（保持 8 字节对齐；ABI 保留位）
 } XnSimClashQuery;

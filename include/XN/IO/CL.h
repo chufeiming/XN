@@ -163,9 +163,9 @@ typedef enum XnClField {
     XN_CLFIELD_COMP       = 14, ///< 补偿模式（`XnCompMode`）
     XN_CLFIELD_LINK       = 15, ///< 连接标记（`XnLinkKind`）
     XN_CLFIELD_JOINTVALID = 16, ///< 关节角有效标记
-    XN_CLFIELD_A          = 17, ///< A 轴角
-    XN_CLFIELD_B          = 18, ///< B 轴角
-    XN_CLFIELD_C          = 19  ///< C 轴角
+    XN_CLFIELD_A          = 17, ///< 第 1 个旋转关节角（**位置序**，非轴名）
+    XN_CLFIELD_B          = 18, ///< 第 2 个旋转关节角（**位置序**，非轴名）
+    XN_CLFIELD_C          = 19  ///< 第 3 个旋转关节角（**位置序**，非轴名）
 } XnClField;
 
 /// CL 选项（版本化）[EVOLVING]

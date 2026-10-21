@@ -229,8 +229,11 @@ typedef struct XnPostResult {
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或本批新增覆盖的浮点
  *         字段为 NaN / ±Inf**（`preRotDeg` 与 `wcsShift[3]`）——**形态非法**。
- * @retval XN_POST_DIALECT_UNKNOWN 方言未登记或不支持所需五轴能力。
+ * @retval XN_POST_DIALECT_UNKNOWN 控制器方言**未登记**（方言 id 落在值域外，
+ *         或该方言的表不完整）——**不含**"方言不支持所需五轴能力"（那走
+ *         `XN_POST_UNREPRESENTABLE`，见下一条）。
  * @retval XN_POST_UNREPRESENTABLE 控制器无法表达某段运动（详见 `res->fault`）。
+ *         **"方言不支持所需五轴能力"亦走此码**（此时 `res->fault = XN_POST_DIALECT`）。
  * @retval XN_POST_MACRO_ERROR 用户宏运行期错误（详见 `res->fault`）。
  * @warning **不过滤超限运动**：`XN_POST_UNREPRESENTABLE` 是**报告**而非修正。
  *          自动裁剪会让程序与刀路不一致，而程序不一致的过切责任在软件侧。
@@ -270,8 +273,11 @@ XnStatus XnPost_Run(XnHandle mach, const XnToolpath* tp, const XnPostOpts* opts,
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或 `nOut` 为 NULL**、
  *         `cap < 0`、`out` 为 NULL 而 `cap > 0`。
- * @retval XN_POST_DIALECT_UNKNOWN 方言未登记或不支持所需五轴能力。
+ * @retval XN_POST_DIALECT_UNKNOWN 控制器方言**未登记**（方言 id 落在值域外，
+ *         或该方言的表不完整）——**不含**"方言不支持所需五轴能力"（那走
+ *         `XN_POST_UNREPRESENTABLE`，见下一条）。
  * @retval XN_POST_UNREPRESENTABLE 控制器无法表达某段运动（详见 `res->fault`）。
+ *         **"方言不支持所需五轴能力"亦走此码**（此时 `res->fault = XN_POST_DIALECT`）。
  * @retval XN_POST_MACRO_ERROR 用户宏运行期错误（详见 `res->fault`）。
  * @retval XN_OVERFLOW `cap` 不足 ⇒ `*nOut` 写出**需求数**（两段式失败契约），
  *         摘要数组**逐字节未改写**（**不截断**）。
