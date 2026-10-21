@@ -185,6 +185,21 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev11 W184：**修 MIXED（3 旋转关节）旋转解的三处缺陷**——
+ *                    ① **单位混用**（`theta` 是**弧度**却被写进**度制**的 `q[]`
+ *                    与行程限 ⇒ 关节角小了 57.2958 倍 ⇒ 可解倾角被压到
+ *                    `tolDeg/0.982547`（默认 0.01° ⇒ ≤ 0.0102°））；② **量纲
+ *                    错配**（`:649` 把**绝对量**换成**增量**、`:652` 却减**增量**
+ *                    ⇒ 同轴重复时 `theta` 反而变大 ⇒ 必败）；③ **退化分支误判**
+ *                    （`V0 ∥ V` 直接判无解 ⇒ **目标刀轴 = +Z 也解不出** ⇒ 连零
+ *                    倾斜都编程不了）。**处置**：MIXED 改用**三轴定位的闭式分解**
+ *                    ——第三根轴（最内层）取作**冗余参数** `q2`，余下两轴交给
+ *                    **已验证的两轴闭式** `SolveTwoAxes`（球面求交 ⇒ 至多两支）
+ *                    ⇒ 内部**一律用度**、**只出绝对角**（结构上杜绝绝对/增量
+ *                    混用）、**不读** `minT/maxT`（不裁剪超限解 ⇒ 交上层剔候选）、
+ *                    退化（同向）⇒ **零位候选**。**零 ABI**（未改任何公共头）；
+ *                    **只影响 MIXED 路径**（`SolveMixed` 仅 `XnIk_RotMixed` 调用）
+ *                    ⇒ 其余六构型的解**逐位不变**。
  *      2026-10-21  rev10 W155：**调用方工件系"整体取代"机床工件系的
  *                    可观测化**——`EffectiveWcs` 在「`opts->work` 给了」（判据
  *                    **逐字沿用**取代判据 `LenSq(f.z) > kTiny`）**且**机床侧
@@ -603,61 +618,146 @@ void OrderBranches(double q0[2], double q1[2], int32_t n, BranchOrder rule)
     }
 }
 
-/// MIXED（头 + 台 + 附加轴）旋转解：《09 篇》§4.6 的**固定 3 次迭代分解**。
+/// MIXED 冗余参数 `q2` 的候选（**至多 5 个**）。
 ///
-/// 三个旋转轴约束两维 ⇒ 冗余一维、无闭式解，故用确定性迭代：由
-/// `n = cross(V0, V)` 定残余旋转轴与转角，固定迭代 3 次，每次把转角分配给
-/// "与残余轴最平行"的那根关节（并列时取**索引最小**者），残余轴随之旋转；
-/// 残余无法吸收 ⇒ 不可达。
+/// 两轴子链 `(d0, d1)` 从 `U` 指向 `V` 的判据（与 `SolveTwoAxes` 的球面求交**同式**）：
+/// 令 `β = d0·d1`、`c0 = V·d0`、`c1 = U·d1`，则直线 ∩ 单位球面有交点 ⇔
+///     `c1² − 2β·c0·c1 + c0² ≤ 1 − β²`  ⇔  `c1 ∈ [β·c0 − s, β·c0 + s]`
+/// （`s = sqrt((1−β²)·(1−c0²))`；改前 `SolveTwoAxes` 的 `rest = 1 − |wp|²` 正是
+/// 左端减右端）。而 `c1` 随 `q2` 变化：`c1(q2) = A·cos q2 + B·sin q2`
+/// （`A = V0·d1`、`B = (d2×V0)·d1`）⇒ 可行集是圆周上的**两段弧**，端点为
+/// `ψ ± acos(uHi)`、`ψ ± acos(uLo)`（`C = hypot(A,B)`、`ψ = atan2(B,A)`、
+/// `uLo/uHi` 为区间端点归一化后的值）⇒ **离零位最近的可行 `q2` 必在端点上**
+/// （否则 0 本身可行 ⇒ 已在候选里）⇒ 候选 = {0} ∪ 四个端点。
 ///
-/// ⚠️ 残余轴的旋转方向：本文按《09 篇》§4.6 的原文取 **+dq**（`n` 绕所选
-/// 关节轴同向转），而**最终以 FK 往返校核为裁判**（§2.3）：本层不因为
-/// "算出来好看"就接受一个不自洽的解。
+/// ⚠️ 本判据**只用于生成候选**：每个候选仍由 `SolveTwoAxes` **实解**验证 ⇒
+/// 判据若与实现漂移，最坏是"漏掉一个候选"，**不会**给出错解。
+///
+/// @note 顺序：先 0，再按 `|q2|` 升序、同值取小者 ⇒ **确定性**（并行与串行
+///       逐位一致，P6）。
+inline int32_t MixedQ2Candidates(const XnJoint rot[3], const XnVec3& v0, const XnVec3& v,
+                                 double cand[5])
+{
+    cand[0] = 0.0;                                  // 首选：附加轴留零位
+    int32_t nCand = 1;
+
+    const double beta = Dot(rot[0].dir, rot[1].dir);
+    const double oneMinusBetaSq = 1.0 - beta * beta;
+    if (oneMinusBetaSq <= kAxisTol) {
+        return nCand;                               // 两轴平行 ⇒ 子链无解（`SolveTwoAxes` 同判）
+    }
+    const double c0 = Dot(v, rot[0].dir);
+    const double s = std::sqrt(oneMinusBetaSq * (1.0 - c0 * c0));
+    const double lo = beta * c0 - s;
+    const double hi = beta * c0 + s;
+
+    const double a = Dot(v0, rot[1].dir);
+    const double b = Dot(Cross(rot[2].dir, v0), rot[1].dir);
+    const double amp = std::sqrt(a * a + b * b);
+    if (amp <= kTiny) {
+        return nCand;                               // c1 与 q2 无关 ⇒ 换 q2 无用
+    }
+    double uLo = -1.0;                             // 下界：c1 >= lo
+    double uHi = 1.0;                              // 上界：c1 <= hi
+    if (lo > amp || hi < -amp) {
+        return nCand;                               // 区间与 [-amp, amp] 无交 ⇒ 无可行 q2
+    }
+    if (lo > -amp) {
+        uLo = lo / amp;
+    }
+    if (hi < amp) {
+        uHi = hi / amp;
+    }
+    const double psi = std::atan2(b, a);
+    const double phiHi = std::acos(uHi);
+    const double phiLo = std::acos(uLo);
+    const double ends[4] = { psi + phiHi, psi + phiLo, psi - phiHi, psi - phiLo };
+    for (int32_t i = 0; i < 4; ++i) {
+        double deg = RadToDeg(ends[i]);
+        deg = std::fmod(deg, 360.0);                // 归一到 (-180, 180]：最近零位的代表元
+        if (deg > 180.0) {
+            deg -= 360.0;
+        } else if (deg <= -180.0) {
+            deg += 360.0;
+        }
+        bool dup = false;
+        for (int32_t j = 0; j < nCand; ++j) {
+            if (cand[j] == deg) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        int32_t pos = nCand;                        // 插入：|q| 升序、同值取小者
+        for (int32_t j = 0; j < nCand; ++j) {
+            const double aj = std::fabs(cand[j]);
+            const double ad = std::fabs(deg);
+            if ((ad < aj) || (ad == aj && deg < cand[j])) {
+                pos = j;
+                break;
+            }
+        }
+        for (int32_t j = nCand; j > pos; --j) {
+            cand[j] = cand[j - 1];
+        }
+        cand[pos] = deg;
+        ++nCand;
+    }
+    return nCand;
+}
+
+/// MIXED（头 + 台 + 附加轴）旋转解：三轴定位的**闭式分解**（链连乘次序）。
+///
+/// **链连乘**（《09 篇》§2.1，与 `FkChain` 同序）：
+/// `V = R_{d0}(q0) · R_{d1}(q1) · R_{d2}(q2) · V0`
+/// ⇒ **第三根轴最内层** ⇒ 把它取作**冗余参数**（三轴 ⇒ 两维约束 ⇒ 一维冗余）：
+/// `U = R_{d2}(q2)·V0` ⇒ `V = R_{d0}(q0) · R_{d1}(q1) · U`
+/// ⇒ 余下两轴交给**已验证的两轴闭式** `SolveTwoAxes`（球面求交 ⇒ 至多两支）
+/// 精确求解 ⇒ `q2` 优先取 **0**（附加轴留零位 ⇒ 解离零位最近）；两轴子链不可达时
+/// 取**可行区间**的边界（离零位最近者）——见 `MixedQ2Candidates`。
+///
+/// @note **单位**：本核内部**一律用度**（`q[]` 与行程、容差同域）；只在旋转轴
+///       向量时换算一次（`DegToRad`）。⚠️ 改前 `theta` 是**弧度**却被写进**度制**
+///       的 `q[]` 与行程限 ⇒ 关节角小了 57.2958 倍 ⇒ 可解倾角被压到
+///       `tolDeg / 0.982547`（默认 0.01° ⇒ ≤ 0.0102°）：W180 实测 61 个网格点
+///       只解出 4 个（且**连零倾斜都解不出**）。
+/// @note **不裁剪超限解**：超限交上层判（`XnMachine_CheckJoint` ⇒ **剔候选**）
+///       ⇒ 本核**不读** `minT/maxT`（与公共头「旋转核只读 `target` 与
+///       `rot[i].dir`」一致）。
+/// @note **退化**（`V0 ∥ V`）：同向 ⇒ **零位候选**（三轴全 0 ⇒ 零位刀轴即目标）；
+///       反向 ⇒ 零位候选**不成立**（零位给的是 `+V0`）⇒ 交给通用路径（行程与轴向
+///       允许时给出 180° 翻转解，否则响地失败）。
 ///
 /// 返回：分支数（0 或 1）。0 = 不可达。
 int32_t SolveMixed(const XnJoint rot[3], double q[3], const XnVec3& v0, const XnVec3& v)
 {
     const XnVec3 cr = Cross(v0, v);
-    const double crLen = std::sqrt(LenSq(cr));
-    if (crLen < kTiny) {
-        return 0;                                   // V0 ∥ V：各轴均无法定向
+    if (std::sqrt(LenSq(cr)) < kTiny && Dot(v0, v) > 0.0) {
+        q[0] = 0.0;                                 // 退化（同向）：零位候选
+        q[1] = 0.0;
+        q[2] = 0.0;
+        return 1;
     }
-    double theta = std::atan2(crLen, Dot(v0, v));
-    XnVec3 n = Scale(cr, 1.0 / crLen);
 
-    for (int32_t k = 0; k < 3; ++k) {
-        int32_t best = -1;
-        double bestDot = 0.0;
-        for (int32_t j = 0; j < 3; ++j) {          // 稳定序：索引升序
-            const double d = std::fabs(Dot(n, rot[j].dir));
-            if (d > bestDot + 1e-15) {              // 严格大于 ⇒ 并列取索引最小
-                bestDot = d;
-                best = j;
-            }
-        }
-        if (best < 0) {
-            break;
-        }
-        double dq = theta * Dot(n, rot[best].dir);
-        const double lo = rot[best].minT;
-        const double hi = rot[best].maxT;
-        if (dq < lo) {
-            dq = lo;
-        } else if (dq > hi) {
-            dq = hi;
-        }
-        dq = dq - q[best];
-        q[best] += dq;
-        n = RotateAxis(n, rot[best].dir, DegToRad(dq));
-        theta -= dq;
-        if (std::fabs(theta) < 1e-12) {
-            break;
+    double cand[5];
+    const int32_t nCand = MixedQ2Candidates(rot, v0, v, cand);
+    for (int32_t i = 0; i < nCand; ++i) {
+        const double q2 = cand[i];
+        const XnVec3 u = RotateAxis(v0, rot[2].dir, DegToRad(q2));   // U = R_{d2}(q2)·V0
+        double q0[2];
+        double q1[2];
+        const int32_t n = SolveTwoAxes(rot[0].dir, rot[1].dir, u, v, q0, q1);
+        if (n > 0) {
+            OrderBranches(q0, q1, n, kBranchAsin);  // 主支在下标 0（与 `sSolveTwoAxes` 同规则）
+            q[0] = q0[0];                           // 两轴闭式给的是**绝对角（度）**
+            q[1] = q1[0];
+            q[2] = q2;
+            return 1;
         }
     }
-    if (std::fabs(theta) > 1e-9) {
-        return 0;                                   // 残余无法吸收：该姿态不可达
-    }
-    return 1;
+    return 0;                                       // 两轴子链在全部候选 q2 下都不可达：该姿态不可达
 }
 
 // ── 奇异（锁死轴）判据 ──────────────────────────────────────────────────────
@@ -1973,9 +2073,9 @@ extern "C" XnStatus XnIk_RotMixed(const XnIkRotCtx* ctx, XnIkRotBranches* out)
     const int32_t n = xn_ik::SolveMixed(ctx->rot, q, v0, ctx->target);
     if (n <= 0) {
         out->status = XN_IK_NO_SOLUTION;
-        return XN_OK;                 // 残余无法吸收 ⇒ 该姿态不可达
+        return XN_OK;                 // 两轴子链在全部候选 q2 下都不可达 ⇒ 该姿态不可达
     }
-    out->n = 1;                       // 冗余维已被迭代规则吃掉 ⇒ 只一个候选
+    out->n = 1;                       // 冗余参数取定（附加轴留零位）⇒ 只一个候选
     out->angle[0][0] = q[0];
     out->angle[0][1] = q[1];
     out->angle[0][2] = q[2];

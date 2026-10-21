@@ -336,6 +336,38 @@ XnMachineOpts TableTableOpts()
     return o;
 }
 
+/// 构造 MIXED（**3 旋转关节**）机：物理串联序 [旋Y][旋X][旋Z][X][Y][Z]。
+///
+/// @note 三根旋转轴取 **Y、X、Z**（台摆 / 头摆 / 附加轴），与离屏探针
+///       `build/wave/w184/probe.cpp` 的 MIXED3 **同构** ⇒ 两边的数字可比。
+/// @note 旋转轴**全在平移块之前**（FRONT 布局）⇒ 线性段本身是对的
+///       （跨布局的线性段缺陷属另一波次，不在此断言）。
+XnMachineOpts MixedThreeRotaryOpts()
+{
+    XnMachineOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnMachineOpts));
+    o.name = "W184_MIXED_3ROT";
+    o.chain.nJoints = 6;
+    o.chain.joints[0] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+    o.chain.joints[1] = MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);
+    o.chain.joints[2] = MakeJoint(XN_JOINT_ROTARY, 0.0, 0.0, 1.0, -120.0, 120.0);
+    o.chain.joints[3] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+    o.chain.joints[4] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+    o.chain.joints[5] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+    o.chain.kin = XN_KIN_MIXED;
+    o.chain.toolFrame = BaseFrame();
+    o.chain.partFrame = BaseFrame();
+    o.spindle.rpmMin = 100;
+    o.spindle.rpmMax = 10000;
+    o.spindle.powerKw = 15.0;
+    o.spindle.torqueNm = 50.0;
+    o.atc.capacity = 20;
+    o.atc.nStations = 10;
+    o.atc.initSta = 1;
+    return o;
+}
+
 /// 构造默认 IK 选项（工件系留零 ⇒ 取机床默认工件坐标系）。
 XnIkOpts BaseIkOpts()
 {
@@ -665,6 +697,100 @@ XN_TEST(Unit, IkFkIkRoundTrip)
         XN_CHECK_EQ(nOk, nMoves);                 // A5：批量解算仍成功（不是失败）
         XN_CHECK_EQ(nBad, 0);
         XN_CHECK_EQ(nLocked, 0);
+    }
+
+    /* ══════════════════════════════════════════════════════════════════════
+     * W184：MIXED（3 旋转关节）旋转解的**三处缺陷**修好后的回归断言。
+     *
+     * ① **D1 单位混用**：改前 `theta = atan2(...)` 是**弧度**，却被写进**度制**
+     *    的 `q[]`（FK 用 `DegToRad(q)` 消费）⇒ 关节角小了 57.2958 倍 ⇒ 可解
+     *    倾角被压到 `tolDeg / 0.982547`（默认 0.01° ⇒ **≤ 0.0102°**）⇒
+     *    61 个网格点只解出 4 个（且**连零倾斜都解不出**）。
+     * ② **D2 量纲错配**：`:649` 把**绝对量**换成**增量**、`:652` 减的却是
+     *    **增量** ⇒ 同轴重复时 `theta` 反而变大 ⇒ 必败。
+     * ③ **D3 退化误判**：`V0 ∥ V` 直接判无解 ⇒ **目标刀轴 = +Z 也解不出**。
+     *
+     * 断言口径（**公开 API**，与离屏探针 `build/wave/w184/probe.cpp` 同一
+     * 参数化 ⇒ 两边数字可比）：目标刀轴 `v = (sin t·sin φ, −sin t·cos φ, cos t)`
+     * （t = 倾角、φ = 残余轴方位角）。
+     *   · **零倾斜**（+Z）必须解出，且三根旋转轴**全 0**（D3 的牙齿）。
+     *   · 倾 10°、绕 **+X** ⇒ 第二根旋转关节角必须是 **10.0 度**（D1 的牙齿：
+     *     改前给的是 0.174533 = 10° 的**弧度**值 ⇒ 这条断言改前必红）。
+     *   · 倾 0.1°…45°、倾 30° × 8 方位 ⇒ **全部**解出（D2 的覆盖面）。
+     *   · 每个解都过**独立** FK 校核（`XnIk_VerifyFk`）⇒ 不给错姿态。
+     * ══════════════════════════════════════════════════════════════════════ */
+    {
+        XnMachineOpts mo = MixedThreeRotaryOpts();
+        XnHandle mmach = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &mo, &mmach));
+
+        const double kW184Deg = 3.14159265358979323846 / 180.0;
+        struct Pose { double tilt; double phi; };
+        /* 倾 90° × 方位 0° / 180° **不在此列**：那是**双奇异**位姿（刀轴与台摆
+         * 轴共线 ⇒ 台摆轴与主轴**双双**锁死 ⇒ 机器既有策略报
+         * `XN_MACH_AXIS_LOCK`）⇒ 不是"解不出"，是"禁止运动"（见 W184 报告）。 */
+        const Pose poses[] = {
+            { 0.1, 0.0 }, { 0.1, 90.0 }, { 1.0, 0.0 }, { 1.0, 90.0 },
+            { 10.0, 0.0 }, { 10.0, 90.0 }, { 30.0, 0.0 }, { 30.0, 45.0 },
+            { 30.0, 90.0 }, { 30.0, 135.0 }, { 30.0, 180.0 }, { 30.0, 225.0 },
+            { 30.0, 270.0 }, { 30.0, 315.0 }, { 45.0, 0.0 }, { 45.0, 90.0 },
+            { 90.0, 90.0 }
+        };
+        const int32_t nPose = static_cast<int32_t>(sizeof(poses) / sizeof(poses[0]));
+        const XnVec3 tipM{ 10.0, 0.0, -5.0 };
+        for (int32_t i = 0; i < nPose; ++i) {
+            const double t = poses[i].tilt * kW184Deg;
+            const double p = poses[i].phi * kW184Deg;
+            const XnAxis ax{ std::sin(t) * std::sin(p), -std::sin(t) * std::cos(p),
+                             std::cos(t) };
+            XnIkResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+            XN_CHECK_STATUS(XnIk_Solve(mmach, &tipM, &ax, &opts, &r));
+            XN_CHECK_TRUE(r.axisErr <= 0.01);
+            /* 独立 FK 校核（**不信任**本层自报的 `axisErr`） */
+            XnIkVerify vf;
+            memset(&vf, 0, sizeof(vf));
+            vf.structSize = static_cast<int32_t>(sizeof(XnIkVerify));
+            vf.nJoints = 6;
+            vf.tip = tipM;
+            vf.axis = ax;
+            for (int32_t j = 0; j < 6; ++j) {
+                vf.joints[j] = r.joints[j];
+            }
+            XN_CHECK_STATUS(XnIk_VerifyFk(mmach, &vf));
+            XN_CHECK_TRUE(vf.axisErr <= 0.01);
+        }
+
+        /* D1 的"牙齿"：倾 10°、绕 **+X** ⇒ 目标刀轴 = R(X, 10°)·+Z ⇒ 解必须是
+         * **第二根旋转关节 = 10.0 度**（度制）。改前写进去的是弧度 0.174533
+         * ⇒ 这条断言在改前**必红**（差 57.2958 倍）。 */
+        {
+            const double t = 10.0 * kW184Deg;
+            const XnAxis ax{ 0.0, -std::sin(t), std::cos(t) };
+            XnIkResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+            XN_CHECK_STATUS(XnIk_Solve(mmach, &tipM, &ax, &opts, &r));
+            XN_CHECK_NEAR(r.joints[1], 10.0, 1e-9,
+                          "W184 D1：关节角在**度制**（改前给的是弧度 0.174533）");
+            XN_CHECK_NEAR(r.joints[0], 0.0, 1e-9, "W184：台摆轴角为 0");
+            XN_CHECK_NEAR(r.joints[2], 0.0, 1e-9,
+                          "W184：附加轴角为 0（冗余参数取零位 ⇒ 解离零位最近）");
+        }
+
+        /* D3 的"牙齿"：零倾斜（目标刀轴 = +Z）⇒ **零位候选** ⇒ 三根旋转轴全 0。 */
+        {
+            const XnAxis ax{ 0.0, 0.0, 1.0 };
+            XnIkResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+            XN_CHECK_STATUS(XnIk_Solve(mmach, &tipM, &ax, &opts, &r));
+            for (int32_t j = 0; j < 3; ++j) {
+                XN_CHECK_NEAR(r.joints[j], 0.0, 1e-12,
+                              "W184 D3：零倾斜 ⇒ 零位候选（三根旋转轴全 0）");
+            }
+        }
     }
 
     TeardownPartition(&fx);
