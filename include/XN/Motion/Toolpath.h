@@ -75,6 +75,14 @@
  *  线程:   ctx-confined（Toolpath 归属创建它的 Arena 与 Context）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev7  **D-208 ①：写明「`XN_MOVE_ARC_MORPH` 的 `pt` 必须与前一条
+ *                    Move 逐位相同」由**写入门强制**（W194 落地；零 ABI、零行为变化）：
+ *                    ① `@retval XN_MATH_DEGENERATE` 扩写（原先只说 `radius <= 0`）；
+ *                    ② 新增 `@note`（契约原文在 `MultiAxis.h` / `Toolpath.h` / `Smooth.h`
+ *                    **三处**冻结 ⇒ 实现此前**未强制** ⇒ 违反时 L9 过切判据
+ *                    （**刻意排除** `ARC_MORPH`）会漏判该段材料去除）；
+ *                    ③ 枚举项文档补「写入门强制其 pt 与前一条 Move 逐位相同」。
+ *                    ——**只改注释**：字段布局、枚举值与 ABI 一字未动。
  *      2026-10-21  rev6  **写死两条 `jointValid` 的契约**（零 ABI、零行为变化）：
  *                    ① **坐标系契约**：`jointValid = 1` 的 `a`/`b`/`c` 必须是
  *                    **最终系**（**已含**门面 α 旋转与机床 β）的关节解 ⇒ 写出器
@@ -136,7 +144,7 @@ typedef enum XnMoveKind {
     XN_MOVE_LEAD_OUT = 6,  ///< 退刀段（切出材料后的过渡）
     XN_MOVE_DRILL    = 7,  ///< 钻削循环（连续若干条 DRILL 构成一个循环；分组边界由 `link` 标记）
     XN_MOVE_DWELL    = 8,  ///< 停留（无运动；feed 不参与）
-    XN_MOVE_ARC_MORPH= 9   ///< 刀轴渐变过渡（5 轴定向段；只动 axis 不动 pt）
+    XN_MOVE_ARC_MORPH= 9   ///< 刀轴渐变过渡（5 轴定向段；只动 axis 不动 pt；写入门强制其 pt 与前一条 Move 逐位相同）
 } XnMoveKind;
 
 /// 圆弧所在平面 [STABLE]
@@ -294,7 +302,9 @@ XnStatus XnToolpath_Reserve(XnToolpath* tp, int32_t nMoves);
  * @retval XN_BAD_PARAM `tp`/`mv` 为空、`structSize` 不符，或 `axis` 长度非 1，
  *         或 `mv` 的**枚举字段越界**（`kind` / `arcPlane` / `arcSense` /
  *         `speedMode` / `comp` / `link` 的取值不在其枚举域内）。
- * @retval XN_MATH_DEGENERATE `kind >= ARC` 但 `radius <= 0`。
+ * @retval XN_MATH_DEGENERATE `kind >= ARC` 但 `radius <= 0`；或 `XN_MOVE_ARC_MORPH`
+ *         的 `pt` 与**前一条** Move 的 `pt` **不逐位相同**（违反「只动 axis 不动 pt」
+ *         ——首条即 morph 时无前一条可比，不适用）。
  * @note **枚举字段越界 ⇒ 拒绝（`XN_BAD_PARAM`）**：枚举值域口径与
  *       `src/IO/CL.cpp` 的 `ValidateMove` **同一份**（全仓只有一处定义）。
  *       理由：`XnMove` 是**公共结构体**，宿主可自行构造 ⇒ 越界枚举值若被
@@ -302,6 +312,12 @@ XnStatus XnToolpath_Reserve(XnToolpath* tp, int32_t nMoves);
  *       取值必在域内）⇒ 后果是**静默的错误几何 / 错误工时**
  *       （实测：越界 `kind` 改前被收进 IR 并**当成切削段计工时**）。
  *       ⇒ **在写入门拦住**（流长不增长），比在每个读点设防更省、也更早。
+ * @note **「只动 axis 不动 pt」由写入门强制**：`XN_MOVE_ARC_MORPH` 的 `pt` 必须与
+ *       **前一条** Move 的 `pt` **逐位相同**（**首条即 morph** ⇒ 无前一条可比 ⇒
+ *       空真，放行）。违反 ⇒ `XN_MATH_DEGENERATE`，**流长不变**、**不静默改写
+ *       `pt`**。理由：该契约是 IR 的**几何自洽**前提——morph 是**刀轴节点**、不是
+ *       **路径顶点** ⇒ 它的 `pt` 必须停在锚点上；违反时 L9 的过切判据（**刻意排除**
+ *       `ARC_MORPH`，见 `src/Sim/CutKind.h`）会把该段的材料去除**漏判**。
  * @note 本入口**校验而不修正**：不替调用方归一化 axis，也不替它补圆心。
  *       静默修正会掩盖策略层的 bug——那类 bug 在五轴阶段才会以"角度突变"的形式
  *       暴露，届时定位成本远高于此刻的显式失败。
