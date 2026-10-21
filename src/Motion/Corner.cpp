@@ -99,6 +99,30 @@
  *         **处置（W61）**——上限**仅在 `feedMinRatio > 0` 时生效**（`<= 0` = "不设该
  *         上限"，**零 ABI**：只改公共头注释）；**不自动修正**。**待裁**——《08 篇》§5.2
  *         的 `v_min` 命名与"v ≤ v_min"的**上界**语义自相矛盾 ⇒ 建议负责人修订措辞。
+ *      ⑪ **morph（刀轴渐变）被当成路径顶点 ⇒ 抹掉该处的拐角**（W194 修）：
+ *         **现象**——`XN_MOVE_ARC_MORPH` 的契约是「**只动 axis 不动 pt**」
+ *         （公共头三处逐字冻结：`Toolpath.h:139` / `Smooth.h:208-209` /
+ *         `MultiAxis.h:21-23`）⇒ 它的 `pt` 与**锚点逐位相同** ⇒ 它是**刀轴姿态
+ *         的插值节点**、**不是路径顶点**。本实现此前**按索引**取邻段
+ *         （`v−1 / v / v+1`）⇒ morph 占了一个路径点 ⇒ 该段**长度恒 0** ⇒
+ *         方向退化 ⇒ **该拐角被判「不是拐角」** ⇒ **既不限速、也不生成圆角**
+ *         （W191 实测：拐角进给 44.721359549995796 → 1000；`XN_CORNER_ROUND` 的
+ *         输出**无圆弧**）。
+ *         **依据**——《08 篇》§4（morph 是刀轴节点，不是路径顶点）＋ 公共头契约
+ *         （三处逐字）＋ W191 只读查实（D-c）。
+ *         **处置（W194）**——**按 kind 跳 `ARC_MORPH` 为主 ＋ 零长段兜底**：
+ *         取邻段时先按 `kind` 剔除 morph（它不是路径顶点），再在**跨越过 morph**
+ *         时跳过零长段（否则该拐角仍会被零长段吞掉）。**两个现场同修**
+ *         （限速的方向计算 ＋ 圆角的生成）——只修一个，另一个仍坏。
+ *         ⚠️ 零长段兜底**只在跨越过 morph 时启用**：否则会翻转「**非 morph** 的
+ *         零长段」的既有语义（「零长 ⇒ 不限速」）⇒ 违反「**不含 morph 的刀路
+ *         逐位不变**」。
+ *         **配套**——圆角把拐角点 P 换成弧 T1→T2 ⇒ 锚在 P 上的 morph 必须**跟着
+ *         换到 T2**（否则它在输出流里**脱离路径**，刀尖会从 T2 跳回 P，且违反
+ *         「只动 axis 不动 pt」——morph 的 `pt` 必须与**前一条** Move 的 `pt`
+ *         逐位相同，而前一条是弧 ⇒ 弧的 `pt` = T2）。
+ *         **待裁**——morph 的**刀轴值**是否需要随拐角重算（轴插值在**轴域**做，
+ *         圆角改的是**刀尖域**）⇒ 本实现只搬**位置**、**不动 axis**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、math/pos、tool/tool、motion/toolpath、motion/corner
  *  导出:   XnCorner_Default / _Apply / _LimitSpeed
@@ -108,6 +132,12 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev6  W194：**修 D-c**（morph 抹掉拐角）——取邻段改为
+ *                     **按 kind 跳 `XN_MOVE_ARC_MORPH`**（它**不是路径顶点**）
+ *                     ＋ **零长段兜底**（**仅在跨越过 morph 时**启用）；**两个
+ *                     现场同修**（`sCornerAllow` 的方向计算 ＋ `XnCorner_Apply`
+ *                     的圆角生成）；圆角时**锚在拐角上的 morph 随拐角搬到弧终点**
+ *                     （保持路径连续 ＋「只动 axis 不动 pt」）。**零 ABI**。
  *      2026-10-20  rev5  **清掉「读枚举判越界」UB（IR 载荷侧 + 刀具侧）**：本文件读
  *                     `XnMove` 的枚举字段（`kind` / `arcPlane` / `arcSense`）与
  *                     `XnTool.geom` 一律改**按位取值**（`sEnumRaw`）+ **按整数值**
@@ -226,6 +256,24 @@ bool sIsCutting(const XnMoveKind& kind)
     return !sIsHoldKind(kind);
 }
 
+/// **morph（刀轴渐变）** kind
+///
+/// @note `XN_MOVE_ARC_MORPH` 的契约是「**只动 axis 不动 pt**」（公共头三处逐字：
+///       `Toolpath.h:139` / `Smooth.h:208-209` / `MultiAxis.h:21-23`）⇒ 它是
+///       **刀轴姿态的插值节点**、**不是路径顶点** ⇒ 它**既不产生**拐角，
+///       **也不抹掉**拐角（见文件头缺口 ⑪）。
+bool sIsMorphKind(const XnMoveKind& kind)
+{
+    const int32_t k = sEnumRaw(kind);                  // **按位取值**（不读枚举值）
+    return k == XN_MOVE_ARC_MORPH;
+}
+
+/// 两点是否**逐位相同**
+bool sSamePt(const XnVec3& a, const XnVec3& b)
+{
+    return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
 // ── 刀具的有效角半径（与 L2 刀具库同口径：决定能进入的最小内圆角）────────
 double sToolRadius(const XnTool& tool)
 {
@@ -339,6 +387,69 @@ bool sGet(const XnToolpath* tp, int32_t i, XnMove* out)
     }
     *out = *mv;
     return true;
+}
+
+/// 顶点的**邻段（路径顶点）**搜索：取顶点 `v` 的上一个/下一个**路径顶点**
+///
+/// @param[in]  in      输入流
+/// @param[in]  v       顶点序号（Move 序号；顶点在 Move `v` 的 `pt`）
+/// @param[in]  mid     顶点 Move（`v` 那一条）
+/// @param[in]  forward true = 向后找（下一个路径顶点）；false = 向前找（上一个）
+/// @param[out] nb      找到的邻段 Move（未找到时逐位清零）
+/// @param[out] dir     该邻段给出的方向（单位向量；未找到时为零）
+///
+/// @return true = 找到**方向可用**的邻段
+///
+/// @note **规则（选项 ④）**——**按 kind 跳 `ARC_MORPH` 为主**（它不是路径顶点 ⇒
+///       它的零长段**不得**参与方向计算）＋ **零长段兜底**（搜索**跨越过 morph**
+///       后仍落在零长段上时，继续向外找：否则该拐角仍会被零长段吞掉）。
+/// @note ⚠️ **零长段兜底只在"跨越过 morph"时启用**：否则会翻转「**非 morph** 的
+///       零长段」的既有语义（「零长 ⇒ 不限速」）⇒ 违反「**不含 morph 的刀路
+///       逐位不变**」（见文件头缺口 ⑪）。
+/// @note 圆弧邻段用**切向**代替弦向（`sArcTangent`）：入射取**终点**切向，出射取
+///       **起点**切向（起点 = 顶点 `mid.pt`——morph 不动刀尖 ⇒ 弧的起点仍是顶点）。
+bool sNeighborVertex(const XnToolpath* in, int32_t v, const XnMove& mid, bool forward,
+                      XnMove* nb, XnVec3* dir)
+{
+    const int32_t n = XnToolpath_Count(in);
+    *nb = XnMove{};
+    *dir = XnVec3{0.0, 0.0, 0.0};
+    bool skippedMorph = false;
+    int32_t i = forward ? (v + 1) : (v - 1);
+    while (forward ? (i < n) : (i >= 0)) {
+        XnMove mv = {};
+        if (!sGet(in, i, &mv)) {
+            return false;
+        }
+        if (sIsMorphKind(mv.kind)) {
+            skippedMorph = true;                      // **主判据**：morph 不是路径顶点
+            i += forward ? 1 : -1;
+            continue;
+        }
+        XnVec3 d = {0.0, 0.0, 0.0};
+        if (sIsArcKind(mv.kind)) {
+            if (forward) {
+                (void)sArcTangent(mv, mid.pt, false, &d);   // 圆弧起点切向
+            } else {
+                (void)sArcTangent(mv, mv.pt, true, &d);     // 圆弧终点切向
+            }
+        } else {
+            const XnVec3 seg = forward
+                ? XnVec3{mv.pt.x - mid.pt.x, mv.pt.y - mid.pt.y, mv.pt.z - mid.pt.z}
+                : XnVec3{mid.pt.x - mv.pt.x, mid.pt.y - mv.pt.y, mid.pt.z - mv.pt.z};
+            (void)sUnit(seg, &d);
+        }
+        if (sLen(d) > kTinyEps) {
+            *nb = mv;
+            *dir = d;
+            return true;
+        }
+        if (!skippedMorph) {
+            return false;                            // 零长段 ⇒ 方向退化 ⇒ 不是拐角
+        }
+        i += forward ? 1 : -1;                       // **零长段兜底**：继续向外找
+    }
+    return false;
 }
 
 /// 公共入参校验（两个产出型入口共用）
@@ -504,13 +615,24 @@ extern "C" XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
     bool haveCur = false;
     int32_t outCount = 0;
     XnCornerFault degraded = XN_CORNER_FAULT_NONE;  // 首个降级事实
+    /* **morph 随拐角搬家**（D-c 修法的配套，见文件头缺口 ⑪）：圆角把拐角点 P
+       换成弧 T1→T2 ⇒ **锚在 P 上的 morph**（刀轴节点）必须**跟着换到 T2** ⇒
+       ① 否则它在输出流里**脱离路径**（刀尖会从 T2 跳回 P ⇒ 真实的跳刀）；② 且
+       违反「只动 axis 不动 pt」（morph 的 `pt` 必须与**前一条** Move 的 `pt`
+       逐位相同，而前一条是弧 ⇒ 弧的 `pt` = T2）。**只搬位置、不动 axis**。 */
+    XnVec3 anchorOld = {0.0, 0.0, 0.0};            // 被圆角替换掉的拐角原坐标
+    XnVec3 anchorNew = {0.0, 0.0, 0.0};            // 圆角后的等价坐标（弧的终点）
+    bool hasAnchor = false;
     for (int32_t i = 0; i < n; ++i) {
         XnMove mv = {};
         if (!sGet(in, i, &mv)) {
             return XN_BAD_PARAM;
         }
         XnMove nxt = {};
-        const bool hasNext = (i + 1 < n) && sGet(in, i + 1, &nxt);
+        XnVec3 dOut = {0.0, 0.0, 0.0};
+        /* 邻段按**路径顶点**取（**跳过 morph**）：morph 不是路径顶点 ⇒ 它的零长
+           段不得参与方向计算（否则它会抹掉它所在的那个拐角——D-c）。 */
+        const bool hasNext = sNeighborVertex(in, i, mv, true, &nxt, &dOut);
         if (!haveCur) {
             cur = mv.pt;
             haveCur = true;
@@ -520,15 +642,8 @@ extern "C" XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
                         (o->maxTurnDeg >= 0.0);
         if (isCorner) {
             XnVec3 dIn = {0.0, 0.0, 0.0};
-            XnVec3 dOut = {0.0, 0.0, 0.0};
             const bool okIn = sUnit(XnVec3{mv.pt.x - cur.x, mv.pt.y - cur.y,
                                            mv.pt.z - cur.z}, &dIn);
-            if (sIsArcKind(nxt.kind)) {
-                (void)sArcTangent(nxt, mv.pt, false, &dOut);
-            } else {
-                (void)sUnit(XnVec3{nxt.pt.x - mv.pt.x, nxt.pt.y - mv.pt.y,
-                                   nxt.pt.z - mv.pt.z}, &dOut);
-            }
             if (!okIn || sLen(dOut) <= kTinyEps) {
                 isCorner = false;                    // 方向退化 ⇒ 不是拐角
             } else if (sAngleDeg(dIn, dOut) <= o->maxTurnDeg) {
@@ -536,12 +651,19 @@ extern "C" XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
             }
         }
         if (!isCorner) {
-            st = XnToolpath_Push(out, &mv);
+            XnMove outMv = mv;
+            if (hasAnchor && sIsMorphKind(mv.kind) && sSamePt(mv.pt, anchorOld)) {
+                outMv.pt = anchorNew;               // **morph 随拐角搬家**（见上）
+            }
+            st = XnToolpath_Push(out, &outMv);
             if (st != XN_OK) {
                 return st;
             }
             outCount += 1;
-            cur = mv.pt;
+            cur = outMv.pt;
+            if (!sIsMorphKind(mv.kind)) {
+                hasAnchor = false;                  // 非 morph ⇒ morph 链结束
+            }
             if (!sWithinBudget(o, n, outCount)) {
                 return XN_OVERFLOW;                 // 预算超限（见文件头缺口 ⑥）
             }
@@ -550,14 +672,8 @@ extern "C" XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
 
         // ── 拐角处理：构造相切圆弧 ──────────────────────────────────────
         XnVec3 dIn = {0.0, 0.0, 0.0};
-        XnVec3 dOut = {0.0, 0.0, 0.0};
         (void)sUnit(XnVec3{mv.pt.x - cur.x, mv.pt.y - cur.y, mv.pt.z - cur.z}, &dIn);
-        if (sIsArcKind(nxt.kind)) {
-            (void)sArcTangent(nxt, mv.pt, false, &dOut);
-        } else {
-            (void)sUnit(XnVec3{nxt.pt.x - mv.pt.x, nxt.pt.y - mv.pt.y,
-                               nxt.pt.z - mv.pt.z}, &dOut);
-        }
+        /* `dOut` 已由 `sNeighborVertex` 给出（**跳过 morph** 的邻段方向）⇒ 不重算。 */
         const double alphaDeg = sAngleDeg(dIn, dOut);
         /* **度 → 弧度**：`kDegPerRad` 是**弧度转度**（180/π）⇒ 除以它才是弧度
            （= deg·π/180）。此前此处误写成 `alphaDeg * 0.5 * (kPi / kDegPerRad)`
@@ -593,6 +709,7 @@ extern "C" XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
             }
             outCount += 1;
             cur = mv.pt;
+            hasAnchor = false;                      // 拐角原样保留 ⇒ 无 morph 搬家
             if (!sWithinBudget(o, n, outCount)) {
                 return XN_OVERFLOW;
             }
@@ -645,6 +762,11 @@ extern "C" XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
         }
         outCount += 1;
         cur = t2;                                   // 路径终点推进到 T2
+        /* **登记 morph 搬家锚点**：锚在拐角点 P 上的 morph（刀轴节点）必须跟着
+           换到 T2（见文件头缺口 ⑪）⇒ 此刻登记，循环里遇到该 morph 时改写。 */
+        anchorOld = mv.pt;
+        anchorNew = t2;
+        hasAnchor = true;
         if (!sWithinBudget(o, n, outCount)) {
             return XN_OVERFLOW;
         }
@@ -672,27 +794,21 @@ bool sCornerAllow(const XnToolpath* in, int32_t v, const XnCornerOpts* o,
     if (v <= 0 || v + 1 >= n) {
         return false;                               // 顶点须有左右邻居
     }
-    XnMove prev = {};
     XnMove mid = {};
-    XnMove next = {};
-    if (!sGet(in, v - 1, &prev) || !sGet(in, v, &mid) || !sGet(in, v + 1, &next)) {
+    if (!sGet(in, v, &mid)) {
         return false;
     }
+    if (sIsMorphKind(mid.kind)) {
+        return false;                               // **morph 不是路径顶点** ⇒ 不是拐角
+    }
+    XnMove prev = {};
+    XnMove next = {};
     XnVec3 dIn = {0.0, 0.0, 0.0};
     XnVec3 dOut = {0.0, 0.0, 0.0};
-    if (sIsArcKind(prev.kind)) {
-        (void)sArcTangent(prev, prev.pt, true, &dIn);   // 圆弧终点切向
-    } else {
-        (void)sUnit(XnVec3{mid.pt.x - prev.pt.x, mid.pt.y - prev.pt.y,
-                           mid.pt.z - prev.pt.z}, &dIn);
-    }
-    if (sIsArcKind(next.kind)) {
-        (void)sArcTangent(next, mid.pt, false, &dOut);  // 圆弧起点切向
-    } else {
-        (void)sUnit(XnVec3{next.pt.x - mid.pt.x, next.pt.y - mid.pt.y,
-                           next.pt.z - mid.pt.z}, &dOut);
-    }
-    if (sLen(dIn) <= kTinyEps || sLen(dOut) <= kTinyEps) {
+    /* 邻段按**路径顶点**取（**跳过 morph**）：morph 是刀轴节点、不是路径顶点 ⇒
+       它的零长段不得参与方向计算（否则它会抹掉它所在的那个拐角——D-c）。 */
+    if (!sNeighborVertex(in, v, mid, false, &prev, &dIn) ||
+        !sNeighborVertex(in, v, mid, true, &next, &dOut)) {
         return false;                               // 方向退化 ⇒ 不是拐角
     }
     if (sAngleDeg(dIn, dOut) <= o->maxTurnDeg) {

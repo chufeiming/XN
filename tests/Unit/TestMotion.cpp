@@ -791,6 +791,74 @@ XN_TEST(Unit, MotionIrKindInvariant)
         }
     }
 
+    /* ── W194（§5.2）：写入门校「morph 只动 axis 不动 pt」────────────────────
+     *
+     * 契约：`XN_MOVE_ARC_MORPH` **只动 axis 不动 pt**（公共头**三处逐字**冻结：
+     *       `Toolpath.h:139` 枚举项文档 / `Smooth.h:208-209` **产出入口**的契约 /
+     *       `MultiAxis.h:21-23` 族契约头）⇒ 它的 `pt` 必须与**前一条** Move 的
+     *       `pt` **逐位相同**。写入门此前**漏校**（实测 `rc = 0` 被接受）⇒ 属
+     *       「**公共头写了、实现没兑现**」（与 D-a / D-b 同族）⇒ W194 收口。
+     * 处置：**失败闭合**——违反 ⇒ **报错拒绝**（`XN_MATH_DEGENERATE`，与 D-56 的
+     *       畸形弧同款：**几何不自洽**）；**绝不静默改写 `pt`**（铁律 5）。
+     * 判据写成「**kind ⇒ 语义作用域**」的**表**（本波**只登记 `ARC_MORPH` 一条**）
+     *       ⇒ 不是逐个 `if` 硬编码 ⇒ 以后新增「只动姿态」的 kind 只加一行。
+     *
+     * ① 合规 morph（`pt` == 前一条）⇒ **仍被接受**（不得误拒）。
+     * ② 违规 morph（`pt` != 前一条）⇒ **拒**，且**失败路径不写出任何内容**
+     *    （流长不变 ＋ 已写内容逐字节未变）。
+     * ③ 「**首条即 morph**」⇒ **判绿**：IR 的**首条 Move 不产生位移**（段长恒 0
+     *    ⇒ 刀尖本来就在那儿）⇒ 首条 morph **不可能「动了 pt」** ⇒ 不变量
+     *    **无从比较**（空真）⇒ 放行。**可达性实测**：仓内既有测试
+     *    `tests/Unit/sim/TestSim.cpp:2836-2843` 构造**纯 `ARC_MORPH`** 刀路 ⇒
+     *    判红会**打破既有断言** ⇒ 故判绿。
+     * ④ morph 链（连续两条）⇒ 逐条比**前一条** ⇒ 第二条漂移即拒。 */
+    {
+        /* ① 合规 morph（`pt` == 前一条）⇒ 放行 */
+        XnToolpath* gtp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &gtp));
+        XN_REQUIRE_TRUE(gtp != nullptr);
+        XnMove g0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 1000.0);
+        XnMove g1 = MakeMove(XN_MOVE_ARC_MORPH, 0.0, 0.0, 0.0, 1000.0);
+        XN_CHECK_STATUS(XnToolpath_Push(gtp, &g0));
+        XN_CHECK_STATUS(XnToolpath_Push(gtp, &g1));
+        XN_CHECK_EQ(XnToolpath_Count(gtp), 2);
+
+        /* ② 违规 morph（`pt` != 前一条）⇒ 拒 ＋ 流长不变 ＋ 内容逐字节未变 */
+        XnMove gBad = MakeMove(XN_MOVE_ARC_MORPH, 5.0, 5.0, 5.0, 1000.0);
+        const int32_t gBefore = XnToolpath_Count(gtp);
+        XN_CHECK_STATUS_EQ(XnToolpath_Push(gtp, &gBad), XN_MATH_DEGENERATE);
+        XN_CHECK_EQ(XnToolpath_Count(gtp), gBefore);
+        const XnMove* gView = nullptr;
+        XN_CHECK_STATUS(XnToolpath_At(gtp, gBefore - 1, &gView));
+        XN_REQUIRE_TRUE(gView != nullptr);
+        XN_CHECK_TRUE(memcmp(gView, &g1, sizeof(XnMove)) == 0);   // 已写内容未被污染
+
+        /* ③ 首条即 morph ⇒ 判绿（空真；不变量无从比较） */
+        XnToolpath* ftp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &ftp));
+        XN_REQUIRE_TRUE(ftp != nullptr);
+        XnMove f0 = MakeMove(XN_MOVE_ARC_MORPH, 0.0, 0.0, 0.0, 1000.0);
+        XnMove f1 = MakeMove(XN_MOVE_ARC_MORPH, 0.0, 0.0, 0.0, 1000.0);
+        XN_CHECK_STATUS(XnToolpath_Push(ftp, &f0));
+        XN_CHECK_STATUS(XnToolpath_Push(ftp, &f1));
+        XN_CHECK_EQ(XnToolpath_Count(ftp), 2);
+
+        /* ④ morph 链：第二条漂移 ⇒ 拒（逐条比**前一条**） */
+        XnToolpath* ctp = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &ctp));
+        XN_REQUIRE_TRUE(ctp != nullptr);
+        XnMove c0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 1000.0);
+        XnMove c1 = MakeMove(XN_MOVE_ARC_MORPH, 0.0, 0.0, 0.0, 1000.0);
+        XnMove c2 = MakeMove(XN_MOVE_ARC_MORPH, 7.0, 7.0, 7.0, 1000.0);
+        XN_CHECK_STATUS(XnToolpath_Push(ctp, &c0));
+        XN_CHECK_STATUS(XnToolpath_Push(ctp, &c1));
+        const int32_t cBefore = XnToolpath_Count(ctp);
+        XN_CHECK_STATUS_EQ(XnToolpath_Push(ctp, &c2), XN_MATH_DEGENERATE);
+        XN_CHECK_EQ(XnToolpath_Count(ctp), cBefore);
+        XN_NOTE("W194 5.2: drifted morph => XN_MATH_DEGENERATE, count unchanged (%d)",
+                cBefore);
+    }
+
     XnArena_Destroy(arena);
 }
 
@@ -2385,6 +2453,141 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
         XN_CHECK_NEAR(mLine2.pt.y, 10.0, 1e-12, "第三段终点 = P_{i+1}.y");
         XN_CHECK_EQ(XnToolpath_Count(rin), 3);        // 输入流未被改写
         XnArena_Destroy(rarena);
+    }
+
+    /* ── W194（D-c）：`ARC_MORPH` **不得**抹掉拐角（限速 + 圆角**两个现场**）────
+     *
+     * 契约：`XN_MOVE_ARC_MORPH` **只动 axis 不动 pt** ⇒ 它是**刀轴节点**、**不是
+     *       路径顶点** ⇒ 它**既不产生**拐角、**也不抹掉**拐角。修前本层**按索引**
+     *       取邻段（`v−1 / v / v+1`）⇒ morph 占了一个路径点 ⇒ 该段**长度恒 0**
+     *       ⇒ 方向退化 ⇒ 该拐角被判「不是拐角」⇒ **既不限速、也不生成圆角**。
+     * 修法（选项 ④）：**按 kind 跳 `ARC_MORPH` 为主 ＋ 零长段兜底**（兜底**只在
+     *       跨越过 morph 时**启用 ⇒ 不含 morph 的刀路**逐位不变**）。
+     *
+     * ① 拐角进给**恢复**：含 morph 的刀路，其拐角进给必须与**不含 morph** 的
+     *    同款刀路**一致**（修前：1000 ⇒ 限速整条消失）。
+     * ② 圆角**恢复生成**：`XN_CORNER_ROUND` 的输出必须含 `XN_MOVE_ARC`（修前
+     *    **无圆弧**）；且**锚在拐角上的 morph 随拐角搬到弧终点**（保持路径连续
+     *    ＋「只动 axis 不动 pt」——morph 的 `pt` 须与**前一条** Move 逐位相同，
+     *    而前一条是弧 ⇒ 弧的 `pt` = T2）。
+     * ③ **不含 morph 的刀路逐位不变**（回归护栏：钉住解析值）。
+     * ④ morph 在拐角**之前**时，行为**不变**（修前就正常 ⇒ 不得被改坏）。 */
+    {
+        XnCornerOpts mo;
+        memset(&mo, 0, sizeof(mo));
+        XN_CHECK_STATUS(XnCorner_Default(&mo));
+        mo.mode = XN_CORNER_ROUND;
+        mo.radius = 2.0;                             // ρ = 2 mm
+        mo.maxTurnDeg = 30.0;                        // 90° > 30° ⇒ 判为拐角
+        mo.minSegRatio = 0.5;                        // 切距 2 ≤ 10·0.5 ⇒ 装得下
+        mo.maxGrowFactor = 1.5;
+        mo.allowFallback = 0;                        // 退化即失败（不降级）
+        mo.accelMax = 1000.0;                        // 拐角上限 = sqrt(1000·2)
+        mo.feedMinRatio = 0.2;
+        const XnTool mtool = MakeFlatTool(4.0);      // R = 2 mm
+        const double kCornerAllow = 44.721359549995796;   // sqrt(1000 · 2)
+
+        /* 两条刀路：**只差一条 morph**（morph 的 `pt` == 锚点 ⇒ 合规） */
+        XnToolpath* plain = nullptr;
+        XnToolpath* withMorph = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &plain));
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &withMorph));
+        XN_REQUIRE_TRUE(plain != nullptr);
+        XN_REQUIRE_TRUE(withMorph != nullptr);
+        XnMove p0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 1000.0);
+        XnMove p1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 1000.0);
+        XnMove p2 = MakeMove(XN_MOVE_FEED, 10.0, 10.0, 0.0, 1000.0);
+        XnMove pm = MakeMove(XN_MOVE_ARC_MORPH, 10.0, 0.0, 0.0, 1000.0);
+        XN_CHECK_STATUS(XnToolpath_Push(plain, &p0));
+        XN_CHECK_STATUS(XnToolpath_Push(plain, &p1));
+        XN_CHECK_STATUS(XnToolpath_Push(plain, &p2));
+        XN_CHECK_STATUS(XnToolpath_Push(withMorph, &p0));
+        XN_CHECK_STATUS(XnToolpath_Push(withMorph, &p1));
+        XN_CHECK_STATUS(XnToolpath_Push(withMorph, &pm));   // 锚在拐角点上
+        XN_CHECK_STATUS(XnToolpath_Push(withMorph, &p2));
+
+        /* ① 限速：拐角进给**恢复**（与不含 morph 的同款刀路一致） */
+        XnToolpath* lplain = nullptr;
+        XnToolpath* lmorph = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &lplain));
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &lmorph));
+        XN_REQUIRE_TRUE(lplain != nullptr);
+        XN_REQUIRE_TRUE(lmorph != nullptr);
+        XnCornerFault mfault = XN_CORNER_FAULT_BUDGET;
+        XN_CHECK_STATUS_EQ(XnCorner_LimitSpeed(&mo, &mtool, plain, lplain, &mfault), XN_OK);
+        XN_CHECK_STATUS_EQ(XnCorner_LimitSpeed(&mo, &mtool, withMorph, lmorph, &mfault), XN_OK);
+        XN_CHECK_NEAR(MoveAt(lplain, 1).feed, kCornerAllow, 1e-12,
+                      "无 morph：拐角进给被限速（向心加速度上限）");
+        XN_CHECK_NEAR(MoveAt(lmorph, 1).feed, kCornerAllow, 1e-12,
+                      "含 morph：拐角进给**恢复**限速（修前为 1000）");
+        XN_CHECK_NEAR(MoveAt(lmorph, 2).feed, kCornerAllow, 1e-12,
+                      "含 morph：morph 的进给随前向传播链限速");
+        XN_CHECK_NEAR(MoveAt(lmorph, 3).feed, kCornerAllow, 1e-12,
+                      "含 morph：拐角之后的进给随链限速（修前为 1000）");
+
+        /* ② 圆角**恢复生成** ＋ morph 随拐角搬家 */
+        XnToolpath* rplain = nullptr;
+        XnToolpath* rmorph = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &rplain));
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &rmorph));
+        XN_REQUIRE_TRUE(rplain != nullptr);
+        XN_REQUIRE_TRUE(rmorph != nullptr);
+        mfault = XN_CORNER_FAULT_BUDGET;
+        XN_CHECK_STATUS_EQ(XnCorner_Apply(&mo, &mtool, plain, rplain, &mfault), XN_OK);
+        XN_CHECK_STATUS_EQ(XnCorner_Apply(&mo, &mtool, withMorph, rmorph, &mfault), XN_OK);
+        XN_CHECK_EQ(XnToolpath_Count(rplain), 4);       // FEED, FEED(T1), ARC(T2), FEED
+        XN_CHECK_EQ(MoveAt(rplain, 2).kind, XN_MOVE_ARC);
+        XN_CHECK_EQ(XnToolpath_Count(rmorph), 5);       // + ARC_MORPH（随拐角搬家）
+        XN_CHECK_EQ(MoveAt(rmorph, 2).kind, XN_MOVE_ARC);
+        XN_CHECK_EQ(MoveAt(rmorph, 3).kind, XN_MOVE_ARC_MORPH);
+        XN_CHECK_NEAR(MoveAt(rmorph, 3).pt.x, 10.0, 1e-12, "morph 随拐角搬到弧终点 T2.x");
+        XN_CHECK_NEAR(MoveAt(rmorph, 3).pt.y, 2.0, 1e-12, "morph 随拐角搬到弧终点 T2.y");
+        XN_CHECK_NEAR(MoveAt(rmorph, 3).pt.z, 0.0, 1e-12, "morph 随拐角搬到弧终点 T2.z");
+        /* 路径连续：morph 的 `pt` 与**前一条**（弧）的 `pt` 逐位相同 */
+        XN_CHECK_TRUE(MoveAt(rmorph, 3).pt.x == MoveAt(rmorph, 2).pt.x &&
+                      MoveAt(rmorph, 3).pt.y == MoveAt(rmorph, 2).pt.y &&
+                      MoveAt(rmorph, 3).pt.z == MoveAt(rmorph, 2).pt.z);
+
+        /* ③ **不含 morph 的刀路逐位不变**（回归护栏：钉住解析值）
+         *    容差 1e-12：**ρ·tan(45°)** 的浮点余项（2·0.9999999999999999 =
+         *    1.9999999999999998 ⇒ 切点 T2.y 差 2.22e-16），非几何偏差。 */
+        XN_CHECK_NEAR(MoveAt(rplain, 1).pt.x, 8.0, 1e-12, "无 morph：切点 T1.x = P.x − ρ");
+        XN_CHECK_NEAR(MoveAt(rplain, 1).pt.y, 0.0, 1e-12, "无 morph：切点 T1.y = P.y");
+        XN_CHECK_NEAR(MoveAt(rplain, 2).pt.x, 10.0, 1e-12, "无 morph：切点 T2.x = P.x");
+        XN_CHECK_NEAR(MoveAt(rplain, 2).pt.y, 2.0, 1e-12, "无 morph：切点 T2.y = P.y + ρ");
+        XN_CHECK_NEAR(MoveAt(rplain, 2).radius, 2.0, 0.0, "无 morph：圆弧半径 = ρ");
+        XN_CHECK_EQ(MoveAt(rplain, 2).arcPlane, XN_ARC_XY);
+
+        /* ④ morph 在拐角**之前** ⇒ 行为**不变**（限速照常、圆角照常生成） */
+        {
+            XnToolpath* before = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &before));
+            XN_REQUIRE_TRUE(before != nullptr);
+            XnMove b0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 1000.0);
+            XnMove bm = MakeMove(XN_MOVE_ARC_MORPH, 0.0, 0.0, 0.0, 1000.0);
+            XN_CHECK_STATUS(XnToolpath_Push(before, &b0));
+            XN_CHECK_STATUS(XnToolpath_Push(before, &bm));
+            XN_CHECK_STATUS(XnToolpath_Push(before, &p1));
+            XN_CHECK_STATUS(XnToolpath_Push(before, &p2));
+            XnToolpath* lbefore = nullptr;
+            XnToolpath* rbefore = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &lbefore));
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &rbefore));
+            XN_REQUIRE_TRUE(lbefore != nullptr);
+            XN_REQUIRE_TRUE(rbefore != nullptr);
+            mfault = XN_CORNER_FAULT_BUDGET;
+            XN_CHECK_STATUS_EQ(XnCorner_LimitSpeed(&mo, &mtool, before, lbefore, &mfault), XN_OK);
+            XN_CHECK_STATUS_EQ(XnCorner_Apply(&mo, &mtool, before, rbefore, &mfault), XN_OK);
+            XN_CHECK_NEAR(MoveAt(lbefore, 2).feed, kCornerAllow, 1e-12,
+                          "morph 在拐角之前：拐角进给照常被限速（行为不变）");
+            XN_CHECK_NEAR(MoveAt(lbefore, 3).feed, kCornerAllow, 1e-12,
+                          "morph 在拐角之前：拐角之后的进给照常被限速");
+            XN_CHECK_EQ(XnToolpath_Count(rbefore), 5);   // FEED, MORPH, FEED(T1), ARC, FEED
+            XN_CHECK_EQ(MoveAt(rbefore, 3).kind, XN_MOVE_ARC);
+            XN_CHECK_NEAR(MoveAt(rbefore, 1).pt.x, 0.0, 0.0,
+                          "morph 在拐角之前：morph 原地不动（不搬家）");
+        }
+        XN_NOTE("W194 D-c: morph no longer eats the corner (limit speed + fillet)");
     }
 
     /* ── W61 语义回归：`feedMinRatio = 0` ⇒ **不设该上限**（不再塌到 IR 下限）──

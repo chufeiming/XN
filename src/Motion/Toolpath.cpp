@@ -143,16 +143,51 @@
  *         ⚠️ **残留的物理缺口（W119 如实报出、负责人已裁定，见 `23 篇` D-160 ③）**：
  *         真正的换面需要**机床侧换刀/换装夹事件**；连刀层/进刀层**不建模**换刀
  *         ⇒ 任何标记位置选择都只能把坐标跳变**最小化**、**不能消除**。
+ *      ⑪ **写入门不校「morph 只动 axis 不动 pt」**（W194 修；**实现违背公共头**）：
+ *         **现象**——`XN_MOVE_ARC_MORPH` 的契约是「**只动 axis 不动 pt**」，公共头
+ *         **三处逐字冻结**（`include/XN/Motion/Toolpath.h:139` 枚举项文档 /
+ *         `include/XN/Motion/Smooth.h:208-209` **产出入口**的契约 /
+ *         `include/XN/Strategy/MultiAxis.h:21-23` 族契约头）⇒ 但 `XnToolpath_Push`
+ *         **只校**了 `structSize` / 浮点有限性 / `axis` 单位长 / 半径 / D-56 圆弧自洽
+ *         / 枚举值域 ⇒ **`pt` 变了的 morph 被接受**（W191 实测 `rc = 0`）⇒ ⇒
+ *         **属「公共头写了、实现没兑现」**（与 D-a `MergeShort` 丢首条 Move、D-b
+ *         `cutTime` 单位 60× **同族**）。
+ *         **后果**——① 该 morph 的**过切不被检出**（L9 的 `sIsGougeJudged` **刻意排除**
+ *         `ARC_MORPH` ⇒ 契约被违反时它仍不参与材料去除 ⇒ 过切**漏判**）；② 行为随
+ *         `pt` 漂移（`Corner.cpp` 的方向计算随 morph 的位置而变）。
+ *         **处置（W194）**——在**唯一写入口**收口（公共头不暴露容器布局 ⇒ 宿主**绕不
+ *         过去**；`src/IO/CL.cpp` 的文本/二进制导入**也走本入口** ⇒ 一处修即全链堵住）
+ *         ⇒ **失败闭合**：违反不变量的 morph ⇒ **报错拒绝**（**绝不静默改写 `pt`**——
+ *         「不自动修正、只报错」）。**规则化**：判据写成「**kind ⇒ 语义作用域**」的
+ *         **表**（`kMoveScopeTable`）⇒ **不是**逐个 `if` 硬编码 ⇒ 以后新增「只动姿态」
+ *         的 kind **只加一行**。
+ *         **首条即 morph ⇒ 判绿**（**不变量无从比较** ⇒ **空真**）：IR 的**首条 Move
+ *         不产生位移**（段长恒 0 ⇒ 刀尖本来就在那儿）⇒ 首条 morph **不可能「动了
+ *         pt」** ⇒ 不变量**成立** ⇒ 放行。⚠️ 该判定的**可达性实测**：仓内既有测试
+ *         `tests/Unit/sim/TestSim.cpp:2836-2843` 构造**纯 `ARC_MORPH`** 刀路（首条
+ *         即 morph）⇒ 判红会**打破既有断言** ⇒ 故判绿。
+ *         **错误码**——`XN_MATH_DEGENERATE`（**几何不自洽**，与 D-56 的畸形弧同款；
+ *         而「值非法」（NaN / 越界枚举）才是 `XN_BAD_PARAM`）。
+ *         **待裁**——表里后续可补 `DWELL`（「停留（无运动）」⇒ 同族的「位置不得漂移」）
+ *         与「非 RAPID/DWELL ⇒ `feed > 0`」（公共头 `Smooth.h:220-221` 已写）；本波
+ *         **最小批只做 `ARC_MORPH` 一条**。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、math/pos、motion/toolpath
  *  导出:   XnToolpath_Create / _Reserve / _Push / _Count / _At / _Stats
  *  不变量: 成功路径下出参被完整写入；失败路径不改写调用方出参；Move 的
  *          `structSize` 恒为 `sizeof(XnMove)`；写入成功 ⇒ Move 的**全部浮点字段
  *          有限**（NaN / Inf 一律拒于写入门）且**全部枚举字段在值域内**（越界
- *          枚举一律拒于写入门）；容器归属其创建时的 Arena
+ *          枚举一律拒于写入门）；写入成功 ⇒ **该 kind 的语义作用域不变量成立**
+ *          （`ARC_MORPH` ⇒ `pt` 与前一条 Move 逐位相同）；容器归属其创建时的 Arena
  *  线程:   ctx-confined（刀路归属创建它的 Arena 与 Context）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev8  **W194（§5.2）：写入门校「morph 只动 axis 不动 pt」**——
+ *                     判据写成「**kind ⇒ 语义作用域**」的**表**（`kMoveScopeTable`，
+ *                     本波**只登记 `XN_MOVE_ARC_MORPH` 一条**）⇒ 违反不变量的 morph
+ *                     **报错拒绝**（`XN_MATH_DEGENERATE`，与 D-56 同款），**绝不静默
+ *                     改写 `pt`**；「**首条即 morph**」判**绿**（无从比较 ⇒ 空真，见
+ *                     缺口 ⑪）。**零 ABI**（公共头一字未改——契约**早已冻结**）。
  *      2026-10-21  rev7  **W189（D-b）：`XnToolpathStats.cutTime` 的单位由**分钟**改
  *                     为**秒**——契约（`Toolpath.h`）写「估算切削时间（**s**）」，而
  *                     进给是 mm/min ⇒ 修前的 `len / feed` 得**分钟** ⇒ **与契约差
@@ -301,6 +336,67 @@ bool sMoveFinite(const XnMove& mv)
         return isfinite(mv.a) && isfinite(mv.b) && isfinite(mv.c);
     }
     return true;
+}
+
+// ── **kind ⇒ 语义作用域**表（规则化；**不是**逐个 `if` 硬编码）────────────
+//
+// **规则 R（作用域规则）**：**一条 Move 的每个字段，只在它的 `kind` 的语义作用域
+// 内承载语义**。写入门按「kind ⇒ 作用域表」组织判据 ⇒ 以后新增 kind **只加一行**。
+//
+// 本波（W194）**最小批只登记 `XN_MOVE_ARC_MORPH` 一条**：它的契约「**只动 axis
+// 不动 pt**」已被公共头**三处逐字冻结**（`Toolpath.h:139` / `Smooth.h:208-209` /
+// `MultiAxis.h:21-23`）⇒ 写入门此前**漏校** = **实现违背公共头**（见文件头
+// 缺口 ⑪）。
+
+/// Move 的**附加不变量**（按 `kind` 登记）
+enum XnMoveInvariant {
+    XN_MOVE_INV_NONE = 0,        ///< 无附加不变量
+    XN_MOVE_INV_ANCHOR_PT = 1    ///< 「只动 axis 不动 pt」：`pt` 须与**前一条** Move 逐位相同
+};
+
+/// 作用域表的一行：`kind` ⇒ 该 kind 必须满足的不变量
+struct XnMoveScopeRule {
+    XnMoveKind     kind;        ///< 适用的 kind
+    XnMoveInvariant invariant;  ///< 该 kind 的附加不变量
+};
+
+/// **作用域表**（**表驱动**：新增「只动姿态」的 kind ⇒ 只加一行）
+constexpr XnMoveScopeRule kMoveScopeTable[] = {
+    { XN_MOVE_ARC_MORPH, XN_MOVE_INV_ANCHOR_PT },
+};
+constexpr int32_t kMoveScopeTableCount =
+    static_cast<int32_t>(sizeof(kMoveScopeTable) / sizeof(kMoveScopeTable[0]));
+
+/// 查表：取该 kind 的附加不变量（表里没有 ⇒ 无附加不变量）
+///
+/// @note 线性扫描（表极短）；**不依赖哈希迭代序**（P6 确定性）。
+XnMoveInvariant sMoveInvariant(const XnMoveKind& kind)
+{
+    const int32_t k = sEnumRaw(kind);              // **按位取值**（不读枚举值）
+    for (int32_t i = 0; i < kMoveScopeTableCount; ++i) {
+        if (sEnumRaw(kMoveScopeTable[i].kind) == k) {
+            return kMoveScopeTable[i].invariant;
+        }
+    }
+    return XN_MOVE_INV_NONE;
+}
+
+/// 「只动 axis 不动 pt」：`pt` 须与**前一条** Move 的 `pt` **逐位相同**
+///
+/// @return true = 合规
+///
+/// @note **首条即 morph ⇒ 判绿**（**空真**）：IR 的**首条 Move 不产生位移**
+///       （段长恒 0 ⇒ 刀尖本来就在那儿）⇒ 首条 morph **不可能「动了 pt」** ⇒
+///       不变量**无从比较也无从违反** ⇒ 放行（见文件头缺口 ⑪ 的可达性实测）。
+/// @note **只报错、不改写**：本守卫**绝不**把 `pt` 改成前一条的值（「不自动修正、
+///       只报错」）。
+bool sAnchorPtOk(const XnToolpath* tp, const XnMove* mv)
+{
+    if (tp->count == 0) {
+        return true;                                // 首条 ⇒ 无前一条可比 ⇒ 空真
+    }
+    const XnMove& prev = tp->moves[tp->count - 1];
+    return prev.pt.x == mv->pt.x && prev.pt.y == mv->pt.y && prev.pt.z == mv->pt.z;
 }
 
 // ── Move 的**枚举字段**是否都在值域内（D-64 的枚举侧对称件）────────────────
@@ -632,6 +728,16 @@ extern "C" XnStatus XnToolpath_Push(XnToolpath* tp, const XnMove* mv)
     // （本入口无出参）且**流长不变**（不写入）。
     if (!sMoveEnumsInDomain(*mv)) {
         return XN_BAD_PARAM;
+    }
+    // ── **kind ⇒ 语义作用域表**：校该 kind 的附加不变量（**表驱动**）────────
+    // 放在**枚举值域守卫之后、扩容与写入之前** ⇒ 失败路径**不改写调用方出参**
+    // （本入口无出参）且**流长不变**（不写入）、**流内容逐字节未变**。
+    // 本波（§5.2）**最小批只一条**：`XN_MOVE_ARC_MORPH` 的「只动 axis 不动 pt」
+    // （公共头三处逐字冻结）⇒ 违反 ⇒ **报错拒绝**（`XN_MATH_DEGENERATE`，与 D-56
+    // 的畸形弧同款：**几何不自洽**，而非「值非法」）。
+    // ⚠️ **绝不静默改写 `pt`**：「不自动修正、只报错」（铁律 5）。
+    if (sMoveInvariant(mv->kind) == XN_MOVE_INV_ANCHOR_PT && !sAnchorPtOk(tp, mv)) {
+        return XN_MATH_DEGENERATE;
     }
     const XnStatus st = sGrow(tp, tp->count + 1);
     if (st != XN_OK) {
