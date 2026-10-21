@@ -182,6 +182,16 @@
  *  线程:   ctx-confined（刀路归属创建它的 Arena 与 Context）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev9  **W204：写入门「值域守卫之前不读枚举的值」由**签名约定**
+ *                     **升格为结构约束**——`sHasArcFields` / `sIsPlanarArc` 的形参
+ *                     由 `const XnMoveKind&` 改为**原始整数** `int32_t`，写入门在守卫
+ *                     之前一次性 `sEnumRaw(mv->kind)` 取出整数值，后续判据一律按整数
+ *                     判。**这不是修 bug**（缺陷已由 W79 / `a851057` 修掉，见下）：
+ *                     改前 `const XnMoveKind&` 形参**只绑定引用**、不发生
+ *                     lvalue-to-rvalue ⇒ 已无 UB；本波把「不读枚举值」从**调用点的
+ *                     签名约定**变成**形参类型上的硬约束** ⇒ 判据**结构上**不可能再
+ *                     读到域外 `kind`。**判据语义与错误码一字不改**（域外 kind 仍由
+ *                     值域守卫以 `XN_BAD_PARAM` 拒绝）；**零 ABI**。
  *      2026-10-21  rev8  **W194（§5.2）：写入门校「morph 只动 axis 不动 pt」**——
  *                     判据写成「**kind ⇒ 语义作用域**」的**表**（`kMoveScopeTable`，
  *                     本波**只登记 `XN_MOVE_ARC_MORPH` 一条**）⇒ 违反不变量的 morph
@@ -256,10 +266,16 @@ constexpr double kArcRadiusTol = 1e-4;   ///< 圆弧自洽（起终点在圆上�
 constexpr double kMinToSec = 60.0;        ///< 分钟 → 秒（进给 mm/min ⇒ 工时 s；W189 D-b）
 
 // ── 圆弧字段只在"圆弧类 kind"上有效（见文件头缺口 ①）────────────────────
-bool sHasArcFields(const XnMoveKind& kind)
+//
+// ★ **形参收原始整数**（`int32_t`）而**不收枚举**：这两个判据在**写入门的值域
+// 守卫之前**就要被调用 ⇒ 那一刻 `kind` **可能仍是域外值** ⇒ **读枚举的值**
+// 本身就是 UB（D-109 ③："先读再判"的守卫自身成了缺陷）⇒ 判据的**入参**
+// 必须是「**按字节取出的整数**」（`sEnumRaw` 的产物）⇒ **调用点不发生
+// lvalue-to-rvalue 转换**⇒ 域外 `kind` 在此**读不出值**，UB 不可达。
+// （守卫**之后**的判据拿到的已是**已验证值**，可用 `const E&` ＋ 体内按位取值。）
+bool sHasArcFields(int32_t kindRaw)
 {
-    const int32_t k = sEnumRaw(kind);                  // **按位取值**（不读枚举值）
-    return k == XN_MOVE_ARC || k == XN_MOVE_HELIX || k == XN_MOVE_TROCHOID;
+    return kindRaw == XN_MOVE_ARC || kindRaw == XN_MOVE_HELIX || kindRaw == XN_MOVE_TROCHOID;
 }
 
 // ── **平面圆弧**的 kind（D-56 校验的作用域）────────────────────────────────
@@ -271,9 +287,12 @@ bool sHasArcFields(const XnMoveKind& kind)
 // 本判据。`XN_MOVE_TROCHOID` 同样不适用：IR 不携带摆线幅度，仿真层对摆线段
 // 按**弦长**计（见本文件缺口 ③）⇒ 摆线段本就不是 IR 里的圆弧。
 // ⇒ 这是按**几何语义**划定作用域，**不是**按产出方开豁免。
-bool sIsPlanarArc(const XnMoveKind& kind)
+//
+// ★ **形参收原始整数**（同 `sHasArcFields`）：本判据在**值域守卫之前**被调用 ⇒
+// 入参必须是「按字节取出的整数」⇒ 域外 `kind` 的**值**在此**读不出来**（UB 不可达）。
+bool sIsPlanarArc(int32_t kindRaw)
 {
-    return sEnumRaw(kind) == XN_MOVE_ARC;              // **按位取值**（不读枚举值）
+    return kindRaw == XN_MOVE_ARC;
 }
 
 // ── 点 `p` 是否落在以 `center` 为心、`radius` 为半径的圆上（D-56）──────────
@@ -621,7 +640,7 @@ double sMoveLength(const XnMove& mv, const XnVec3& prev, bool hasPrev)
     if (!hasPrev) {
         return 0.0;                                // 首条无前点，长度不计
     }
-    if (sHasArcFields(mv.kind)) {
+    if (sHasArcFields(sEnumRaw(mv.kind))) {         // **按位取值**（不读枚举值）
         const double sweep = sArcSweepAngle(prev, mv.pt, mv.center, mv.radius,
                                             mv.arcPlane, mv.arcSense,
                                             mv.arcFull != 0);
@@ -700,8 +719,15 @@ extern "C" XnStatus XnToolpath_Push(XnToolpath* tp, const XnMove* mv)
     if (fabs(sqrt(lenSq) - 1.0) > kAxisLenTol) {
         return XN_BAD_PARAM;
     }
+    // ── `kind` 的**整数值**（★ **按位取值**：`memcpy` 拷对象表示，不做枚举转换）──
+    // **为什么必须在值域守卫之前取**：宿主可往 `kind` 写**值域外**的取值 ⇒
+    // **读枚举的值**本身就是 UB（D-109 ③）⇒ 本函数**在值域守卫之前**的任何
+    // 判据都**不得读 `kind` 的值** ⇒ 这里一次性按**字节**取整数值，后续判据
+    // 一律按**整数**判 ⇒ 域外 `kind` 在此**读不出值**（UB 不可达），
+    // 且最终**仍由值域守卫以 `XN_BAD_PARAM` 拒绝**（判据语义与错误码一字不改）。
+    const int32_t kindRaw = sEnumRaw(mv->kind);
     // 圆弧类 kind 才要求有效半径（kind 集合口径，见文件头缺口 ①）
-    if (sHasArcFields(mv->kind) && !(mv->radius > 0.0)) {
+    if (sHasArcFields(kindRaw) && !(mv->radius > 0.0)) {
         return XN_MATH_DEGENERATE;
     }
     // D-56：平面圆弧的**起点与终点都必须落在以 `center` 为心、`radius` 为半径的
@@ -711,7 +737,7 @@ extern "C" XnStatus XnToolpath_Push(XnToolpath* tp, const XnMove* mv)
     // 不符，一律拒绝——垃圾进就该报错，而不是产出一条"看起来正常"的刀路
     // （畸形弧的半径向量退化 ⇒ 真实扫角不可定 ⇒ 弧长/工时/碰撞路径长度全失真）。
     // 失败路径**不改写调用方出参**：本入口无出参，且**流长不变**（不写入）。
-    if (sIsPlanarArc(mv->kind)) {
+    if (sIsPlanarArc(kindRaw)) {
         if (tp->count == 0) {
             return XN_MATH_DEGENERATE;                // 首条即圆弧 ⇒ 无起点
         }

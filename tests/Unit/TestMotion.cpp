@@ -174,6 +174,13 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev16 W204：域外枚举取值的**字节图样**扩到**两个**（用例
+ *                     `Unit.MotionIrKindInvariant` 内，**未新增用例名**）——99（高位全 0，
+ *                     超上界）与 **-1**（0xFFFFFFFF，符号位为 1，低于下界）⇒ 覆盖写入门
+ *                     值域守卫的**两侧**比较（`kind < XN_MOVE_RAPID` 与
+ *                     `kind > XN_MOVE_ARC_MORPH`）⇒ 若守卫漏掉**下界**，-1 这一路会被
+ *                     **放行** ⇒ 本断言即判红。**注入仍按字节写**（memcpy）：把越界整数
+ *                     转成枚举**本身就是 UB**。
  *      2026-10-21  rev15 W189：并入 **L7 两处「违背公共头契约」缺陷**的断言
  *                     （**未新增用例名**）：① 短段合并（`Unit.MotionEntryLeadLength`
  *                     内，该用例**本就**含 `XnSmooth_MergeShort` 的调用面）：**D-a**
@@ -659,22 +666,30 @@ XN_TEST(Unit, MotionIrKindInvariant)
     {
         const char* fieldNames[6] = {"kind", "speedMode", "arcPlane",
                                      "arcSense", "comp", "link"};
-        for (int32_t f = 0; f < 6; ++f) {
-            XnMove mv = MakeMove(XN_MOVE_FEED, 11.0, 12.0, 13.0, 100.0);
-            const int32_t bad = 99;
-            switch (f) {
-            case 0: memcpy(&mv.kind, &bad, sizeof(bad)); break;
-            case 1: memcpy(&mv.speedMode, &bad, sizeof(bad)); break;
-            case 2: memcpy(&mv.arcPlane, &bad, sizeof(bad)); break;
-            case 3: memcpy(&mv.arcSense, &bad, sizeof(bad)); break;
-            case 4: memcpy(&mv.comp, &bad, sizeof(bad)); break;
-            default: memcpy(&mv.link, &bad, sizeof(bad)); break;
+        /* ★ W204：域外取值取**两个字节图样**——99（高位全 0，超上界）与
+         * -1（0xFFFFFFFF，符号位为 1，低于下界）⇒ 覆盖值域守卫的**两侧**比较
+         * （`kind < XN_MOVE_RAPID` 与 `kind > XN_MOVE_ARC_MORPH`）⇒ 若守卫的
+         * 下界被漏掉（只判上界），-1 这一路会**被放行** ⇒ 本断言即判红。
+         * 注入仍按**字节**写（memcpy）：把越界整数转成枚举**本身就是 UB**。 */
+        const int32_t badValues[2] = {99, -1};
+        for (int32_t b = 0; b < 2; ++b) {
+            for (int32_t f = 0; f < 6; ++f) {
+                XnMove mv = MakeMove(XN_MOVE_FEED, 11.0, 12.0, 13.0, 100.0);
+                const int32_t bad = badValues[b];
+                switch (f) {
+                case 0: memcpy(&mv.kind, &bad, sizeof(bad)); break;
+                case 1: memcpy(&mv.speedMode, &bad, sizeof(bad)); break;
+                case 2: memcpy(&mv.arcPlane, &bad, sizeof(bad)); break;
+                case 3: memcpy(&mv.arcSense, &bad, sizeof(bad)); break;
+                case 4: memcpy(&mv.comp, &bad, sizeof(bad)); break;
+                default: memcpy(&mv.link, &bad, sizeof(bad)); break;
+                }
+                const int32_t before = XnToolpath_Count(tp);
+                XN_CHECK_STATUS_EQ(XnToolpath_Push(tp, &mv), XN_BAD_PARAM);
+                XN_CHECK_EQ(XnToolpath_Count(tp), before);
+                XN_NOTE("enum field '%s' out-of-domain(%d) => XN_BAD_PARAM, count unchanged (%d)",
+                        fieldNames[f], bad, before);
             }
-            const int32_t before = XnToolpath_Count(tp);
-            XN_CHECK_STATUS_EQ(XnToolpath_Push(tp, &mv), XN_BAD_PARAM);
-            XN_CHECK_EQ(XnToolpath_Count(tp), before);
-            XN_NOTE("enum field '%s' out-of-domain(99) => XN_BAD_PARAM, count unchanged (%d)",
-                    fieldNames[f], before);
         }
     }
 
