@@ -155,6 +155,11 @@ int main(int argc, char** argv)
         {"Unit", "SimFailureContract"},
         /* L0 Core：分块输出槽数据通道（tests/Unit/TestCore.cpp；D-89 ① / D-99） */
         {"Unit", "CoreThreadSlotChannel"},
+        /* L0 Core：诊断文本所有权（tests/Unit/TestCore.cpp；W164 / D-196 ④）
+         * —— 独立成用例而非并入 CoreStatusLayer：那个用例讲的是**段号与层序**，
+         *    与"诊断文本归属"毫无关系 ⇒ **用例名不副实比没有测试更危险**
+         *    （本文件既有先例：CoreThreadSlotChannel 亦因此独立成用例）。 */
+        {"Unit", "CoreDiagMsgOwnership"},
         /* L9 仿真：进给倍率的有限性契约（tests/Unit/sim/TestSimTime.cpp；
          * D-89 ③ 旧入口非有限 ⇒ NaN + 诊断，新入口 …Ex ⇒ XN_BAD_PARAM） */
         {"Unit", "SimTimeFeedOverride"},

@@ -25,6 +25,15 @@
  *      拿到最旧的 16 条等于永远看不到最近的告警。`*n` 始终写**需求数**（缓冲里
  *      实际有多少条），调用方据此扩容——这是两段式契约的唯一扩容依据。
  *
+ *      **环形缓冲「拥有」消息文本**（W164）。`XnDiagRecord.msg` 是**借用视图**：
+ *      旧实现把它**当指针**存进环形缓冲 ⇒ 调用方若用**栈缓冲**发诊断
+ *      （`src/Sim/Time.cpp` 的 `sDiagNonFinite`），函数一返回那块栈即失效 ⇒
+ *      宿主回读得到的是**已被复用的栈内存**（悬垂指针）。
+ *      现改为：**发布时把文本拷进记录槽自有的存储**（**每槽一份** ⇒ 互不踩踏
+ *      ⇒ 线程安全），`rec.msg` 指向它 ⇒ 文本在**该记录被覆盖前**始终有效。
+ *      容量固定（每槽 256 字节）⇒ **零运行期分配**；装不下 ⇒ **截断 + 显式
+ *      标记**（`...[TRUNCATED]`）⇒ **不静默丢诊断**。
+ *
  *      **宿主回调在锁外触发**（本层唯一的并发敏感决策）。`XnDiagSink` 由宿主
  *      实现，它完全可能在回调里回读诊断（甚至再记一条）；若在持锁状态下回调，
  *      宿主回调一旦重入本层就是**自死锁**。故写入与取快照在锁内、回调在锁外。
@@ -55,6 +64,12 @@
  *  线程:   thread-safe（诊断写入加锁；记录本身不可变）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  W164：环形缓冲**拥有**消息文本——发布时把文本拷进
+ *                    **记录槽自有**的存储（每槽 256 字节 ⇒ 零运行期分配、
+ *                    互不踩踏 ⇒ 线程安全）⇒ `msg` 不再是调用方的借用指针 ⇒
+ *                    调用方用栈缓冲发诊断（`src/Sim/Time.cpp` 的
+ *                    `sDiagNonFinite`）不再留下悬垂指针；装不下 ⇒ 截断 +
+ *                    显式标记（`...[TRUNCATED]`）⇒ **不静默丢诊断**。
  *      2026-10-19  rev1  初版（阶段二：L0 三块基础实现落地之第三块）
  *============================================================================*/
 
@@ -62,14 +77,31 @@
 
 #include <atomic>
 #include <stdint.h>
+#include <string.h>
 
 namespace {
+
+/// **单条诊断消息文本的容量**（字节，含结尾 '\0'）。
+///
+/// 取值依据（W164 实测；测量脚本 `build/wave/w164_measure.py`，逐条量**构造值**）：
+/// 仓内现有诊断文本产出点共 **19 处静态字面量 + 6 处运行期格式化**
+/// （`src/Sim/Time.cpp` 的 `sDiagNonFinite`），**最长实测 251 字节**
+/// （`src/IK/Inverse.cpp` 的 `kWcsOverrideMsg`）；运行期格式化的合成文本最长
+/// **229 字节**（`XnSimTime_ComputeStations` + `": "` + 202 字节正文）。
+/// ⇒ 255 字节载荷装得下**全部现有文本**（余 4 字节）⇒ **现有诊断文本一字不改**
+/// （本波对宿主可见输出零影响）；新增的更长文本 ⇒ 截断 + **显式标记**
+/// （由本文件里的文本拷贝助手完成），**不静默丢**。
+static const int32_t kXnDiagMsgCap = 256;
+
+/// 文本超容时的**显式截断标记**（ASCII：宿主可机器检索，不与正文混淆）。
+static const char kXnDiagTruncMark[] = "...[TRUNCATED]";
 
 /// 诊断层全局状态（进程级单例；只经 XnDiag_* 访问）。
 struct XnDiagState
 {
     std::atomic_flag lock;                  ///< 自旋锁（临界区有界，见文件头）
     XnDiagRecord     records[XN_DIAG_MAX_RECORDS]; ///< 环形缓冲（最旧在前）
+    char             msgText[XN_DIAG_MAX_RECORDS][kXnDiagMsgCap]; ///< 每槽自有的消息文本
     int32_t          head;                  ///< 下一个写入位置
     int32_t          count;                 ///< 当前有效记录数
     int64_t          seq;                   ///< 下一个序号（单调，Clear 不重置）
@@ -115,9 +147,49 @@ private:
     std::atomic_flag* m_flag;  ///< 所锁的标志
 };
 
+/// 把 `src` 的文本拷进 `dst`（容量 `cap` 字节，含结尾 '\0'）。
+///
+/// - **装得下** ⇒ 逐字节拷贝（含结尾 '\0'）；
+/// - **装不下** ⇒ 截断正文并追加**显式截断标记**（`...[TRUNCATED]`）⇒ 宿主一眼
+///   看得出这条文本被截断（**既不静默丢诊断、也不留无标记的半截**）；
+/// - 截断点**回退到 UTF-8 字符边界** ⇒ 不切碎多字节序列（仓内诊断文本为中文）。
+///
+/// @param[out] dst 目标缓冲（至少 `cap` 字节）。
+/// @param[in]  cap 目标容量（字节，含结尾 '\0'）。
+/// @param[in]  src 源文本（可空 ⇒ 产出空串）。
+/// @return `dst`（恒非空、恒以 '\0' 结尾）。
+const char* XnDiagICopyText(char* dst, int32_t cap, const char* src)
+{
+    if (src == nullptr) {
+        dst[0] = '\0';
+        return dst;
+    }
+    const size_t n = strlen(src);
+    if (n < static_cast<size_t>(cap)) {
+        memcpy(dst, src, n + 1);
+        return dst;
+    }
+    /* 装不下 ⇒ 正文截断 + **显式标记**（先给标记留位，余下才是正文） */
+    const size_t markLen = sizeof(kXnDiagTruncMark) - 1;
+    size_t keep = static_cast<size_t>(cap) - 1 - markLen;
+    /* UTF-8 边界回退：若第 `keep` 字节是**续字节**（0b10xxxxxx）⇒ 它所属的字符
+     * 被切成两半 ⇒ 回退到该字符的**首字节**（整字丢弃，不留半个字） */
+    if (keep > 0 && (static_cast<unsigned char>(src[keep]) & 0xC0) == 0x80) {
+        size_t k = keep;
+        while (k > 0 && (static_cast<unsigned char>(src[k - 1]) & 0xC0) == 0x80) {
+            --k;
+        }
+        keep = k;
+    }
+    memcpy(dst, src, keep);
+    memcpy(dst + keep, kXnDiagTruncMark, markLen + 1);
+    return dst;
+}
+
 /// 写入环形缓冲并在**锁外**触发宿主回调（本层唯一的写入路径）。
 ///
-/// @param[in,out] rec 待写入的记录；本函数为其填 `seq`。
+/// @param[in,out] rec 待写入的记录；本函数为其填 `seq`，并把 `msg` **改写为
+///                   指向本槽自有文本**（文本在此刻被拷入 ⇒ 记录**拥有**文本）。
 void XnDiagIPublish(XnDiagRecord& rec)
 {
     XnDiagState& state = XnDiagIState();
@@ -129,6 +201,12 @@ void XnDiagIPublish(XnDiagRecord& rec)
         // 混淆。state.seq 存的是**已分配到的最大序号**（跨 Clear 不重置）。
         rec.seq = state.seq + 1;
         state.seq = rec.seq;
+        /* **文本拷进本槽自有的存储**（W164）：环形缓冲必须**拥有**消息文本 ⇒
+         * 记录里的 `msg` 不再借用调用方的存储 ⇒ 调用方用**栈缓冲**发诊断
+         * （`src/Sim/Time.cpp` 的 `sDiagNonFinite`）也不会留下悬垂指针（函数
+         * 返回后那块栈即失效）。拷贝在**锁内**完成 ⇒ 与"同槽文本被下一条诊断
+         * 覆盖"互斥（线程安全）。 */
+        rec.msg = XnDiagICopyText(state.msgText[state.head], kXnDiagMsgCap, rec.msg);
         state.records[state.head] = rec;
         state.head = (state.head + 1) % XN_DIAG_MAX_RECORDS;
         if (state.count < XN_DIAG_MAX_RECORDS) {

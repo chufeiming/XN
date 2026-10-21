@@ -58,10 +58,12 @@
  *      会**红** ⇒ 那时必须同步改台账处置与 `tools/deadopts-bless.txt` 的豁免
  *      条目（其前提正是"引擎不读该字段"）。
  *------------------------------------------------------------------------------
- *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Host.h、
- *           XN/Core/Status.h、XN/Core/Thread.h 及 MOTION/PLAN 段的错误码宏所在头
+ *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Diag.h、
+ *           XN/Core/Host.h、XN/Core/Status.h、XN/Core/Thread.h 及 MOTION/PLAN
+ *           段的错误码宏所在头
  *  导出:   用例 Unit.CoreStatusText / Unit.CoreStatusSeverity /
  *          Unit.CoreStatusLayer（后者附带 L0 带槽并行断言与宿主进度转发断言）
+ *          Unit.CoreThreadSlotChannel / Unit.CoreDiagMsgOwnership
  *  不变量: 每个已登记码的文本恒等于其登记短名；未登记码恒返回
  *          "XN_UNKNOWN" 且严重级为 SERIOUS；段号恒等于其定义层层序；
  *          带槽并行中每块只写自己的槽，并行度 1 与 N 的槽内容逐位一致
@@ -73,6 +75,13 @@
  *      2026-10-20  rev2  增补 L0 带槽并行断言（`XnThread_RunChunksInto`，
  *                    D-89 ①）：专属槽不互相覆盖 / 并行度 1 vs N 逐位一致 /
  *                    `XN_OVERFLOW` 三条要求 / 失败不改写出参
+ *      2026-10-21  rev4  **W164 / D-196 ④**：新增独立用例
+ *                    `Unit.CoreDiagMsgOwnership`（诊断文本所有权）：① **栈缓冲**
+ *                    发布 ⇒ 回读**仍是原文**（修**悬垂指针**：旧实现把调用方的
+ *                    指针原样存进环形缓冲）；② 回调里文本**当场可读**；③ **超容**
+ *                    ⇒ 截断 + **显式标记**（不静默丢）；④ **并发**写入 ⇒ 文本
+ *                    **互不踩踏**。**独立成用例而非并入 `Unit.CoreStatusLayer`**：
+ *                    那个用例讲的是**段号与层序** ⇒ 用例名不副实比没有测试更危险。
  *      2026-10-20  rev3  W97（第三类浮点入参审计）：并入**宿主进度转发面**的
  *                    `NA` 钉桩（说明段）——在既有用例 `Unit.CoreStatusLayer` 内
  *                    断言：`XnHost_ReportProgress` **不读** `XnHostProgress.fraction`
@@ -80,6 +89,7 @@
  *                    入口的返回码**恒属 CORE 段**。**未新增用例名**（用例声明
  *                    清单在 `tests/Framework/TestMain.cpp`，不在本组独占范围）。
  *============================================================================*/
+#include "XN/Core/Diag.h"
 #include "XN/Core/Host.h"
 #include "XN/Core/Status.h"
 #include "XN/Core/Thread.h"
@@ -90,6 +100,7 @@
 #include "XN/Plan/Template.h"
 
 #include <limits>
+#include <stdio.h>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -320,7 +331,222 @@ void sProgressRecorder(const XnHostProgress* progress, void* user)
     }
 }
 
+// ── 诊断通道的文本所有权（W164）──────────────────────────────────────────
+//
+// **主题**：`XnDiagRecord.msg` 的**所有权**——文本必须由**记录槽自有**
+// （W164 的缺陷：旧实现把 `msg` **当指针**存进环形缓冲 ⇒ 调用方用**栈缓冲**
+// 发诊断 ⇒ 函数一返回那块栈即失效 ⇒ 宿主回读得到**已被复用的栈内存**）。
+//
+// **为什么并入既有用例**：用例声明清单在 `tests/Framework/TestMain.cpp`
+// （**不在本组路权**）⇒ 禁新增用例名 ⇒ 并入**已登记**的既有用例
+// （本文件既有先例：宿主进度转发面亦并入 `Unit.CoreStatusLayer`）。
+
+/// 诊断回调的**记录器**：把收到的文本**当场**拷进观察缓冲（不留指针）。
+char    g_diagSinkText[512] = {0};  ///< 回调当场看到的文本
+int32_t g_diagSinkCalls = 0;        ///< 诊断回调被调次数
+int32_t g_diagSinkLevel = -1;       ///< 诊断回调收到的级别
+
+void sDiagSinkRecorder(const XnDiagRecord* rec, void* user)
+{
+    (void)user;
+    g_diagSinkCalls += 1;
+    if (rec == nullptr) {
+        return;
+    }
+    g_diagSinkLevel = static_cast<int32_t>(rec->level);
+    if (rec->msg == nullptr) {
+        g_diagSinkText[0] = '\0';
+        return;
+    }
+    const size_t n = strlen(rec->msg);
+    if (n < sizeof(g_diagSinkText) - 1) {
+        memcpy(g_diagSinkText, rec->msg, n + 1);
+    } else {
+        memcpy(g_diagSinkText, rec->msg, sizeof(g_diagSinkText) - 1);
+        g_diagSinkText[sizeof(g_diagSinkText) - 1] = '\0';
+    }
+}
+
+/// 并发诊断发布的任务体：每块发布 `kDiagPerChunk` 条**互不相同**的文本。
+///
+/// @note 文本含**块号 + 序号** ⇒ 回读时可逐条核对归属 ⇒ 任何"共用一块可写
+///       缓冲"的实现都会让文本互相踩踏（本断言即为此设）。
+const int32_t kDiagChunks = 8;       ///< 并发块数
+const int32_t kDiagPerChunk = 16;    ///< 每块发布的诊断条数
+
+void sDiagPublishTask(int32_t chunkIndex, int32_t begin, int32_t end, void* slot, void* user)
+{
+    (void)begin;
+    (void)end;
+    (void)slot;
+    (void)user;
+    for (int32_t i = 0; i < kDiagPerChunk; ++i) {
+        char text[64];
+        const int n = snprintf(text, sizeof(text), "W164-CONC-%d-%d", chunkIndex, i);
+        if (n > 0 && static_cast<size_t>(n) < sizeof(text)) {
+            XnDiag_Record(XN_DIAG_INFO, XN_OK, text);
+        }
+    }
+}
+
+/// 用**栈缓冲**发布一条诊断（复现 W164 的真缺陷场景）。
+///
+/// @note 该函数**返回后**那块栈即失效 ⇒ 若实现把调用方的指针**原样**存进
+///       环形缓冲 ⇒ 宿主回读得到的是**已被复用的栈内存**（悬垂指针）。
+void sDiagPublishFromStack()
+{
+    char text[96];
+    const int n = snprintf(text, sizeof(text), "W164-STACK-AFTER-RETURN");
+    if (n > 0 && static_cast<size_t>(n) < sizeof(text)) {
+        XnDiag_Record(XN_DIAG_INFO, XN_OK, text);
+    }
+}
+
+/// 用**大块栈**覆盖刚失效的那片栈内存（把悬垂指针的内容变成可辨识的垃圾）。
+void sScrubStack()
+{
+    char scrub[4096];
+    memset(scrub, 'Z', sizeof(scrub));
+    XN_CHECK_TRUE(scrub[0] == 'Z');
+    XN_CHECK_TRUE(scrub[sizeof(scrub) - 1] == 'Z');
+}
+
 } // namespace
+
+// ── 诊断通道"文本所有权"的断言体（W164）──────────────────────────────────
+//
+// 四组断言：① **栈缓冲**发布 ⇒ 回读**仍是原文**（W164 的真缺陷场景）；
+// ② **回调**里文本**当场可读**；③ **超容**消息按既定处置**可观测**
+// （截断 + **显式标记** ⇒ 不静默丢）；④ **并发**写入 ⇒ 各条文本**互不踩踏**。
+static void sDiagMsgOwnership()
+{
+    /* ── ① 栈缓冲发布 ⇒ 回读**必须仍是原文**（旧实现存的是**调用方的指针**）──
+     *    ①a **同作用域覆写**：缓冲仍在作用域内、内容被涂改 ⇒ 旧实现回读到涂改
+     *        后的垃圾（**确定性**红）；新实现回读到**发布时的那份副本**（绿）。
+     *    ①b **返回后复用**：函数返回后那块栈即失效，再由另一函数复用同一片栈
+     *        ⇒ 旧实现回读的是**已被复用的栈内存**（悬垂指针的真实场景）。 */
+    {
+        XnDiag_Clear();
+        {
+            char text[96];
+            const int n = snprintf(text, sizeof(text), "W164-STACK-ORIGINAL");
+            if (n > 0 && static_cast<size_t>(n) < sizeof(text)) {
+                XnDiag_Record(XN_DIAG_INFO, XN_OK, text);
+            }
+            /* 同一块缓冲被涂改：环形缓冲若只存**指针**，回读就会看到涂改后的内容 */
+            memset(text, 'Z', sizeof(text) - 1);
+            text[sizeof(text) - 1] = '\0';
+        }
+        XnDiagRecord recs[2];
+        int32_t n = 0;
+        int32_t dropped = 0;
+        XN_CHECK_STATUS(XnDiag_Read(recs, 2, &n, &dropped));
+        XN_CHECK_EQ(n, 1);
+        XN_REQUIRE_TRUE(recs[0].msg != nullptr);
+        /* ⚠️ 用 **REQUIRE**（失败即中止本用例）而非 CHECK：① 是本组的**根判据**
+         *    —— 文本被篡改 ⇒ 后续 ④ 的并发子测在**未修复**的实现上会读到
+         *    **已释放的线程栈**（跨线程 use-after-free ⇒ SIGSEGV）⇒ 让进程崩掉
+         *    会**掩盖**本用例真正要报的东西 ⇒ 先在此**响地**中止。 */
+        XN_REQUIRE_TRUE(strcmp(recs[0].msg, "W164-STACK-ORIGINAL") == 0);
+    }
+    {
+        XnDiag_Clear();
+        sDiagPublishFromStack();     // 返回后那块栈即失效
+        sScrubStack();               // 复用同一片栈 ⇒ 旧实现会读到涂脏后的垃圾
+        XnDiagRecord recs[2];
+        int32_t n = 0;
+        int32_t dropped = 0;
+        XN_CHECK_STATUS(XnDiag_Read(recs, 2, &n, &dropped));
+        XN_CHECK_EQ(n, 1);
+        XN_REQUIRE_TRUE(recs[0].msg != nullptr);
+        XN_REQUIRE_TRUE(strcmp(recs[0].msg, "W164-STACK-AFTER-RETURN") == 0);
+    }
+
+    /* ── ② 回调里文本**当场正确**（sink 收到的就是刚发的那条）────────────── */
+    {
+        XnDiag_SetSink(sDiagSinkRecorder, nullptr);
+        g_diagSinkCalls = 0;
+        g_diagSinkText[0] = '\0';
+        XnDiag_Record(XN_DIAG_INFO, XN_OK, "W164-SINK-TEXT-OK");
+        XnDiag_SetSink(nullptr, nullptr);          // 复原（sink 是进程级全局）
+        XN_CHECK_EQ(g_diagSinkCalls, 1);
+        XN_CHECK_EQ(g_diagSinkLevel, static_cast<int32_t>(XN_DIAG_INFO));
+        XN_CHECK_TRUE(strcmp(g_diagSinkText, "W164-SINK-TEXT-OK") == 0);
+    }
+
+    /* ── ③ 超容 ⇒ **截断 + 显式标记**：记录**仍在**缓冲里（**不静默丢**）── */
+    {
+        char big[1024];
+        memset(big, 'X', sizeof(big) - 1);
+        big[sizeof(big) - 1] = '\0';
+        XnDiag_Clear();
+        XnDiag_Record(XN_DIAG_INFO, XN_OK, big);
+        XnDiagRecord recs[4];
+        int32_t n = 0;
+        int32_t dropped = 0;
+        XN_CHECK_STATUS(XnDiag_Read(recs, 4, &n, &dropped));
+        XN_CHECK_EQ(n, 1);                                   // **没被静默丢**
+        XN_CHECK_TRUE(recs[0].msg != nullptr);
+        XN_CHECK_TRUE(strstr(recs[0].msg, "...[TRUNCATED]") != nullptr);  // 显式标记
+        XN_CHECK_TRUE(strlen(recs[0].msg) < 1023);           // 确被截断
+        XN_CHECK_TRUE(strncmp(recs[0].msg, "XXXXXXXX", 8) == 0);  // 正文前缀保留
+    }
+
+    /* ── ④ 并发写入 ⇒ 各条文本**互不踩踏**（每槽一份 ⇒ 线程安全）──────────
+     *    判据：回读到的每条文本都必须是"本块本序号"的那一条，且**恰好一次**
+     *    （双射）⇒ 任何共用缓冲的实现都会在这里露馅（文本重复或串味）。 */
+    {
+        XnChunkPlan plan;
+        plan.structSize = static_cast<int32_t>(sizeof(XnChunkPlan));
+        XN_CHECK_STATUS(XnThread_PlanChunks(kDiagChunks * kDiagPerChunk, kDiagPerChunk, &plan));
+        XN_CHECK_EQ(plan.nChunks, kDiagChunks);
+
+        alignas(XnSlotProbe) char buf[kDiagChunks * kSlotBytes];
+        memset(buf, 0, sizeof(buf));
+        int32_t nUsed = -1;
+        XnParallelOpts opts;
+        opts.structSize = static_cast<int32_t>(sizeof(XnParallelOpts));
+        opts.nThreads   = 8;                    // 真并行
+        opts.slotBytes  = kSlotBytes;
+        opts.capSlots   = plan.nChunks;
+        opts.partition  = -1;                   // 不做取消检查
+        opts.reserved0  = 0;
+        opts.slots      = buf;
+        opts.nUsed      = &nUsed;
+        opts.reserved1  = 0;
+
+        XnDiag_Clear();
+        XN_CHECK_STATUS(XnThread_RunChunksInto(&plan, &opts, sDiagPublishTask, nullptr));
+        XN_CHECK_EQ(nUsed, plan.nChunks);
+
+        const int32_t total = kDiagChunks * kDiagPerChunk;
+        XnDiagRecord recs[kDiagChunks * kDiagPerChunk];
+        int32_t n = 0;
+        int32_t dropped = 0;
+        XN_CHECK_STATUS(XnDiag_Read(recs, total, &n, &dropped));
+        XN_CHECK_EQ(n, total);                  // 一条不丢
+        XN_CHECK_EQ(dropped, 0);
+
+        bool seen[kDiagChunks][kDiagPerChunk];
+        memset(seen, 0, sizeof(seen));
+        for (int32_t i = 0; i < n; ++i) {       // 遍历按索引升序（确定性）
+            XN_REQUIRE_TRUE(recs[i].msg != nullptr);
+            int chunk = -1;
+            int idx = -1;
+            const int got = sscanf(recs[i].msg, "W164-CONC-%d-%d", &chunk, &idx);
+            XN_CHECK_EQ(got, 2);
+            XN_REQUIRE_TRUE(chunk >= 0 && chunk < kDiagChunks);
+            XN_REQUIRE_TRUE(idx >= 0 && idx < kDiagPerChunk);
+            XN_CHECK_FALSE(seen[chunk][idx]);   // **恰好一次**（双射）
+            seen[chunk][idx] = true;
+        }
+        for (int32_t c = 0; c < kDiagChunks; ++c) {
+            for (int32_t k = 0; k < kDiagPerChunk; ++k) {
+                XN_CHECK_TRUE(seen[c][k]);      // 一条不缺
+            }
+        }
+    }
+}
 
 // ── 槽位数据通道的断言体（详见文件内"带槽并行"说明块）──────────────────────
 static void sThreadSlotChannel()
@@ -716,4 +942,18 @@ XN_TEST(Unit, CoreStatusLayer)
 XN_TEST(Unit, CoreThreadSlotChannel)
 {
     sThreadSlotChannel();
+}
+
+/// 诊断文本所有权（W164 / D-196 ④）
+///
+/// 覆盖：① **栈缓冲**发布 ⇒ 回读**仍是原文**（修**悬垂指针**：旧实现把调用方
+/// 的指针**原样**存进环形缓冲 ⇒ 宿主回读得到**已被复用的栈内存**）；② **回调**
+/// 里文本**当场可读**；③ **超容** ⇒ 截断 + **显式标记**（**不静默丢**诊断）；
+/// ④ **并发**写入 ⇒ 各条文本**互不踩踏**。
+///
+/// **独立成用例**（与 `CoreThreadSlotChannel` 同理）：`CoreStatusLayer` 讲的是
+/// **段号与层序**，与"诊断文本归属"无关 ⇒ **用例名不副实比没有测试更危险**。
+XN_TEST(Unit, CoreDiagMsgOwnership)
+{
+    sDiagMsgOwnership();
 }

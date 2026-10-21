@@ -19,6 +19,10 @@
  *
  *      **传播宏而不是异常**（00 篇 §2 P4）：`-fno-exceptions` 是编译期强制，
  *      一条十万步的刀路生成若靠异常回溯，代价与栈风险都不可接受。
+ *
+ *      **诊断文本由本层拥有**：环形缓冲里的 `msg` 指向**记录槽自有**的存储 ⇒
+ *      文本在**该记录被覆盖前**始终有效 ⇒ 调用方**无需**保证静态存储期
+ *      （**栈缓冲也合法**）。这是**放宽**（原契约要求静态存储期），零 ABI 变化。
  *------------------------------------------------------------------------------
  *  依赖:   core/status
  *  导出:   XnDiagLevel、XnDiagRecord、XnDiagSink、XN_DIAG_MAX_RECORDS、
@@ -29,6 +33,13 @@
  *  线程:   thread-safe（诊断写入加锁；记录本身不可变）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev4  **W164：文本所有权入头**——`msg` 的注记由「借用视图」
+ *                    改为「**本层自有**（记录槽自有的存储 ⇒ **该记录被覆盖前**
+ *                    有效）」；`XnDiag_Record` / `XnDiag_Assert` /
+ *                    `XnDiag_AssertMsg` 的文本入参**不再要求静态存储期**
+ *                    （**会被拷入记录槽**⇒ 调用方无需保证）；并补
+ *                    `XnDiag_Read` / `XnDiag_SetSink` 的文本有效期注记。
+ *                    **纯注释，零 ABI 变化**（布局一字未动、枚举未动）。
  *      2026-10-21  rev3  **D-186 ③：订正 `XnDiagRecord.layer` 的注释**——曾写
  *                    「所属模块段（`XN_SEG_*`）」，**不准确**：本字段是**状态码**派生
  *                    （`XnStatus_Layer(status)`，`src/Core/Diag.cpp`），**不是发出诊断的
@@ -72,8 +83,10 @@ typedef struct XnDiagRecord {
                           ///< 哪一层** ⇒ 来源须由**消息文本**自己判读。
     int32_t     line;       ///< 源文件行号（诊断宏注入）
     XnStatus    status;     ///< 对应错误码（INFO/WARN 时为 XN_OK）
-    const char* file;       ///< 源文件名（借用视图，须为静态存储期）
-    const char* msg;        ///< 消息文本（借用视图）
+    const char* file;       ///< 源文件名（**借用视图**，须为静态存储期；**不**像
+                          ///< `msg` 那样被拷入本层存储）
+    const char* msg;        ///< 消息文本（**本层自有**：指向**记录槽自有的存储**——
+                          ///< **该记录被覆盖前**有效；被覆盖后宿主须自行拷贝）
     int64_t     seq;        ///< 单调序号（跨线程可用于稳定排序）
 } XnDiagRecord;
 
@@ -89,6 +102,9 @@ typedef void (*XnDiagSink)(const XnDiagRecord* rec, void* user);
  * @param[in] user 用户上下文（回调内原样回传）。
  * @note 诊断是引擎的**唯一可观测出口**（核心不写文件、不打日志），
  *       最小权限原则要求由宿主决定去向。
+ * @note **回调收到的 `rec->msg` 与环形缓冲里那条记录同源**（同一份记录槽自有
+ *       的文本）⇒ 其有效期与该记录一致（**该记录被覆盖前**有效）；宿主若要
+ *       留存文本，须**自行拷贝**。
  */
 void XnDiag_SetSink(XnDiagSink sink, void* user);
 
@@ -105,6 +121,8 @@ void XnDiag_SetSink(XnDiagSink sink, void* user);
  *       的典型诱因，且 ABI 一旦冻结就永远改不了——故在**基线尚未生成**时改正。
  * @note 按 `seq` 升序返回（最旧在前）。**容量不足时丢弃最旧**并如实计数——
  *       静默截断会让使用者以为诊断完整，那是比没有诊断更糟的失败模式。
+ * @note 返回记录里的 `msg` 指向**本层自有**的存储（记录槽）⇒ 文本在**该记录
+ *       被覆盖前**有效；宿主若要留存，须**自行拷贝**。
  */
 XnStatus XnDiag_Read(XnDiagRecord* buf, int32_t cap, int32_t* n,
                      int32_t* dropped);
@@ -173,7 +191,8 @@ void XnDiag_Clear(void);
  * @brief 发出一条诊断记录。[STABLE]
  * @param[in] level 级别。
  * @param[in] st    对应错误码（INFO/WARN 级别时传 `XN_OK`）。
- * @param[in] msg   消息文本（须为静态存储期）。
+ * @param[in] msg   消息文本（**会被拷入记录槽**⇒ 调用方**无需**保证静态存储期；
+ *                   文本在本层自有存储中，**该记录被覆盖前**有效）。
  * @note 与 `XnDiag_Assert` 的分工：本入口发**运行时**诊断（策略参数回退、
  *       工艺风险告警），后者发**不变式**诊断。两者都进同一环形缓冲。
  */
@@ -183,7 +202,8 @@ void XnDiag_Record(XnDiagLevel level, XnStatus st, const char* msg);
  * @brief 发出一条不变式断言诊断。[STABLE]
  * @param[in] file 源文件名。
  * @param[in] line 源行号。
- * @param[in] cond 条件文本（宏注入的字面量）。
+ * @param[in] cond 条件文本（宏注入的字面量；**会被拷入记录槽**⇒ 无需保证
+ *                  静态存储期）。
  * @param[in] err  对应错误码。
  */
 void XnDiag_Assert(const char* file, int32_t line, const char* cond,
@@ -195,7 +215,8 @@ void XnDiag_Assert(const char* file, int32_t line, const char* cond,
  * @param[in] line 源行号。
  * @param[in] cond 条件文本。
  * @param[in] err  对应错误码。
- * @param[in] msg  可读消息（须为静态存储期）。
+ * @param[in] msg  可读消息（**会被拷入记录槽**⇒ 调用方**无需**保证静态
+ *                 存储期）。
  */
 void XnDiag_AssertMsg(const char* file, int32_t line, const char* cond,
                       XnStatus err, const char* msg);
