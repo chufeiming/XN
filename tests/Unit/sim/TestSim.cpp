@@ -2763,12 +2763,14 @@ XN_TEST(Unit, SimFailureContract)
             XN_CHECK_NEAR(rRep.totalTimeSec, 1.25, 1e-12,
                           "总工时 = 切削 1.2 s + 快移 10 mm ÷ 12000 mm/min（容差 1e-12）");
 
-            /* ── **R3：`nSpeedCapped` 相等 ⟺ 刀路不含 `ARC_MORPH`** ──────────
+            /* ── **R3：两侧 `nSpeedCapped` 相等（**含 `ARC_MORPH` 时也相等**）** ────
              * **恒线速封顶场景**：刀 Ø4（`toolH`）⇒ 封顶后实际进给
              * `π × 4 × 10000 / 1000 ≈ 125.66 mm/min` < 名义 1000 ⇒ **每条**恒线速
-             * 切削 Move 都被封顶。门面把 `ARC_MORPH` 也当切削类（`sIsCutting`
-             * 只排除 RAPID / DWELL）⇒ **多计 1**；公共端 `sIsCutKind` **不含**
-             * `ARC_MORPH` ⇒ 不计 ⇒ **两端口径分歧点被钉死**（W130 §2 G6）。 */
+             * **切削类** Move 都被封顶。**W168（D-197 ③ 裁定 / 行为变更批）**：门面的
+             * `sIsCutting` 已由**排除法**改为**白名单**（case 集合与公共端
+             * `sIsCutKind` **逐字相同**）⇒ `ARC_MORPH`（**只动 axis 不动 pt** ⇒
+             * **不参与材料去除**）**两侧都不计入** ⇒ **两端口径统一**
+             * （此前此处钉死的是"门面比公共端多 1"的**分歧** ⇒ 现改为钉死**统一**）。 */
             const FeedMoveSpec capSpecs[3] = {
                 { XN_MOVE_FEED, XnVec3{ 0.0, 0.0, 0.0}, 1000.0, XN_SPEED_SURFACE, 12000.0,
                   XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
@@ -2791,7 +2793,8 @@ XN_TEST(Unit, SimFailureContract)
             XN_CHECK_EQ(cBd.nSpeedCapped, 3);
             XN_CHECK_EQ(cRep.nSpeedCapped, cBd.nSpeedCapped);   // **无 ARC_MORPH ⇒ 相等**
 
-            // **含 `ARC_MORPH`** ⇒ 门面**多计 1**（`ARC_MORPH` 段长恒 0 ⇒ **工时不受影响**）
+            // **含 `ARC_MORPH`** ⇒ 两侧**相等**（`ARC_MORPH` **不计入**封顶计数；
+            //   `ARC_MORPH` 段长恒 0 ⇒ **工时不受影响**）
             const FeedMoveSpec morphSpecs[4] = {
                 { XN_MOVE_FEED, XnVec3{ 0.0, 0.0, 0.0}, 1000.0, XN_SPEED_SURFACE, 12000.0,
                   XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
@@ -2812,14 +2815,52 @@ XN_TEST(Unit, SimFailureContract)
             memset(&mBd2, 0, sizeof(mBd2));
             mBd2.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
             XN_CHECK_STATUS(XnSimTime_Compute(partId, &tOpts, tpMorph, &mBd2));
-            XN_CHECK_EQ(mRep2.nSpeedCapped, 4);     // 门面：3 条 FEED + 1 条 ARC_MORPH
-            XN_CHECK_EQ(mBd2.nSpeedCapped, 3);      // 公共端：`ARC_MORPH` **不计入**
-            XN_CHECK_EQ(mRep2.nSpeedCapped, mBd2.nSpeedCapped + 1);   // **恰好差 1**
+            XN_CHECK_EQ(mRep2.nSpeedCapped, 3);     // 门面：**只** 3 条 FEED（`ARC_MORPH` **不计入**）
+            XN_CHECK_EQ(mBd2.nSpeedCapped, 3);      // 公共端：3 条 FEED（`ARC_MORPH` **不计入**）
+            XN_CHECK_EQ(mRep2.nSpeedCapped, mBd2.nSpeedCapped);   // **两侧相等**（口径统一）
             // `ARC_MORPH` 段长恒 0 ⇒ **工时不受影响** ⇒ R1 / R2 仍成立
             XN_CHECK_NEAR(mRep2.cutTimeSec, mBd2.cutTimeSec, 0.0,
                           "含 ARC_MORPH 时切削工时仍逐位相同（容差 0）");
             XN_CHECK_NEAR(mRep2.totalTimeSec, mBd2.totalTimeSec, 0.0,
                           "含 ARC_MORPH 时总工时仍逐位相同（容差 0）");
+
+            /* ── **R3 续：刀路**只有** `ARC_MORPH` ⇒ 两侧**都不计**封顶** ─────────
+             * **为什么这条比上面两条更硬**：上面两条是"**有**切削类 Move 时两侧
+             * 相等"⇒ 它们**无法**区分"门面把 `ARC_MORPH` 当切削"与"门面把它当
+             * **其它**"（只要公共端也不计，两侧就相等）⇒ 旧版断言（钉死"差 1"）
+             * **恰恰是弱的那一条**。本条把 `ARC_MORPH` **单独**放进刀路 ⇒ 门面若
+             * 仍按切削类判，**必然**多计 1 ⇒ **判别力最强**。
+             * 同时钉死"**非切削 ≠ 快移**"的**可观测**后果：`ARC_MORPH` 段长恒 0
+             * ⇒ 归哪一类都贡献 0 工时 ⇒ 此处只钉"**两侧都恒 0**"。
+             */
+            const FeedMoveSpec morphOnlySpecs[2] = {
+                { XN_MOVE_ARC_MORPH, XnVec3{ 0.0, 0.0, 0.0}, 1000.0, XN_SPEED_SURFACE, 12000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 },
+                { XN_MOVE_ARC_MORPH, XnVec3{ 0.0, 0.0, 0.0}, 1000.0, XN_SPEED_SURFACE, 12000.0,
+                  XnVec3{ 0.0, 0.0, 0.0 }, 0.0 }
+            };
+            XnToolpath* tpMorphOnly = nullptr;
+            XN_CHECK_STATUS(MakeFeedToolpath(arena, morphOnlySpecs, 2, &tpMorphOnly));
+            XN_REQUIRE_TRUE(tpMorphOnly != nullptr);
+            XnSimReport oRep2;
+            PrepareReport(&oRep2);
+            XN_CHECK_STATUS(XnSim_Run(partId, opH, tpMorphOnly, machH, &fOpts2, nullptr, &oRep2));
+            XnSimTimeBreakdown oBd2;
+            memset(&oBd2, 0, sizeof(oBd2));
+            oBd2.structSize = static_cast<int32_t>(sizeof(XnSimTimeBreakdown));
+            XN_CHECK_STATUS(XnSimTime_Compute(partId, &tOpts, tpMorphOnly, &oBd2));
+            XN_CHECK_EQ(oRep2.nSpeedCapped, 0);     // 门面：恒线速的 `ARC_MORPH` **不计入**
+            XN_CHECK_EQ(oBd2.nSpeedCapped, 0);      // 公共端：同样**不计入**
+            XN_CHECK_EQ(oRep2.nSpeedCapped, oBd2.nSpeedCapped);   // **两侧相等**
+            // `ARC_MORPH` 段长恒 0 ⇒ 两侧工时**恒 0**（逐位）
+            XN_CHECK_NEAR(oRep2.cutTimeSec, 0.0, 0.0,
+                          "纯 ARC_MORPH 刀路的门面切削工时恒 0（容差 0）");
+            XN_CHECK_NEAR(oRep2.totalTimeSec, 0.0, 0.0,
+                          "纯 ARC_MORPH 刀路的门面总工时恒 0（容差 0）");
+            XN_CHECK_NEAR(oRep2.cutTimeSec, oBd2.cutTimeSec, 0.0,
+                          "纯 ARC_MORPH 刀路：两侧切削工时逐位相同（容差 0）");
+            XN_CHECK_NEAR(oRep2.totalTimeSec, oBd2.totalTimeSec, 0.0,
+                          "纯 ARC_MORPH 刀路：两侧总工时逐位相同（容差 0）");
 
             /* ── **R4 / R5：切片不变式**（**两条路径同时锁**）───────────────────
              * **成因**：`sSegmentLength(prev == nullptr) ⇒ 0` ⇒ 被切片后**后一段的

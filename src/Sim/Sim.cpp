@@ -158,8 +158,10 @@
  *         **B** 门面缺换刀/定向旋钮 ⇒ **不能追加 `XnSimOpts`**（精确 `structSize`
  *         + D-153 ③）⇒ 须**新结构体 + 新入口**（**动公共头**）；**C** 非有限入参
  *         口径**相反**（门面 `XN_BAD_PARAM` vs 公共 NaN + 诊断）⇒ 选公共端须改
- *         `Sim.h` 的 `@retval` ⇒ **归下一版本**执行（D-166 ② 裁①-b）⇒ **本波不改
- *         任何代码**（门面私有 `sRunTimeline` 与公共端**并存**，**行为零变化**）。
+ *         `Sim.h` 的 `@retval` ⇒ **归下一版本**执行（D-166 ② 裁①-b）。
+ *         ⚠️ **A 已由 W168 执行（D-197 ③）**：门面的 `sIsCutting` 改为**白名单**
+ *            ⇒ `ARC_MORPH` 不再计入 `nSpeedCapped` ⇒ **"A"不再是未统一项**；
+ *            **B / C 仍未统一**（**仍有效**）。
  *      ④ **残料权威更新在本构建不可用**：`XnRemove_Apply` 的推进引擎依赖真实
  *         几何（扫掠体 ∩ 毛坯的布尔差集），XK 未接入 ⇒ 门面在调用方要求
  *         `updateStock` 时**返回 `XN_NOT_IMPLEMENTED` 且不写残料**——**绝不**
@@ -210,6 +212,18 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev15 **W168（D-197 ③ / 行为变更批）：门面的切削口径与公共工时层
+ *                    对齐**——私有助手 `sIsCutting` 由**排除法**（≠ `RAPID` 且 ≠
+ *                    `DWELL`）改为**白名单**，case 集合与公共端 `src/Sim/Time.cpp` 的
+ *                    `sIsCutKind`（**刻意不含** `XN_MOVE_ARC_MORPH`）**逐字相同**
+ *                    ⇒ `ARC_MORPH`（**只动 axis 不动 pt** ⇒ 不参与材料去除）不再算
+ *                    切削类；判定走 `xn_sim_station::EnumRaw` **按位取值**（D-109 ③）。
+ *                    **"非切削" ≠ "快移"**：快移分支判 `kind == XN_MOVE_RAPID` ⇒
+ *                    `ARC_MORPH` 归"**其它**"⇒ 与公共端**逐类相同**。
+ *                    **影响面（宿主可见）**：**仅** `XnSimReport.nSpeedCapped`（含
+ *                    `ARC_MORPH` 的刀路上**减少其条数**，条件性）；**`cutTimeSec` /
+ *                    `totalTimeSec` 逐位不变**（段长恒 0）⇒ **工时类输出零变化**；
+ *                    其余统计逐项不变。**零 ABI**；公共端与公共头**一字未动**。
  *      2026-10-21  rev14 **W167（执行契约缺口 ⑥ / 台账 D-174 ⑥）：段长 / 弧长算法
  *                    提到层内内部头 `src/Sim/SegmentLength.h`**——本文件原先复制的
  *                    `sDist` / `sAzimuthDeg` / `sArcLength` / `sSegmentLength` **四份**
@@ -455,16 +469,42 @@ typedef struct XnSimTimeline {
     double  spindleRevs;   ///< 主轴转数（rev）
 } XnSimTimeline;
 
-// ── 该 Move 是否参与切削（L7 口径：排除 RAPID 与 DWELL）────────────────────
+// ── 该 Move 是否参与切削（**白名单**；与公共工时层 `sIsCutKind` 同款）────────
 //
-// ⚠️ **口径分叉（刻意保留，勿"顺手统一"）**：本助手用**排除法** ⇒ `XN_MOVE_ARC_MORPH`
-// （刀轴渐变；**只动 axis 不动 pt**）被算作切削类；工时 / 材料侧的 `sIsCutKind` 用
-// **白名单**（**刻意排除** `ARC_MORPH`）⇒ 两端口径**不一致** ⇒ 表现为门面的
-// `nSpeedCapped` 比公共端**多 1**（该分歧**已被断言 R3 钉死**：
-// `tests/Unit/sim/TestSim.cpp:2766-2822`）⇒ **属待裁项**，等负责人裁定。
+// ⚠️ **W168（D-197 ③）：口径分叉已闭合**——本助手此前用**排除法**（≠ RAPID 且
+// ≠ DWELL ⇒ 算切削）⇒ 把 `XN_MOVE_ARC_MORPH`（刀轴渐变；**只动 axis 不动 pt**
+// ⇒ **不参与材料去除**）算成切削类 ⇒ 与公共端 `src/Sim/Time.cpp` 的 `sIsCutKind`
+// （**白名单**，**刻意不含** `ARC_MORPH`）**分叉** ⇒ 表现为门面的 `nSpeedCapped`
+// 比公共端**多出 `ARC_MORPH` 的条数**（**工时不受影响**：`ARC_MORPH` 段长恒 0 ⇒
+// 不贡献任何工时）。
+// **D-197 ③ 已裁定：以公共端 `XnSimTime_Compute` 为唯一权威** ⇒ 本助手改为
+// **白名单** ⇒ 两端口径统一。
+//
+// ★ **本白名单与公共端 `sIsCutKind` 的 case 集合必须逐字相同**：
+// `FEED` / `ARC` / `HELIX` / `TROCHOID` / `LEAD_IN` / `LEAD_OUT` / `DRILL`。
+// **改一处必须同步另一**。
+// ⚠️ **两份拷贝仍可能再分叉**：W167 已把"段长算法"收敛为**一份**实现
+// （`src/Sim/SegmentLength.h`），本判据**没有**那个待遇 ⇒ 公共端与本文件**各有一份**
+// ⇒ **登记待裁**：把该判据提到 L9 的层内内部头（`src/Sim/SegmentLength.h` 的同款
+// 机制），由两边**共用一份** ⇒ 分叉**不可能**再发生。
+//
+// ★ **"非切削" ≠ "快移"**：本助手判成非切削的 Move **不**落进快移分支
+// （`sRunTimeline` 的快移分支判的是 `mv->kind == XN_MOVE_RAPID`）⇒ `ARC_MORPH`
+// 归"**其它**"（既不切削、也不快移、也不计工时）⇒ 与公共端**逐类相同**。
 bool sIsCutting(XnMoveKind kind)
 {
-    return kind != XN_MOVE_RAPID && kind != XN_MOVE_DWELL;
+    switch (xn_sim_station::EnumRaw(kind)) {   // **按位取值**（不读枚举值；D-109 ③）
+    case XN_MOVE_FEED:
+    case XN_MOVE_ARC:
+    case XN_MOVE_HELIX:
+    case XN_MOVE_TROCHOID:
+    case XN_MOVE_LEAD_IN:
+    case XN_MOVE_LEAD_OUT:
+    case XN_MOVE_DRILL:
+        return true;
+    default:
+        return false;
+    }
 }
 
 // ── 实际进给反算（恒线速封顶后的真实值；`capped` ⟺ 因封顶降速）────────────
