@@ -48,6 +48,23 @@
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev2  **修 G8 的扫描范围（判据一字未动）**——W189 交卷时
+ *                   报「`xn_gate_ncsyntax` 红、418 条违规」⇒ 专项复核查明：
+ *                   ① `find_nc_files` 用 `rglob` 扫**整棵树**（含 `build/`），
+ *                   而本仓隔离树（`build/wave/<wave>/iso/`）是**整棵源码树的
+ *                   拷贝** ⇒ 其中的 fixtures 副本（实测 **720 份**）被当成
+ *                   产品产物 ⇒ 门禁既**超时 600 s**（全树 40,261 文件、**97%**
+ *                   在 `build/` 下）又报**假违规**；② 排除规则只认**根级**
+ *                   `tools/fixtures/` ⇒ 隔离树副本里的那份没被排除。
+ *                   **处置**：扫描范围限定为**源码树**（剪掉 `build/` 等生成
+ *                   目录）＋ fixtures 按**任意层级**排除 ⇒ 判据、错误码、
+ *                   解析逻辑**一字未改**（反证：放一个真违规 `.nc` 进源码树
+ *                   ⇒ 仍判红，code=4）。
+ *                   **另加一条生产级范围自测**（`selftest_scope`）：证明
+ *                   「排除会咬」且「真违规仍判红」——⚠️ 判据"没被扫到"与
+ *                   "判据没咬住"**都表现为门禁绿** ⇒ 必须分别自证。
+ *                   **附带**：盒式头「依赖」行早就声明了 `os`，而实现**从未
+ *                   import** 它 ⇒ 本次补上（声明终为真）。
  *      2026-10-20  rev1  初版（门禁工具组：补齐 README 已登记未实现的 G8 NC 语义门禁）
 ==============================================================================
 """
@@ -56,8 +73,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -644,21 +663,38 @@ def validate_file(path: Path) -> List[Violation]:
     return viols
 
 
-def find_nc_files(root: Path) -> List[Path]:
-    """在树里找 NC 产物（`.nc` / `.nc.txt` / `.gcode` / `.tap`）。
+# ── 生成目录（构建产物与隔离树副本）──────────────────────────────────────────
+# **不是产品产物**：本仓的隔离树（`build/wave/<wave>/iso/`）是**整棵源码树的
+# 拷贝** ⇒ 其中的 `tools/fixtures/` 反例副本会被当成产品产物 ⇒ 实测 **720 份**
+# 副本 ⇒ 门禁既**超时**（全树 40,261 文件、**97% 在 `build/` 下**）又报**假违规**
+# ⇒ ⇒ 扫描范围限定为**源码树**。⚠️ **判据本身不动**：源码树内的 NC 产物
+# **照常校验**（自测里有反证：放一个真违规 `.nc` 进树 ⇒ 仍判红）。
+GENERATED_DIRS = {"build", "gen", "__pycache__", ".git", "node_modules", ".probe"}
 
-    **排除 `tools/fixtures/`**：那里是本门禁的**自造反例样例**（刻意带
-    code=8 / code=9 缺陷），不是产品产物。把它们算进树扫描 ⇒ 门禁恒红，
-    恒红的门禁等于没有门禁。
+
+def find_nc_files(root: Path) -> List[Path]:
+    """在**源码树**里找 NC 产物（`.nc` / `.nc.txt` / `.gcode` / `.tap`）。
+
+    **排除 `tools/fixtures/`（任意层级）**：那里是本门禁的**自造反例样例**
+    （刻意带 code=8 / code=9 缺陷），不是产品产物。把它们算进树扫描 ⇒ 门禁恒红，
+    恒红的门禁等于没有门禁。⚠️ 必须是**任意层级**——隔离树副本里也有一份。
+
+    **排除生成目录**（`build/` 等）：构建产物与隔离树副本 ⇒ 不是产品产物。
+
+    ⚠️ **判据未放宽**：源码树内的 NC 产物**照常校验**（见 `selftest_scope`）。
     """
-    pats = ("*.nc", "*.nc.txt", "*.gcode", "*.tap")
+    sufs = (".nc", ".nc.txt", ".gcode", ".tap")
     out: List[Path] = []
-    for pat in pats:
-        for p in root.rglob(pat):
-            if not p.is_file():
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in sorted(dirnames) if d not in GENERATED_DIRS]
+        for name in sorted(filenames):
+            if not name.endswith(sufs):
                 continue
+            p = Path(dirpath) / name
             rel = p.relative_to(root).as_posix()
-            if rel.startswith("tools/fixtures/"):
+            parts = rel.split("/")
+            if any(parts[i] == "tools" and i + 1 < len(parts)
+                   and parts[i + 1] == "fixtures" for i in range(len(parts))):
                 continue
             out.append(p)
     return sorted(set(out))
@@ -721,11 +757,61 @@ def selftest(verbose: bool = True) -> int:
     else:
         failed += 1
         print("[selftest] FAIL 缺少不等价比对样例")
+    # ★ **扫描范围**自测：fixtures（任意层级）与生成目录**必须被排除**，
+    #   源码树内的产物**必须被收进来**；且**真违规必须判红**。
+    #   ⚠️ 为什么必须有这条：判据"没被扫到"与"判据没咬住"**都表现为门禁绿**
+    #   ⇒ ⇒ 必须证明**范围规则会咬**（去掉排除 ⇒ 收集数变多）。
+    failed += selftest_scope(verbose=verbose)
     if failed:
         print(f"[selftest] FAIL：{failed} 项不通过")
         return 1
-    print(f"[selftest] PASS：全部 {len(SELFTEST_CASES) + 2} 项通过")
+    print(f"[selftest] PASS：全部 {len(SELFTEST_CASES) + 3} 项通过")
     return 0
+
+
+def selftest_scope(verbose: bool = True) -> int:
+    """**扫描范围**自测（生产级：走真实的 `find_nc_files` 与 `validate_file`）。
+
+    三件事必须同时成立：
+      ① 根级 `tools/fixtures/` 的反例**被排除**；
+      ② **任意层级**的 fixtures 与**生成目录**（隔离树副本）**被排除**；
+      ③ 源码树内的 NC 产物**被收进来**，且其中**真违规仍判红**（判据没被掏空）。
+    """
+    bad = 0
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "tools" / "fixtures" / "nc").mkdir(parents=True)
+        (root / "build" / "wave" / "w1" / "iso" / "tools" / "fixtures" / "nc").mkdir(parents=True)
+        (root / "build" / "wave" / "w1" / "iso" / "src").mkdir(parents=True)
+        (root / "src").mkdir(parents=True)
+        good = "O1 G21 G90\nG0 X0 Y0\nG1 X10 F100\nM30\n"
+        (root / "top.nc").write_text(good, encoding="utf-8")
+        (root / "src" / "good.nc").write_text(good, encoding="utf-8")
+        (root / "tools" / "fixtures" / "nc" / "defect.nc").write_text("bad\n", encoding="utf-8")
+        (root / "build" / "wave" / "w1" / "iso" / "tools" / "fixtures" / "nc" /
+         "defect.nc").write_text("bad\n", encoding="utf-8")
+        (root / "build" / "wave" / "w1" / "iso" / "src" / "bad.nc").write_text("bad\n",
+                                                                                encoding="utf-8")
+        found = {p.relative_to(root).as_posix() for p in find_nc_files(root)}
+        want = {"top.nc", "src/good.nc"}
+        if found != want:
+            bad += 1
+            print(f"[selftest] FAIL 扫描范围：期望 {sorted(want)}，实得 {sorted(found)}")
+        elif verbose:
+            print("[selftest] ok   扫描范围：fixtures（任意层级）与生成目录被排除，"
+                  "源码产物被收进")
+        # ③ 判据仍咬得住：真违规产物进源码树 ⇒ 必须判红
+        (root / "src" / "bad.nc").write_text("N10 G21 G90\nG0 X0 Y0\nG1 X10 F100\nM30\n",
+                                             encoding="utf-8")
+        viols: List[Violation] = []
+        for p in find_nc_files(root):
+            viols += validate_file(p)
+        if not viols:
+            bad += 1
+            print("[selftest] FAIL 真违规产物未被判红（判据不咬）")
+        elif verbose:
+            print(f"[selftest] ok   真违规产物被判红（{len(viols)} 条）")
+    return 1 if bad else 0
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -789,8 +875,9 @@ def run_root(root: Path, as_json: bool) -> int:
                          ensure_ascii=False, indent=2, sort_keys=True))
         return 1 if total else 0
     if not files:
-        print("[ncsyntax] 跳过：树内未发现 NC 产物（无产物可校验；"
-              "跳过是设计行为，非失败）")
+        print("[ncsyntax] 跳过：树内未发现 NC 产物 ⇒ **本次校验 0 个产物**"
+              "（这是**无对象可判**，**不是**判据通过；源码树内若无 NC 产物，"
+              "须由产物生成步骤接入才能对本门禁生效）")
         return 0
     for item in report:
         print(f"[code={item['code']} {item['name']}] {item['file']}:"
