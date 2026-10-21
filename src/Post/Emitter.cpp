@@ -175,6 +175,23 @@
  *         ）⇒ 带 `XN_LINK_STATION` 的 Move 在那两处会被判**域外** ⇒ 本波的实现
  *         落在**状态机层**（`XnEmitter_*` 直接调用），**门面路径**须等那两处放宽
  *         后才可达（登记待裁）。
+ *      ⑮ **补偿号 `D` 的取值与重发规则（公共头无表述，规则登记在本文件头）**
+ *         （rev13，W160 / D-191 ⑦）：补偿号是**补偿字组**（`G41`/`G42` + `D`）的
+ *         一部分，而该字组的**内容**取决于**在刀** ⇒
+ *         ① **取值** ＝ 该 Move 的**有效刀号**（`EffectiveTool`：Move 显式带号
+ *         （`mv->tool != 0`）则用它，否则沿用**上一状态**的 `em->st.tool`）⇒ 与模态
+ *         事件的刀号（`mev.tool`）**同源**。**不再取 `em->tool`**：它只在
+ *         `AdvanceMove`（**块产出之后**）更新 ⇒ 是**上一状态** ⇒ 补偿号**滞后一拍**
+ *         （程序首拍恒为 `D0` ＝ 控制器上的"取消/无刀补"，而轨迹是**已偏置**的轨迹）。
+ *         **有效刀号为 0 时照旧写 `D0`**（`tool == 0` 的路径**逐字节不变**）。
+ *         ② **重发** ＝ **换刀后必须重发补偿字**（换了刀，补号必须跟着换 ⇒ 否则
+ *         控制器的补偿寄存器停在旧值 ⇒ **程序与刀路不一致 ⇒ 实际过切**）⇒ 判据是
+ *         "**确实换了刀**"（本块触发了换刀块）与"**本 Move 有补偿**"
+ *         （`mv->comp != XN_COMP_OFF`）两条**同时**成立 ⇒ **补偿未开启时不重发** ⇒
+ *         `comp = OFF` 的路径**逐字节不变**。
+ *         **只增写模态字**（`G41`/`G42` + `D`）：**不改坐标、不改路径**（不自动修正
+ *         运动）。**登记待裁**：换刀块**本身**要不要带 `D` 字（方言模板层，
+ *         `src/Post/Dialect.cpp` **不在本组路权内**）——见交付报告待裁项。
  *==============================================================================
  *  依赖:   core/handle、core/mem、core/status、math/pos、machine/machine、
  *           motion/toolpath、ik/ik、post/post、post/dialect、post/modal、
@@ -189,6 +206,14 @@
  *  线程:   ctx-confined（状态机实例由调用方独占；方言表与机床句柄只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev13 **补偿号 `D` 的两处缺陷**（W160 / D-191 ⑦）：① **取值滞后**
+ *                    （D-a）：补偿号改取该 Move 的**有效刀号**（`EffectiveTool`，与模态
+ *                    事件的 `mev.tool` **同源**）⇒ 不再取**上一状态**的 `em->tool` ⇒
+ *                    程序首拍由 `D0` 变为**当前刀号**（有效刀号为 0 ⇒ 仍照旧 `D0`）；
+ *                    ② **不随换刀重发**（D-b）：换刀后**确实有补偿**时，本块重发
+ *                    `G41`/`G42` + `D<新刀号>` ⇒ 控制器的补偿寄存器跟随新刀。
+ *                    **`comp = OFF` 的路径逐字节不变**；**零公共头改动、零 ABI**
+ *                    （未改任何结构体布局 / 枚举 / `structSize`）。
  *      2026-10-21  rev12 **块元数据的运行期可观测面**（W138 / D-158 ②）：**追加**
  *                    `XnEmitter_BlockInfo`——**只读出**本层已产出块流的逐块摘要
  *                    （序号 / 事件 / 标志 / 输出字数）⇒ 此前"写出器消费后即丢弃"
@@ -697,6 +722,23 @@ XnStatus EmitText(XnEmitter* em, const char* text, XnPostEvent ev,
 /// @return XN_OK。
 XnStatus Decide(XnEmitter* em, const XnModalEvent* mev, XnModalDecision* dec) {
     return xn_modal_decide_with_opts(&em->mopts, &em->st, mev, dec);
+}
+
+/// 取一条 Move 的**有效刀号**（补偿号 `D` 的取值口径，**唯一真源**）。
+///
+/// @param em 写出器状态机（只读）。
+/// @param mv 该 Move（只读）。
+/// @return 有效刀号（0 = 未装刀 ⇒ 补偿号按"保持现状"处置）。
+/// @note **口径**：Move **显式带刀号**（`mv->tool != 0`）⇒ 用它；否则沿用**上一状态**
+///       的刀号（`em->st.tool`）⇒ 与模态事件的刀号（`mev.tool`）**逐位同源**。
+/// @note **为什么不能取 `em->tool`**（W160 / D-191 ⑦ 的 D-a）：`em->tool` 只在
+///       `AdvanceMove`（**块产出之后**）更新 ⇒ 它是**上一状态**的刀号 ⇒ 补偿号
+///       **滞后一拍**（程序首拍恒为 `D0` ＝ 控制器上的"取消/无刀补"，而轨迹是
+///       **已偏置**的轨迹）。`em->tool` 与 `em->st.tool` 恒等（`AdvanceMove` 在
+///       同一条件下同写），但**语义**上前者是"已产出的刀号"、后者是"模态态里的
+///       当前刀号" ⇒ 取值一律走本函数，**不各写各的**。
+int32_t EffectiveTool(const XnEmitter* em, const XnMove* mv) {
+    return (mv->tool != 0) ? mv->tool : em->st.tool;
 }
 
 /// 推进模态状态（**状态迁移的唯一入口**）。
@@ -1453,7 +1495,11 @@ XnStatus BuildArc(XnEmitter* em, const XnMove* mv, XnWordList* l,
         if (c[0] != '\0') {
             AddText(l, c);
             if (sEnumRaw(mv->comp) != XN_COMP_OFF) {    // **按位取值**（不读枚举值）
-                AddNum(l, XN_DIALECT_WORD_D, static_cast<double>(em->tool));
+                // **补偿号 = 该 Move 的有效刀号**（W160 / D-191 ⑦ 的 D-a）：
+                // 原先取 `em->tool`（**上一状态**）⇒ 程序首拍恒为 `D0`、换刀那一拍
+                // 仍是**旧刀号** ⇒ 控制器的补偿寄存器与**实际在刀**不符。
+                AddNum(l, XN_DIALECT_WORD_D,
+                       static_cast<double>(EffectiveTool(em, mv)));
             }
         }
     }
@@ -1788,7 +1834,13 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
         }
     }
     // ⑧ 换刀
-    if ((mv->tool != 0) && (mv->tool != em->tool)) {
+    //
+    // **本块是否换刀**：判据与换刀块本身**同一条**（`mv->tool != 0` 且
+    // `mv->tool != em->tool`）⇒ "这一拍换了刀"是**本块的事实**（不是"刀号看起来
+    // 变了"的推测）⇒ 供 ⑩' 的"换刀 ⇒ 重发补偿字"用（**先落笔、后判定**，故此处的
+    // `em->tool` 仍是**上一状态**的刀号 ⇒ 判据成立）。
+    const int32_t toolChanged = ((mv->tool != 0) && (mv->tool != em->tool)) ? 1 : 0;
+    if (toolChanged != 0) {
         st = EmitToolChange(em, mv->tool);
         if (!XN_SUCCEEDED(st)) {
             return st;
@@ -1839,7 +1891,9 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
     mev.kind = mv->kind;
     mev.plane = em->st.plane;
     mev.comp = mv->comp;
-    mev.tool = (mv->tool != 0) ? mv->tool : em->st.tool;
+    // **有效刀号**（W160 / D-191 ⑦ 的 D-a）：与补偿号 `D` 的取值**同源**
+    // （`EffectiveTool`）⇒ 模态事件里的刀号与写进 NC 的 `D` 号**永远一致**。
+    mev.tool = EffectiveTool(em, mv);
     mev.arcFull = mv->arcFull;
     mev.feed = (kindRaw != XN_MOVE_RAPID) ? mv->feed : em->st.feed;
     mev.rpm = (kindRaw != XN_MOVE_RAPID) ? mv->rpm : em->st.rpm;
@@ -1869,6 +1923,30 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
         dec.needComp = 1;
         dec.needSpindle = 1;
         em->subFirstMotion = 0;
+    }
+    // ⑩' **换刀 ⇒ 重发补偿字**（W160 / D-191 ⑦ 的 D-b）
+    //
+    // **要害**：补偿寄存器在控制器上是**活的**——换了刀，补号必须跟着换。换刀后
+    // 若不重发，控制器仍拿着**旧刀**（程序首拍则是**无刀补**）的补偿号 ⇒ 轨迹是
+    // **已偏置**的轨迹，而控制器按**别的刀**（或**不偏置**）去算 ⇒ **程序与刀路
+    // 不一致 ⇒ 实际过切**（`00 篇` §3.3「不自动修正」的反面）。
+    //
+    // **判据（两条同时成立才重发）**：① **确实换了刀**（`toolChanged` = 本块触发了
+    // 换刀块 ⇒ 是**事实**，不是推测）；② **本 Move 有补偿**（`compRaw != XN_COMP_OFF`）
+    // ⇒ **补偿未开启时不重发** ⇒ `comp = OFF` 的路径**逐字节不变**（既有 demo 与
+    // 既有测试零回归）。
+    //
+    // **为什么落在本层而不是判定层**（`Modal.cpp` 的 `XnModal_Decide`）：① 公共头
+    // `Post/Modal.h` 的判定规则明写"逐项比较 `st` 与 `mev`，**值不同**者其 `need*`
+    // 置 1"，而**刀号不是 `need*` 的一项**（`XnModalDecision` 无 `needTool` 字段；
+    // 加字段 = **ABI 变化**，公共头已冻结）；② 本层已有**同形先例**：`em->firstMotion`
+    // 与 `em->subFirstMotion` 同样在判定**之后**就地置 `need* = 1`（见上两段）⇒
+    // 判定层仍是**纯函数**，本层仍是**状态机**（"判据说省、状态机说写"不打架）。
+    //
+    // **只增写模态字**（`G41`/`G42` + `D`）：**不改坐标、不改路径**（不自动修正运动）。
+    if ((toolChanged != 0) && (compRaw != XN_COMP_OFF)) {
+        dec.needComp = 1;
+        dec.reason = XN_MODAL_REASON_COMP;
     }
     if (dec.full != 0) {
         ++em->nFullBlocks;
@@ -1916,7 +1994,11 @@ extern "C" XnStatus XnEmitter_Move(XnEmitter* em, const XnMove* mv,
             if (c[0] != '\0') {
                 AddText(&l, c);
                 if (compRaw != XN_COMP_OFF) {
-                    AddNum(&l, XN_DIALECT_WORD_D, static_cast<double>(em->tool));
+                    // **补偿号 = 该 Move 的有效刀号**（W160 / D-191 ⑦ 的 D-a）：
+                    // 原先取 `em->tool`（**上一状态**）⇒ 程序首拍恒为 `D0`、换刀那一拍
+                    // 仍是**旧刀号** ⇒ 控制器的补偿寄存器与**实际在刀**不符。
+                    AddNum(&l, XN_DIALECT_WORD_D,
+                           static_cast<double>(EffectiveTool(em, mv)));
                 }
             }
         }

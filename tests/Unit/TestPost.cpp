@@ -103,6 +103,17 @@
  *      `XN_POST_OK`）；② **不留下半截输出**（块数**不增**、文本**逐字节不变**、
  *      **摘要里没有**那个坏块）。
  *
+ *      **补偿号 `D` 的取值与重发**（rev15，W160 / D-191 ⑦）：补偿号是**补偿字组**
+ *      （`G41`/`G42` + `D`）的一部分，而该字组的**内容**取决于**在刀** ⇒ 两处缺陷：
+ *      ① **取值滞后**（补偿号取的是**上一状态**的刀号 ⇒ 程序**首拍**恒为 `D0`
+ *      ＝ 控制器上的"取消/无刀补"，而轨迹是**已偏置**的轨迹）；② **不随换刀重发**
+ *      （模态判据不含刀号 ⇒ 换刀**不触发**补偿字重发 ⇒ 换刀后控制器的补偿寄存器
+ *      **停留在旧值** ⇒ **程序与刀路不一致 ⇒ 实际过切**）。本用例补 ⑳ 段四组判据：
+ *      ⑳.1 **换刀那一拍**的运动块**必须**带补偿字且 `D` ＝ **新刀号**（首拍 `D` ＝
+ *      **当前刀号**；同刀连拍**不重复写** ⇒ 模态压缩语义不变）；⑳.2 **同刀**中途
+ *      开启补偿时 `D` ＝ **当前刀号**；⑳.3 `comp = OFF`（含换刀）⇒ NC 里 **0 个 D
+ *      字**；⑳.4 **圆弧支路**（`BuildArc`）的补偿号与直线支路**同口径**。
+ *
  *      **契约缺口（现象 → 依据 → 处置 → 待裁）**：
  *      ① 现象——`XnModal_Join` 在冻结签名内**永远判不可合并**：共线判据需要"段起点"，
  *         而 `XnMove` 只带终点，起点在签名内不可得 ⇒ 共线不可证明 ⇒ 拒绝合并。
@@ -144,6 +155,14 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev15 W160 / D-191 ⑦：**补偿号 `D` 的两处缺陷**（D-a 取值滞后 /
+ *                    D-b 不随换刀重发）——并入既有用例 `Unit.PostNcOutput`
+ *                    （**未新增用例名**；用例声明清单在 `tests/Framework/TestMain.cpp`），
+ *                    补 ⑳ 段四组判据：⑳.1 **换刀那一拍**的运动块**必须**带补偿字且
+ *                    `D` ＝ **新刀号**（并断言首拍 `D` ＝ **当前刀号**、同刀连拍
+ *                    **不重复写**）；⑳.2 **同刀**中途开启补偿时 `D` ＝ **当前刀号**；
+ *                    ⑳.3 `comp = OFF`（含换刀）⇒ NC 里 **0 个 D 字**；⑳.4 **圆弧支路**
+ *                    的补偿号与直线支路**同口径**。**既有断言一条未改**。
  *      2026-10-21  rev14 W138：**门面层的逐块元数据**（D-158 ② 的后半段）+ **块的
  *                    字数组缺失 ⇒ 响亮失败**——并入既有用例 `Unit.PostNcOutput`
  *                    （**未新增用例名**；用例声明清单在 `tests/Framework/TestMain.cpp`），
@@ -475,6 +494,77 @@ bool NcLineAt(const char* text, int32_t idx, const char** line)
     }
     *line = p;
     return true;
+}
+
+/// 取一行 NC 里某个地址字的**整数值**（读 `D` / `T` 这类整数地址字）。
+///
+/// @param[in]  line   行文本。
+/// @param[in]  letter 地址字母（如 `'D'` / `'T'`）。
+/// @return 该地址字的整数值；**不存在**（或其后无数字）返回 -1。
+///
+/// @note 只取**整数部分**（`D3` ⇒ 3；`T12` ⇒ 12）⇒ 本用例只用它读**补偿号**与
+///       **刀号**两个整数地址字。
+/// @note **必须以行尾收尾**（`'\\n'` / `'\\0'` 二者皆可）：`NcLineAt` 交回的是**指向
+///       文本内部的视图**（该行以 `'\\n'` 结束，**不是**以 `'\\0'` 结束）⇒ 只认
+///       `'\\0'` 的扫描会**越过行尾**、把**后面各行**的字一并算进来（实测：每行都
+///       会读到全文里第一个 `D` ⇒ 计数虚高）。
+int32_t FindAddrInt(const char* line, char letter)
+{
+    if (line == nullptr) {
+        return -1;
+    }
+    for (int32_t i = 0; (line[i] != '\0') && (line[i] != '\n'); ++i) {
+        if (line[i] != letter) {
+            continue;
+        }
+        int32_t j = i + 1;
+        int32_t v = 0;
+        bool any = false;
+        while ((line[j] >= '0') && (line[j] <= '9')) {
+            v = (v * 10) + static_cast<int32_t>(line[j] - '0');
+            any = true;
+            ++j;
+        }
+        if (any) {
+            return v;
+        }
+    }
+    return -1;
+}
+
+/// 扫描一份 NC 文本里的**补偿号 `D`**（连同每个 `D` 号所处的**当前刀号**）。
+///
+/// @param[in]  text NC 文本。
+/// @param[out] dOut 接收 `D` 号（按出现序；容量 `cap`）。
+/// @param[out] tOut 接收每个 `D` 号所处的**当前刀号**（容量 `cap`）。
+/// @param[in]  cap  数组容量（超出部分**丢弃**，但 `*nOut` 仍报**实际出现数**）。
+/// @param[out] nOut 接收 `D` 号的**实际**出现个数。
+/// @return 无（**纯观察**，不改写任何状态）。
+///
+/// @note **当前刀号**的推进口径：见到 `T` 字即视为换刀 ⇒ 其后的 `D` 记在该刀号下
+///       ⇒ 可断言"`D` 号 = 它所在段的**在刀**"。
+void ScanCompNumbers(const char* text, int32_t* dOut, int32_t* tOut, int32_t cap,
+                     int32_t* nOut)
+{
+    int32_t n = 0;
+    int32_t curTool = 0;
+    int32_t lineNo = 0;
+    const char* line = nullptr;
+    while (NcLineAt(text, ++lineNo, &line)) {
+        const int32_t t = FindAddrInt(line, 'T');
+        if (t > 0) {
+            curTool = t;
+        }
+        const int32_t d = FindAddrInt(line, 'D');
+        if (d >= 0) {
+            if (n < cap) {
+                dOut[n] = d;
+                tOut[n] = curTool;
+            }
+            ++n;
+        }
+    }
+    *nOut = n;
 }
 
 /// 逐字节 FNV-1a 哈希（64 位）——"合法入参**逐位**不变"的指纹。
@@ -4555,6 +4645,130 @@ XN_TEST(Unit, PostNcOutput)
         XN_CHECK_EQ(gotText.bytes, refText.bytes);
         XN_CHECK_EQ(memcmp(gotText.text, refText.text,
                            static_cast<size_t>(refText.bytes)), 0);
+    }
+
+    /* ── ⑳ 补偿号 `D`：取值 ＝ 有效刀号 ＋ **换刀后重发**（W160 / D-191 ⑦）──
+     *
+     * **两处缺陷（本波修）**：① **D-a（取值滞后）**：补偿号取的是**上一状态**的刀号
+     * （`em->tool` 只在 `AdvanceMove`（**块产出之后**）更新）⇒ 程序**首拍**恒为
+     * `D0`（控制器上 `D0` ＝ 取消/无刀补，而轨迹是**已偏置**的轨迹）；② **D-b（不随
+     * 换刀重发）**：模态判据不含刀号 ⇒ 换刀**不触发**补偿字重发 ⇒ 换刀后控制器的
+     * 补偿寄存器**停留在旧值** ⇒ **程序与刀路不一致 ⇒ 实际过切**。
+     *
+     * **判据**：① **换刀那一拍**的运动块**必须**带补偿字，且 `D` ＝ **新刀号**；
+     * ② **同刀**的运动块若带补偿字，`D` ＝ **当前刀号**；③ `comp = OFF` ⇒ NC 里
+     * **0 个 D 字**；④ 程序里**不得出现 `D0`**。
+     */
+    {
+        int32_t dNum[16];
+        int32_t dTool[16];
+        int32_t nD = 0;
+
+        /* ── ⑳.1 换刀那一拍：必须重发补偿字，且 `D` ＝ **新刀号** ─────────── */
+        {
+            XnToolpath* ctp = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &ctp));
+            XN_REQUIRE_TRUE(ctp != nullptr);
+            for (int32_t i = 0; i < 4; ++i) {
+                XnMove cm = MakeMove(XN_MOVE_FEED,
+                                     10.0 + (10.0 * static_cast<double>(i)), 0.0, 5.0,
+                                     800.0, (i < 2) ? 1 : 3);
+                cm.comp = XN_COMP_LEFT;                 // 补偿**开**
+                XN_CHECK_STATUS(XnToolpath_Push(ctp, &cm));
+            }
+            XnPostOpts copts = MakePostOpts();
+            XnPostResult cres;
+            memset(&cres, 0, sizeof(cres));
+            cres.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, ctp, &copts, arena, &cres));
+            XN_CHECK_EQ(cres.fault, XN_POST_OK);
+            XN_REQUIRE_TRUE(cres.text != nullptr);
+            ScanCompNumbers(cres.text, dNum, dTool, 16, &nD);
+            /* 补偿字组出现两次：首次开启（刀号 1）＋ 换刀后重发（刀号 3）。
+             * **同刀连拍不重复写**（模态压缩语义不变）⇒ 换刀前只有 1 个 `D`。 */
+            XN_CHECK_EQ(nD, 2);
+            XN_CHECK_EQ(dNum[0], 1);                    // 首拍 `D` = **当前刀号**（不是 `D0`）
+            XN_CHECK_EQ(dTool[0], 1);                   // 该 `D` 处在刀号 1 的作用域内
+            XN_CHECK_EQ(dNum[1], 3);                    // 换刀后重发 `D` = **新刀号** 3
+            XN_CHECK_EQ(dTool[1], 3);
+            XN_CHECK_TRUE(dNum[0] != 0);                // ④ 不得出现 `D0`
+            XN_CHECK_TRUE(dNum[1] != 0);
+        }
+
+        /* ── ⑳.2 同刀：补偿中途开启时，`D` ＝ **当前刀号** ────────────────── */
+        {
+            XnToolpath* btp = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &btp));
+            XN_REQUIRE_TRUE(btp != nullptr);
+            XnMove b0 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 5.0, 800.0, 1);
+            XnMove b1 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 5.0, 800.0, 1);
+            b0.comp = XN_COMP_OFF;                      // 先不补偿
+            b1.comp = XN_COMP_LEFT;                     // **同刀**（1 → 1）中途开启
+            XN_CHECK_STATUS(XnToolpath_Push(btp, &b0));
+            XN_CHECK_STATUS(XnToolpath_Push(btp, &b1));
+            XnPostOpts bopts = MakePostOpts();
+            XnPostResult bres;
+            memset(&bres, 0, sizeof(bres));
+            bres.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, btp, &bopts, arena, &bres));
+            XN_CHECK_EQ(bres.fault, XN_POST_OK);
+            XN_REQUIRE_TRUE(bres.text != nullptr);
+            ScanCompNumbers(bres.text, dNum, dTool, 16, &nD);
+            XN_CHECK_EQ(nD, 1);
+            XN_CHECK_EQ(dNum[0], 1);                    // `D` = 当前刀号 1
+            XN_CHECK_EQ(dTool[0], 1);
+        }
+
+        /* ── ⑳.3 `comp = OFF`：NC 里 **0 个 D 字**（含换刀那一拍）───────────── */
+        {
+            XnToolpath* otp = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &otp));
+            XN_REQUIRE_TRUE(otp != nullptr);
+            for (int32_t i = 0; i < 4; ++i) {
+                XnMove om = MakeMove(XN_MOVE_FEED,
+                                     10.0 + (10.0 * static_cast<double>(i)), 0.0, 5.0,
+                                     800.0, (i < 2) ? 1 : 3);
+                om.comp = XN_COMP_OFF;                  // 补偿**关**（含换刀）
+                XN_CHECK_STATUS(XnToolpath_Push(otp, &om));
+            }
+            XnPostOpts oopts = MakePostOpts();
+            XnPostResult ores;
+            memset(&ores, 0, sizeof(ores));
+            ores.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, otp, &oopts, arena, &ores));
+            XN_CHECK_EQ(ores.fault, XN_POST_OK);
+            XN_REQUIRE_TRUE(ores.text != nullptr);
+            ScanCompNumbers(ores.text, dNum, dTool, 16, &nD);
+            XN_CHECK_EQ(nD, 0);                         // 补偿未开启 ⇒ **不重发、不出 D 字**
+        }
+
+        /* ── ⑳.4 圆弧支路（`BuildArc`）的补偿号：**同一口径**（有效刀号）────── */
+        {
+            XnToolpath* atp = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &atp));
+            XN_REQUIRE_TRUE(atp != nullptr);
+            XnMove a0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 800.0, 0);
+            a0.comp = XN_COMP_OFF;                      // 首块不带刀号 ⇒ `em->tool` 仍为 0
+            XnMove a1 = MakeMove(XN_MOVE_ARC, 10.0, 0.0, 0.0, 800.0, 4);
+            a1.comp = XN_COMP_LEFT;                     // 圆弧块**开启补偿** ⇒ 走圆弧支路
+            a1.center = XnVec3{5.0, 0.0, 0.0};
+            a1.radius = 5.0;
+            a1.arcPlane = XN_ARC_XY;
+            a1.arcSense = XN_ARC_CCW;
+            XN_CHECK_STATUS(XnToolpath_Push(atp, &a0));
+            XN_CHECK_STATUS(XnToolpath_Push(atp, &a1));
+            XnPostOpts aopts = MakePostOpts();
+            XnPostResult ares;
+            memset(&ares, 0, sizeof(ares));
+            ares.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, atp, &aopts, arena, &ares));
+            XN_CHECK_EQ(ares.fault, XN_POST_OK);
+            XN_REQUIRE_TRUE(ares.text != nullptr);
+            ScanCompNumbers(ares.text, dNum, dTool, 16, &nD);
+            XN_CHECK_EQ(nD, 1);
+            XN_CHECK_EQ(dNum[0], 4);                    // 圆弧块的 `D` = 有效刀号 4（不是 `D0`）
+            XN_CHECK_EQ(dTool[0], 4);
+        }
     }
 
     XnArena_Destroy(arena);
