@@ -7,18 +7,25 @@
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
- *      **`XnStock` / `XnStockType` 的定义权在 L5 `Setup/Setup.h`，本头不重复定义**
- *      ——毛坯是"装夹方案"的一部分，与 Setup/夹具/工序同属一次装夹的描述，放在
- *      L5 才与它的消费方同层。但**构造与校验的职责在本层**：L5 声明"毛坯包围盒
- *      体积 > 0"这条不变量（`Setup.h` 不变量段），真正执行校验的入口在这里。
+ *      **`XnStock` / `XnStockType` 的值定义在本头（L4 GeomPrep）**——毛坯的**值
+ *      类型**必须与毛坯的**算法**同层：本层的入口按值读它的四个字段
+ *      （`type` / `frame` / `size` / `solid`），值定义与算法分处两层时，L4 的
+ *      实现只能向上 include L5 取布局 ⇒ **依赖方向倒置**（G4 门禁 D002 判红）。
+ *      ⇒ 处置：**值定义下沉到本层**，L5 的 `Setup/Setup.h` 改为 include 本头
+ *      （L5 → L4 是**向下**，合法）⇒ 毛坯在**工序建模**中的归属不变
+ *      （`XnSetup.stock` 字段与其包围盒体积不变量仍在 L5）。
  *
- *      **前置声明而非 include**：本层（L4）需要 `XnStock` 类型，却不能 include
- *      L5 的头——依赖方向只允许向下（`00 篇 §3`），L4 → L5 是**向上依赖**，
- *      会被 G4 门禁（depscan 层间向下）判红。故此处只前置声明类型名
- *      `typedef struct XnStock XnStock;`，与 `Setup.h` 的定义不冲突
- *      （同名重复 typedef 在 C11 与 C++ 中均合法）。**代价**：需要填字段的调用方
- *      必须自行 include `XN/Setup/Setup.h`——这是正确方向的成本，
- *      不该用一层向上 include 去消除它。
+ *      **为什么值类型归 L4 而不是 L5**：毛坯在 L5 是**一次装夹的属性**（工序树的
+ *      载荷），在本层是**被校验、被构造、被分配余量、被判定装夹**的几何对象。
+ *      **被算法消费的值类型必须与算法同层**，否则每个算法 TU 都得向上取布局
+ *      （本仓此前只有 `src/GeomPrep/Stock.cpp` 一处，那正是 D002 那一条债）。
+ *      L5 保有毛坯在工序树中的**归属**（`XnSetup.stock`），两者不冲突：
+ *      **值类型在 L4，消费方在 L5**。
+ *
+ *      **本层的流水线编排面（`GeomPrep/Prep.h`）只用指针引用毛坯**，故在那里
+ *      前置声明类型名（`typedef struct XnStock XnStock;`）——同名重复 typedef
+ *      在 C11 与 C++ 中均合法。ABI 快照按**文件**记账不透明条目：前置声明与完整
+ *      定义分处两个文件时两条并存 ⇒ 本波改前改后快照**逐字节相同**（G5 零漂移）。
  *
  *      **"过细特征"报 `XN_PREP_TOO_FINE` 而不是 `XN_MACH_NO_TOOL`**：余量分配时
  *      若某面的余量只能靠比 `R_eff` 更小的刀才做得出来，那是**几何准备阶段**的
@@ -38,14 +45,22 @@
  *      **完全不受影响**，可在无几何内核时照常做导入期拦截。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、math/pos
- *  导出:   XnAllowOpts、XnFaceAllow、XnClampMode、XnBarClamp、XnBarFit、
- *          XnStock_Validate / _Build / _AskAllowance / _CheckBarFit / _BuildClamp
+ *  导出:   XnStockType、XnStock、XnAllowOpts、XnFaceAllow、XnClampMode、
+ *          XnBarClamp、XnBarFit、XnStock_Validate / _Build / _AskAllowance /
+ *          _CheckBarFit / _BuildClamp
  *  不变量: 毛坯包围盒体积 > 0（与 `Setup.h` 不变量段同一条）；`size` 各分量 > 0；
  *          `XnFaceAllow.thetaMin` 与 `faceAllow`/`toolREff` 同源（同一三角关系）；
  *          棒料直径 >= 零件最大截面外接圆直径，否则判定为装不下
  *  线程:   partition-confined（`XnStock_Validate` 为 immutable 纯函数）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev3  W199：**`XnStock` / `XnStockType` 的值定义由 L5
+ *                    `Setup/Setup.h` 下沉到本头（L4）**——毛坯的**值类型**
+ *                    与毛坯的**算法**同层；L5 改为 include 本头（L5 → L4
+ *                    向下，合法）⇒ `src/GeomPrep/Stock.cpp` 不再需要向上
+ *                    include（G4 门禁 D002 消红）。**值布局与语义一字未改**
+ *                    （`XnStock` 仍为 `type`/`frame`/`size`/`solid` 四字段、
+ *                    `XnStockType` 五个枚举值逐值不变 ⇒ 零 ABI 漂移）。
  *      2026-10-20  rev2  W85：补**非有限浮点入参**的契约说明（**只改注释**，
  *                    零 ABI）：`XnStock_Validate` 的 `size`（`±Inf` 放行 ⇒
  *                    无限毛坯入库 ⇒ 过切）、`XnStock_Build` 的毛坯坐标系、
@@ -70,14 +85,22 @@
 extern "C" {
 #endif
 
-/** 毛坯（**属性视图**，定义在 L5 `Setup/Setup.h`，此处仅前置声明）。[STABLE]
- *
- *  @note 本层用 `const XnStock*` 引用毛坯定义，**不重新定义**该类型：它的归属在
- *        L5（毛坯与 Setup/夹具/工序同属"一次装夹"的描述）。需要读字段的调用方
- *        请 include `XN/Setup/Setup.h`；本头保证不因向上 include 而违反层序
- *        （`00 篇 §3`：依赖只允许向下）。
- */
-typedef struct XnStock XnStock;
+/// 毛坯类型 [STABLE]
+typedef enum XnStockType {
+    XN_STOCK_BLOCK    = 0,  ///< 长方体（最常见）
+    XN_STOCK_CYLINDER = 1,  ///< 圆柱（棒料）
+    XN_STOCK_MESH     = 2,  ///< 网格毛坯（扫描件 / 锻造件）
+    XN_STOCK_SOLID    = 3,  ///< 实体毛坯（由 XK B-Rep 定义；精度最高）
+    XN_STOCK_NONE     = 4   ///< 无毛坯（钣金 / 增材 / 线切割）
+} XnStockType;
+
+/// 毛坯 [EVOLVING]
+typedef struct XnStock {
+    XnStockType type;      ///< 类型
+    XnFrame     frame;     ///< 毛坯坐标系（Box/Cylinder 的定位）
+    XnVec3      size;      ///< 尺寸（mm：Box=长宽高；Cylinder=直径×直径×高）
+    XnHandle    solid;     ///< 实体/网格毛坯句柄（type 为 SOLID/MESH 时有效）
+} XnStock;
 
 /// 余量分配选项（版本化）[EVOLVING]
 typedef struct XnAllowOpts {
@@ -139,7 +162,7 @@ typedef struct XnBarFit {
 
 /**
  * @brief 校验毛坯定义的几何自洽性（纯值校验，不依赖几何内核）。[STABLE]
- * @param[in]  def   毛坯定义（`XnStock`，字段定义见 `XN/Setup/Setup.h`）。
+ * @param[in]  def   毛坯定义（`XnStock`，字段定义见**本头**）。
  * @param[out] fault 接收失败分类（可空）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM `def` 为空指针；或盒/棒毛坯的 `size` 任一分量**非有限**

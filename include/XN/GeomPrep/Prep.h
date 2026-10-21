@@ -54,6 +54,9 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev3  W199：毛坯的**值定义下沉到 L4**（`GeomPrep/Stock.h`）
+ *                    ⇒ 本头改为**前置声明** `XnStock`（本层的流水线入口只用
+ *                    指针引用毛坯）⇒ L4 不再需要 L5 的任何东西。
  *      2026-10-20  rev2  W85：补**非有限浮点入参**的契约说明（**只改注释**，
  *                    零 ABI）：`XnPrep_CheckStock`（毛坯 `size` / 坐标系 /
  *                    `chordTol`）、`XnPrep_AskTol`（`chordTol` / `sewTol`）、
@@ -78,6 +81,15 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/**
+ * 毛坯（**属性视图**；值定义在同层的 `GeomPrep/Stock.h`，此处仅前置声明）。[STABLE]
+ *
+ *  @note 本层的流水线入口只用 `const XnStock*` **指针**引用毛坯定义
+ *        （`XnPrep_CheckStock` / `XnGeomPrep_Build`）⇒ 前置声明即足够。
+ *        同名重复 typedef 在 C11 与 C++ 中均合法。
+ */
+typedef struct XnStock XnStock;
 
 /**
  * 几何准备流水线阶段（执行序固定，非 0 值为 `XnPrepReport.stage[]` 的下标 + 1）。
@@ -212,7 +224,7 @@ XnStatus XnPrep_AskTol(int32_t part, XnHandle body, const XnPrepOpts* opts,
  * @brief 毛坯干涉快检（流水线 `CHECK_STOCK` 阶段的独立出口）。[STABLE]
  * @param[in]  part     所属分区号。
  * @param[in]  partBody 零件体的外部引用句柄。
- * @param[in]  stock    毛坯定义（`XnStock`，字段定义见 `XN/Setup/Setup.h`）。
+ * @param[in]  stock    毛坯定义（`XnStock`，字段定义见 `XN/GeomPrep/Stock.h`）。
  * @param[in]  opts     准备选项（可空 = 全默认）。
  * @param[out] out      接收快检结果（`out->structSize` 必须为 `sizeof(XnPrepStockCheck)`）。
  * @return XnStatus 成功返回 `XN_OK`。
@@ -238,7 +250,8 @@ XnStatus XnPrep_CheckStock(int32_t part, XnHandle partBody, const XnStock* stock
  * @brief 执行几何准备流水线，产出几何集合。[STABLE]
  * @param[in]  part     所属分区号。
  * @param[in]  partBody 零件体的外部引用句柄（原始几何，不简化）。
- * @param[in]  stock    毛坯定义（可空 = 跳过毛坯相关阶段；字段定义见 Setup.h）。
+ * @param[in]  stock    毛坯定义（可空 = 跳过毛坯相关阶段；字段定义见
+ *                       `XN/GeomPrep/Stock.h`）。
  * @param[in]  opts     准备选项（可空 = 全默认）。
  * @param[out] rep      接收流水线报告（`rep->structSize` 必须为 `sizeof(XnPrepReport)`；
  *                      `rep->geomSet` 为产出的几何集合句柄）。

@@ -29,18 +29,33 @@
  *
  *      **本层不解释工艺语义**：为什么先粗后精、留多少余量、怎么排序——这些是
  *      L11 Plan 的事。本层只提供承载它们的结构（`00 篇 §1` P3）。
+ *
+ *      **毛坯的值类型在 L4，工序建模的归属在本层**：`XnStock` / `XnStockType`
+ *      的**值定义**在 `XN/GeomPrep/Stock.h`（L4 几何准备——毛坯的**算法**与
+ *      **值类型**同层），本头 include 它复用（L5 → L4 向下，合法）⇒ 毛坯作为
+ *      **一次装夹的属性**仍归本层（`XnSetup.stock` 字段与毛坯不变量在此）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、tool/tool、machine/machine、
+ *           geomprep/stock（毛坯的**值类型** `XnStock`/`XnStockType` 归 L4，
+ *           本头 include 复用）、
  *           motion/toolpath（IR 类型引用，不产生实现期反向依赖）
- *  导出:   XnStockType、XnStock、XnFixture、XnSetup、XnGroup、XnOperation、
- *          XnSkipReason、XnStockModel、Setup/Group/Operation/StockModel 系列接口
+ *  导出:   XnFixture、XnSetup、XnGroup、XnOperation、XnSkipReason、XnStockModel、
+ *          Setup/Group/Operation/StockModel 系列接口
  *          （含 rev2 增补的 XnGroup_Ask / XnOperation_Ask 读入口，
- *           rev3 增补的 XnSetup_Ask 读入口）
+ *           rev3 增补的 XnSetup_Ask 读入口；
+ *           rev7：`XnStock` / `XnStockType` 的**值定义**改由
+ *           `XN/GeomPrep/Stock.h`（L4）持有，本头只 include 复用）
  *  不变量: 毛坯包围盒体积 > 0；Operation 必须挂在某个 Group 下；
  *          残料模型的包围盒覆盖其全部毛坯
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev7  W199：**`XnStock` / `XnStockType` 的值定义下沉到 L4**
+ *                   `XN/GeomPrep/Stock.h`（毛坯的**值类型**与毛坯的**算法**
+ *                   同层）⇒ 本头改为 include 它（L5 → L4 **向下**，合法）⇒
+ *                   `src/GeomPrep/Stock.cpp` 不再向上 include ⇒ G4 门禁 D002
+ *                   消红。**值布局与语义一字未改**（四字段 + 五个枚举值逐值
+ *                   不变 ⇒ 零 ABI 漂移）。毛坯在**工序建模**中的归属不变。
  *      2026-10-21  rev6  负责人（D-183 ③）：**订正 `XnStockModel.source` 的注释**——
  *                       曾写"`XnStockSource` 三态：0=预测 1=仿真权威 2=实测"，**三项全错**
  *                       （真值：`XN_STOCKSRC_NONE`(0) 是**哨兵**「来源未指定、非法值、
@@ -71,28 +86,13 @@
 #include "XN/Math/Pos.h"
 #include "XN/Tool/Tool.h"
 #include "XN/Machine/Machine.h"
+#include "XN/GeomPrep/Stock.h"
 #include "XN/Motion/Toolpath.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/// 毛坯类型 [STABLE]
-typedef enum XnStockType {
-    XN_STOCK_BLOCK    = 0,  ///< 长方体（最常见）
-    XN_STOCK_CYLINDER = 1,  ///< 圆柱（棒料）
-    XN_STOCK_MESH     = 2,  ///< 网格毛坯（扫描件 / 锻造件）
-    XN_STOCK_SOLID    = 3,  ///< 实体毛坯（由 XK B-Rep 定义；精度最高）
-    XN_STOCK_NONE     = 4   ///< 无毛坯（钣金 / 增材 / 线切割）
-} XnStockType;
-
-/// 毛坯 [EVOLVING]
-typedef struct XnStock {
-    XnStockType type;      ///< 类型
-    XnFrame     frame;     ///< 毛坯坐标系（Box/Cylinder 的定位）
-    XnVec3      size;      ///< 尺寸（mm：Box=长宽高；Cylinder=直径×直径×高）
-    XnHandle    solid;     ///< 实体/网格毛坯句柄（type 为 SOLID/MESH 时有效）
-} XnStock;
 
 /// 夹具 [EVOLVING]
 typedef struct XnFixture {

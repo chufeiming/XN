@@ -31,17 +31,22 @@
  *
  *      **契约缺口登记（现象 → 依据 → 处置 → 待裁）**：
  *
- *      ① **L4 的实现需要 L5 的 `XnStock` 布局**：现象——本层的
- *         `XnStock_Validate` 必须读 `XnStock` 的 `type` / `size` / `solid`，
- *         而 `XnStock` 的定义权在 L5（`XN/Setup/Setup.h:71-76`），本层公共头
- *         只前置声明（`XN/GeomPrep/Stock.h:73`）⇒ 字段在 L4 不可见。
- *         依据——`XN/GeomPrep/Stock.h:12-13`（"构造与校验的职责在本层"）与
- *         `XN/Setup/Setup.h:71`（类型定义权在 L5）之间的张力。
- *         处置——**实现留在本层**（契约要求校验职责归 L4），仅在**本 TU**
- *         向上 include `XN/Setup/Setup.h` 取布局；**公共头保持零向上依赖**
- *         （depscan 只扫 `include/`，公共头仍绿，L001 层升序亦满足）。
- *         待裁——是否把 `XnStock` 的**值定义**下沉到 L4 独立头并由 L5 复用
- *         （需解冻公共头）。
+ *      ① **已闭合（W199）：L4 的实现不再需要 L5 的 `XnStock` 布局**——
+ *         现象（本波前）——本层的 `XnStock_Validate` 必须读 `XnStock` 的
+ *         `type` / `frame` / `size` / `solid`，而 `XnStock` 的定义权在 L5
+ *         （`XN/Setup/Setup.h`），本层公共头只前置声明 ⇒ 字段在 L4 不可见
+ *         ⇒ 本 TU 只能向上 include（L4 → L5 ⇒ G4 门禁 D002 判红）。
+ *         依据——毛坯的**值类型**必须与毛坯的**算法**同层（值与算法分离
+ *         ⇒ 每个算法 TU 都得向上取布局）；21 篇 §3.1 的归属表只登记了
+ *         毛坯的**工序建模归属**，未登记值类型归属（规范侧的补记由负责人
+ *         裁定，本波不改 `txt/` 下的规范正文）。
+ *         处置——**值定义下沉到 L4**：`XnStock` / `XnStockType` 的完整定义
+ *         移入 `XN/GeomPrep/Stock.h`（本层公共头），L5 `Setup/Setup.h`
+ *         改为 include 它（L5 → L4 向下，合法）⇒ 本 TU 的向上 include
+ *         **删除** ⇒ D002 消红。**值布局与语义一字未改**（四字段逐个
+ *         偏移不变、五个枚举值逐值不变 ⇒ 零 ABI 漂移）。
+ *         待裁——**规范侧补记**（毛坯值类型归 L4 / 工序建模归属留 L5）
+ *         仍由负责人裁定，本波只报不改。
  *
  *      ② **`XnStock_BuildClamp` 的失败分类没有出参通道**：现象——
  *         `XN/GeomPrep/Stock.h:218` 记 `@retval XN_PREPFAULT_STOCK_SMALL`，
@@ -113,7 +118,8 @@
  *         验"仍是待裁项（**有限性 ≠ 合法性**，两者不互相替代）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、math/pos、geomprep/stock
- *          （实现 TU 另向上 include setup/setup 取 `XnStock` 布局，见缺口 ①）
+ *          （`XnStock` 的值定义已在同层的 `XN/GeomPrep/Stock.h` ⇒ 本 TU
+ *           **零向上依赖**）
  *  导出:   XnStock_Validate、XnStock_Build、XnStock_AskAllowance、
  *          XnStock_CheckBarFit、XnStock_BuildClamp；
  *          内部跨 TU 共享（定义在 Prep.cpp）：XnGpMakeStockBody
@@ -123,6 +129,11 @@
  *  线程:   partition-confined（`XnStock_Validate` 为 immutable 纯函数）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev5  W199：**删除本 TU 对 L5 的向上 include**
+ *                    （`XN/Setup/Setup.h`）——`XnStock` / `XnStockType` 的值
+ *                    定义已下沉到同层的 `XN/GeomPrep/Stock.h` ⇒ 本 TU **零向上
+ *                    依赖** ⇒ G4 门禁 D002 消红。**判据与行为一字未改**
+ *                    （字段与枚举值逐值不变 ⇒ 零 ABI 漂移）。
  *      2026-10-20  rev4  W85：L4 几何准备层的**第三类浮点入参**（D-94）逐条
  *                    审计与补齐——① `XnStock_Validate` 既有判据 `!(x > 0.0)`
  *                    **漏放 `+Inf`** ⇒ 补逐字段 `isfinite` 守卫（`NaN` 与非正值
@@ -159,9 +170,6 @@
 #include "XN/GeomPrep/GeomSet.h"
 #include "XN/GeomPrep/Stock.h"
 
-// ⚠️ **向上 include（L4 → L5）**：只为取 `XnStock` 的字段布局，见文件头缺口 ①。
-// 公共头不得这样做（depscan 扫 `include/`），本 TU 是唯一的例外点，且已登记。
-#include "XN/Setup/Setup.h"
 
 #include <math.h>
 #include <string.h>
@@ -211,7 +219,8 @@ constexpr double kDefaultApMin = 0.5;
 
 /// 毛坯的**标称**体积（mm³）：盒 = x·y·z；棒 = π·(d/2)²·h。
 ///
-/// @note 棒料的直径取 `size.x`（`XN/Setup/Setup.h:74` 记 "Cylinder=直径×直径×高"，
+/// @note 棒料的直径取 `size.x`（`XN/GeomPrep/Stock.h` 的 `size` 字段记
+///       "Cylinder=直径×直径×高"，
 ///       `size.y` 冗余）；两者不一致时**不静默取平均**——契约未规定该情形，
 ///       见文件头缺口 ⑤（不自动修正）。
 /// @note 实体/网格毛坯没有解析体积（须网格化 ⇒ XK），故返回 0。
@@ -301,8 +310,7 @@ bool barClampFitFinite(const XnBarClamp& clamp)
 ///
 /// @param[in] def 毛坯定义（可空）。
 /// @return XnStatus 全部有限返回 `XN_OK`；任一分量非有限返回 `XN_BAD_PARAM`。
-/// @note **定义在本 TU**（该 TU 已向上 include `XN/Setup/Setup.h`，见文件头
-///       缺口 ①）；`Prep.cpp` 需要同一判据 ⇒ 经本胶水调用（与本文件里已有的
+/// @note **定义在本 TU**（`Prep.cpp` 需要同一判据 ⇒ 经本胶水调用（与本文件里已有的
 ///       内部胶水同向：定义在 `Stock.cpp`、被 `Prep.cpp` 引用）。
 /// @note 判据内容：`size` 三分量 + 坐标系十二分量**全部有限**。
 /// @note **只判有限性**：不判正交性、不判单位长、**不夹值、不换缺省**
