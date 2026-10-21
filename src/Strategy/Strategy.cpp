@@ -54,6 +54,15 @@
  *      **绝不**用假坐标产出"看起来像刀路"的结果——那会让上层误以为策略已
  *      实现，是比"明确未实现"更坏的半成品。各族已完整实现的部分：参数校验、
  *      失败分类判据、参数表与键名、层序列与刀路骨架编排（见各族 .cpp）。
+ *
+ *      **rev4（W200 / D-210 ④）：键串与族归属的唯一权威是"族自己的描述符"**——
+ *      注册表**不持有**键串副本，一律经 `desc()->key` / `desc()->family` 取。
+ *      此前本文件静态 include 了全部 11 个族头**只为取键串宏** ⇒ 核心依赖
+ *      Component（21 篇 §5 第 3 条明文禁止，G4 门禁 D005 判红 11 项），且与
+ *      §5.5"新增策略不需要改核心"字面矛盾。改后：核心**只**知道"哪个实现"，
+ *      键串**单源**（族描述符是唯一权威）⇒ 不存在"两处键串漂移"的可能。
+ *      ⚠️ **残余债（规范待补，不属本波）**：`s_impls[]` 仍是核心侧的一张 11 行
+ *      表 ⇒ 加族仍要改核心一行 ⇒ §5.5 的"新增策略不需要改核心"**仍未兑现**。
  *------------------------------------------------------------------------------
  *  依赖:   core/handle、core/status、core/mem、core/store、core/thread、
  *           motion/toolpath、setup/setup、strategy/common、strategy/strategy
@@ -62,11 +71,18 @@
  *  不变量: 策略键全局唯一；句柄可在登记表内反查；失败路径不改写调用方出参；
  *          遍历一律按索引升序（同输入 ⇒ 同输出）；分区实体槽位与引擎级槽位
  *          一一对应（同一引擎槽位在**同一分区**内至多一个实体 ⇒ 幂等物化）；
- *          引擎级句柄与真实实体句柄**位域不相交**（可无歧义互判）
+ *          引擎级句柄与真实实体句柄**位域不相交**（可无歧义互判）；
+ *          **注册表不持有键串副本**（键串单源：族描述符是唯一权威）
  *  线程:   ctx-confined（登记在引擎初始化期完成，运行期只读；
  *          分区实体物化随该分区的锁域，调用线程须已绑定该分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev4  W200：修 D005×11（核心静态 include 全部 11 个族头 ⇒
+ *                    核心依赖 Component ⇒ 21 篇 §5 第 3 条违规）——注册表**不再
+ *                    静态 include 族头**；键串与族归属改由**族自己的描述符**取
+ *                    （`desc()->key` / `desc()->family`）⇒ 键串单源、核心不依赖
+ *                    族头 ⇒ D005 消红。零 ABI、零公共 API 变更（公共结构体与
+ *                    注册表的对外接口一个字段都没动）；族的行为一字未改。
  *      2026-10-20  rev3  W58：参数表边界/默认值的**非有限拒绝**（D-94 第三类
  *                    浮点入参：入参是结构体指针 ⇒ 审它的全部浮点字段）——
  *                    `XnStrategy_Register` 拒带非有限 `minVal` / `maxVal` /
@@ -88,17 +104,29 @@
 #include "XN/Setup/Setup.h"
 #include "XN/Strategy/Common.h"
 #include "XN/Strategy/Strategy.h"
-#include "XN/Strategy/ZLevel.h"
-#include "XN/Strategy/Parallel.h"
-#include "XN/Strategy/Pocket.h"
-#include "XN/Strategy/Trochoid.h"
-#include "XN/Strategy/Swarf.h"
-#include "XN/Strategy/Spiral.h"
-#include "XN/Strategy/Contour.h"
-#include "XN/Strategy/Flowline.h"
-#include "XN/Strategy/Rest.h"
-#include "XN/Strategy/MultiAxis.h"
-#include "XN/Strategy/HSM.h"
+
+// ⚠️ **本文件（注册表 ＝ 核心）不得 include 任何族头**（21 篇 §5 第 3 条：
+// "Core 不得依赖 Component"；由 G4 门禁 `depscan.py` 的 D005 规则判红）。
+//
+// **rev4（W200 / D-210 ④）**：此前本文件**静态 include 了全部 11 个族头**，只为
+// 取每族的键串宏 `XN_STRAT_KEY_*`（另加族枚举别名 `XN_STRAT_FAMILY_*`）⇒ 核心
+// 依赖 Component ⇒ D005 判红 11 项，且与 21 篇 §5.5"新增策略不需要改核心"
+// **字面矛盾**（每加一族就要改核心三处，其中一处正是被明文禁止的方向）。
+//
+// ⇒ **处置**：键串与族归属改由**族自己的描述符**索取（`desc()->key` /
+// `desc()->family`）⇒ **键串单源**（族的描述符是唯一权威，核心不再复制第二份）
+// ⇒ ⇒ 核心**不再依赖族头** ⇒ D005 消红。
+//
+// **为什么可行（本文件实测复核）**：11 个族头对本文件的**唯一贡献就是键串宏**——
+// ① 族生成入口 / 描述符提供者 / 前置条件回调**全部**是本文件下方的本地
+// `extern "C"` 前置声明（见下）；② 族枚举 `XN_FAM_*` 在**核心头**
+// `XN/Strategy/Strategy.h` 里；③ 本文件**不引用任何族特有类型**（族选项结构体
+// 一个都不出现）⇒ 去掉 include 后，核心对族**没有任何类型依赖**。
+//
+// @note **族的注册机制一字未动**：`s_impls[]` 仍是核心侧的一张 11 行表，族实现
+//       仍由本地前置声明绑定 ⇒ **21 篇 §5.5 的"新增策略不需要改核心"仍未兑现**
+//       （那是**规范待补**项：措辞须与"族清单由 `s_impls[]` 一处承担"的构建形态
+//       对齐）——**不在本波范围内**。
 
 #include <math.h>
 #include <stddef.h>
@@ -154,38 +182,54 @@ typedef XnStatus (*XnStratGenerateFn)(const void* opts, const XnStratCommon* com
                                        XnHandle op, XnArena* arena, XnToolpath** out);
 
 // ── 族实现分派表（键 → 族实现；线性扫描，索引升序 ⇒ 确定性） ─────────────────
+//
+// ⚠️ **rev4（W200）**：本表**不再持有键串与族归属**——两者一律向**族自己的描述符**
+// 索取（`desc()->key` / `desc()->family`）⇒ **键串单源**（族描述符是唯一权威）。
+// 原因：持有键串就得静态 include 族头取宏 ⇒ 核心依赖 Component ⇒ D005 判红
+// （21 篇 §5 第 3 条）。改后核心**只**知道"哪个实现"，不再复制族的事实。
+//
+// @note 表**仍是核心侧的一张 11 行表**：族的登记清单仍由核心承担（21 篇 §5.5
+//       的"新增策略不需要改核心"尚未兑现 ⇒ 规范待补，不属本波）。
 typedef struct XnStratImpl {
-    const char*        key;    ///< 策略键（与族契约头一致）
-    XnStratFamily      family; ///< 族归属（与族契约头一致）
     XnStratGenerateFn  gen;    ///< 族生成入口
     const XnStrategyDesc* (*desc)(void);  ///< 族描述符提供者（借用视图）
     XnStatus (*check)(const void* opts, int32_t hasStock);  ///< 族前置条件核对（可空）
 } XnStratImpl;
 
 static const XnStratImpl s_impls[] = {
-    { XN_STRAT_KEY_ZLEVEL, XN_STRAT_FAMILY_ZLEVEL, &XnZLevel_Generate,
-      &XnZLevel_StrategyDesc, nullptr },
-    { XN_STRAT_KEY_PARALLEL, XN_STRAT_FAMILY_PARALLEL, &XnParallelStrat_Generate,
-      &XnParallelStrat_StrategyDesc, &XnParallelStrat_CheckPre },
-    { XN_STRAT_KEY_POCKET, XN_STRAT_FAMILY_POCKET, &XnPocket_Generate,
-      &XnPocket_StrategyDesc, nullptr },
-    { XN_STRAT_KEY_TROCHOID, XN_STRAT_FAMILY_TROCHOID, &XnTrochoid_Generate,
-      &XnTrochoid_StrategyDesc, nullptr },
-    { XN_STRAT_KEY_SWARF, XN_STRAT_FAMILY_SWARF, &XnSwarf_Generate,
-      &XnSwarf_StrategyDesc, nullptr },
-    { XN_STRAT_KEY_SPIRAL, XN_STRAT_FAMILY_SPIRAL, &XnSpiral_Generate,
-      &XnSpiral_StrategyDesc, nullptr },
-    { XN_STRAT_KEY_CONTOUR, XN_STRAT_FAMILY_CONTOUR, &XnContour_Generate,
-      &XnContour_StrategyDesc, nullptr },
-    { XN_STRAT_KEY_FLOWLINE, XN_STRAT_FAMILY_FLOWLINE, &XnFlowline_Generate,
-      &XnFlowline_StrategyDesc, nullptr },
-    { XN_STRAT_KEY_REST, XN_STRAT_FAMILY_REST, &XnRest_Generate,
-      &XnRest_StrategyDesc, &XnRest_CheckPre },
-    { XN_STRAT_KEY_MULTIAXIS, XN_STRAT_FAMILY_MULTIAXIS, &XnMultiAxis_Generate,
-      &XnMultiAxis_StrategyDesc, nullptr },
-    { XN_STRAT_KEY_HSM, XN_STRAT_FAMILY_HSM, &XnHsm_Generate,
-      &XnHsm_StrategyDesc, nullptr },
+    { &XnZLevel_Generate,      &XnZLevel_StrategyDesc,      nullptr },
+    { &XnParallelStrat_Generate, &XnParallelStrat_StrategyDesc, &XnParallelStrat_CheckPre },
+    { &XnPocket_Generate,      &XnPocket_StrategyDesc,      nullptr },
+    { &XnTrochoid_Generate,    &XnTrochoid_StrategyDesc,    nullptr },
+    { &XnSwarf_Generate,       &XnSwarf_StrategyDesc,       nullptr },
+    { &XnSpiral_Generate,      &XnSpiral_StrategyDesc,      nullptr },
+    { &XnContour_Generate,     &XnContour_StrategyDesc,     nullptr },
+    { &XnFlowline_Generate,    &XnFlowline_StrategyDesc,    nullptr },
+    { &XnRest_Generate,        &XnRest_StrategyDesc,        &XnRest_CheckPre },
+    { &XnMultiAxis_Generate,   &XnMultiAxis_StrategyDesc,   nullptr },
+    { &XnHsm_Generate,         &XnHsm_StrategyDesc,         nullptr },
 };
+
+// ── 族描述符（**借用视图**；进程级寿命） ──────────────────────────────────────
+//
+// @note `desc()` 返回 `nullptr` 的情形**已在登记期判红**（`sRegisterBuiltins`：
+//       `XN_STRAT_FAULT`）⇒ 到达这里的读点**必然**拿到非空指针。此处仍做防御：
+//       判据一旦被绕过（登记路径被改写），返回**空键** ⇒ 查找不命中 ⇒
+//       显式"未实现"/"自相矛盾"，**绝不**解引用空指针。
+static const XnStrategyDesc* sImplDesc(const XnStratImpl* impl)
+{
+    if (impl == nullptr) {
+        return nullptr;
+    }
+    return impl->desc();
+}
+
+/// 族策略键（**唯一来源：族自己的描述符**）。
+static const char* sImplKey(const XnStratImpl* impl)
+{
+    const XnStrategyDesc* d = sImplDesc(impl);
+    return (d != nullptr) ? d->key : "";
+}
 
 /// 注册表容量上限（固定容量 ⇒ 运行期零分配 ⇒ 零异常的前提之一）。
 constexpr int32_t kStratMaxEntries = 128;
@@ -350,7 +394,9 @@ static XnStatus sEnsurePartitionBuiltins(XnPartition* p)
 {
     const int32_t n = static_cast<int32_t>(sizeof(s_impls) / sizeof(s_impls[0]));
     for (int32_t i = 0; i < n; ++i) {
-        const int32_t slot = sFindSlotByKey(s_impls[i].key);
+        /* rev4（W200）：键取自**族自己的描述符**（`desc()->key`）⇒ 核心不再持有
+         * 键串副本 ⇒ 不再需要族头 ⇒ 核心不依赖 Component（D005）。 */
+        const int32_t slot = sFindSlotByKey(sImplKey(&s_impls[i]));
         if (slot < 0) {
             return XN_STRAT_FAULT;       // 内建族不在引擎级键表 ⇒ 注册表自相矛盾
         }
@@ -445,7 +491,9 @@ static const XnStratImpl* sFindImpl(const char* key)
 {
     const int32_t n = static_cast<int32_t>(sizeof(s_impls) / sizeof(s_impls[0]));
     for (int32_t i = 0; i < n; ++i) {
-        if (strcmp(s_impls[i].key, key) == 0) {
+        /* rev4（W200）：键取自**族自己的描述符**（`desc()->key`）——与引擎级键表
+         * 里登记的键**同源**（两者都来自族描述符）⇒ 不会出现"两处键串漂移"。 */
+        if (strcmp(sImplKey(&s_impls[i]), key) == 0) {
             return &s_impls[i];
         }
     }
@@ -806,7 +854,16 @@ extern "C" XnStatus XnStrategy_Run(int32_t part, XnHandle strat, XnHandle op,
     if (impl == nullptr) {
         return XN_NOT_IMPLEMENTED;
     }
-    if (impl->family != d.family) {
+    /* 族归属自洽：登记的族必须与族实现自报的族一致（自相矛盾 ⇒ 显式失败）。
+     * @note rev4（W200）：族归属也改由**族自己的描述符**取（`desc()->family`）
+     *       ⇒ 对内建族二者**恒等**（登记的描述符就是该族描述符的拷贝，族描述符
+     *       本身不可变）⇒ 本判据自 rev4 起是**防御性**判据：它防的是"登记表与
+     *       族实现指向不同描述符"这一未来可能的改动，不是今日的活判据。 */
+    const XnStrategyDesc* implDesc = sImplDesc(impl);
+    if (implDesc == nullptr) {
+        return XN_STRAT_FAULT;              // 族实现不提供描述符 ⇒ 注册表自相矛盾
+    }
+    if (implDesc->family != d.family) {
         return XN_STRAT_FAULT;              // 登记的族与族实现不符 ⇒ 注册表自相矛盾
     }
     /* 族前置条件核对（依赖引擎上下文者在此核对：残料模型是否可用等）。 */

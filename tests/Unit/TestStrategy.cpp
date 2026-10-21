@@ -53,14 +53,26 @@
  *      声明，**不构成公共 API 承诺**，也不改变公共头的 ABI 契约。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Handle.h、
- *           XN/Core/Mem.h、XN/Strategy/ 下的 11 个族契约头 + 注册表 + 通用参数
+ *           XN/Core/Mem.h、XN/Core/Status.h、XN/Core/Store.h、XN/Core/Thread.h、
+ *           XN/Strategy/ 下的 11 个族契约头 + 注册表 + 通用参数
  *  导出:   用例 Unit.StrategyRegistryAllFamilies /
  *          Unit.StrategyDuplicateRegister / Unit.StrategyRunLayoutGuard
  *  不变量: 11 个内建策略键全部可查；同名键不覆盖；失败路径不改写 `*out`；
- *          非有限浮点入参一律 XN_BAD_PARAM
+ *          非有限浮点入参一律 XN_BAD_PARAM；**注册表持有族自己的键对象**
+ *          （键串单源，无第二份真相）
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev7  W200（D-210 ④ / D005×11）：**并入既有用例**（零新增
+ *                    `XN_TEST` 名）三条新判据——
+ *                    ① **键串单源**（指针同一）：注册表持有的键/参数表/族/选项
+ *                       大小/版本必须**就是族描述符的那几个对象** ⇒ 把"核心不
+ *                       复制键串"从注释变成可执行判据（防"核心引族头取宏"回潮）；
+ *                    ② **键 → 族实现绑定**：统一入口 + 本族默认选项 ⇒ 必须返回
+ *                       本族的返回码（三种码互不相同 ⇒ 分派错位/未分派必判红）；
+ *                    ③ **分区路径 + 注册顺序**：建分区并绑定，把此前**从未被
+ *                       执行**的 `sEnsurePartitionBuiltins`（按键反查引擎级槽位）
+ *                       点亮，并钉死 11 个策略实体的**注册顺序**。
  *      2026-10-20  rev6  W73：四个族的**枚举字段**越界值注入（**并入既有用例**，
  *                    不新增用例名）：用 `memcpy` **按位**注入 99（**不写 `= 99`**
  *                    ——那是第二处 UB）⇒ 读枚举判越界的守卫自身不再触发 UB
@@ -88,6 +100,8 @@
 #include "XN/Core/Handle.h"
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
+#include "XN/Core/Store.h"
+#include "XN/Core/Thread.h"
 #include "XN/Strategy/Common.h"
 #include "XN/Strategy/Contour.h"
 #include "XN/Strategy/Flowline.h"
@@ -136,28 +150,91 @@ extern "C" XnStatus XnSpiral_Generate(const void* opts, const XnStratCommon* com
 extern "C" XnStatus XnMultiAxis_Generate(const void* opts, const XnStratCommon* common,
                                           XnHandle op, XnArena* arena, XnToolpath** out);
 
+// ── 族描述符提供者（族实现导出的 C 符号；**未列入公共头**）────────────────────
+// @note **为何在测试里直接声明它们**：族描述符是**导出的 C 符号**（注册表经
+//       `desc()` 函数指针调用它们），可被直接链接调用；公共头只给族特有侧的
+//       数据与缺省，**不含**族入口/描述符 ⇒ 本文件的声明是**测试专用**的外部
+//       声明，**不构成公共 API 承诺**，也不改变公共头的 ABI 契约
+//       （同本文件对 `*_Generate` 的既有做法，见上）。
+// @note **W200 的用途**：断言"注册表持有的键串就是族自己的那个键对象"
+//       （指针同一）⇒ 把"键串单源"从注释变成**可执行**的判据。
+extern "C" const XnStrategyDesc* XnZLevel_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnParallelStrat_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnPocket_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnTrochoid_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnSwarf_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnSpiral_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnContour_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnFlowline_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnRest_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnMultiAxis_StrategyDesc(void);
+extern "C" const XnStrategyDesc* XnHsm_StrategyDesc(void);
+
 namespace {
 
-/// 一条内建策略的登记事实：键 / 族。
+/// 一条内建策略的登记事实：键 / 族 / 族描述符提供者 / 默认选项填充器 /
+/// 统一入口的**预期**返回码。
+///
+/// @note **W200 扩列**：前三列是既有事实；后三列是本波新增的**可执行判据**
+///       所需（族描述符提供者 ＝ 族实现导出的 C 符号；默认选项填充器 ＝ 族特有
+///       缺省填充器；预期返回码 ＝ 该族在统一入口上的**实测**返回码，见下）。
 struct XnStratRow
 {
     const char*   key;    ///< 策略键（与族契约头一致）
     XnStratFamily family; ///< 族归属（与族契约头一致）
+    const XnStrategyDesc* (*desc)(void);  ///< 族描述符提供者（族实现导出的 C 符号）
+    void (*fillOpts)(void*);              ///< 族默认选项填充器（测试专用适配层）
+    XnStatus      runStatus;              ///< 统一入口的**预期**返回码（见下）
 };
 
+/// 族默认选项填充器的**统一适配**（各族签名不同：族特有选项结构体指针）。
+/// @note 适配层放在测试里（**不**改公共头的 `*_DefaultOpts` 签名 ⇒ 零 ABI）。
+void FillZLevelOpts(void* p) { XnZLevel_DefaultOpts(static_cast<XnZLevelOpts*>(p)); }
+void FillParallelOpts(void* p) { XnParallelStrat_DefaultOpts(static_cast<XnParallelStratOpts*>(p)); }
+void FillPocketOpts(void* p) { XnPocket_DefaultOpts(static_cast<XnPocketOpts*>(p)); }
+void FillTrochoidOpts(void* p) { XnTrochoid_DefaultOpts(static_cast<XnTrochoidOpts*>(p)); }
+void FillSwarfOpts(void* p) { XnSwarf_DefaultOpts(static_cast<XnSwarfOpts*>(p)); }
+void FillSpiralOpts(void* p) { XnSpiral_DefaultOpts(static_cast<XnSpiralOpts*>(p)); }
+void FillContourOpts(void* p) { XnContour_DefaultOpts(static_cast<XnContourOpts*>(p)); }
+void FillFlowlineOpts(void* p) { XnFlowline_DefaultOpts(static_cast<XnFlowlineOpts*>(p)); }
+void FillRestOpts(void* p) { XnRest_DefaultOpts(static_cast<XnRestOpts*>(p)); }
+void FillMultiAxisOpts(void* p) { XnMultiAxis_DefaultOpts(static_cast<XnMultiAxisOpts*>(p)); }
+void FillHsmOpts(void* p) { XnHsm_DefaultOpts(static_cast<XnHsmOpts*>(p)); }
+
 /// 11 个内建族（与 `src/Strategy/Strategy.cpp` 的 `s_impls` 一一对应）。
+///
+/// @note **`runStatus` 的口径**（W200 新增，逐族说明，避免"钉了个随手值"）：
+///   - 九个几何族：几何内核未接入（`XN_WITH_XK=OFF`）⇒ 族入口**诚实桩**
+///     ⇒ `XN_NOT_IMPLEMENTED`（**不是** `XN_BAD_PARAM`：族的参数自证已过）。
+///   - `Parallel`：`XnParallelStrat_CheckPre` 判"自动取向要求残料模型可用"
+///     而本次无残料 ⇒ `XN_BAD_PARAM`（缺省 `dirMode = XN_PARALLEL_DIR_AUTO`）。
+///   - `Rest`：`XnRest_CheckPre` 判"残料模型缺失" ⇒ `XN_STRAT_FAULT`
+///     （不按名义余量清根）。
+///   ⇒ 三种码**互不相同** ⇒ 统一入口若分派到**别的**族（或根本没分派出去），
+///     返回码必然对不上 ⇒ 本列因此**能判红**"键 → 族实现绑定"被改坏的情形。
 const XnStratRow kBuiltins[] = {
-    { XN_STRAT_KEY_ZLEVEL,    XN_STRAT_FAMILY_ZLEVEL    },
-    { XN_STRAT_KEY_PARALLEL,  XN_STRAT_FAMILY_PARALLEL  },
-    { XN_STRAT_KEY_POCKET,    XN_STRAT_FAMILY_POCKET    },
-    { XN_STRAT_KEY_TROCHOID,  XN_STRAT_FAMILY_TROCHOID  },
-    { XN_STRAT_KEY_SWARF,     XN_STRAT_FAMILY_SWARF     },
-    { XN_STRAT_KEY_SPIRAL,    XN_STRAT_FAMILY_SPIRAL    },
-    { XN_STRAT_KEY_CONTOUR,   XN_STRAT_FAMILY_CONTOUR   },
-    { XN_STRAT_KEY_FLOWLINE,  XN_STRAT_FAMILY_FLOWLINE  },
-    { XN_STRAT_KEY_REST,      XN_STRAT_FAMILY_REST      },
-    { XN_STRAT_KEY_MULTIAXIS, XN_STRAT_FAMILY_MULTIAXIS },
-    { XN_STRAT_KEY_HSM,       XN_STRAT_FAMILY_HSM       },
+    { XN_STRAT_KEY_ZLEVEL,    XN_STRAT_FAMILY_ZLEVEL,    &XnZLevel_StrategyDesc,
+      &FillZLevelOpts,    XN_NOT_IMPLEMENTED },
+    { XN_STRAT_KEY_PARALLEL,  XN_STRAT_FAMILY_PARALLEL,  &XnParallelStrat_StrategyDesc,
+      &FillParallelOpts,  XN_BAD_PARAM },
+    { XN_STRAT_KEY_POCKET,    XN_STRAT_FAMILY_POCKET,    &XnPocket_StrategyDesc,
+      &FillPocketOpts,    XN_NOT_IMPLEMENTED },
+    { XN_STRAT_KEY_TROCHOID,  XN_STRAT_FAMILY_TROCHOID,  &XnTrochoid_StrategyDesc,
+      &FillTrochoidOpts,  XN_NOT_IMPLEMENTED },
+    { XN_STRAT_KEY_SWARF,     XN_STRAT_FAMILY_SWARF,     &XnSwarf_StrategyDesc,
+      &FillSwarfOpts,     XN_NOT_IMPLEMENTED },
+    { XN_STRAT_KEY_SPIRAL,    XN_STRAT_FAMILY_SPIRAL,    &XnSpiral_StrategyDesc,
+      &FillSpiralOpts,    XN_NOT_IMPLEMENTED },
+    { XN_STRAT_KEY_CONTOUR,   XN_STRAT_FAMILY_CONTOUR,   &XnContour_StrategyDesc,
+      &FillContourOpts,   XN_NOT_IMPLEMENTED },
+    { XN_STRAT_KEY_FLOWLINE,  XN_STRAT_FAMILY_FLOWLINE,  &XnFlowline_StrategyDesc,
+      &FillFlowlineOpts,  XN_NOT_IMPLEMENTED },
+    { XN_STRAT_KEY_REST,      XN_STRAT_FAMILY_REST,      &XnRest_StrategyDesc,
+      &FillRestOpts,      XN_STRAT_FAULT },
+    { XN_STRAT_KEY_MULTIAXIS, XN_STRAT_FAMILY_MULTIAXIS, &XnMultiAxis_StrategyDesc,
+      &FillMultiAxisOpts, XN_NOT_IMPLEMENTED },
+    { XN_STRAT_KEY_HSM,       XN_STRAT_FAMILY_HSM,       &XnHsm_StrategyDesc,
+      &FillHsmOpts,       XN_NOT_IMPLEMENTED },
 };
 
 /// 内建族条数（冻结事实：11 族）。
@@ -500,6 +577,32 @@ XN_TEST(Unit, StrategyRegistryAllFamilies)
         XN_CHECK_TRUE(desc.optsSize > 0);
         XN_CHECK_TRUE(desc.version > 0);
 
+        /* ── W200（D-210 ④ / D005×11）：**键串单源**——注册表持有的必须是
+         * **族自己的那个键对象**（**指针同一**），不是一个内容相同的副本。
+         *
+         * 防的回归：注册表把键串**复制**一份（族头宏或字面量）⇒ 键串双源 ⇒
+         * 键改名要改两处 ⇒ 漏改即"注册表与族实现各说各话"，且**运行期才**发现
+         * （编译期对字符串相等零告警）。更根本的是：核心要拿到键串就得静态
+         * include 族头 ⇒ **核心依赖 Component**（21 篇 §5 第 3 条明文禁止，
+         * G4 门禁 D005 判红 11 项）。
+         *
+         * @note **指针同一**（而非仅内容相等）是本条的全部判据：内容相等只证明
+         *       "没写错字"，证不了"没有第二份真相"。本条因此把"键串单源"从
+         *       注释变成了**可执行**的约束。
+         * @note 描述符的其余字段同样逐项比对：注册表登记的必须是**族描述符本身**
+         *       （键 / 族 / 参数表 / 选项大小 / 版本五项同源），而不是"族描述符
+         *       加上一份核心侧的改写"。 */
+        const XnStrategyDesc* familyDesc = kBuiltins[i].desc();
+        XN_CHECK_TRUE(familyDesc != nullptr);
+        XN_CHECK_TRUE(desc.key == familyDesc->key);
+        XN_CHECK_TRUE(desc.params == familyDesc->params);
+        XN_CHECK_EQ(static_cast<long long>(desc.family),
+                    static_cast<long long>(familyDesc->family));
+        XN_CHECK_EQ(static_cast<long long>(desc.optsSize),
+                    static_cast<long long>(familyDesc->optsSize));
+        XN_CHECK_EQ(static_cast<long long>(desc.version),
+                    static_cast<long long>(familyDesc->version));
+
         /* 参数表：条数为正、选项大小与描述符一致、表以 name == NULL 结尾。
          * 防的回归：参数表少一个 NULL 终止项 ⇒ 读表时越界。 */
         const XnParamDesc* params = nullptr;
@@ -541,6 +644,97 @@ XN_TEST(Unit, StrategyRegistryAllFamilies)
     XN_CHECK_STATUS_EQ(XnStrategy_Find(nullptr, &missing), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnStrategy_Find("has space", &missing), XN_BAD_PARAM);
     XN_CHECK_STATUS_EQ(XnStrategy_Find("w27_key", nullptr), XN_BAD_PARAM);
+
+    /* ── W200：**键 → 族实现**的绑定（统一入口必须分派到**本族**的实现） ──────
+     *
+     * 防的回归：分派表的条目错位（族 A 的行挂上族 B 的实现 / 描述符）⇒ 键仍
+     * 查得到、描述符仍自洽，**但**下刀路时跑的是别的族 ⇒ 轻则参数布局错位
+     * （别的族按自己的字段偏移读宿主选项块），重则产出错的刀路。
+     * 判据：统一入口 + **本族的默认选项** ⇒ 必须返回**本族**的返回码
+     * （`kBuiltins[].runStatus`：九个几何族 ＝ 诚实桩 `XN_NOT_IMPLEMENTED`；
+     * `Parallel` ＝ `XN_BAD_PARAM`（自动取向要残料模型）；`Rest` ＝
+     * `XN_STRAT_FAULT`（残料模型缺失））⇒ 三种码**互不相同** ⇒ 分派到别的族
+     * （别的族先撞布局自证 ⇒ `XN_BAD_PARAM`）或**根本没分派出去**
+     * （`XN_NOT_IMPLEMENTED` 与诚实桩撞码 ⇒ 靠 Parallel/Rest 两族区分）
+     * 时，返回码必然对不上 ⇒ 本条**能判红**。
+     * @note 出参哨兵同查：失败路径**不得**改写 `*out`（含被指内存）。 */
+    {
+        XnArena* arena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+        XnStratCommon common;
+        XN_CHECK_STATUS(XnStratCommon_Default(&common));
+        const XnHandle op = MakeStructurallyValidHandle();
+
+        for (long long i = 0; i < kBuiltinCount; ++i) {
+            XnHandle h = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnStrategy_Find(kBuiltins[i].key, &h));
+
+            alignas(8) unsigned char optsBuf[kOptsBufBytes];
+            memset(optsBuf, 0, sizeof(optsBuf));
+            kBuiltins[i].fillOpts(optsBuf);
+            /* 族默认选项的 `structSize` 必须等于登记的 `optsSize`（布局自证）。 */
+            XnStrategyDesc desc;
+            memset(&desc, 0, sizeof(desc));
+            XN_CHECK_STATUS(XnStrategy_AskDesc(h, &desc));
+            int32_t structSize = 0;
+            memcpy(&structSize, optsBuf, sizeof(structSize));
+            XN_CHECK_EQ(structSize, desc.optsSize);
+
+            ToolpathSentinel s;
+            SentinelInit(&s);
+            const XnStatus st = XnStrategy_Run(XN_HANDLE_PARTITION(h), h, op, &common,
+                                               optsBuf, arena, nullptr, &s.out);
+            XN_CHECK_STATUS_EQ(st, kBuiltins[i].runStatus);
+            XN_CHECK_TRUE(SentinelIntact(&s));
+        }
+    }
+
+    /* ── W200：**分区路径**下的键查找 + 注册顺序 ──────────────────────────────
+     *
+     * 此前本文件**从未绑定分区** ⇒ `XnStrategy_Find` 走的是"引擎级句柄"分支
+     * ⇒ `sEnsurePartitionBuiltins`（内建族**按分区惰性物化**，其内含"按键反查
+     * 引擎级槽位"的读点 —— 正是 W200 改动的那一处）**从未被执行** ⇒ 键串来源
+     * 改错时**无人发现**。⇒ 这里建一个分区并绑定，把那条路径点亮。
+     *
+     * 判据（三条，缺一不可）：
+     * ① 11 个键**逐个**可查（任一反查失败 ⇒ `XN_STRAT_FAULT`"注册表自相矛盾"）；
+     * ② 绑定分区后拿到的是**分区实体句柄**（分区号 ＝ 本分区，**不是**保留的
+     *    引擎级分区号 65535）⇒ 证明 11 个内建族真的被物化了；
+     * ③ 分区里 11 个策略实体的**枚举顺序**（`XnStore_Enumerate` 按槽位号升序）
+     *    必须与 `kBuiltins[]` 的族顺序**逐条一致** ⇒ **注册顺序**被钉死
+     *    （顺序是存档逐字节可复现的前提，`Store.h`"顺序即契约"）。 */
+    {
+        XnContext* ctx = nullptr;
+        XnPartition* part = nullptr;
+        int32_t partId = -1;
+        XN_CHECK_STATUS(XnContext_Create(nullptr, &ctx));
+        XN_CHECK_STATUS(XnStore_CreatePartition(ctx, &part));
+        XN_CHECK_STATUS(XnThread_PartitionId(part, &partId));
+        XN_CHECK_STATUS(XnThread_Bind(part));
+
+        for (long long i = 0; i < kBuiltinCount; ++i) {
+            XnHandle h = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnStrategy_Find(kBuiltins[i].key, &h));
+            XN_CHECK_EQ(static_cast<long long>(XN_HANDLE_PARTITION(h)),
+                        static_cast<long long>(partId));
+            XN_CHECK_TRUE(XN_HANDLE_PARTITION(h) != 65535);   // 不是引擎级保留分区
+        }
+
+        XnHandle ents[16];
+        int32_t nEnts = 0;
+        XN_CHECK_STATUS(XnStore_Enumerate(part, XN_STORE_STRATEGY, ents, 16, &nEnts));
+        XN_CHECK_EQ(nEnts, kBuiltinCount);
+        for (int32_t e = 0; e < nEnts && e < kBuiltinCount; ++e) {
+            XnStrategyDesc d2;
+            memset(&d2, 0, sizeof(d2));
+            XN_CHECK_STATUS(XnStrategy_AskDesc(ents[e], &d2));
+            XN_CHECK_EQ(strcmp(d2.key, kBuiltins[e].key), 0);
+        }
+
+        XnThread_Unbind();
+        XnStore_DestroyPartition(part);
+        XnContext_Destroy(ctx);
+    }
 }
 
 // ── 同名重复登记 ⇒ XN_OVERFLOW，且**原登记不被覆盖** ──────────────────────
