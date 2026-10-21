@@ -4155,6 +4155,294 @@ XN_TEST(Unit, PostNcOutput)
                 XN_CHECK_TRUE(Fnv1a64(rb2.text, static_cast<size_t>(rb2.bytes)) ==
                                Fnv1a64(ra.text, static_cast<size_t>(ra.bytes)));
             }
+        /* ── ㉑ **W165：写出侧旋转字（A/B/C）的三条缺口**（G1 / G2 / G3）────────
+         *
+         * **背景**：W163 查实（`build/wave/w163_jointvalid.md`）坐实三条缺口 ——
+         * **G1**：`AddRotary` 把宿主给的三个关节角**静默截断**到机床的旋转关节数
+         * （机床**没有**旋转关节时更是**零告警丢弃** ⇒ 宿主以为"程序已命令该姿态"、
+         * 实际机床按**控制器当前**位姿走）；**G2**：钻削支路（`BuildCycle`）**不写**
+         * 旋转字 ⇒ 首块即钻孔时 NC 里**零旋转字** ⇒ 机床按控制器当前位姿钻；
+         * **G3**：`jointValid=1` 路径下写出器**逐字采用**宿主的 `a/b/c`、**不施加**
+         * 门面的 α 与机床的 β ⇒ 宿主若没把 α/β 算进自己的 IK ⇒ 坐标与关节角**互相
+         * 不自洽**（W163 实测：刀轴误差 7.681931°、刀尖误差 1.330831 mm）。
+         *
+         * **本节断言**（全部**并入既有用例** ⇒ 零新用例名）：① **G1**：所需旋转
+         * 轴位数 > 机床旋转关节数 ⇒ **报错**（`XN_POST_LIMIT`），**不再静默截断/
+         * 丢弃**；② **G1 边界**：可表达 ⇒ 放行；全零 ⇒ 放行（既有行为零变化）；
+         * ③ **G2**：钻削块与"已发出的旋转模态"**不一致** ⇒ **报错**；一致 ⇒ 放行
+         * 且**钻削块依旧不写旋转字**；④ **G3**：α≠0（或 β≠0）且刀路含
+         * `jointValid=1` ⇒ **恰好一条 WARN**（**每次写出运行只发一次**）且内容
+         * 含"宿主必须保证 `a/b/c` 已在最终系（含 α 与 β）中解出"这条契约。
+         */
+        {
+            /* **台台（T-T）五轴机**：物理串联序 [B][C][X][Y][Z] ⇒ **2 个旋转关节**
+             * ⇒ 写出器的 `RotaryCount` = 2 ⇒ 只写 A/B 两个旋转字。 */
+            XnMachineOpts tt = MakeThreeAxisMachineOpts();
+            tt.name = "W165_TT_2ROT";
+            tt.chain.nJoints = 5;
+            tt.chain.joints[0] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+            tt.chain.joints[1] = MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);
+            tt.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+            tt.chain.joints[3] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+            tt.chain.joints[4] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+            tt.chain.kin = XN_KIN_TABLE_TABLE;
+            XnHandle hTT = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnMachine_Create(partId, &tt, &hTT));
+            XN_REQUIRE_TRUE(hTT != XN_HANDLE_NULL);
+
+            /* ── ① **G1：所需旋转轴位数 > 机床旋转关节数 ⇒ 报错** ────────────────
+             * 机床 2 个旋转关节；宿主给三个非零角 ⇒ 第 3 个旋转**表达不了**
+             * ⇒ 修前**静默截断**（只写 A/B）⇒ 修后**报错**（不静默钳位）。 */
+            {
+                XnToolpath* jtp = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &jtp));
+                XN_REQUIRE_TRUE(jtp != nullptr);
+                XnMove jm = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+                jm.jointValid = 1;
+                jm.a = 11.0;
+                jm.b = 22.0;
+                jm.c = 33.0;
+                XN_CHECK_STATUS(XnToolpath_Push(jtp, &jm));
+                XnPostOpts o = MakePostOpts();
+                o.machine = hTT;
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS_EQ(XnPost_Run(hTT, jtp, &o, arena, &r),
+                                   XN_POST_UNREPRESENTABLE);
+                XN_CHECK_EQ(r.fault, XN_POST_LIMIT);
+            }
+
+            /* ── ② **位置序判据**：首轴为零的**高位角**同样不可表达 ──────────────
+             * `a=0, b=0, c=33`：非零角**个数** = 1 ≤ 2 ⇒ **计数判据会放行** ⇒ 而写
+             * 出口把角数截到 2 ⇒ `C=33` **仍被静默丢弃** ⇒ 位置序判据判"需要轴 3"
+             * ⇒ 3 > 2 ⇒ **报错**（这一条是计数判据**堵不住**的真实丢弃形态）。 */
+            {
+                XnToolpath* jtp = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &jtp));
+                XN_REQUIRE_TRUE(jtp != nullptr);
+                XnMove jm = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+                jm.jointValid = 1;
+                jm.a = 0.0;
+                jm.b = 0.0;
+                jm.c = 33.0;
+                XN_CHECK_STATUS(XnToolpath_Push(jtp, &jm));
+                XnPostOpts o = MakePostOpts();
+                o.machine = hTT;
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS_EQ(XnPost_Run(hTT, jtp, &o, arena, &r),
+                                   XN_POST_UNREPRESENTABLE);
+                XN_CHECK_EQ(r.fault, XN_POST_LIMIT);
+            }
+
+            /* ── ③ **可表达 ⇒ 放行**（两个旋转轴 ⇒ 只写 A/B）─────────────────── */
+            {
+                XnToolpath* jtp = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &jtp));
+                XN_REQUIRE_TRUE(jtp != nullptr);
+                XnMove jm = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+                jm.jointValid = 1;
+                jm.a = 11.0;
+                jm.b = 22.0;
+                jm.c = 0.0;
+                XN_CHECK_STATUS(XnToolpath_Push(jtp, &jm));
+                XnPostOpts o = MakePostOpts();
+                o.machine = hTT;
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(hTT, jtp, &o, arena, &r));
+                XN_CHECK_EQ(r.fault, XN_POST_OK);
+                XN_REQUIRE_TRUE(r.text != nullptr);
+                XN_CHECK_TRUE(strstr(r.text, "A11.000") != nullptr);
+                XN_CHECK_TRUE(strstr(r.text, "B22.000") != nullptr);
+            }
+
+            /* ── ④ **全零 ⇒ 不报错**（三轴机 + `a=b=c=0` ⇒ 既有行为零变化）───────
+             * 三轴机**无旋转关节** ⇒ 所需轴位数 0 ⇒ 不触发容量判据 ⇒ 放行。 */
+            {
+                XnToolpath* jtp = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &jtp));
+                XN_REQUIRE_TRUE(jtp != nullptr);
+                XnMove jm = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+                jm.jointValid = 1;
+                XN_CHECK_STATUS(XnToolpath_Push(jtp, &jm));
+                XnPostOpts o = MakePostOpts();
+                o.machine = hZero;
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(hZero, jtp, &o, arena, &r));
+                XN_CHECK_EQ(r.fault, XN_POST_OK);
+            }
+
+            /* ── ⑤ **G1 的 F-3 形态**：三轴机 + **非零**角 ⇒ 报错（修前**零告警
+             *    丢弃**）───────────────────────────────────────────────────────── */
+            {
+                XnToolpath* jtp = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &jtp));
+                XN_REQUIRE_TRUE(jtp != nullptr);
+                XnMove jm = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+                jm.jointValid = 1;
+                jm.a = 11.0;
+                XN_CHECK_STATUS(XnToolpath_Push(jtp, &jm));
+                XnPostOpts o = MakePostOpts();
+                o.machine = hZero;
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS_EQ(XnPost_Run(hZero, jtp, &o, arena, &r),
+                                   XN_POST_UNREPRESENTABLE);
+                XN_CHECK_EQ(r.fault, XN_POST_LIMIT);
+            }
+
+            /* ── ⑥ **G2：首块即钻孔 ⇒ 报错**（修前：零旋转字、零告警）───────────
+             * 钻削块**不写**旋转字 ⇒ 控制器的初始旋转位姿**不可假定** ⇒ 姿态给不
+             * 出 ⇒ 不可表达。 */
+            {
+                XnToolpath* dtp = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &dtp));
+                XN_REQUIRE_TRUE(dtp != nullptr);
+                XnMove dm = MakeMove(XN_MOVE_DRILL, 10.0, 0.0, -5.0, 800.0, 1);
+                dm.jointValid = 1;
+                dm.a = 11.0;
+                dm.b = 22.0;
+                XN_CHECK_STATUS(XnToolpath_Push(dtp, &dm));
+                XnPostOpts o = MakePostOpts();
+                o.machine = hTT;
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS_EQ(XnPost_Run(hTT, dtp, &o, arena, &r),
+                                   XN_POST_UNREPRESENTABLE);
+                XN_CHECK_EQ(r.fault, XN_POST_LIMIT);
+            }
+
+            /* ── ⑦ **G2：前置旋转字 ⇒ 放行，且钻削块依旧**不写**旋转字** ────────
+             * 模态继承成立 ⇒ **既有产出逐字节不变**（该性质由探针在 HEAD 与本波
+             * 之间逐字节比对；此处断言"放行 + 钻削行无 A/B/C"）。 */
+            {
+                XnToolpath* dtp = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &dtp));
+                XN_REQUIRE_TRUE(dtp != nullptr);
+                XnMove rm = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0, 1);
+                rm.jointValid = 1;
+                rm.a = 11.0;
+                rm.b = 22.0;
+                XnMove dm = MakeMove(XN_MOVE_DRILL, 10.0, 0.0, -5.0, 800.0, 1);
+                dm.jointValid = 1;
+                dm.a = 11.0;
+                dm.b = 22.0;
+                XN_CHECK_STATUS(XnToolpath_Push(dtp, &rm));
+                XN_CHECK_STATUS(XnToolpath_Push(dtp, &dm));
+                XnPostOpts o = MakePostOpts();
+                o.machine = hTT;
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(hTT, dtp, &o, arena, &r));
+                XN_CHECK_EQ(r.fault, XN_POST_OK);
+                XN_REQUIRE_TRUE(r.text != nullptr);
+                XN_CHECK_TRUE(strstr(r.text, "A11.000") != nullptr);
+                XN_CHECK_TRUE(strstr(r.text, "B22.000") != nullptr);
+                /* 钻削行**不含** A/B/C 字（该块**不写**旋转字 ⇒ 靠模态继承） */
+                const char* g81 = strstr(r.text, "G81");
+                XN_REQUIRE_TRUE(g81 != nullptr);
+                bool drillHasRot = false;
+                for (const char* q = g81; (*q != '\0') && (*q != '\n'); ++q) {
+                    if ((*q == 'A') || (*q == 'B') || (*q == 'C')) {
+                        drillHasRot = true;
+                    }
+                }
+                XN_CHECK_TRUE(!drillHasRot);
+            }
+
+            /* ── ⑧ **G2：已发出的姿态与所需姿态**不一致** ⇒ 报错** ─────────────
+             * 前置块写了 A=11/B=22，而钻孔要求 A=0/B=0 ⇒ 模态继承**给不出**所需
+             * 姿态 ⇒ 不可表达（修前：钻孔块照写、机床按 A=11/B=22 钻）。 */
+            {
+                XnToolpath* dtp = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &dtp));
+                XN_REQUIRE_TRUE(dtp != nullptr);
+                XnMove rm = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0, 1);
+                rm.jointValid = 1;
+                rm.a = 11.0;
+                rm.b = 22.0;
+                XnMove dm = MakeMove(XN_MOVE_DRILL, 10.0, 0.0, -5.0, 800.0, 1);
+                dm.jointValid = 1;
+                XN_CHECK_STATUS(XnToolpath_Push(dtp, &rm));
+                XN_CHECK_STATUS(XnToolpath_Push(dtp, &dm));
+                XnPostOpts o = MakePostOpts();
+                o.machine = hTT;
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS_EQ(XnPost_Run(hTT, dtp, &o, arena, &r),
+                                   XN_POST_UNREPRESENTABLE);
+                XN_CHECK_EQ(r.fault, XN_POST_LIMIT);
+            }
+
+            /* ── ⑨ **G3：α≠0 + `jointValid=1` ⇒ 恰好一条 WARN** ─────────────────
+             * 契约：`jointValid=1` 时宿主必须保证 `a/b/c` 已在**最终系**（含 α 与
+             * β）中解出；引擎**不再施加** α/β ⇒ 只**提示**、**不重算、不报错**。 */
+            {
+                XnToolpath* wtp = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &wtp));
+                XN_REQUIRE_TRUE(wtp != nullptr);
+                XnMove w1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+                w1.jointValid = 1;
+                w1.a = 11.0;
+                w1.b = 22.0;
+                XnMove w2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+                w2.jointValid = 1;
+                w2.a = 11.0;
+                w2.b = 22.0;
+                XN_CHECK_STATUS(XnToolpath_Push(wtp, &w1));
+                XN_CHECK_STATUS(XnToolpath_Push(wtp, &w2));
+                /* ① α≠0（机床侧 β=0 ⇒ 不撞"二选一"守卫）⇒ **一条** WARN */
+                XnPostOpts o = MakePostOpts();
+                o.machine = hTT;
+                o.preRotDeg = 30.0;
+                XnDiag_Clear();
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(hTT, wtp, &o, arena, &r));
+                XN_CHECK_EQ(r.fault, XN_POST_OK);
+                XN_CHECK_EQ(CountDiagWarn("jointValid"), 1);   // **两条刀位 ⇒ 仍一条**
+                /* ② α=0 且 β=0 ⇒ 无旋转 ⇒ 契约不适用 ⇒ **零条** WARN */
+                XnPostOpts o0 = MakePostOpts();
+                o0.machine = hTT;
+                XnDiag_Clear();
+                XnPostResult r0;
+                memset(&r0, 0, sizeof(r0));
+                r0.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(hTT, wtp, &o0, arena, &r0));
+                XN_CHECK_EQ(r0.fault, XN_POST_OK);
+                XN_CHECK_EQ(CountDiagWarn("jointValid"), 0);
+                /* ③ WARN **内容**：必须点明"宿主负责在最终系解出 a/b/c"这条契约 */
+                XnDiag_Clear();
+                XnPostResult r1;
+                memset(&r1, 0, sizeof(r1));
+                r1.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(hTT, wtp, &o, arena, &r1));
+                XnDiagRecord recs[8];
+                int32_t nRec = 0;
+                int32_t nDrop = 0;
+                XN_CHECK_STATUS(XnDiag_Read(recs, 8, &nRec, &nDrop));
+                bool sawWarn = false;
+                for (int32_t i = 0; i < nRec; ++i) {
+                    if ((recs[i].level == XN_DIAG_WARN) && (recs[i].msg != nullptr) &&
+                        (strstr(recs[i].msg, "最终系") != nullptr)) {
+                        sawWarn = true;
+                    }
+                }
+                XN_CHECK_TRUE(sawWarn);
+                XnDiag_Clear();
+            }
+        }
         }
 
         XnThread_Unbind();
@@ -4769,6 +5057,7 @@ XN_TEST(Unit, PostNcOutput)
             XN_CHECK_EQ(dNum[0], 4);                    // 圆弧块的 `D` = 有效刀号 4（不是 `D0`）
             XN_CHECK_EQ(dTool[0], 4);
         }
+
     }
 
     XnArena_Destroy(arena);

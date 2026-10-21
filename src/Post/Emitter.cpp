@@ -486,6 +486,9 @@ struct XnEmitter {
     int32_t               subFirstMotion; ///< 子程序内的首个运动块（强制全量）
     double                prevJoints[6]; ///< 上一刀位的关节角（IK 连续性）
     int32_t               nPrev;         ///< `prevJoints` 有效长度
+    double                rotVal[3];     ///< **已发出**的旋转角（A/B/C；最后写出的值）
+    int32_t               rotN;          ///< 已发出的旋转字个数（0..3）
+    int32_t               rotHave;       ///< 旋转位姿是否**已完整发出**（0 = 不可假定）
 };
 
 namespace {
@@ -1276,11 +1279,54 @@ XnStatus AddRotary(XnEmitter* em, XnWordList* l, const XnMove* mv) {
     const XnDialectTable* d = em->dialect;
     double ang[3] = {0.0, 0.0, 0.0};
     int32_t nAng = 0;
+    /* **机床旋转关节数**（0..3；**-1 = 未知**：机床句柄为空或 `XnMachine_Ask`
+     * 失败）——提前取一次：`RotaryCount` 是**纯查询**（只读机床链 ⇒ 无副作用）
+     * ⇒ 与原先在写出口取到的值**逐位同结果**。 */
+    const int32_t nRotCap = RotaryCount(em);
     if (mv->jointValid != 0) {
         ang[0] = mv->a;
         ang[1] = mv->b;
         ang[2] = mv->c;
         nAng = 3;
+        /* ── **G1：容量判据**（W165）─────────────────────────────────────────
+         *
+         * **危害**：宿主给了三个关节角，而机床只有 `nRotCap` 个旋转关节 ⇒ 原先
+         * `nAng = nRotCap` 把多出来的角**静默截断**；`nRotCap == 0` 时更甚 ⇒
+         * `nAng <= 0` ⇒ `return XN_OK` ⇒ **宿主给的角被零告警丢弃**、NC 里**零
+         * 旋转字** ⇒ 宿主以为"程序已命令该姿态"，实际机床按**控制器当前**位姿走 ⇒
+         * 撞机/过切。⇒ 不可表达一律**报错**（铁律：不得静默钳位）。
+         *
+         * **判据（位置序）**：`a/b/c` ↔ 旋转关节 1/2/3（**位置序**，见本函数 IK
+         * 分支的 `ang[nRot] = ir.joints[i]`）⇒ 所需旋转轴位数 = **最高非零角的下标
+         * + 1**（三者全零 ⇒ 0 = "无旋转需求"）。所需轴位数 **> 机床旋转关节数**
+         * ⇒ **不可表达** ⇒ `XN_POST_UNREPRESENTABLE`（`em->fault = XN_POST_LIMIT`
+         * = "运动超出控制器表达/行程能力"；**零新枚举值**）。
+         *
+         * **为什么用"位置"而不是"非零角的个数"**：计数判据（"非零角个数 > 关节
+         * 数"）**漏掉**一类真实丢弃——机床 2 个旋转关节、宿主给 `a=0, b=0, c=45`
+         * ⇒ 非零角个数 = 1 ≤ 2 ⇒ 计数判据**放行** ⇒ 而写出口把 `nAng` 截到 2 ⇒
+         * `C=45` **仍被静默丢弃**（"首轴为零的高位角"正是被丢弃的形态）。位置判据
+         * 判"需要轴 3" ⇒ 3 > 2 ⇒ 报错 ⇒ **该洞被堵上**。且**所需轴位数 ≥ 非零角
+         * 个数**恒成立 ⇒ 位置判据是计数判据的**真超集** ⇒ 计数判据要求的全部
+         * 报错**仍然报错**（只多不少）。
+         *
+         * **全零不报错**：三轴机床上宿主 IK 的合法结果就是 `a=b=c=0` ⇒ 所需轴位数
+         * = 0 ⇒ `0 > nRotCap` 恒假（`nRotCap >= 0`）⇒ 放行 ⇒ **既有行为零变化**。
+         *
+         * **未知容量不判**（`nRotCap < 0`：机床句柄为空 / 询问失败）⇒ 机床有几个
+         * 旋转关节**不可知** ⇒ 判据的前提不成立 ⇒ **不报错**（保持既有行为：写出
+         * A/B/C 三字）⇒ 免得把"不可知"当成"不可表达"。
+         */
+        int32_t need = 0;
+        for (int32_t i = 0; i < 3; ++i) {
+            if (ang[i] != 0.0) {
+                need = i + 1;                  // 位置序：最高非零角 ⇒ 所需轴位数
+            }
+        }
+        if ((nRotCap >= 0) && (need > nRotCap)) {
+            em->fault = XN_POST_LIMIT;
+            return XN_POST_UNREPRESENTABLE;
+        }
     } else {
         if (IsVertical(&mv->axis) != 0) {
             return XN_OK;            // 三轴刀路：无需旋转字
@@ -1330,9 +1376,8 @@ XnStatus AddRotary(XnEmitter* em, XnWordList* l, const XnMove* mv) {
             em->prevJoints[i] = ir.joints[i];
         }
     }
-    int32_t nRot = RotaryCount(em);
-    if ((nRot >= 0) && (nRot < nAng)) {
-        nAng = nRot;
+    if ((nRotCap >= 0) && (nRotCap < nAng)) {
+        nAng = nRotCap;
     }
     if (nAng <= 0) {
         return XN_OK;
@@ -1341,12 +1386,27 @@ XnStatus AddRotary(XnEmitter* em, XnWordList* l, const XnMove* mv) {
         em->fault = XN_POST_DIALECT;
         return XN_POST_UNREPRESENTABLE;
     }
+    /* **记录"已发出的旋转位姿"**（W165 / G2 的模态继承判据用）——记的是**写进 NC
+     * 的那一份**（控制器看得见的），不是"想要"的那一份。 */
+    const int32_t nBefore = l->n;
     AddNum(l, XN_DIALECT_WORD_A, ang[0]);
     if (nAng > 1) {
         AddNum(l, XN_DIALECT_WORD_B, ang[1]);
     }
     if (nAng > 2) {
         AddNum(l, XN_DIALECT_WORD_C, ang[2]);
+    }
+    const int32_t nAdded = l->n - nBefore;
+    if (nAdded == nAng) {
+        for (int32_t i = 0; i < nAng; ++i) {
+            em->rotVal[i] = ang[i];
+        }
+        em->rotN = nAng;
+        em->rotHave = 1;
+    } else {
+        /* 字表溢出 ⇒ **位姿没被完整表达** ⇒ 控制器当前位姿**不可假定**
+         * ⇒ 后续判"模态继承"时一律判"不成立"（保守方向：不静默继承）。 */
+        em->rotHave = 0;
     }
     return XN_OK;
 }
@@ -1523,6 +1583,71 @@ XnStatus BuildArc(XnEmitter* em, const XnMove* mv, XnWordList* l,
     return XN_OK;
 }
 
+/// 判"钻削块的旋转模态继承"是否成立（**该块不写旋转字** ⇒ 控制器沿用上一块
+/// 的旋转位姿 ⇒ 只有"所需姿态 ≡ 已发出位姿"才成立）。
+///
+/// @param[in,out] em 状态机（失败时写 `em->fault`）。
+/// @param[in]     mv 待写出的 Move（只读）。
+/// @return XN_OK（成立） 或 XN_POST_UNREPRESENTABLE（不成立）。
+/// @note **判据**（W165 / G2）：
+///       ① `jointValid == 0`（宿主未给关节角）⇒ 姿态由**刀轴**决定：
+///          - 刀轴**竖直** ⇒ **无旋转需求** ⇒ 模态继承平凡成立 ⇒ 放行（与
+///            `AddRotary` 的"三轴刀路：无需旋转字"**同一口径**）；
+///          - 刀轴**非竖直** ⇒ 需要旋转，而本块**不写**旋转字 ⇒ 模态继承**给不出**
+///            所需姿态 ⇒ **不可表达** ⇒ 报错。**不重算 IK**（宿主可能已把旋转算进
+///            关节角 ⇒ 重算 ⇒ 重复旋转；且重算会改写 `prevJoints` ⇒ 影响后续解）。
+///       ② `jointValid != 0`（宿主给了关节角）⇒ 所需姿态 = `(a, b, c)`（**位置序**）：
+///          - 所需旋转轴位数（**最高非零角下标 + 1**）**> 机床旋转关节数** ⇒ 机床
+///            表达不了 ⇒ 报错（**同 G1 判据**）；
+///          - 机床**无旋转关节**（0 个）⇒ 旋转模态**不适用** ⇒ 放行；
+///          - **从未发出过**旋转字 ⇒ 控制器的初始旋转位姿**不可假定**（本层既有
+///            纪律："控制器的初态不可假定"）⇒ 报错（W163 的 D1：首块即钻孔）；
+///          - 已发出的旋转字与所需姿态**逐轴不相等** ⇒ 模态继承给不出所需姿态 ⇒
+///            报错。
+/// @note **零告警不变**：一致时**一个字都不多写**（本块依旧**不写**旋转字）⇒ 既有
+///       产出**逐字节不变**。
+/// @note **不静默钳位**：不一致时**报错**而非"补写旋转字"或"改用当前位姿"（铁律）。
+XnStatus CheckCycleRotary(XnEmitter* em, const XnMove* mv) {
+    const int32_t nRotCap = RotaryCount(em);          // 0..3；-1 = 未知
+    const int32_t nCap = (nRotCap >= 0) ? ((nRotCap > 3) ? 3 : nRotCap) : 3;
+    if (mv->jointValid == 0) {
+        if (IsVertical(&mv->axis) != 0) {
+            return XN_OK;                             // 无旋转需求 ⇒ 平凡成立
+        }
+        em->fault = XN_POST_LIMIT;
+        return XN_POST_UNREPRESENTABLE;               // 需要旋转而本块不写旋转字
+    }
+    double req[3] = {mv->a, mv->b, mv->c};
+    int32_t need = 0;
+    for (int32_t i = 0; i < 3; ++i) {
+        if (req[i] != 0.0) {
+            need = i + 1;                              // 位置序：最高非零角 ⇒ 所需轴位数
+        }
+    }
+    if ((nRotCap >= 0) && (need > nRotCap)) {
+        em->fault = XN_POST_LIMIT;                    // 机床没有那么多旋转轴
+        return XN_POST_UNREPRESENTABLE;
+    }
+    if (nCap <= 0) {
+        return XN_OK;                                 // 机床无旋转关节 ⇒ 模态不适用
+    }
+    if (em->rotHave == 0) {
+        em->fault = XN_POST_LIMIT;                    // 从未发出旋转字 ⇒ 初态不可假定
+        return XN_POST_UNREPRESENTABLE;
+    }
+    if (em->rotN < nCap) {
+        em->fault = XN_POST_LIMIT;                    // 已发出的位姿不完整
+        return XN_POST_UNREPRESENTABLE;
+    }
+    for (int32_t i = 0; i < nCap; ++i) {
+        if (em->rotVal[i] != req[i]) {
+            em->fault = XN_POST_LIMIT;                // 模态继承给不出所需姿态
+            return XN_POST_UNREPRESENTABLE;
+        }
+    }
+    return XN_OK;
+}
+
 /// 产出固定循环块的字表（只填可从 IR 得到的字）。
 /// @return XN_OK。
 XnStatus BuildCycle(XnEmitter* em, const XnMove* mv, XnWordList* l) {
@@ -1539,6 +1664,25 @@ XnStatus BuildCycle(XnEmitter* em, const XnMove* mv, XnWordList* l) {
     if (capable == 0) {
         em->fault = XN_POST_DIALECT;
         return XN_POST_DIALECT_UNKNOWN;
+    }
+    /* ── **G2：钻削块的旋转模态继承**（W165）────────────────────────────────
+     *
+     * **要害**：`BuildCycle` **不调** `AddRotary` ⇒ 钻削块**本身没有旋转字** ⇒
+     * 控制器**沿用上一块**的旋转位姿 ⇒ 若"所需姿态" ≠ "已发出位姿" ⇒ 机床按
+     * **控制器当前**位姿钻孔 ⇒ **姿态错位 ⇒ 撞机/过切**（W163 的 F-4 / D1：首块
+     * 即钻孔 ⇒ NC 里零旋转字 ⇒ 机床按控制器当前位姿钻）。
+     *
+     * **处置**：**报错（条件式）**，**不补写**旋转字 ⇒ ① 一致时**模态继承成立**
+     * ⇒ **既有产出逐字节不变**（"有前置旋转字"的情形保持原样）；② 不一致时 ⇒
+     * **不可表达** ⇒ `XN_POST_UNREPRESENTABLE`（`em->fault = XN_POST_LIMIT`）。
+     *
+     * **置于任何落笔之前**（本函数只往**本地**字表 `l` 追加，块尚未产出）⇒ 失败
+     * 时**块数不增、文本逐字节不变**。 */
+    {
+        const XnStatus rst = CheckCycleRotary(em, mv);
+        if (!XN_SUCCEEDED(rst)) {
+            return rst;
+        }
     }
     for (int32_t i = 0; d->cycleDrillWords[i].word != XN_DIALECT_WORD_NONE ||
                         (d->cycleDrillWords[i].text != nullptr); ++i) {

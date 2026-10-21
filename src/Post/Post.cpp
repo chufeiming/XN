@@ -514,9 +514,15 @@ XnStatus RunPostCore(XnHandle mach, const XnToolpath* tp, const XnPostOpts* opts
      *    行为一字不变）。
      * ⑨ **rev9 / W135 新增覆盖**：**工件坐标系旋转角**的"二选一"守卫（见下）。
      */
+    /* **机床侧工件系旋转角 β**（`XnMachine.wcs.rotary`）——G3 的告警要用它。
+     * 取值口径与上方"二选一"守卫**同源**（同一次 `XnMachine_Ask`）⇒ 两处判据
+     * **不会读到不同的值**；无机床 / 询问失败 ⇒ β = 0（**不可知**按"无旋转"处置：
+     * 机床句柄为空的路径上 β 本就无从取得 ⇒ 不据此发告警）。 */
+    double betaRot = 0.0;
     if (machine != XN_HANDLE_NULL) {
         XnMachine machAttrs;
         if (XN_SUCCEEDED(XnMachine_Ask(machine, &machAttrs))) {
+            betaRot = machAttrs.wcs.rotary;
             /* **既有守卫（rev8 / W113' / D-157）**：判据与错误码**一字未动**
              * （D-102 ①）——本波只是把它从"与 `Ask` 成功**并列**"改为"**在 `Ask`
              * 成功之内**"，以便复用同一次读取机床侧属性；语义**完全相同**。 */
@@ -650,6 +656,9 @@ XnStatus RunPostCore(XnHandle mach, const XnToolpath* tp, const XnPostOpts* opts
     // **失败路径不改写调用方出参**（不写 `res->fault` / `res->text` …）：取不到
     // 条目 ⇒ 不可表达 ⇒ 如实返回状态码。
     int32_t nStation = 0;
+    /* **刀路里是否含 `jointValid = 1` 的刀位**（G3 的告警判据用）——与工位计数
+     * **同一次遍历**（按索引升序 ⇒ 遍历顺序无关，计数与顺序无关）⇒ **零额外遍历**。 */
+    int32_t nJointValid = 0;
     {
         const int32_t nProbe = XnToolpath_Count(tp);
         for (int32_t i = 0; i < nProbe; ++i) {
@@ -663,7 +672,41 @@ XnStatus RunPostCore(XnHandle mach, const XnToolpath* tp, const XnPostOpts* opts
             if (sEnumRaw(mv->link) == XN_LINK_STATION) {
                 ++nStation;
             }
+            if (mv->jointValid != 0) {
+                ++nJointValid;
+            }
         }
+    }
+    /* ── **G3：`jointValid = 1` 路径的 α/β 契约 ⇒ 一条 WARN**（W165）──────────
+     *
+     * **事实**：写出器在 `jointValid == 1` 时**逐字采用**宿主给的 `a/b/c`
+     * （`Emitter.cpp` 的 `AddRotary`）⇒ **不施加**门面的 α（`preRotDeg`）与机床的
+     * β（`wcs.rotary`）⇒ 宿主若**没有**把 α/β 算进自己的 IK ⇒ NC 的坐标与关节角
+     * **互相不自洽**（W163 实测：刀轴夹角误差 7.681931°、刀尖位置误差 1.330831 mm）。
+     *
+     * **处置**：**契约化 + 可观测**——**不重算**（宿主可能已把 α/β 算进 IK ⇒ 重算 ⇒
+     * 重复旋转；W135 踩过同类的坑）、**不报错**（宿主把 β 算进 IK 后仍会把 β≠0 传
+     * 进来 ⇒ 报错会打断**合法**用法）⇒ 只**发一条 WARN**，把"宿主必须保证 `a/b/c`
+     * 已在**最终系**（含 α 与 β）中解出；引擎**不再施加** α/β"这条契约**显式交给
+     * 宿主**。
+     *
+     * **落点**：**门面**（`RunPostCore`）——① 门面**才**知道 α（`opts->preRotDeg`）
+     * 与 β（机床 `wcs.rotary`）⇒ 写出器**看不到** α（`XnEmitterOpts` 无该字段 ⇒
+     * 加字段 = 公共头 ABI 变更 ⇒ 禁）；② 两个公开入口**共用**本函数 ⇒ **每次运行
+     * 只发一条**；③ 门面已有**按索引升序**遍历刀路的现成循环 ⇒ 零额外遍历。
+     *
+     * **不发**：α 与 β **同时**为零 ⇒ 无旋转 ⇒ 契约不适用；刀路里**无**
+     * `jointValid = 1` 的刀位 ⇒ 写出器走自己的 IK 路径（那条路径**会**施加 α/β）。
+     *
+     * **置于写出之前**：契约提示与本次运行成败**无关**（宿主拿到的程序若与关节角
+     * 不自洽，责任在宿主的 IK）⇒ 即使后续写出失败，提示也**照发**（诊断不是出参）。
+     */
+    if ((nJointValid != 0) && ((opts->preRotDeg != 0.0) || (betaRot != 0.0))) {
+        XnDiag_Record(XN_DIAG_WARN, XN_OK,
+                      "后处理：刀路含 jointValid=1 的刀位且工件系存在旋转"
+                      "（门面 preRotDeg 或机床 wcs.rotary 非零）⇒ 写出器**逐字采用**"
+                      "宿主给的 a/b/c、**不再施加** α/β ⇒ 宿主必须保证 a/b/c 已在"
+                      "**最终系**（含 α 与 β）中解出，否则 NC 坐标与关节角不自洽");
     }
     // ── **工件坐标系号（`opts->wcsIndex`）真被消费并真被写出**（rev3）──────
     //
