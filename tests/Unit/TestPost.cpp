@@ -4186,7 +4186,7 @@ XN_TEST(Unit, PostNcOutput)
          * 含"宿主必须保证 `a/b/c` 已在最终系（含 α 与 β）中解出"这条契约。
          */
         {
-            /* **台台（T-T）五轴机**：物理串联序 [B][C][X][Y][Z] ⇒ **2 个旋转关节**
+            /* **台台（T-T）五轴机**：物理串联序 [旋1][旋2][X][Y][Z] ⇒ **2 个旋转关节**
              * ⇒ 写出器的 `RotaryCount` = 2 ⇒ 只写 A/B 两个旋转字。 */
             XnMachineOpts tt = MakeThreeAxisMachineOpts();
             tt.name = "W165_TT_2ROT";

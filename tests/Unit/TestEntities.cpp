@@ -770,7 +770,7 @@ XN_TEST(Unit, MachineChainConsistency)
     XN_CHECK_STATUS(XnMachine_Create(fx.id, &m, &h));
     XN_CHECK_TRUE(XnHandle_Valid(h) != 0);
 
-    /* 台台（T-T）：两个摆动工作台轴**全在平移块之前**（物理序 [B][C][X][Y][Z]）。 */
+    /* 台台（T-T）：两个摆动工作台轴**全在平移块之前**（物理序 [旋1][旋2][X][Y][Z]）。 */
     XnMachineOpts tt = BaseMachineOpts();
     tt.chain.nJoints = 5;
     tt.chain.joints[0] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);

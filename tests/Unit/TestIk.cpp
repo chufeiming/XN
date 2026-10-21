@@ -308,7 +308,7 @@ XnMachineOpts ThreeAxisOpts()
     return o;
 }
 
-/// 构造合法的台台（T-T）五轴机：物理串联序 [B][C][X][Y][Z]。
+/// 构造合法的台台（T-T）五轴机：物理串联序 [旋1][旋2][X][Y][Z]。
 /// @note 旋转轴**全在平移块之前**（`Machine.h` rev2 勘误：关节序列 = 物理
 ///       串联序；T-T 双摆台的旋转轴在 X/Y/Z **之下**）。
 XnMachineOpts TableTableOpts()
@@ -864,7 +864,7 @@ XN_TEST(Unit, IkBatchPathLongToolpathStackSafety)
             ++nRot;
         }
     }
-    XN_CHECK_EQ(nRot, 2);                              // T-T：`[B][C][X][Y][Z]`
+    XN_CHECK_EQ(nRot, 2);                              // T-T：`[旋1][旋2][X][Y][Z]`
     XN_CHECK_EQ(kIkBlockSize, 32);                     // 块缓冲容量（与实现同值）
 
     /* 档位覆盖：{1, 31, 32} = 块内（含边界 32）；{33, 100, 10000} = **跨块**

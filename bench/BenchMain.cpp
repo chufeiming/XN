@@ -265,7 +265,7 @@ XnMachineOpts ThreeAxisOpts()
     return o;
 }
 
-/// T-T 五轴机：物理串联序 [B][C][X][Y][Z]（旋转轴全在平移块**之下**）。
+/// T-T 五轴机：物理串联序 [旋1][旋2][X][Y][Z]（旋转轴全在平移块**之下**）。
 XnMachineOpts TableTableOpts()
 {
     XnMachineOpts o;
