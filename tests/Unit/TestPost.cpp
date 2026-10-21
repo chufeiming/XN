@@ -80,6 +80,14 @@
  *      （模态判据不含刀号 ⇒ 换刀**不触发**补偿字重发 ⇒ 换刀后控制器的补偿寄存器
  *      **停留在旧值** ⇒ **程序与刀路不一致 ⇒ 实际过切**）⇒ **正文 ⑳ 段**。
  *
+ *      ㉒ **偏置非零 ⇒ 一条 WARN 诊断**（rev19，W183，D-203 的门面侧）：门面把
+ *      `opts->wcsShift` **烘进 NC 坐标**，而**程序里不含偏置数值**（**设计如此** ⇒
+ *      偏置由控制器侧承担）⇒ 但**程序是否声明工件坐标系**由 `wcsIndex` 决定 ⇒
+ *      ① `wcsIndex > 0`（**又声明**）⇒ 控制器侧**该档位**偏置若非零 ⇒ **偏两遍 ⇒
+ *      实际过切**；② `wcsIndex <= 0`（**未声明**）⇒ 坐标系**由机床当前激活状态决
+ *      定** ⇒ **各发一条 WARN**（**检出 ≠ 失败** ⇒ 返回码仍 `XN_OK`；**零产出变
+ *      化**、**零误拒**）⇒ **正文 ㉒ 段**。
+ *
  *      **契约缺口（现象 → 依据 → 处置 → 待裁）**：
  *      ① 现象——`XnModal_Join` 在冻结签名内**永远判不可合并**：共线判据需要"段起点"，
  *         而 `XnMove` 只带终点，起点在签名内不可得 ⇒ 共线不可证明 ⇒ 拒绝合并。
@@ -121,6 +129,16 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev19 **W183：偏置非零 ⇒ 一条 WARN 诊断**（D-203 的门面侧）——
+ *                    并入既有用例 `Unit.PostNcOutput`（**未新增用例名**），补 ㉒ 段：
+ *                    ① `wcsIndex > 0` ＋ 偏置非零 ⇒ **恰好一条** WARN（文本含『偏
+ *                    置』『档位』『过切』）；② `wcsIndex <= 0` ＋ 偏置非零 ⇒ **恰好一
+ *                    条** WARN（文本含『偏置』『坐标系』『激活』）；**两条文本互斥**
+ *                    ⇒ **可 grep 区分**（防假绿）；**偏置为零 ⇒ 恒 0 条**（防噪声）；
+ *                    不可表达的号 ⇒ 仍 `XN_BAD_PARAM` ＋ 诊断 0 条 ＋ `res` 逐字节
+ *                    未改写；**NC 文本零变化**（偏置烘进坐标 ⇒ 与『点已平移、不给偏
+ *                    置』的那份**逐字节相同**）；**确定性**（P6：两次 ⇒ 条数与文本
+ *                    逐字节相同 ⇒ **每次运行恰好一条**，**不逐 Move 发**）。
  *      2026-10-21  rev18 **W177：盒式头「说明」段去重压缩（纯注释、零行为变化、零 ABI）**
  *                    ——同一事实的重复表述合并为**判据索引**（保留"为何"与段号指针）
  *                    ⇒ 盒末 368 行（L011 扫描窗口余量 32）；**历史条目 rev1–rev17 一字
@@ -5248,6 +5266,236 @@ XN_TEST(Unit, PostNcOutput)
             XN_CHECK_EQ(dTool[0], 4);
         }
 
+    }
+
+    /* ── ㉒ **偏置非零 ⇒ 一条 WARN 诊断**（W183，D-203 的门面侧）─────────────────
+     *
+     * **背景（W181 查实）**：门面把 `opts->wcsShift` **烘进 NC 坐标**，而**程序里不含
+     * 偏置数值**（全仓无偏置写入命令；方言表亦无 per-slot 偏置字段）⇒ **偏置数值由
+     * 控制器侧承担**（**设计如此**，非缺陷）⇒ 但**程序是否声明工件坐标系**由
+     * `wcsIndex` 决定 ⇒ 这与"控制器侧那一档的偏置是不是零"**耦合**：
+     *   * **① `wcsIndex > 0`（程序**又声明**了工件坐标系）** ⇒ 控制器侧**该档位**的
+     *     偏置若非零 ⇒ 偏置**被算两遍** ⇒ **实际过切**（XN **检测不到**：单档模型
+     *     ⇒ 无 per-slot 概念）；
+     *   * **② `wcsIndex <= 0`（程序**未声明**工件坐标系）** ⇒ 坐标系**由机床当前激活
+     *     状态决定** ⇒ 程序与刀路是否一致**取决于机床当前设置**。
+     *
+     * **处置口径**：**检出 ≠ 失败** ⇒ 返回码仍 `XN_OK`；**零产出变化**（NC 文本逐
+     * 字节不变）；**零误拒**（**不新增错误码**、**不自动修正运动**）。
+     *
+     * **判别力（D1–D7）**：㉒.1 ① ⇒ **恰好一条** WARN ＋ 文本命中「偏置」「档位」
+     * 「过切」；㉒.2 ② ⇒ **恰好一条** WARN ＋ 文本命中「偏置」「坐标系」「激活」；
+     * **两条文本互斥**（① 不含「激活」、② 不含「过切」「档位」）⇒ **可 grep 区分**
+     * ⇒ **防假绿**（只判"条数 > 0"会被别处的 WARN 蒙混）；㉒.3 **偏置为零 ⇒ 恒 0 条**
+     * （防噪声）；㉒.4 **不可表达的号 ⇒ 仍 `XN_BAD_PARAM`** ＋ 诊断 0 条 ＋ `res`
+     * **逐字节未改写**；㉒.5 **NC 文本零变化**（把偏置**直接写进刀路点**、不给偏置
+     * ⇒ 两份程序**逐字节相同** ⇒ 诊断是**纯旁路输出**、偏置确实**烘进坐标**）；
+     * ㉒.6 **确定性**（P6：同输入连跑两次 ⇒ 诊断条数与文本**逐字节相同** ⇒ **每次
+     * 运行恰好一条**，**不逐 Move 发**）。
+     */
+    {
+        XnDiagRecord recs[8];
+        int32_t nRec = 0;
+        int32_t nDrop = 0;
+
+        /* ── ㉒.1 ① `wcsIndex > 0` ＋ 偏置非零 ⇒ **恰好一条** WARN（文本可 grep）─ */
+        {
+            XnDiag_Clear();
+            XnPostOpts o = MakePostOpts();
+            o.wcsIndex = 2;                           // G55 ⇒ 程序**又声明**工件坐标系
+            o.wcsShift[0] = 10.0;                     // 偏置非零
+            XnPostResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r));
+            XN_CHECK_EQ(r.fault, XN_POST_OK);         // **检出 ≠ 失败** ⇒ 仍成功
+            XN_REQUIRE_TRUE(r.text != nullptr);
+            XN_CHECK_STATUS(XnDiag_Read(recs, 8, &nRec, &nDrop));
+            XN_CHECK_EQ(nRec, 1);                    // **恰好一条**（不多不少）
+            XN_REQUIRE_TRUE(nRec >= 1);
+            XN_REQUIRE_TRUE(recs[0].msg != nullptr);
+            XN_CHECK_EQ(recs[0].level, XN_DIAG_WARN);
+            XN_CHECK_EQ(recs[0].status, XN_OK);      // WARN 级 ⇒ status 恒为 XN_OK
+            XN_CHECK_TRUE(strstr(recs[0].msg, "偏置") != nullptr);
+            XN_CHECK_TRUE(strstr(recs[0].msg, "档位") != nullptr);
+            XN_CHECK_TRUE(strstr(recs[0].msg, "过切") != nullptr);
+            XN_CHECK_TRUE(strstr(recs[0].msg, "又声明了") != nullptr);
+            /* 与 ② 互斥（**可 grep 区分** ⇒ 防假绿）。 */
+            XN_CHECK_TRUE(strstr(recs[0].msg, "激活") == nullptr);
+            XN_NOTE("W183 wcs-warn：①（wcsIndex>0 ＋ 偏置非零）⇒ 恰好 1 条 WARN"
+                    "（文本含『偏置』『档位』『过切』，不含『激活』）");
+        }
+
+        /* ── ㉒.2 ② `wcsIndex <= 0` ＋ 偏置非零 ⇒ **恰好一条** WARN（另一条文本）─ */
+        {
+            XnDiag_Clear();
+            XnPostOpts o = MakePostOpts();
+            o.wcsIndex = 0;                           // 用机床默认 ⇒ **不写**选择命令
+            o.wcsShift[0] = 10.0;                     // 偏置非零
+            XnPostResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r));
+            XN_CHECK_EQ(r.fault, XN_POST_OK);         // **检出 ≠ 失败** ⇒ 仍成功
+            XN_REQUIRE_TRUE(r.text != nullptr);
+            XN_CHECK_STATUS(XnDiag_Read(recs, 8, &nRec, &nDrop));
+            XN_CHECK_EQ(nRec, 1);                    // **恰好一条**（不多不少）
+            XN_REQUIRE_TRUE(nRec >= 1);
+            XN_REQUIRE_TRUE(recs[0].msg != nullptr);
+            XN_CHECK_EQ(recs[0].level, XN_DIAG_WARN);
+            XN_CHECK_EQ(recs[0].status, XN_OK);
+            XN_CHECK_TRUE(strstr(recs[0].msg, "偏置") != nullptr);
+            XN_CHECK_TRUE(strstr(recs[0].msg, "坐标系") != nullptr);
+            XN_CHECK_TRUE(strstr(recs[0].msg, "激活") != nullptr);
+            XN_CHECK_TRUE(strstr(recs[0].msg, "未声明") != nullptr);
+            /* 与 ① 互斥（**可 grep 区分** ⇒ 防假绿）。 */
+            XN_CHECK_TRUE(strstr(recs[0].msg, "过切") == nullptr);
+            XN_CHECK_TRUE(strstr(recs[0].msg, "档位") == nullptr);
+            /* 负数与 0 同义（"用机床默认"）⇒ 同一条诊断。 */
+            XnDiag_Clear();
+            o.wcsIndex = -5;
+            XnPostResult r2;
+            memset(&r2, 0, sizeof(r2));
+            r2.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r2));
+            XN_CHECK_STATUS(XnDiag_Read(recs, 8, &nRec, &nDrop));
+            XN_CHECK_EQ(nRec, 1);
+            XN_NOTE("W183 wcs-warn：②（wcsIndex<=0 ＋ 偏置非零）⇒ 恰好 1 条 WARN"
+                    "（文本含『偏置』『坐标系』『激活』，不含『过切』『档位』）");
+        }
+
+        /* ── ㉒.3 **偏置为零 ⇒ 恒 0 条**（防噪声；D4'）───────────────────────── */
+        {
+            const int32_t idx[4] = {0, 1, 2, 54};
+            for (int32_t k = 0; k < 4; ++k) {
+                XnDiag_Clear();
+                XnPostOpts o = MakePostOpts();
+                o.wcsIndex = idx[k];
+                XnPostResult r;
+                memset(&r, 0, sizeof(r));
+                r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r));
+                XN_CHECK_EQ(r.fault, XN_POST_OK);
+                XN_CHECK_STATUS(XnDiag_Read(recs, 8, &nRec, &nDrop));
+                XN_CHECK_EQ(nRec, 0);                // 偏置为零 ⇒ **恒 0 条**
+            }
+            XN_NOTE("W183 wcs-warn：偏置为零（wcsIndex ∈ {0,1,2,54}）⇒ 恒 0 条诊断");
+        }
+
+        /* ── ㉒.4 **不可表达的号 ⇒ 仍 `XN_BAD_PARAM`** ＋ 诊断 0 条 ＋ `res` 未改写 ─ */
+        {
+            XnDiag_Clear();
+            XnPostOpts o = MakePostOpts();
+            o.wcsIndex = 1000;                        // 超过 G 代码号上界
+            o.wcsShift[0] = 10.0;                     // 偏置非零（**不改变**可表达性判据）
+            XnPostResult r;
+            memset(&r, 0, sizeof(r));
+            r.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            const int32_t kFaultSentinel = 0x5A5A5A5A;
+            memcpy(&r.fault, &kFaultSentinel, sizeof(kFaultSentinel));
+            r.nBlocks = 0x5A5A5A5A;
+            r.nLines = 0x5A5A5A5A;
+            r.nModalSaved = 0x5A5A5A5A;
+            r.bytes = 0x5A5A5A5A;
+            r.text = res.text;                       // 哨兵（借用视图）
+            XN_CHECK_STATUS_EQ(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, &r),
+                               XN_BAD_PARAM);
+            int32_t faultRaw = 0;
+            memcpy(&faultRaw, &r.fault, sizeof(faultRaw));
+            XN_CHECK_EQ(faultRaw, kFaultSentinel);   // **逐字节未改写**
+            XN_CHECK_EQ(r.nBlocks, 0x5A5A5A5A);
+            XN_CHECK_EQ(r.nLines, 0x5A5A5A5A);
+            XN_CHECK_EQ(r.nModalSaved, 0x5A5A5A5A);
+            XN_CHECK_EQ(r.bytes, 0x5A5A5A5A);
+            XN_CHECK_TRUE(r.text == res.text);
+            XN_CHECK_STATUS(XnDiag_Read(recs, 8, &nRec, &nDrop));
+            XN_CHECK_EQ(nRec, 0);                    // 失败路径**不发**诊断（不误导）
+            XN_NOTE("W183 wcs-warn：不可表达的号 ⇒ 仍 XN_BAD_PARAM ＋ 诊断 0 条 ＋ "
+                    "`res` 逐字节未改写");
+        }
+
+        /* ── ㉒.5 **NC 文本零变化**：偏置**烘进坐标** ⇒ 诊断是**纯旁路输出** ─── */
+        {
+            /* 同一段**两点**刀路：① 偏置 (10,0,0) ＋ 点 (0,0,0)/(10,0,0)；
+               ② 偏置零 ＋ 点 (10,0,0)/(20,0,0) ⇒ 两次的**最终坐标相同**
+               ⇒ 两份程序必须**逐字节相同**（诊断**不改** NC 文本）。 */
+            XnToolpath* pt = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &pt));
+            XN_REQUIRE_TRUE(pt != nullptr);
+            XnMove q0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+            XnMove q1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 2);
+            XN_CHECK_STATUS(XnToolpath_Push(pt, &q0));
+            XN_CHECK_STATUS(XnToolpath_Push(pt, &q1));
+            XnToolpath* pt2 = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &pt2));
+            XN_REQUIRE_TRUE(pt2 != nullptr);
+            XnMove s0 = MakeMove(XN_MOVE_RAPID, 10.0, 0.0, 0.0, 0.0, 1);
+            XnMove s1 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 2);
+            XN_CHECK_STATUS(XnToolpath_Push(pt2, &s0));
+            XN_CHECK_STATUS(XnToolpath_Push(pt2, &s1));
+
+            XnDiag_Clear();
+            XnPostOpts oA = MakePostOpts();
+            oA.wcsIndex = 2;
+            oA.wcsShift[0] = 10.0;                    // 偏置非零 ⇒ **发** WARN
+            XnPostResult rA;
+            memset(&rA, 0, sizeof(rA));
+            rA.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, pt, &oA, arena, &rA));
+            XN_CHECK_STATUS(XnDiag_Read(recs, 8, &nRec, &nDrop));
+            XN_CHECK_EQ(nRec, 1);                     // 这一侧**确实**发了诊断
+            XN_REQUIRE_TRUE(rA.text != nullptr);
+
+            XnDiag_Clear();
+            XnPostOpts oB = MakePostOpts();
+            oB.wcsIndex = 2;                          // 偏置零 ⇒ **不发**诊断
+            XnPostResult rB;
+            memset(&rB, 0, sizeof(rB));
+            rB.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+            XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, pt2, &oB, arena, &rB));
+            XN_CHECK_STATUS(XnDiag_Read(recs, 8, &nRec, &nDrop));
+            XN_CHECK_EQ(nRec, 0);
+            XN_REQUIRE_TRUE(rB.text != nullptr);
+            XN_CHECK_EQ(rA.bytes, rB.bytes);           // 字节数相同
+            XN_CHECK_EQ(memcmp(rA.text, rB.text, static_cast<size_t>(rA.bytes)), 0);
+            XN_NOTE("W183 wcs-warn：偏置烘进坐标 ⇒ 与『点已平移、不给偏置』的那份程序"
+                    "**逐字节相同** ⇒ 诊断是**纯旁路输出**");
+        }
+
+        /* ── ㉒.6 **确定性**（P6）：同输入连跑两次 ⇒ 条数与文本**逐字节相同** ─── */
+        {
+            char msg1[256];
+            char msg2[256];
+            memset(msg1, 0, sizeof(msg1));
+            memset(msg2, 0, sizeof(msg2));
+            XnPostResult r1;
+            XnPostResult r2;
+            for (int32_t k = 0; k < 2; ++k) {
+                XnDiag_Clear();
+                XnPostOpts o = MakePostOpts();
+                o.wcsIndex = 2;
+                o.wcsShift[0] = 10.0;
+                XnPostResult* rr = (k == 0) ? &r1 : &r2;
+                memset(rr, 0, sizeof(*rr));
+                rr->structSize = static_cast<int32_t>(sizeof(XnPostResult));
+                XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tp, &o, arena, rr));
+                XN_CHECK_STATUS(XnDiag_Read(recs, 8, &nRec, &nDrop));
+                XN_CHECK_EQ(nRec, 1);                 // **每次运行恰好一条**
+                XN_REQUIRE_TRUE(nRec >= 1);
+                XN_REQUIRE_TRUE(recs[0].msg != nullptr);
+                if (k == 0) {
+                    strncpy(msg1, recs[0].msg, sizeof(msg1) - 1);
+                } else {
+                    strncpy(msg2, recs[0].msg, sizeof(msg2) - 1);
+                }
+            }
+            XN_CHECK_EQ(strcmp(msg1, msg2), 0);       // 诊断文本**逐字节相同**
+            XN_CHECK_EQ(r1.bytes, r2.bytes);
+            XN_REQUIRE_TRUE(r1.text != nullptr);
+            XN_REQUIRE_TRUE(r2.text != nullptr);
+            XN_CHECK_EQ(memcmp(r1.text, r2.text, static_cast<size_t>(r1.bytes)), 0);
+            XN_NOTE("W183 wcs-warn：同输入连跑两次 ⇒ 诊断条数/文本与 NC 均**逐字节相同**");
+        }
     }
 
     XnArena_Destroy(arena);
