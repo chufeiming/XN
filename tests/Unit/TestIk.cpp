@@ -97,6 +97,26 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev9  W205（D-212 ② 第一步）：**增量路径
+ *                    `XnIk_SolveIncremental` 的三处契约断言**——**并入既有用例**
+ *                    （`Unit.IkFkIkRoundTrip` 的断言体 `RunIncrementalRotationStep`
+ *                    ＋ `Unit.IkFailureContract` 的断言体 `RunIncrementalTravelLimit`），
+ *                    **未新增用例名**、**未新建测试文件**、**未改
+ *                    `tests/Framework/TestMain.cpp`**：
+ *                    ① **D-ω1（伪逆漏乘 `Aᵀ`）**——旋转增量必须落在**正确的
+ *                    关节**（残余绕 joint1（X）⇒ 增量落 joint1，且 joint0（Y）
+ *                    **分毫不动**）；改前恰好相反（落在 joint0、`appliedJ1 = 0`）；
+ *                    ② **D-ω2（弧度当度）**——**量纲比**（需要的转角 ÷ 实际施加
+ *                    的转角）＝ **1.0**；改前是 **57.29578**（＝180/π）；
+ *                    ③ **D-ω3（关节行程）**——超行程输入（X = 900 mm，限 ±500）
+ *                    ⇒ 增量入口**报错**且与主路径**同款既有错误码**
+ *                    `XN_MACH_LIMIT`（改前是 **`XN_OK`** ＋ `joints[2] = 900`
+ *                    ⇒ 报成功却不可执行 ⇒ 违反公共头不变量「超限解一律报错而
+ *                    不裁剪」）；且**不裁剪**、行程内的合法输入**不被误伤**
+ *                    （X = 499 ⇒ 仍 `XN_OK` 且关节值 499）。
+ *                    ④ **结果自洽**：增量解过**公开** `XnIk_VerifyFk` 的 FK 往返
+ *                    校核（刀轴误差 <= 1e-8 度：改前 ≈ 完整残余 ⇒ 判红；位置误差
+ *                    <= 1e-6 mm：平移步是**精确线性解** ⇒ 两边都 ≈ 0）。
  *      2026-10-21  rev8  W126 / D-161 ①：**批量路径的逐元素版本头校核**——
  *                    **并入既有用例**（`Unit.IkFailureContract` 的断言体
  *                    `RunNonFiniteInputRejected` 的第 ⑳ 段），**未新增用例名**、
@@ -503,6 +523,19 @@ double LinSolveFkRoundTrip(XnHandle mach, int32_t nRot, const XnVec3& target)
 ///       清单**是全仓共享文件（W49 / W50 同在改），新增用例须改它 ⇒ 会与在飞
 ///       组员撞写。本组**不跨组改文件**，故把断言并入已登记的失败契约用例。
 void RunNonFiniteInputRejected(XnTestPartition& fx);
+
+/// W205（D-ω1 ＋ D-ω2）：增量路径**旋转步**的断言体（由 `Unit.IkFkIkRoundTrip` 调用）。
+///
+/// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
+/// @note 独立成函数而非独立用例：理由同 `RunNonFiniteInputRejected`（用例声明清单
+///       是全仓共享文件 ⇒ 本组**不新增用例名**、**不新建测试文件**）。
+void RunIncrementalRotationStep(XnTestPartition& fx);
+
+/// W205（D-ω3）：增量路径**关节行程**的断言体（由 `Unit.IkFailureContract` 调用）。
+///
+/// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
+/// @note 独立成函数而非独立用例：理由同 `RunNonFiniteInputRejected`。
+void RunIncrementalTravelLimit(XnTestPartition& fx);
 
 /// 构造带**非零 β 与 G54 偏置**的 T-T 机床选项（与 `TableTableOpts()` **同链、
 /// 同姿态**：`wcs.frame` 留零 ⇒ 建机时归一为机床系 ⇒ 唯一变量是工件系的
@@ -1042,6 +1075,13 @@ XN_TEST(Unit, IkFkIkRoundTrip)
         }
     }
 
+    /* **W205（D-ω1 ＋ D-ω2）**：增量入口 `XnIk_SolveIncremental` 的**旋转步**
+     * 契约——旋转增量必须落在**正确的关节**（绕 X 的 joint1，不是绕 Y 的
+     * joint0）且**量纲一致**（弧度→度）。断言体见文件末尾的
+     * `RunIncrementalRotationStep`（独立成函数而非独立用例：`TestMain.cpp` 的
+     * 用例声明清单是全仓共享文件，本组**不新增用例名**、**不新建测试文件**）。 */
+    RunIncrementalRotationStep(fx);
+
     TeardownPartition(&fx);
 }
 
@@ -1097,6 +1137,14 @@ XN_TEST(Unit, IkFailureContract)
      * `RunNonFiniteInputRejected`（独立成函数而非独立用例：`TestMain.cpp` 的
      * 用例声明清单是全仓共享文件，本组不跨组改它）。 */
     RunNonFiniteInputRejected(fx);
+
+    /* **W205（D-ω3）**：增量入口的**关节行程**契约——超行程必须**报错**（与主
+     * 路径同款既有错误码 `XN_MACH_LIMIT`）、**不裁剪**；行程内的合法输入不被
+     * 误伤。改前实测：目标刀尖 X = 900 mm（限 ±500）时增量入口返回 **`XN_OK`**
+     * 且 `joints[2] = 900.000000` ⇒ **报成功却不可执行** ⇒ 违反公共头不变量
+     * 「超限解一律报错而不裁剪」。断言体见文件末尾的
+     * `RunIncrementalTravelLimit`（不新增用例名、不新建测试文件）。 */
+    RunIncrementalTravelLimit(fx);
 
     TeardownPartition(&fx);
 }
@@ -3237,6 +3285,146 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
             "（预检遍零写入）+ 刀路不被就地回填；逐元素语义（第 0 个相符、第 1 个"
             "旧尺寸 ⇒ 仍拒）；未预置（0）⇒ 沿用现状；相符（120）⇒ 正常；"
             "未预置与相符两条路径的解算结果逐字节相同");
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  W205（D-ω1 ＋ D-ω2）：增量路径的**旋转步**契约
+// ═══════════════════════════════════════════════════════════════════════════
+//
+//  **被钉住的缺陷**（事实源：`build/wave/w202/w202_incremental_contract.md`
+//  §2.4；D-212 ② 第一步）：增量入口 `XnIk_SolveIncremental` 的旋转步
+//  ① **D-ω1 伪逆漏乘 `Aᵀ`**——实现算的是 `(AᵀA+λI)⁻¹·ω`，而《09 篇》§9.3 与
+//     实现自己的注释都写 `A⁺ = (AᵀA+λI)⁻¹·Aᵀ` ⇒ 把 ω 的**笛卡尔分量**当成
+//     **关节坐标** ⇒ 旋转增量投到**错误的关节**；
+//  ② **D-ω2 弧度当度**——`LogMap` 的 ω 是**弧度**、关节角是**度** ⇒ 增量小了
+//     **57.29578 倍**（＝180/π；与《09 篇》§4.6 MIXED 闭式解曾有的 D1 同型）。
+//  ⇒ 两者合起来 ⇒ 旋转步**几乎不动**（报出的刀轴误差 ≈ 完整残余）⇒ 真实运动下
+//  **200/200 全部回退**到直接解 ⇒ 公共头承诺的「仅供交互预览」**悬空**。
+//
+//  **本段钉住三件事**（只用**公共 API**；期望位姿由**公开 FK** 生成 ⇒ 不手工编造）：
+//  ① **关节归属**：残余旋转绕 **joint1**（X 轴）⇒ 增量必须落在 **joint1**，
+//     且 **joint0**（Y 轴）必须**分毫不动**（旧实现恰好相反）。
+//  ② **量纲比**：需要的转角 ÷ 实际施加的转角 ＝ **1.0**（旧实现是 57.29578）。
+//  ③ **结果自洽**：增量解过**公开** `XnIk_VerifyFk` 的 FK 往返校核。
+//
+//  **判红（纯净实现 ＋ 本段断言）**：旧实现里 ① 两项都错、② 的比值是 57.29578、
+//  ③ 的刀轴误差 ≈ 完整残余 ⇒ **本段在旧实现上判红**。
+void RunIncrementalRotationStep(XnTestPartition& fx)
+{
+    XnMachineOpts m = TableTableOpts();
+    XnHandle mach = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &m, &mach));
+
+    // 残余旋转 δ（度）绕 **joint1**（X 轴）。δ = 0.008 落在增量路径的"自有解
+    // 区间"内（残余 <= tolDeg 默认 0.01°）⇒ **新旧实现走同一条分支** ⇒ 旧/新
+    // 可直接对比（改前实测：旧实现同样落在自有解区间，报出的刀轴误差 0.008001）。
+    const double kDeltaDeg = 0.008;
+    const double qPrev[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    const double qTgt[6]  = { 0.0, kDeltaDeg, 0.0, 0.0, 0.0, 0.0 };
+
+    XnVec3 tipPrev; XnAxis axPrev;
+    XnVec3 tipTgt;  XnAxis axTgt;
+    XN_CHECK_STATUS(XnIk_Forward(mach, qPrev, 5, &tipPrev, &axPrev));
+    XN_CHECK_STATUS(XnIk_Forward(mach, qTgt, 5, &tipTgt, &axTgt));
+
+    XnIkOpts opts = BaseIkOpts();
+    for (int32_t j = 0; j < 5; ++j) { opts.prev[j] = qPrev[j]; }
+    opts.nPrev = 5;
+
+    XnIkSolveDetail inc;
+    memset(&inc, 0, sizeof(inc));
+    inc.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+    XN_CHECK_STATUS(XnIk_SolveIncremental(mach, &tipTgt, &axTgt, &opts, &inc));
+
+    // ① 关节归属：增量落在 joint1（绕 X），joint0（绕 Y）不动。
+    const double appliedJ0 = inc.joints[0] - qPrev[0];
+    const double appliedJ1 = inc.joints[1] - qPrev[1];
+    // 容差依据：伪逆的 Tikhonov 正则 λ = 1e-9 ⇒ 增量有 ~1e-9 的**相对**误差
+    // （δ = 0.008 ⇒ 绝对 8e-12）⇒ 取 1e-6 相对容差（留 1000 倍余量）；旧实现
+    // 的实测偏差是 0.008（相对 100%）⇒ 仍判红。
+    XN_CHECK_NEAR(appliedJ1, kDeltaDeg, kDeltaDeg * 1e-6,
+                  "W205/D-w1：旋转增量落在 joint1（绕 X 轴），量级 = 需要的转角"
+                  "（容差：Tikhonov λ=1e-9 的相对误差 1e-9，留 1000 倍余量）");
+    XN_CHECK_NEAR(appliedJ0, 0.0, 1e-12,
+                  "W205/D-w1：旋转增量不得落在 joint0（绕 Y 轴）——旧实现投错关节");
+
+    // ② 量纲比：需要的转角 ÷ 实际施加的转角 ＝ 1.0（旧实现是 57.29578 = 180/π）。
+    const double residualDeg = AngleDeg(axPrev, axTgt);
+    const double appliedTotal = fabs(appliedJ0) + fabs(appliedJ1);
+    XN_CHECK_TRUE(appliedTotal > 0.0);
+    XN_CHECK_NEAR(residualDeg / appliedTotal, 1.0, 1e-6,
+                  "W205/D-w2：量纲比 = 1.0（旧实现 57.29578 = 180/π：弧度被当成度）");
+
+    // ③ 结果自洽：用**公开** `XnIk_VerifyFk` 独立复核（不采信求解路径自报的数）。
+    XnIkVerify vf;
+    memset(&vf, 0, sizeof(vf));
+    vf.structSize = static_cast<int32_t>(sizeof(XnIkVerify));
+    vf.nJoints    = 5;
+    vf.tip        = tipTgt;
+    vf.axis       = axTgt;
+    for (int32_t j = 0; j < 6; ++j) { vf.joints[j] = inc.joints[j]; }
+    XN_CHECK_STATUS(XnIk_VerifyFk(mach, &vf));
+    // 刀轴误差：旋转步真正生效 ⇒ ≈ λ 造成的 8e-12 度；旧实现 ≈ 完整残余
+    // （0.008）⇒ 判红。容差 1e-8 度（相对 1e-6）。
+    XN_CHECK_TRUE(vf.axisErr <= 1e-8);
+    // 位置误差：平移步是**精确线性解** ⇒ 两边都 ≈ 0（这一条是**守护**，不是判红点；
+    // 它防的是"补校核时把位置判据写错"）。
+    XN_CHECK_TRUE(vf.posErr <= 1e-6);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  W205（D-ω3）：增量路径的**关节行程**契约（**回归契约**，不是加严）
+// ═══════════════════════════════════════════════════════════════════════════
+//
+//  **被钉住的缺陷**：公共头 `Inverse.h:65-68` 的**不变量**段写着「**超限解一律
+//  报错而不裁剪**」，而增量入口改前**完全不校行程** ⇒ 实测目标刀尖 X = 900 mm
+//  （该关节限 ±500）时返回 **`XN_OK`** 且 `joints[2] = 900.000000`
+//  ⇒ **报成功却给出机床执行不了的关节值**（撞软限位 / 现场报警）。
+//
+//  **本段钉住**：① 超行程输入 ⇒ 增量入口**报错**，且与**主路径同款错误码**
+//  （`XN_MACH_LIMIT`，既有错误码 ⇒ **不新增**）；② **不裁剪**（绝不返回夹到
+//  边界后的"成功"解）；③ **合法输入不被误伤**（行程内的输入仍 `XN_OK`，且关节
+//  值**不被夹**）。
+void RunIncrementalTravelLimit(XnTestPartition& fx)
+{
+    XnMachineOpts m = TableTableOpts();
+    XnHandle mach = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &m, &mach));
+
+    XnIkOpts opts = BaseIkOpts();
+
+    // 零位刀尖与刀轴（公开 FK 生成，不手工编造）：T-T 链的零位刀尖在原点。
+    const double q0[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    XnVec3 tipHome; XnAxis axHome;
+    XN_CHECK_STATUS(XnIk_Forward(mach, q0, 5, &tipHome, &axHome));
+
+    // ① 超行程：X = 900 mm（该关节限 ±500）⇒ 必须报错。
+    {
+        const XnVec3 tipFar = XnVec3{ tipHome.x + 900.0, tipHome.y, tipHome.z };
+        XnIkSolveDetail inc;
+        memset(&inc, 0, sizeof(inc));
+        inc.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+        XN_CHECK_STATUS_EQ(XnIk_SolveIncremental(mach, &tipFar, &axHome, &opts, &inc),
+                           XN_MACH_LIMIT);
+
+        // 主路径**同输入同错误码**（回归契约的"同款"）。
+        XnIkSolveDetail dir;
+        memset(&dir, 0, sizeof(dir));
+        dir.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+        XN_CHECK_STATUS_EQ(XnIk_SolveDetail(mach, &tipFar, &axHome, &opts, &dir),
+                           XN_MACH_LIMIT);
+    }
+
+    // ②③ 合法输入（X = 499，限 ±500）⇒ 仍成功，且**不被裁剪**。
+    {
+        const XnVec3 tipNear = XnVec3{ tipHome.x + 499.0, tipHome.y, tipHome.z };
+        XnIkSolveDetail inc;
+        memset(&inc, 0, sizeof(inc));
+        inc.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+        XN_CHECK_STATUS(XnIk_SolveIncremental(mach, &tipNear, &axHome, &opts, &inc));
+        XN_CHECK_NEAR(inc.joints[2], 499.0, 1e-9,
+                      "W205/D-w3：行程内的解不被裁剪到边界（仍报原值 499）");
+    }
 }
 
 }  // namespace
