@@ -70,6 +70,14 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev4  **W189（D-a）：`XnSmooth_MergeShort` 恒丢输入的**首条** Move**
+ *                     ——契约（`Smooth.h` 的「删除判据」）明写本入口**只删中间点**
+ *                     ⇒ 首条 Move 永远不是中间点 ⇒ 它必须出现在产出里；修前首条只被
+ *                     赋给 `kept` 却**从未 push** ⇒ **每次调用恒丢第 1 条**（1 条
+ *                     输入 ⇒ 产出 **0** 条）。处置：**只补首条的写出**
+ *                     （`XnToolpath_Push`，失败时流长不变 ⇒ `out` 不含半条/多余条）；
+ *                     删除判据 / 单趟前向扫描 / 删除后不回溯 / P6 / "不改任何点坐标"
+ *                     **一律不动**；公共头**一字未改**（**零 ABI**）
  *      2026-10-20  rev3  **清掉「读枚举判越界」UB（IR 载荷侧）**：本文件读 `XnMove`
  *                     的枚举字段（`kind` / `link`）一律改**按位取值**（`sEnumRaw`）
  *                     + **按整数值**判；按值枚举形参（`sIsArcKind` / `sIsLeadKind` /
@@ -773,6 +781,18 @@ extern "C" XnStatus XnSmooth_MergeShort(const XnSmoothOpts* opts, const XnToolpa
         if (!haveKept) {
             kept = mv;
             haveKept = true;
+            /* **W189（D-a）：首条 Move 必须写出**——契约（`include/XN/Motion/Smooth.h`
+             * 的「删除判据」）明写本入口**只删中间点** ⇒ 首条 Move **永远不是中间
+             * 点** ⇒ 它必须出现在产出里。修前首条只被赋给 `kept` 却**从未 push**
+             * ⇒ **每次调用恒丢输入的第 1 条 Move**（1 条输入 ⇒ 产出 **0** 条）。
+             * 处置：**只补这一条写出**（`XnToolpath_Push`），删除判据、单趟前向扫描、
+             * 删除后不回溯、P6 与"不改任何点坐标"**一律不动**。
+             * 失败路径：`XnToolpath_Push` 是**原子**的（先校验、再扩容、最后写）⇒
+             * 失败时流长不变 ⇒ `out` **不含半条 / 多余条**。 */
+            st = XnToolpath_Push(out, &mv);
+            if (st != XN_OK) {
+                return st;
+            }
             continue;                               // 首点必保留
         }
         if (!haveCand) {

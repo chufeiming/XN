@@ -128,6 +128,38 @@
  *         待裁——见 `src/Motion/Link.cpp` 文件头缺口 ⑧ 待裁 ①（横移段与"切块首条
  *         本身是接近快移"的让位关系 ⇒ 被保留的首条接近快移在 IR 链上成为**零长**
  *         Move）。
+ *      ⑨ **短段合并恒丢输入的首条 Move**（**W189 已关闭**）：现象——`src/Motion/
+ *         Smooth.cpp` 的 `XnSmooth_MergeShort` 在 `!haveKept` 分支只把首条赋给
+ *         `kept`、**从未 `push` 进产出流** ⇒ **每次调用恒丢输入的第 1 条 Move**
+ *         （1 条输入 ⇒ 产出 **0** 条；3 条无删项 ⇒ 产出 2 条）。依据——契约
+ *         `include/XN/Motion/Smooth.h` 的「删除判据」：本入口**只删中间点**
+ *         （d ≤ `tolChord` 且两段方向均为切削时删除该**中间点**）+"本入口只删点，
+ *         **不改任何点的坐标**" ⇒ **首条 Move 永远不是"中间点"** ⇒ 它必须出现在
+ *         产出里 ⇒ 这是**实现违背契约**（**不是**契约缺口）。处置——**W189**（本波）：
+ *         **只补首条的写出**（`XnToolpath_Push`；失败时流长不变 ⇒ `out` 不含半条 /
+ *         多余条）；删除判据、单趟前向扫描 / 删除后不回溯、P6 与"不改任何点坐标"
+ *         **一律不动**；公共头**一字未改**（零 ABI）。本用例断言：① 1 条输入 ⇒ 产出
+ *         1 条；② 3 条无可删中间点 ⇒ 产出 3 条且逐条等于输入；③ 3 条中间点可删 ⇒
+ *         产出 2 条（首条 + 末条）⇒ **删除行为与改前逐位相同**（**仅多回首条**）；
+ *         ④ 失败路径（首条 `push` 因 Arena 配额耗尽而 `XN_OOM`）⇒ `out` 流长仍为 0。
+ *         待裁——无（契约明确，实现向契约靠拢）；连带登记：**`XnSmooth_MergeShort` 在
+ *         `src/` 内无生产调用方**（仅 `tests/Unit/TestMotion.cpp` 与公共头提及）⇒
+ *         本波**不改变任何生产链路的行为**，但该契约缺口对未来的调用方依然有效。
+ *      ⑩ **`XnToolpathStats.cutTime` 的单位与契约差 60×**（**W189 已关闭**）：现象——
+ *         `src/Motion/Toolpath.cpp` 的统计累加式是 `len / feed`（进给单位 mm/min ⇒
+ *         得**分钟**），而契约 `include/XN/Motion/Toolpath.h` 写「`double cutTime; ///
+ *         估算切削时间（s）`」⇒ **实现违背契约** ⇒ 工时**低估 60 倍**（进报价与
+ *         排程）。依据——全仓工时口径**以秒为准**：L9 时间层 `src/Sim/Time.cpp` 的
+ *         `segTime = len / feed * kMinToSec`（`kMinToSec = 60.0`）与 demo 的解析对照
+ *         （`demo/xn_demo.cpp`：`analytic = (cutLength / kFeed) * 60.0`）**都是秒**。
+ *         处置——**W189**（本波）：累加式改按 **L9 时间层同源**的 `len / feed * 60.0`
+ *         （**同一乘法顺序** ⇒ 与 L9 逐位同源）；公共头**一字未改**（零 ABI）；
+ *         `rapidTime` **未动**（其恒为 0 是 `src/Motion/Toolpath.cpp` 文件头缺口 ②
+ *         的**已登记**缺口，**不属本波**）。本用例断言：既有断言同步改为**秒**口径，
+ *         并新增 ① 10 mm @ 1000 mm/min ⇒ `cutTime == 0.6`（**位模式**相同）；② 与
+ *         解析值 `(cutLength / 进给) × 60` **逐位**相同（写法仿 `demo/xn_demo.cpp`）。
+ *         **不**要求与 L9 的 `cutTimeSec` 逐位相同（两者统计口径未必相同：L9 另计
+ *         dwell / 进给倍率 / 工位）。待裁——无。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Mem,Status}.h、
  *           XN/Math/Pos.h、XN/Tool/Tool.h、XN/Motion/{Entry,Smooth,Corner,Link,Toolpath}.h
@@ -136,10 +168,24 @@
  *  不变量: 无圆弧的 kind 不要求有效半径；校验失败不写入流；
  *          同一输入两次产出逐字节相同；弧长按**真实扫角**计（旋向参与补全）；
  *          平面圆弧的起点与终点必须落在以 `center` 为心、`radius` 为半径的圆上；
- *          连刀层的抬刀组首条自**上一块末点**（实际刀位）起算且**竖直**（W142）
+ *          连刀层的抬刀组首条自**上一块末点**（实际刀位）起算且**竖直**（W142）；
+ *          短段合并的产出**必含输入的首条 Move**（W189）；`cutTime` 的单位为**秒**
+ *          （W189）
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev15 W189：并入 **L7 两处「违背公共头契约」缺陷**的断言
+ *                     （**未新增用例名**）：① 短段合并（`Unit.MotionEntryLeadLength`
+ *                     内，该用例**本就**含 `XnSmooth_MergeShort` 的调用面）：**D-a**
+ *                     ——首条 Move 恒被丢弃 ⇒ 断言 1 条输入 ⇒ 产出 1 条、3 条无可删
+ *                     中间点 ⇒ 产出 3 条且逐条等于输入、3 条中间点可删 ⇒ 产出 2 条
+ *                     （首条 + 末条 ⇒ **删除行为与改前逐位相同，仅多回首条**）、失败
+ *                     路径（首条 `push` 因 Arena 配额耗尽而 `XN_OOM`）⇒ `out` 流长
+ *                     仍为 0（**无半条 / 多余条**）；② 切削工时单位（`Unit.
+ *                     MotionIrStats` 内）：**D-b** ——`cutTime` 由**分钟**改**秒**
+ *                     ⇒ 既有断言同步改为秒口径，并新增「10 mm @ 1000 mm/min ⇒
+ *                     `cutTime == 0.6`（**位模式**相同）」与「与解析值
+ *                     `(cutLength / 进给) × 60` **逐位**相同」两组断言
  *      2026-10-21  rev14 W142：并入**连接段起点**修正的断言（用例
  *                     `Unit.MotionEntryBuildDeterminism` 内，**未新增用例名**）——
  *                     连刀层 `XnLink_Connect` 的连接段改自**上一块的末点**（实际
@@ -792,9 +838,38 @@ XN_TEST(Unit, MotionIrStats)
     XN_CHECK_NEAR(stats.cutLength, 10.0 + quarter, 1e-9,
                   "弧长按半径×真实扫角求得（D-55 口径；此段扫角 90°）");
     XN_CHECK_NEAR(stats.rapidLength, 10.0, 1e-9, "快移总长按弦长计");
-    /* 切削时间 = 10/200 + (10·π/2)/300（首条长度为 0 不计时间） */
-    XN_CHECK_NEAR(stats.cutTime, 10.0 / 200.0 + quarter / 300.0, 1e-12,
-                  "切削时间按长度/进给 逐段累加");
+    /* 切削时间 = (10/200 + (10·π/2)/300) **秒**（首条长度为 0 不计时间）
+     * ⚠ **W189（D-b）**：契约（`include/XN/Motion/Toolpath.h`）写「估算切削时间
+     * （**s**）」，而进给的单位是 mm/min ⇒ 修前的 `len / feed` 得的是**分钟**
+     * ⇒ 与契约**差 60×**（工时低估 60 倍）。此处同步改为**秒**口径。 */
+    XN_CHECK_NEAR(stats.cutTime, (10.0 / 200.0 + quarter / 300.0) * 60.0, 1e-12,
+                  "W189：切削时间按长度/进给 逐段累加并换算为**秒**（×60）");
+
+    /* ── **W189（D-b）：`cutTime` 的单位 = 秒**（单一进给下的解析对照）────────
+     * 契约（`include/XN/Motion/Toolpath.h`）：`double cutTime; ///< 估算切削时间（s）`
+     * ⇒ 10 mm @ 1000 mm/min ⇒ 解析值 = (10 / 1000) × 60 = **0.6 s**。
+     * 判据写法仿 `demo/xn_demo.cpp` 的解析对照（`analytic = (cutLength / feed) * 60.0`）
+     * ⇒ **不**要求与 L9 的 `cutTimeSec` 逐位相同（两者统计口径未必相同：L9 另计
+     * dwell / 进给倍率 / 工位）。⚠ 修前本项得 **0.01**（分钟）⇒ 与契约差 60×。 */
+    {
+        XnToolpath* one = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &one));
+        XN_REQUIRE_TRUE(one != nullptr);
+        XnMove a0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 1000.0);
+        XnMove a1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 1000.0);
+        XN_CHECK_STATUS(XnToolpath_Push(one, &a0));
+        XN_CHECK_STATUS(XnToolpath_Push(one, &a1));
+        XnToolpathStats ss;
+        memset(&ss, 0, sizeof(ss));
+        ss.structSize = static_cast<int32_t>(sizeof(XnToolpathStats));
+        XN_CHECK_STATUS(XnToolpath_Stats(one, &ss));
+        XN_CHECK_NEAR(ss.cutLength, 10.0, 0.0, "W189：单段切削总长 = 10 mm（逐位）");
+        XN_CHECK_NEAR(ss.cutTime, 0.6, 0.0,
+                      "W189：10 mm @ 1000 mm/min ⇒ 切削时间 = 0.6 s（位模式相同，容差 0）");
+        const double analytic = (ss.cutLength / 1000.0) * 60.0;
+        XN_CHECK_NEAR(ss.cutTime, analytic, 0.0,
+                      "W189：与解析值 (cutLength / 进给) × 60 **逐位**相同");
+    }
     XN_CHECK_NEAR(stats.minFeed, 100.0, 0.0, "最小切削进给取自参与切削的 Move");
     XN_CHECK_NEAR(stats.maxFeed, 300.0, 0.0, "最大切削进给取自参与切削的 Move");
     /* 包围盒：全部刀尖点 */
@@ -1442,6 +1517,115 @@ XN_TEST(Unit, MotionEntryLeadLength)
         /* W66：释放本块自建的 Arena。**此前本块结束时未释放** ⇒ ASan / LSan
          * 报出 65624 字节泄漏（2 处分配）⇒ UBSan+ASan 构型的退出码被泄漏
          * 判红（非测试失败），掩盖真实判据。 */
+        XnArena_Destroy(arena);
+    }
+
+    /* ── **W189（D-a）：短段合并必须保留首条 Move** ──────────────────────────
+     * 契约（`include/XN/Motion/Smooth.h` 的「删除判据」）：本入口**只删中间点**
+     * ⇒ 首条 Move **永远不是中间点** ⇒ 它必须出现在产出里。修前首条只被赋给
+     * `kept` 却**从未 `push`** ⇒ **每次调用恒丢输入的第 1 条**（1 条输入 ⇒ 产出
+     * **0** 条）。
+     * 夹具三组（`tolChord` = 0.01 mm）：
+     *   ① 1 条输入 ⇒ 产出 **1** 条（修前 0）；
+     *   ② 3 条、**无可删中间点**（直角 ⇒ 偏差 d ≈ 7.07 mm > tolChord）⇒ 产出
+     *      **3** 条且**逐条等于输入**（修前 2）；
+     *   ③ 3 条、**中间点可删**（三点共线 ⇒ d = 0 ≤ tolChord）⇒ 产出 **2** 条
+     *      （首条 + 末条）⇒ **删除行为与改前逐位相同**（改前的产出**只有末条**
+     *      ⇒ 本波**仅多回首条**）。
+     * 删除判据、单趟前向扫描 / 删除后不回溯、P6 与"不改任何点的坐标"**未动**。 */
+    {
+        XnSmoothOpts so;
+        memset(&so, 0, sizeof(so));
+        XN_CHECK_STATUS(XnSmooth_Default(&so));
+        so.pos.tolChord = 0.01;                          // 弦高公差 0.01 mm
+
+        XnArena* arena = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+        XN_REQUIRE_TRUE(arena != nullptr);
+
+        /* 夹具 ①：1 条输入 ⇒ 产出 1 条（修前产出 0 条 ⇒ 首条恒丢）。 */
+        {
+            XnToolpath* in = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &in));
+            XnMove m0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 1000.0);
+            XN_CHECK_STATUS(XnToolpath_Push(in, &m0));
+            XnToolpath* out = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &out));
+            XN_CHECK_STATUS(XnSmooth_MergeShort(&so, in, out, nullptr));
+            XN_CHECK_EQ(XnToolpath_Count(out), 1);
+            const XnMove got0 = MoveAt(out, 0);
+            XN_CHECK_EQ(memcmp(&got0, &m0, sizeof(XnMove)), 0);
+        }
+
+        /* 夹具 ②：3 条、**无可删中间点** ⇒ 产出 3 条且逐条等于输入。 */
+        {
+            XnToolpath* in = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &in));
+            XnMove m0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 1000.0);
+            XnMove m1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 1000.0);
+            XnMove m2 = MakeMove(XN_MOVE_FEED, 10.0, 10.0, 0.0, 1000.0);
+            XN_CHECK_STATUS(XnToolpath_Push(in, &m0));
+            XN_CHECK_STATUS(XnToolpath_Push(in, &m1));
+            XN_CHECK_STATUS(XnToolpath_Push(in, &m2));
+            XnToolpath* out = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &out));
+            XN_CHECK_STATUS(XnSmooth_MergeShort(&so, in, out, nullptr));
+            XN_CHECK_EQ(XnToolpath_Count(out), 3);
+            const XnMove got0 = MoveAt(out, 0);
+            const XnMove got1 = MoveAt(out, 1);
+            const XnMove got2 = MoveAt(out, 2);
+            XN_CHECK_EQ(memcmp(&got0, &m0, sizeof(XnMove)), 0);
+            XN_CHECK_EQ(memcmp(&got1, &m1, sizeof(XnMove)), 0);
+            XN_CHECK_EQ(memcmp(&got2, &m2, sizeof(XnMove)), 0);
+        }
+
+        /* 夹具 ③：3 条、**中间点可删**（三点共线 ⇒ d = 0）⇒ 产出 2 条（首条 + 末条）。 */
+        {
+            XnToolpath* in = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &in));
+            XnMove m0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 1000.0);
+            XnMove m1 = MakeMove(XN_MOVE_FEED, 5.0, 0.0, 0.0, 1000.0);
+            XnMove m2 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 1000.0);
+            XN_CHECK_STATUS(XnToolpath_Push(in, &m0));
+            XN_CHECK_STATUS(XnToolpath_Push(in, &m1));
+            XN_CHECK_STATUS(XnToolpath_Push(in, &m2));
+            XnToolpath* out = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(arena, &out));
+            XN_CHECK_STATUS(XnSmooth_MergeShort(&so, in, out, nullptr));
+            /* 改前的产出 = [m2]（**只有末条**：中间点被删、首条被丢）⇒ 本波
+             * **仅多回首条** ⇒ 删除判定（删中间点）**逐位未变**。 */
+            XN_CHECK_EQ(XnToolpath_Count(out), 2);
+            const XnMove got0 = MoveAt(out, 0);
+            const XnMove got1 = MoveAt(out, 1);
+            XN_CHECK_EQ(memcmp(&got0, &m0, sizeof(XnMove)), 0);
+            XN_CHECK_EQ(memcmp(&got1, &m2, sizeof(XnMove)), 0);
+        }
+
+        /* ── **失败路径**：首条 `push` 失败 ⇒ `out` **不得**出现半条 / 多余条 ──
+         * 构造：把 Arena 的**分配块数**配额压到 3 ⇒ 输入流（容器 1 块 + Move 数组
+         * 1 块）与输出流的容器（1 块）正好占满 3 块 ⇒ **首条 `push` 的 Move 数组
+         * 分配必然 `XN_OOM`**。判据：返回 `XN_OOM` 且 `out` 的**流长仍为 0**
+         * （`XnToolpath_Push` 是原子写入：先校验、再扩容、最后写 ⇒ 失败时流长
+         * 不变 ⇒ 不含半条 / 多余条）。 */
+        {
+            XnArenaQuota quota;
+            memset(&quota, 0, sizeof(quota));
+            quota.structSize = static_cast<int32_t>(sizeof(XnArenaQuota));
+            quota.maxBlocks = 3;
+            XnArena* tiny = nullptr;
+            XN_CHECK_STATUS(XnArena_Create(&tiny, &quota));
+            XN_REQUIRE_TRUE(tiny != nullptr);
+            XnToolpath* in = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(tiny, &in));
+            XnMove m0 = MakeMove(XN_MOVE_FEED, 0.0, 0.0, 0.0, 1000.0);
+            XN_CHECK_STATUS(XnToolpath_Push(in, &m0));
+            XnToolpath* out = nullptr;
+            XN_CHECK_STATUS(XnToolpath_Create(tiny, &out));
+            XN_CHECK_STATUS_EQ(XnSmooth_MergeShort(&so, in, out, nullptr), XN_OOM);
+            XN_CHECK_EQ(XnToolpath_Count(out), 0);
+            XnArena_Destroy(tiny);
+        }
+
         XnArena_Destroy(arena);
     }
 }

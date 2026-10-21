@@ -153,6 +153,12 @@
  *  线程:   ctx-confined（刀路归属创建它的 Arena 与 Context）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev7  **W189（D-b）：`XnToolpathStats.cutTime` 的单位由**分钟**改
+ *                     为**秒**——契约（`Toolpath.h`）写「估算切削时间（**s**）」，而
+ *                     进给是 mm/min ⇒ 修前的 `len / feed` 得**分钟** ⇒ **与契约差
+ *                     60×**（工时低估 60 倍）。算式改按 **L9 时间层**（`src/Sim/
+ *                     Time.cpp` 的 `kMinToSec`）**同源**：`len / feed * 60.0`；公共头
+ *                     **一字未改**（**零 ABI**）；`rapidTime` **未动**（缺口 ② 已登记）
  *      2026-10-19  rev1  初版（L7 运动合成实现组：IR 容器、写入契约与统计）
  *      2026-10-20  rev2  弧长改按**真实扫角**计（D-55）：> 180° 的圆弧不再被
  *                     归一到小角差；旋向按机床基准面正方向补全；整圆恒 2π
@@ -212,6 +218,7 @@ constexpr double kTwoPi      = 6.28318530717958647692;   ///< 2π
 constexpr int32_t kMinCap     = 16;      ///< 首次分配的最小容量（Move 条）
 constexpr double kArcDegenerateTol = 1e-9; ///< 圆弧半径向量退化判据（相对半径）
 constexpr double kArcRadiusTol = 1e-4;   ///< 圆弧自洽（起终点在圆上）的相对容差（D-56）
+constexpr double kMinToSec = 60.0;        ///< 分钟 → 秒（进给 mm/min ⇒ 工时 s；W189 D-b）
 
 // ── 圆弧字段只在"圆弧类 kind"上有效（见文件头缺口 ①）────────────────────
 bool sHasArcFields(const XnMoveKind& kind)
@@ -692,7 +699,15 @@ extern "C" XnStatus XnToolpath_Stats(const XnToolpath* tp, XnToolpathStats* stat
             s.nCut += 1;
             s.cutLength += len;
             if (mv.feed > 0.0) {
-                s.cutTime += len / mv.feed;
+                /* **W189（D-b）：单位 = 秒**——契约（`include/XN/Motion/Toolpath.h`）：
+                 * `double cutTime; ///< 估算切削时间（s）`。进给的单位是 **mm/min**
+                 * ⇒ `len / feed` 得的是**分钟** ⇒ 修前与契约**差 60×**（工时低估
+                 * 60 倍，进入报价与排程）。
+                 * 算式与 **L9 时间层**（`src/Sim/Time.cpp` 的 `kMinToSec`）**同源**：
+                 * `len / feed * 60.0`（**同一乘法顺序** ⇒ 与 L9 逐位同源）。
+                 * `rapidTime` **未动**（其恒为 0 是文件头缺口 ② 的**已登记**缺口，
+                 * 不属本波）。 */
+                s.cutTime += len / mv.feed * kMinToSec;
             }
             if (s.nCut == 1) {
                 s.minFeed = mv.feed;
