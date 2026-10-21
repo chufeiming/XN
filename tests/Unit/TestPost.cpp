@@ -1287,6 +1287,25 @@ XN_TEST(Unit, PostModalJoin)
     XN_CHECK_STATUS(XnModal_Join(&opts, &a, &otherFeed, &joinable));
     XN_CHECK_EQ(joinable, 0);
 
+    /* ── **W198（D-109 ③）**：`XnMove.kind` 的**值域外**值 ⇒ 定义良好 ────────
+     * `XnMove` 是**公共结构体**、宿主**可以**构造 ⇒ 其枚举字段属**引擎外**的值
+     * ⇒ 越界值**一读即 UB** ⇒ "先读再判"的守卫**自身**成了缺陷。本入口收的是
+     * 宿主**直接给的** `const XnMove*`（**不经** IR 写入门 ⇒ **无值域收口**）
+     * ⇒ 这一格是**真的可达**。**注入手法**：**按字节偏移 `memcpy`** 写原始整数
+     * ——**不得**写 `mv.kind = 99`（**把越界整数转成枚举本身就是第二处 UB**）。
+     * **判据与错误码一字未动**（D-102 ①）：值域外 ⇒ 既非 `XN_MOVE_FEED` ⇒
+     * **不可合并**（`joinable = 0`）⇒ 与改前**同结果**（改前是 UB 下的"通常
+     * 结果"）⇒ **移除 UB 面，不是新增行为**。 */
+    {
+        XnMove badKind = a;
+        const int32_t kBadRaw = 99;   // 值域外的整数
+        memcpy(reinterpret_cast<unsigned char*>(&badKind) + offsetof(XnMove, kind),
+               &kBadRaw, sizeof(kBadRaw));
+        int32_t badJoinable = 99;     // 哨兵
+        XN_CHECK_STATUS(XnModal_Join(&opts, &badKind, &b, &badJoinable));
+        XN_CHECK_EQ(badJoinable, 0);
+    }
+
     XnMove otherComp = b;
     otherComp.comp = XN_COMP_LEFT;
     XN_CHECK_STATUS(XnModal_Join(&opts, &a, &otherComp, &joinable));
@@ -1628,6 +1647,22 @@ XN_TEST(Unit, PostDialectCapability)
     bad = *fanuc;
     bad.reserved0 = 1;                               // ABI 保留位必须为零
     XN_CHECK_STATUS_EQ(XnDialect_Validate(&bad), XN_BAD_PARAM);
+
+    /* ── **W198（D-109 ③）**：`id` 的**值域外**值 ⇒ 守卫**自身**曾成缺陷 ──────
+     * `id` 是**公共结构体 `XnDialectTable` 的字段** ⇒ 宿主**可构造**（`Register` /
+     * `Validate` 都收宿主给的表）⇒ 属**引擎外**的值 ⇒ 越界值**一读即 UB** ⇒
+     * `static_cast<int32_t>(table->id)` 这个转换**自身**就是缺陷。
+     * **注入手法**：**按字节偏移 `memcpy`** 写原始整数——**不得**写 `table.id = 99`
+     * （**把越界整数转成枚举本身就是第二处 UB**）。
+     * **判据与错误码一字未动**（D-102 ①）：仍只放行 [GENERIC, CUSTOM]、仍报
+     * `XN_BAD_PARAM`。 */
+    {
+        XnDialectTable badId = *fanuc;
+        const int32_t kBadRaw = 99;                   // 值域外的整数
+        memcpy(reinterpret_cast<unsigned char*>(&badId) + offsetof(XnDialectTable, id),
+               &kBadRaw, sizeof(kBadRaw));
+        XN_CHECK_STATUS_EQ(XnDialect_Validate(&badId), XN_BAD_PARAM);
+    }
 
     bad = *fanuc;
     bad.planeXY = nullptr;                            // 置位的能力位缺少命令字面量
@@ -2560,6 +2595,39 @@ XN_TEST(Unit, PostNcOutput)
             memset(&sentinel, 0x5A, sizeof(sentinel));
             sentinel.structSize = static_cast<int32_t>(sizeof(XnNcCompareResult));
             XN_CHECK_STATUS_EQ(XnNcCompare(&nNull, &nB, &sentinel), XN_BAD_PARAM);
+        }
+
+        /* ⑩.1-d **W198（D-109 ③）**：算子的**枚举字段**（`kind` / `motion` /
+         *     `plane` / `comp`）是**引擎外**的值——`ops[]` 是**宿主自有的**
+         *     `XnNcOp` 数组，而 `XnNcCompare` 对这些字段**无任何值域门禁**
+         *     ⇒ 越界值**一读即 UB** ⇒ 等价性比对判据**自身**成了缺陷（且差异
+         *     类别会**静默误判** ⇒ 漏报 ⇒ 过切侧，D-98）。
+         *     **注入手法**：**按字节偏移 `memcpy`** 写原始整数——**不写**
+         *     `op.kind = 99`（**把越界整数转成枚举本身就是第二处 UB**，
+         *     C++17 [expr.enum]/3）⇒ 注入点自己不炸 ⇒ 证的是引擎的**读**。
+         *     **判据与错误码一字未动**（D-102 ①）：域外的 `kind` **不等于**
+         *     `XN_NC_OP_MOTION` ⇒ 差异类别照旧判成 `XN_NC_DIFF_KIND`、返回码
+         *     照旧 `XN_OK` ⇒ 与改前（UB 下的同一取值）**逐位同结果**。本断言
+         *     钉住的是"**不崩、结果不变**"。 */
+        {
+            XnNcOp badOps[2];
+            memcpy(badOps, goodOps, sizeof(badOps));
+            const int32_t kBadRaw = 99;               // 值域外的整数
+            memcpy(reinterpret_cast<uint8_t*>(&badOps[1]) + offsetof(XnNcOp, kind),
+                   &kBadRaw, sizeof(kBadRaw));
+            XnNcNorm nBad;
+            memset(&nBad, 0, sizeof(nBad));
+            nBad.structSize = static_cast<int32_t>(sizeof(XnNcNorm));
+            nBad.nOps = 2;
+            nBad.ops = badOps;
+
+            XnNcCompareResult res;
+            memset(&res, 0, sizeof(res));
+            res.structSize = static_cast<int32_t>(sizeof(XnNcCompareResult));
+            XN_CHECK_STATUS(XnNcCompare(&nBad, &nB, &res));
+            XN_CHECK_EQ(res.equivalent, 0);          // 判出差异
+            XN_CHECK_EQ(res.firstDiff, 1);            // 第二个算子
+            XN_CHECK_EQ(res.diffKind, XN_NC_DIFF_KIND);
         }
 
         /* ⑩.2 端到端：非有限进给 ⇒ 发射器拒绝（**不静默省略 F 字**）。 */

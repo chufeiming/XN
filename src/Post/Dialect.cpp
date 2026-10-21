@@ -92,6 +92,17 @@
  *  线程:   ctx-confined（注册只在引擎初始化期；运行期只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev4  W198：清掉 `XnDialectTable.id` 与 `XnDialectToken.word`
+ *                    的**残余读点**（D-109 ③）——两者都是**公共结构体**的字段、
+ *                    宿主**可构造**（`XnDialect_Register` / `XnDialect_Validate`
+ *                    都收宿主给的表）⇒ 属**引擎外**的值 ⇒ 越界值**一读即 UB** ⇒
+ *                    "先读再判"的守卫**自身**成了缺陷。处置：① `TokensOk` 的
+ *                    终止标记判定改**按位取值**；② `XnDialect_Validate` 的
+ *                    `static_cast<int32_t>(table->id)` 改 `sEnumRaw(table->id)`
+ *                    （该转换**自身**就是缺陷）⇒ 仍**按整数值**判 [GENERIC, CUSTOM]
+ *                    区间。**值域集合、拒绝集合与错误码一字未动**（D-102 ①：仍只
+ *                    拒区间外者、仍报 `XN_BAD_PARAM`）⇒ **合法路径逐位不变**。
+ *                    **零 ABI**：公共头**一字未动**（本波**未**改任何公共头）。
  *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
  *                    值不触发 UB）；判据与错误码**一律不动**（D-102 ①）。
  *      2026-10-20  rev1  初版（W26 实现组：七张内置方言表 + 注册表 + 自洽性校验）
@@ -507,6 +518,15 @@ const XnDialectTable kTableOkuma = {
     .wcsWords      = {"G54", "G55", "G56", "G57", "G58", "G59"}
 };
 
+/// 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）——
+///
+/// **前置声明**（定义见本文件下方 `sEnumRaw`）：`TokensOk` / `XnDialect_Validate`
+/// 这两处**读宿主给的枚举字段**、而本 TU 的 `sEnumRaw` 定义在其后 ⇒ 先声明。
+/// **放在文件作用域**（与下方**定义**同域 ⇒ 不是另一个重载；与
+/// `src/Post/NcWriter.cpp:169` 的**同款**做法）。
+template <typename E>
+int32_t sEnumRaw(const E& e);
+
 namespace {
 
 // ── 注册表（**进程级**；按名唯一；重名注册被拒绝而不覆盖）─────────────────
@@ -558,7 +578,7 @@ bool TokensOk(const XnDialectToken* toks) {
         if (tk->reserved0 != 0) {
             return false;
         }
-        if (tk->word == XN_DIALECT_WORD_NONE) {
+        if (sEnumRaw(tk->word) == XN_DIALECT_WORD_NONE) {   // **按位取值**（不读枚举值）
             if (tk->text == nullptr) {
                 return true;            // 终止标记（字面量项 + 无文本）
             }
@@ -614,7 +634,13 @@ extern "C" XnStatus XnDialect_Validate(const XnDialectTable* table) {
     if (!isfinite(table->feedMax) || !isfinite(table->rapidMax)) {
         return XN_BAD_PARAM;      // 上限字段非有限（形态非法）
     }
-    const int32_t id = static_cast<int32_t>(table->id);
+    /* `id` 是**公共结构体 `XnDialectTable` 的字段** ⇒ 宿主**可构造**
+     * （`XnDialect_Register` / `XnDialect_Validate` 都收宿主给的表）⇒ 属**引擎外**
+     * 的值 ⇒ 越界值**一读即 UB** ⇒ `static_cast<int32_t>(table->id)` 这个转换
+     * **自身**就是缺陷（D-109 ③）⇒ 改 `sEnumRaw` **按位取值**。
+     * **判据与错误码一字未动**（仍只拒 [GENERIC, CUSTOM] 之外者、仍报
+     * `XN_BAD_PARAM`，D-102 ①）。*/
+    const int32_t id = sEnumRaw(table->id);   // **按位取值**（不读枚举值）
     if ((id < static_cast<int32_t>(XN_DIALECT_GENERIC)) ||
         (id > static_cast<int32_t>(XN_DIALECT_CUSTOM))) {
         return XN_BAD_PARAM;

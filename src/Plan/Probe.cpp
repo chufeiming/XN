@@ -140,6 +140,19 @@
  *          关系，不取全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev6  W198：清掉 `XnProbeSample.kind` 的**全部读点**（D-109 ③）——
+ *                    `XnProbeSample` 是**公共结构体**、宿主**可以**构造（入口
+ *                    `XnProbe_Result_Create` 收 `const XnProbeSample*`）⇒ 其枚举
+ *                    字段属**引擎外**的值 ⇒ 越界值**一读即 UB** ⇒ "先读再判"的
+ *                    守卫**自身**成了缺陷。处置：新增本 TU 的 `sEnumRaw`
+ *                    （`memcpy` 只拷**对象表示**、**不做**枚举转换 ⇒ 对越界值安全；
+ *                    形参取 **const 引用** ⇒ 调用点**不触发** lvalue-to-rvalue
+ *                    转换）⇒ **13 处**读点（`kind` 字段）一律改**按位取值**再
+ *                    **按整数值**比（`XN_PROBE_NONE` / `XN_PROBE_RESIDUAL` /
+ *                    `XN_PROBE_SURFACE`）。**值域集合、拒绝集合与错误码一字未动**
+ *                    （D-102 ①：哨兵记录仍**不判**浮点、仍只拒非有限值、仍报
+ *                    `XN_BAD_PARAM`）⇒ **合法路径逐位不变**。**零 ABI**：公共头
+ *                    **一字未动**（本波**未**改任何公共头）。
  *      2026-10-21  rev5  W150：**追加式新入口** `XnProbe_ApplyMeasuredFloor`
  *                    （把**实测面**回写为残料的**本地已加工基准面 F**，走
  *                    `XnStockModel_SetFloor` 语义）：**+1 公共符号** ⇒ **ABI
@@ -194,6 +207,21 @@ XnStatus sAllocArray(XnArena* arena, int64_t count, T** out)
     }
     *out = static_cast<T*>(raw);
     return XN_OK;
+}
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
 }
 
 // ── 分区校验：调用方声明的分区必须就是本线程当前所在的分区 ─────────────────
@@ -284,7 +312,7 @@ extern "C" XnStatus XnProbe_Result_Create(int32_t part, const XnProbeSample* sam
      * **哨兵记录（`XN_PROBE_NONE`）不判**（见 `sProbeSampleFinite` 的注记）。
      * 校验置于**任何分配与落笔之前** ⇒ 失败时 `*out` 未改写、Arena 配额未消耗。*/
     for (int32_t i = 0; i < n; ++i) {
-        if (samples[i].kind == XN_PROBE_NONE) {
+        if (sEnumRaw(samples[i].kind) == XN_PROBE_NONE) {   // **按位取值**（不读枚举值）
             continue;                         // 哨兵记录：字段不承载语义（不判）
         }
         if (!sProbeSampleFinite(&samples[i])) {
@@ -402,7 +430,7 @@ extern "C" XnStatus XnProbe_ApplyMeasured(int32_t part, XnStockModel* stock,
     /* ③ 残料采样计数：无残料类采样 ⇒ 本入口无事可做（契约列为失败）。*/
     int32_t nResidual = 0;
     for (int32_t i = 0; i < meas->nSamples; ++i) {
-        if (meas->samples[i].kind == XN_PROBE_RESIDUAL) {
+        if (sEnumRaw(meas->samples[i].kind) == XN_PROBE_RESIDUAL) {   // **按位取值**
             ++nResidual;
         }
     }
@@ -415,7 +443,7 @@ extern "C" XnStatus XnProbe_ApplyMeasured(int32_t part, XnStockModel* stock,
      * ④ 同一列不得出现互相矛盾的量值。任一不通过 ⇒ 整体失败且 `stock` 原样。*/
     for (int32_t i = 0; i < meas->nSamples; ++i) {
         const XnProbeSample& sm = meas->samples[i];
-        if (sm.kind != XN_PROBE_RESIDUAL) {
+        if (sEnumRaw(sm.kind) != XN_PROBE_RESIDUAL) {   // **按位取值**（不读枚举值）
             continue;                           // 只处理残料类采样
         }
         if (!isfinite(sm.pt.x) || !isfinite(sm.pt.y) || !isfinite(sm.pt.z)) {
@@ -448,7 +476,7 @@ extern "C" XnStatus XnProbe_ApplyMeasured(int32_t part, XnStockModel* stock,
                                                            info.cellXY));
         for (int32_t j = 0; j < i; ++j) {
             const XnProbeSample& other = meas->samples[j];
-            if (other.kind != XN_PROBE_RESIDUAL) {
+            if (sEnumRaw(other.kind) != XN_PROBE_RESIDUAL) {   // **按位取值**
                 continue;
             }
             const int32_t oi = static_cast<int32_t>(
@@ -464,7 +492,7 @@ extern "C" XnStatus XnProbe_ApplyMeasured(int32_t part, XnStockModel* stock,
     /* ── 落笔段（全部校验通过 ⇒ 此处不再失败）───────────────────────────────*/
     for (int32_t i = 0; i < meas->nSamples; ++i) {
         const XnProbeSample& sm = meas->samples[i];
-        if (sm.kind != XN_PROBE_RESIDUAL) {
+        if (sEnumRaw(sm.kind) != XN_PROBE_RESIDUAL) {   // **按位取值**（不读枚举值）
             continue;
         }
         XnStockProbe probe;
@@ -565,7 +593,7 @@ extern "C" XnStatus XnProbe_ApplyMeasuredFloor(int32_t part, const XnProbeSample
     /* ③ 表面类采样计数：无表面类采样 ⇒ 本入口无事可做（契约列为失败）。*/
     int32_t nSurface = 0;
     for (int32_t i = 0; i < n; ++i) {
-        if (samples[i].kind == XN_PROBE_SURFACE) {
+        if (sEnumRaw(samples[i].kind) == XN_PROBE_SURFACE) {   // **按位取值**
             ++nSurface;
         }
     }
@@ -578,7 +606,7 @@ extern "C" XnStatus XnProbe_ApplyMeasuredFloor(int32_t part, const XnProbeSample
      * ④ 同一列不得出现互相矛盾的量值。任一不通过 ⇒ 整体失败且 `stock` 原样。*/
     for (int32_t i = 0; i < n; ++i) {
         const XnProbeSample& sm = samples[i];
-        if (sm.kind != XN_PROBE_SURFACE) {
+        if (sEnumRaw(sm.kind) != XN_PROBE_SURFACE) {   // **按位取值**（不读枚举值）
             continue;                           // 只处理表面类采样
         }
         /* 有限性：**沿用族内口径**（`sProbeSampleFinite`：本入口消费的采样上的
@@ -622,7 +650,7 @@ extern "C" XnStatus XnProbe_ApplyMeasuredFloor(int32_t part, const XnProbeSample
          * "低于当前基准面"被拒 ⇒ **半写**。*/
         for (int32_t j = 0; j < i; ++j) {
             const XnProbeSample& other = samples[j];
-            if (other.kind != XN_PROBE_SURFACE) {
+            if (sEnumRaw(other.kind) != XN_PROBE_SURFACE) {   // **按位取值**
                 continue;
             }
             const double oi = std::floor((other.pt.x - info.bbMin.x) / info.cellXY);
@@ -636,7 +664,7 @@ extern "C" XnStatus XnProbe_ApplyMeasuredFloor(int32_t part, const XnProbeSample
     /* ── 落笔段（全部校验通过 ⇒ 此处不再失败）───────────────────────────────*/
     for (int32_t i = 0; i < n; ++i) {
         const XnProbeSample& sm = samples[i];
-        if (sm.kind != XN_PROBE_SURFACE) {
+        if (sEnumRaw(sm.kind) != XN_PROBE_SURFACE) {   // **按位取值**（不读枚举值）
             continue;
         }
         /* 逐列抬高**本地已加工基准面 F**：只写 F ⇒ 残料顶面、该列自身切到的
@@ -691,7 +719,7 @@ extern "C" XnStatus XnProbe_Result_Summary(const XnProbeResult* meas, XnProbeSum
      * 校验置于**任何落笔之前** ⇒ 失败时 `out` 逐字节未改写。*/
     for (int32_t i = 0; i < meas->nSamples; ++i) {
         const XnProbeSample& sm = meas->samples[i];
-        if (sm.kind == XN_PROBE_NONE) {
+        if (sEnumRaw(sm.kind) == XN_PROBE_NONE) {   // **按位取值**（不读枚举值）
             continue;                         // 哨兵采样不计入统计（也不判）
         }
         if (!isfinite(sm.measured) || !isfinite(sm.nominal)) {
@@ -706,12 +734,12 @@ extern "C" XnStatus XnProbe_Result_Summary(const XnProbeResult* meas, XnProbeSum
     double sumDev = 0.0;
     for (int32_t i = 0; i < meas->nSamples; ++i) {
         const XnProbeSample& sm = meas->samples[i];
-        if (sm.kind == XN_PROBE_NONE) {
+        if (sEnumRaw(sm.kind) == XN_PROBE_NONE) {   // **按位取值**（不读枚举值）
             continue;                       // 哨兵采样不计入统计
         }
-        if (sm.kind == XN_PROBE_RESIDUAL) {
+        if (sEnumRaw(sm.kind) == XN_PROBE_RESIDUAL) {   // **按位取值**
             ++nResidual;
-        } else if (sm.kind == XN_PROBE_SURFACE) {
+        } else if (sEnumRaw(sm.kind) == XN_PROBE_SURFACE) {   // **按位取值**
             ++nSurface;
         }
         const double dev = fabs(sm.measured - sm.nominal);

@@ -29,7 +29,7 @@
  *
  *      **覆盖范围**：**全部**公共头中带布局的结构体（不含不透明类型：
  *      `XnArena` / `XnContext` / `XnEmitter` / `XnMacro` / `XnToolpath` /
- *      `XnStock` 的前向声明 / `XnResolveCtx` 等按契约本就无布局，不参与）。
+ *      `XnResolveCtx` 等按契约本就无布局，不参与）。
  *      每个结构体断言：`sizeof`、**每一个**成员的 `offsetof`、`alignof`，
  *      以及**成员之间无匿名空洞**（空洞只允许来自对齐，不得是保留空间）。
  *
@@ -988,7 +988,7 @@ XN_TEST(Layout, Setup)
     XN_CHECK_ALIGN(XnSetup, 8);
     XN_CHECK_NO_RESERVED_HOLE(XnSetup, seq, name);
 
-    /* XnStock（Setup/Setup.h） */
+    /* XnStock（GeomPrep/Stock.h —— 值定义自 W199 起归 L4） */
     XN_CHECK_SIZE(XnStock, 136);
     XN_CHECK_OFFSET(XnStock, type, 0);
     XN_CHECK_OFFSET(XnStock, frame, 8);
@@ -996,6 +996,32 @@ XN_TEST(Layout, Setup)
     XN_CHECK_OFFSET(XnStock, solid, 128);
     XN_CHECK_ALIGN(XnStock, 8);
     XN_CHECK_NO_RESERVED_HOLE(XnStock, type, frame);
+
+    /* ★ W199：毛坯的**值定义下沉到 L4**（`GeomPrep/Stock.h`）后的三条护栏——全部
+     *   并入既有用例（零新增 XN_TEST 名）：
+     *   ① **编译期**：本 TU 包含**全部**公共头 ⇒ 若 `Setup/Setup.h` 与
+     *      `GeomPrep/Stock.h` 各留一份 `XnStock` 定义，这里**重定义编译失败**
+     *      （与本文件 rev3 记录的 ODR 护栏同一条机制）；
+     *   ② **枚举即 ABI**：`XnStockType` 的**五个枚举值逐值不变**（AGENTS.md §3.5：
+     *      枚举既有值不得改），且底层宽度仍为 4 字节；
+     *   ③ **类型同一**：L5 的载体 `XnSetup.stock` 与 L4 的值类型 `XnStock` 是
+     *      **同一个类型**（赋值即证；若两处各有一份定义，① 早已编译失败）。 */
+    XN_CHECK_EQ(static_cast<int32_t>(XN_STOCK_BLOCK), 0);
+    XN_CHECK_EQ(static_cast<int32_t>(XN_STOCK_CYLINDER), 1);
+    XN_CHECK_EQ(static_cast<int32_t>(XN_STOCK_MESH), 2);
+    XN_CHECK_EQ(static_cast<int32_t>(XN_STOCK_SOLID), 3);
+    XN_CHECK_EQ(static_cast<int32_t>(XN_STOCK_NONE), 4);
+    XN_CHECK_EQ(static_cast<long long>(sizeof(XnStockType)), 4LL);
+    {
+        XnSetup setup{};
+        XnStock stock{};
+        stock.type = XN_STOCK_CYLINDER;
+        setup.stock = stock;
+        XN_CHECK_EQ(static_cast<int32_t>(setup.stock.type),
+                    static_cast<int32_t>(XN_STOCK_CYLINDER));
+        XN_CHECK_EQ(static_cast<long long>(sizeof(setup.stock)),
+                    static_cast<long long>(sizeof(XnStock)));
+    }
 
     /* XnStockBoundary（Setup/StockQuery.h） */
     XN_CHECK_SIZE(XnStockBoundary, 32);

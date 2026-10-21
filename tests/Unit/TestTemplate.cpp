@@ -129,6 +129,7 @@
 #include "XN/Tool/Tool.h"
 
 #include <limits>
+#include <stddef.h>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -1019,6 +1020,28 @@ XN_TEST(Unit, TemplateConstraintSemantics)
         role.limit = XN_LIMIT_VC;
         XN_CHECK_STATUS(XnBatch_DeclareRole(&role));
 
+        /* ── **W198（D-109 ③）**：`role` 的**值域外**值 ⇒ 定义良好 ────────────
+         * `role` 是**公共结构体 `XnParamRoleEntry` 的字段**、宿主**可构造**
+         * （`XnBatch_DeclareRole` 收宿主给的条目）⇒ 属**引擎外**的值 ⇒ 越界值
+         * **一读即 UB** ⇒ "先读再判"的守卫**自身**成了缺陷。**注入手法**：**按字节
+         * 偏移 `memcpy`** 写原始整数——**不得**写 `role.role = 99`（**把越界整数
+         * 转成枚举本身就是第二处 UB**）。
+         * **判据与错误码一字未动**（D-102 ①）：既有守卫**只拒 `XN_PROLE_NONE`** ⇒
+         * 其余越界值**照收**（登记成功）⇒ 本断言钉住的是"**不崩、不 UB、且判据
+         * 未变**"（改前在 UB 下也是登记成功 ⇒ **同结果**）。 */
+        {
+            XnParamRoleEntry badRole;
+            memset(&badRole, 0, sizeof(badRole));
+            badRole.stratKey = nullptr;
+            badRole.paramKey = "w198_out_of_domain_role";
+            badRole.role = XN_PROLE_CUTCOND;
+            badRole.limit = XN_LIMIT_VC;
+            const int32_t kBadRaw = 99;              // 值域外的整数
+            memcpy(reinterpret_cast<unsigned char*>(&badRole) + offsetof(XnParamRoleEntry, role),
+                   &kBadRaw, sizeof(kBadRaw));
+            XN_CHECK_STATUS(XnBatch_DeclareRole(&badRole));
+        }
+
         /* 批处理句柄（提供角色表里的额定对应关系）。 */
         XnBatchOpts bo91;
         memset(&bo91, 0, sizeof(bo91));
@@ -1292,6 +1315,40 @@ XN_TEST(Unit, TemplateConstraintSemantics)
             XN_CHECK_STATUS(XnTemplate_Resolve(tmpl102, nullptr, arena, &set));
             sW102Params[0].minVal = 0.0;
             sW102Params[0].maxVal = 10.0;
+        }
+
+        /* ⑥ **W198（D-109 ③）**：参数表的 `type` 是**枚举字段**且**宿主可改写**
+         *    （`XnStrategyDesc.params` 是**宿主自有的借用视图**——W102 段已述
+         *    "登记后宿主可改写该表"；`sValidateDesc` 只校 `minVal`/`maxVal`/
+         *    `defVal` 的有限性，**不校 `type` 的值域**）⇒ `src/Plan/Batch.cpp`
+         *    的 `ranged` 判据**直接读**它 ⇒ 越界值**一读即 UB** ⇒ "先读再判"
+         *    的判据**自身**成了缺陷。**注入手法**：**按字节偏移 `memcpy`** 写
+         *    原始整数——**不写** `type = 99`（**把越界整数转成枚举本身就是第二
+         *    处 UB**，C++17 [expr.enum]/3）⇒ 注入点自己不炸 ⇒ 证的是引擎的**读**。
+         *    **判据与错误码一字未动**（D-102 ①）：域外的 `type` **不匹配**
+         *    `XN_PARAM_DOUBLE` / `XN_PARAM_INT` / `XN_PARAM_ENUM` 三者 ⇒
+         *    `ranged` 为假 ⇒ 与改前（UB 下的同一取值）**逐位同结果**。本断言
+         *    钉住的是"**不崩、结果不变**"。*/
+        {
+            var102.value = 5.0;                       /* 落在合法域内 ⇒ 结果与
+                                                          `ranged` 真假无关 */
+            XN_CHECK_STATUS(XnBatch_SetVar(batch102, &var102));
+            const int32_t kBadRaw = 99;               // 值域外的整数
+            memcpy(reinterpret_cast<unsigned char*>(&sW102Params[0]) +
+                       offsetof(XnParamDesc, type),
+                   &kBadRaw, sizeof(kBadRaw));
+            XnParamSet* sub = nullptr;
+            XN_CHECK_STATUS(XnBatch_Substitute(batch102, tmpl102, nullptr, arena, &sub));
+            const XnOverride* p = FindItem(sub, "w102_p");
+            XN_REQUIRE_TRUE(p != nullptr);
+            const double kExpectP = 5.0;
+            XN_CHECK_EQ(memcmp(&p->v, &kExpectP, sizeof(kExpectP)), 0);
+            /* 复原（该表是**静态**的 ⇒ 不得影响后续用例）。 */
+            const int32_t kGoodRaw = XN_PARAM_DOUBLE;
+            memcpy(reinterpret_cast<unsigned char*>(&sW102Params[0]) +
+                       offsetof(XnParamDesc, type),
+                   &kGoodRaw, sizeof(kGoodRaw));
+            var102.value = 999.0;                     /* 复原块 ② 的取值 */
         }
     }
 

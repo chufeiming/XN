@@ -88,6 +88,17 @@
  *  线程:   ctx-confined（写入器与导入结果均驻留调用方提供的 Arena）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev8  W198：清掉 `XnClOpts.form` 的**残余读点**（D-109 ③）——
+ *                    `form` 是**公共结构体 `XnClOpts` 的字段** ⇒ 宿主**可构造** ⇒
+ *                    属**引擎外**的值 ⇒ 越界值**一读即 UB** ⇒ "先读再判"的守卫
+ *                    **自身**成了缺陷。处置：新增内部 `sClFormOk(const XnClForm&)`
+ *                    （**按位取值** `sEnumRaw` + **按整数值**比 ⇒ 对越界值安全）
+ *                    ⇒ 三个公共入口的**形态守卫**（`XnCl_Export` / `XnCl_Import` /
+ *                    `XnCl_Equivalent`，各 **1** 处）改走它；三处**归一化副本**的
+ *                    形态分派（各 **1** 处）改 `sEnumRaw(o.form)`。**值域集合、拒绝
+ *                    集合与错误码一字未动**（仍只拒 `TEXT` / `BINARY` 之外者、仍报
+ *                    `XN_BAD_PARAM`，D-102 ①）⇒ **合法路径逐位不变**。
+ *                    **零 ABI**：公共头**一字未动**（本波**未**改任何公共头）。
  *      2026-10-20  rev7  W109：文本 CL 的 `link` **新增名字值** `STATION`（D-149）——
  *                    `XnLinkKind` 的 `XN_LINK_STATION = 5` 已由 W105 冻结进
  *                    `Toolpath.h`（**既有值 0..4 一个未动**）⇒ 本层补齐两处"不认识
@@ -194,6 +205,21 @@ int32_t sEnumRaw(const E& e)
 bool HasArcFields(const XnMoveKind& kind) {
     const int32_t k = sEnumRaw(kind);                // **按位取值**（不读枚举值）
     return k == XN_MOVE_ARC || k == XN_MOVE_HELIX || k == XN_MOVE_TROCHOID;
+}
+
+/// `XnClOpts.form` 是否为**合法形态**（**按整数值判**，D-109 ③）。
+///
+/// @param form 形态（**按位取值**判 ⇒ 对越界值安全）
+/// @return 非 0 = 合法形态（`XN_CL_FORM_TEXT` / `XN_CL_FORM_BINARY`）
+///
+/// @note `form` 是**公共结构体 `XnClOpts` 的字段** ⇒ 宿主可构造 ⇒ 属**引擎外**的值
+///       ⇒ 越界值**一读即 UB** ⇒ "先读再判"的守卫**自身**成了缺陷（D-109 ③）。
+///       形参取 **const 引用** ⇒ 调用点**不触发** lvalue-to-rvalue 转换；体内
+///       **按位取值**后**按整数值**比 ⇒ **判据与错误码一字未动**（D-102 ①）。
+bool sClFormOk(const XnClForm& form)
+{
+    const int32_t f = sEnumRaw(form);       // **按位取值**（不读枚举值）
+    return f == XN_CL_FORM_TEXT || f == XN_CL_FORM_BINARY;
 }
 
 /// 归一化 `XnClOpts`（**返回局部副本**；绝不改写调用方的结构体）。
@@ -892,7 +918,7 @@ XnStatus ExportText(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena,
             st = TextAppendLit(&tb, " spd=");
         }
         if (XN_SUCCEEDED(st)) {
-            st = TextAppendLit(&tb, kSpeedNames[static_cast<int32_t>(mv->speedMode)]);
+            st = TextAppendLit(&tb, kSpeedNames[sEnumRaw(mv->speedMode)]);
         }
         if (XN_SUCCEEDED(st)) {
             st = TextAppendLit(&tb, " rpm=");
@@ -910,13 +936,13 @@ XnStatus ExportText(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena,
             st = TextAppendLit(&tb, " arc=");
         }
         if (XN_SUCCEEDED(st)) {
-            st = TextAppendLit(&tb, kPlaneNames[static_cast<int32_t>(mv->arcPlane)]);
+            st = TextAppendLit(&tb, kPlaneNames[sEnumRaw(mv->arcPlane)]);
         }
         if (XN_SUCCEEDED(st)) {
             st = TextAppendLit(&tb, " sense=");
         }
         if (XN_SUCCEEDED(st)) {
-            st = TextAppendLit(&tb, kSenseNames[static_cast<int32_t>(mv->arcSense)]);
+            st = TextAppendLit(&tb, kSenseNames[sEnumRaw(mv->arcSense)]);
         }
         if (XN_SUCCEEDED(st)) {
             st = TextAppendLit(&tb, " full=");
@@ -951,13 +977,13 @@ XnStatus ExportText(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena,
             st = TextAppendLit(&tb, " comp=");
         }
         if (XN_SUCCEEDED(st)) {
-            st = TextAppendLit(&tb, kCompNames[static_cast<int32_t>(mv->comp)]);
+            st = TextAppendLit(&tb, kCompNames[sEnumRaw(mv->comp)]);
         }
         if (XN_SUCCEEDED(st)) {
             st = TextAppendLit(&tb, " link=");
         }
         if (XN_SUCCEEDED(st)) {
-            st = TextAppendLit(&tb, kLinkNames[static_cast<int32_t>(mv->link)]);
+            st = TextAppendLit(&tb, kLinkNames[sEnumRaw(mv->link)]);
         }
         if (XN_SUCCEEDED(st)) {
             st = TextAppendLit(&tb, " jv=");
@@ -1104,7 +1130,7 @@ XnStatus XnCl_Export(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena,
     if (opts->structSize != static_cast<int32_t>(sizeof(XnClOpts))) {
         return XN_BAD_PARAM;
     }
-    if (opts->form != XN_CL_FORM_TEXT && opts->form != XN_CL_FORM_BINARY) {
+    if (!sClFormOk(opts->form)) {
         return XN_BAD_PARAM;   // 形态须明确给出，不由内容猜测
     }
     const XnClOpts o = ResolveOpts(opts);   // 归一化一次（局部副本；不改写调用方）
@@ -1118,7 +1144,7 @@ XnStatus XnCl_Export(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena,
     out->line = 0;
     out->moveIndex = -1;
     out->offset = -1;
-    if (o.form == XN_CL_FORM_TEXT) {
+    if (sEnumRaw(o.form) == XN_CL_FORM_TEXT) {
         return ExportText(tp, &o, arena, out);
     }
     return ExportBinary(tp, &o, arena, out);
@@ -1500,7 +1526,7 @@ XnStatus XnCl_Import(const uint8_t* data, int64_t len, const XnClOpts* opts,
     if (opts->structSize != static_cast<int32_t>(sizeof(XnClOpts))) {
         return XN_BAD_PARAM;
     }
-    if (opts->form != XN_CL_FORM_TEXT && opts->form != XN_CL_FORM_BINARY) {
+    if (!sClFormOk(opts->form)) {
         return XN_BAD_PARAM;   // 形态须明确给出，不由内容猜测
     }
     const XnClOpts o = ResolveOpts(opts);   // 归一化一次（局部副本；不改写调用方）
@@ -1514,7 +1540,7 @@ XnStatus XnCl_Import(const uint8_t* data, int64_t len, const XnClOpts* opts,
     out->line = 0;
     out->moveIndex = -1;
     out->offset = -1;
-    if (o.form == XN_CL_FORM_TEXT) {
+    if (sEnumRaw(o.form) == XN_CL_FORM_TEXT) {
         return ImportText(data, len, &o, arena, out);
     }
     return ImportBinary(data, len, &o, arena, out);
@@ -1659,7 +1685,7 @@ XnStatus XnCl_Equivalent(const XnClBlob* a, const XnClBlob* b, const XnClOpts* o
     if (opts->structSize != static_cast<int32_t>(sizeof(XnClOpts))) {
         return XN_BAD_PARAM;
     }
-    if (opts->form != XN_CL_FORM_TEXT && opts->form != XN_CL_FORM_BINARY) {
+    if (!sClFormOk(opts->form)) {
         return XN_BAD_PARAM;
     }
     const XnClOpts o = ResolveOpts(opts);   // 归一化一次（局部副本；不改写调用方）
@@ -1668,7 +1694,7 @@ XnStatus XnCl_Equivalent(const XnClBlob* a, const XnClBlob* b, const XnClOpts* o
     out->field = XN_CLFIELD_NONE;
     memset(&out->left, 0, sizeof(out->left));
     memset(&out->right, 0, sizeof(out->right));
-    if (o.form == XN_CL_FORM_TEXT) {
+    if (sEnumRaw(o.form) == XN_CL_FORM_TEXT) {
         return EquivalentText(a, b, &o, out);
     }
     return EquivalentBinary(a, b, &o, out);

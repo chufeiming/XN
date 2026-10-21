@@ -206,6 +206,21 @@
  *  线程:   immutable（纯编解码与校验，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev10 **W198：清掉工程文件读写路径上的**枚举直读与直转**
+ *                    （D-109 ③）**——`XnProjectMeta` / `XnProjectTool` /
+ *                    `XnProjectSetup` / `XnJoint` / `XnKinChain` 都是**公共结构体**
+ *                    ⇒ 宿主**可构造** ⇒ 其枚举字段属**引擎外**的值 ⇒ 越界值
+ *                    **一读即 UB**；**反向**也成立：**把一个值域外的整数转成枚举**
+ *                    （`static_cast<Enum>(raw)`）**同样是 UB** ⇒ **工程文件里的
+ *                    一个字节**就能触发。处置：① 新增本 TU 的 `sEnumRaw`（**读**）
+ *                    与 `sEnumFromRaw`（**写**，**不做枚举转换**）；② 写端的
+ *                    **7** 处 `static_cast<int32_t>(field)` 改 `sEnumRaw(field)`；
+ *                    ③ 读端的 **7** 处 `static_cast<Enum>(raw)` 改
+ *                    `sEnumFromRaw(field, raw)`（**按位写入**原始整数）；④ 单位与
+ *                    工序参数类型的**判定**改**按位取值**。**值域集合、拒绝集合与
+ *                    错误码一字未动**（D-102 ①：单位仍只放行 `XN_UNIT_MM` +
+ *                    `XN_UNIT_MM_MIN`、仍报 `XN_IO_MALFORMED`）⇒ **合法路径逐位
+ *                    不变**。**零 ABI**：公共头**一字未动**。
  *      2026-10-20  rev9  0.2.0 清单第 10 项（后半）：**写端对称**——把 W100 的
  *                    **读回路径**非有限判据搬到**校验入口** `XnProject_Validate`
  *                    （**四族**：机床 / 刀具 / 工序 / **装夹**；位级 `IsFiniteF64`，
@@ -274,6 +289,34 @@
 #include <string.h>
 
 namespace {
+
+// ── 枚举的**按位**读写（**读枚举判越界本身就是 UB**，D-109 ③）────────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方（或**工程文件里的字节**）塞进来的越界值
+// 使该对象的值落在值域之外 ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。
+// `memcpy` 只拷**对象表示**（字节），**不做枚举转换** ⇒ 对越界值安全；形参取
+// **const 引用** ⇒ 不在调用点触发 lvalue-to-rvalue 转换。
+// ⚠️ **两个方向都要**：`sEnumRaw`（**读**）与 `sEnumFromRaw`（**写**）——
+// **把一个值域外的整数转成枚举同样是 UB**（C++17）⇒ 读端拿到越界整数后，
+// **不得**用 `static_cast<Enum>(raw)` 写回枚举字段。
+
+/// 按位取出枚举的整数值（**不读枚举值** ⇒ 对越界值安全）。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
+/// 把**整数值**写回枚举字段（**不做枚举转换** ⇒ 对越界值安全）。
+template <typename E>
+void sEnumFromRaw(E& dst, int32_t raw)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    memcpy(&dst, &raw, sizeof(raw));
+}
 
 // ── 常量（格式事实）────────────────────────────────────────────────────────
 constexpr int32_t kAlign = 8;             ///< 8 字节对齐
@@ -750,13 +793,13 @@ XnStatus WriteChain(BinBuf* bb, const XnKinChain& c) {
     XnStatus st = BinI32(bb, c.nJoints);
     for (int32_t i = 0; XN_SUCCEEDED(st) && i < kMaxJoints; ++i) {
         const XnJoint& j = c.joints[i];
-        st = BinI32(bb, static_cast<int32_t>(j.type));
+        st = BinI32(bb, sEnumRaw(j.type));
         if (XN_SUCCEEDED(st)) { st = WriteVec3(bb, j.dir); }
         if (XN_SUCCEEDED(st)) { st = WriteVec3(bb, j.origin); }
         if (XN_SUCCEEDED(st)) { st = BinF64(bb, j.minT); }
         if (XN_SUCCEEDED(st)) { st = BinF64(bb, j.maxT); }
     }
-    if (XN_SUCCEEDED(st)) { st = BinI32(bb, static_cast<int32_t>(c.kin)); }
+    if (XN_SUCCEEDED(st)) { st = BinI32(bb, sEnumRaw(c.kin)); }
     if (XN_SUCCEEDED(st)) { st = WriteFrame(bb, c.toolFrame); }
     if (XN_SUCCEEDED(st)) { st = WriteFrame(bb, c.partFrame); }
     return st;
@@ -778,7 +821,7 @@ bool ReadChain(Rd* r, XnKinChain* c) {
         if (!RdI32(r, &type)) {
             return false;
         }
-        j.type = static_cast<XnJointType>(type);
+        sEnumFromRaw(j.type, type);   // **按位写入**（不做枚举转换）
         if (!ReadVec3(r, &j.dir, true) || !ReadVec3(r, &j.origin, true)) {
             return false;
         }
@@ -790,7 +833,7 @@ bool ReadChain(Rd* r, XnKinChain* c) {
     if (!RdI32(r, &kin)) {
         return false;
     }
-    c->kin = static_cast<XnKinType>(kin);
+    sEnumFromRaw(c->kin, kin);   // **按位写入**（不做枚举转换）
     return ReadFrame(r, &c->toolFrame, true) && ReadFrame(r, &c->partFrame, true);
 }
 
@@ -1002,8 +1045,8 @@ XnStatus WriteTool(BinBuf* bb, const XnProjectTool* t) {
     XnStatus st = BinI64(bb, t->id);
     if (XN_SUCCEEDED(st)) { st = BinI32(bb, t->number); }
     if (XN_SUCCEEDED(st)) { st = BinI32(bb, t->gauge); }
-    if (XN_SUCCEEDED(st)) { st = BinI32(bb, static_cast<int32_t>(t->kind)); }
-    if (XN_SUCCEEDED(st)) { st = BinI32(bb, static_cast<int32_t>(t->geom)); }
+    if (XN_SUCCEEDED(st)) { st = BinI32(bb, sEnumRaw(t->kind)); }
+    if (XN_SUCCEEDED(st)) { st = BinI32(bb, sEnumRaw(t->geom)); }
     if (XN_SUCCEEDED(st)) { st = BinStr(bb, t->name); }
     const double dbl[kToolDoubles] = {
         t->dia, t->cornerR, t->fluteLen, t->fluteZ, t->shankDia, t->fluteToHolder,
@@ -1026,8 +1069,8 @@ bool ReadTool(Rd* r, XnProjectTool* t, XnArena* arena) {
     if (!RdI32(r, &kind) || !RdI32(r, &geom) || !RdStr(r, arena, &t->name)) {
         return false;
     }
-    t->kind = static_cast<XnToolKind>(kind);
-    t->geom = static_cast<XnToolGeom>(geom);
+    sEnumFromRaw(t->kind, kind);   // **按位写入**（不做枚举转换）
+    sEnumFromRaw(t->geom, geom);   // **按位写入**（不做枚举转换）
     double* dbl[kToolDoubles] = {&t->dia, &t->cornerR, &t->fluteLen, &t->fluteZ,
                                  &t->shankDia, &t->fluteToHolder, &t->fluteRake,
                                  &t->fluteHelix, &t->wearR, &t->maxVc, &t->maxFz,
@@ -1046,7 +1089,7 @@ XnStatus WriteSetup(BinBuf* bb, const XnProjectSetup* s) {
     if (XN_SUCCEEDED(st)) { st = BinI64(bb, s->machineId); }
     if (XN_SUCCEEDED(st)) { st = BinI64(bb, s->partId); }
     if (XN_SUCCEEDED(st)) { st = BinI32(bb, s->seq); }
-    if (XN_SUCCEEDED(st)) { st = BinI32(bb, static_cast<int32_t>(s->stockType)); }
+    if (XN_SUCCEEDED(st)) { st = BinI32(bb, sEnumRaw(s->stockType)); }
     if (XN_SUCCEEDED(st)) { st = BinStr(bb, s->name); }
     if (XN_SUCCEEDED(st)) { st = WriteFrame(bb, s->stockFrame); }
     if (XN_SUCCEEDED(st)) { st = WriteVec3(bb, s->stockSize); }
@@ -1068,7 +1111,7 @@ bool ReadSetup(Rd* r, XnProjectSetup* s, XnArena* arena) {
     if (!RdI32(r, &s->seq) || !RdI32(r, &stockType) || !RdStr(r, arena, &s->name)) {
         return false;
     }
-    s->stockType = static_cast<XnStockType>(stockType);
+    sEnumFromRaw(s->stockType, stockType);   // **按位写入**（不做枚举转换）
     if (!ReadFrame(r, &s->stockFrame, true) || !ReadVec3(r, &s->stockSize, true)) {
         return false;
     }
@@ -1253,8 +1296,8 @@ bool ReadPath(Rd* r, XnProjectPath* p, XnArena* arena) {
 XnStatus WriteMeta(BinBuf* bb, const XnProjectMeta* m) {
     XnStatus st = BinI32(bb, m->versionMajor);
     if (XN_SUCCEEDED(st)) { st = BinI32(bb, m->versionMinor); }
-    if (XN_SUCCEEDED(st)) { st = BinI32(bb, static_cast<int32_t>(m->unit)); }
-    if (XN_SUCCEEDED(st)) { st = BinI32(bb, static_cast<int32_t>(m->feedUnit)); }
+    if (XN_SUCCEEDED(st)) { st = BinI32(bb, sEnumRaw(m->unit)); }
+    if (XN_SUCCEEDED(st)) { st = BinI32(bb, sEnumRaw(m->feedUnit)); }
     if (XN_SUCCEEDED(st)) { st = BinI32(bb, m->strategyVersion); }
     if (XN_SUCCEEDED(st)) { st = BinI32(bb, 0); }
     if (XN_SUCCEEDED(st)) { st = BinU64(bb, m->seed); }
@@ -1278,8 +1321,8 @@ bool ReadMeta(const uint8_t* data, int64_t size, int32_t maxStringBytes, XnProje
         !RdI32(&r, &m->strategyVersion)) {
         return false;
     }
-    m->unit = static_cast<XnUnit>(unit);
-    m->feedUnit = static_cast<XnUnit>(feedUnit);
+    sEnumFromRaw(m->unit, unit);   // **按位写入**（不做枚举转换）
+    sEnumFromRaw(m->feedUnit, feedUnit);   // **按位写入**（不做枚举转换）
     uint32_t pad = 0;
     if (!RdU32(&r, &pad) || !RdU64(&r, &m->seed)) {
         return false;
@@ -1591,7 +1634,12 @@ XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
     const XnFormatLimits lim = ResolveLimits(limits);
     SetDiag(diag, XN_IOFAULT_OK, -1, -1, nullptr);
     // ① 单位必须是毫米与毫米/分钟（**按枚举身份**判，不按数值区间）
-    if (proj->meta.unit != XN_UNIT_MM || proj->meta.feedUnit != XN_UNIT_MM_MIN) {
+    // ⚠️ `meta.unit` / `meta.feedUnit` 是**公共结构体 `XnProjectMeta` 的字段** ⇒
+    //    宿主**可构造** ⇒ 属**引擎外**的值 ⇒ 越界值**一读即 UB**（D-109 ③）⇒
+    //    **按位取值**后**按整数值**比。**判据与错误码一字未动**（仍只放行
+    //    `XN_UNIT_MM` + `XN_UNIT_MM_MIN`、仍报 `XN_IO_MALFORMED`，D-102 ①）。
+    if (sEnumRaw(proj->meta.unit) != XN_UNIT_MM ||
+        sEnumRaw(proj->meta.feedUnit) != XN_UNIT_MM_MIN) {
         SetDiag(diag, XN_IOFAULT_MALFORMED, -1, -1, "单位必须是毫米与毫米/分钟");
         return XN_IO_MALFORMED;
     }
@@ -1717,8 +1765,8 @@ XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
                 }
             }
             for (int32_t k = 0; k < o.nParams; ++k) {
-                if (o.params[k].type < XN_PROJPARAM_REAL ||
-                    o.params[k].type > XN_PROJPARAM_GEOMREF) {
+                if (sEnumRaw(o.params[k].type) < XN_PROJPARAM_REAL ||   // **按位取值**
+                    sEnumRaw(o.params[k].type) > XN_PROJPARAM_GEOMREF) {
                     SetDiag(diag, XN_IOFAULT_MALFORMED, o.id, k, "工序参数类型非法");
                     return XN_IO_MALFORMED;
                 }

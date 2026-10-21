@@ -199,6 +199,29 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev18 **W198（D-109 ③）：清掉本文件 **9 处**直接读 `XnMove`
+ *                    枚举字段的读点**——**台账待办「`Sim.cpp` 9 处直接读枚举未
+ *                    卫生化」**（D-167 ③ ⑥ / D-203 ③ 5 / D-206 ⑥ 7 / D-207 ⑤ 8）
+ *                    本波**查实仍存在**并**就地修掉**。`XnMove` 是**公共结构体**
+ *                    ⇒ 宿主**可以**构造 ⇒ 其枚举字段属**引擎外**的值 ⇒ 越界值
+ *                    **一读即 UB** ⇒ "先读再判"的守卫**自身**成了缺陷。处置：
+ *                    ① `sIsGougeJudged` 的形参由**按值** `XnMoveKind` 改 **const
+ *                    引用**（D-118 ① 的既定修法）⇒ 体内改 `switch
+ *                    (xn_sim_station::EnumRaw(kind))` ⇒ **4 处**调用点
+ *                    （`sIsGougeJudged(mv->kind)`）**不再触发** lvalue-to-rvalue
+ *                    转换；② `sEffectiveFeed` 的 `mv->speedMode`（**1** 处）、
+ *                    `sRunTimeline` 的 `switch (mv->kind)`（**1** 处）与两处
+ *                    `mv->kind == …` 比较（**3** 处）一律改**按位取值**
+ *                    （复用层内内部头 `src/Sim/StationIndex.h` 的
+ *                    `xn_sim_station::EnumRaw` ⇒ **不新增第二份**"按位取值"）。
+ *                    **合计 9 处**（`mv->kind` **8** 处 + `mv->speedMode` **1** 处）
+ *                    ⇒ 与台账的"9 处"**逐字对上**。**零行为变化**（可证，非
+ *                    "大概"）：IR 写入门 `XnToolpath_Push` 已按 `sMoveEnumsInDomain`
+ *                    把**全部 6 个**枚举字段收口在值域内（`src/Motion/Toolpath.cpp`
+ *                    的 `sMoveEnumsInDomain` + `:729`），且 `XnToolpath` 是**不透明**
+ *                    容器 ⇒ 宿主**无法**绕过写入门 ⇒ **全部可达输入**上两种写法
+ *                    逐 case 等价 ⇒ **移除 UB 面，不是新增行为**（论证方式同 W167
+ *                    的 `src/Sim/SegmentLength.h`）。**零 ABI**：公共头**一字未动**。
  *      2026-10-21  rev15 **W168（D-197 ③）：门面的切削口径由排除法改白名单**，与公共工时层逐字相同
  *      2026-10-21  rev16 **W173：「切削类」判据提到层内内部头 `src/Sim/CutKind.h`**，三处共用一份
  *      2026-10-21  rev17 **W176：盒式头「说明」段去重压缩**（纯注释、零行为变化、零 ABI）
@@ -564,7 +587,7 @@ double sEffectiveFeed(const XnMove* mv, double toolDia, double spindleRpmMax,
     if (feed <= 0.0) {
         return 0.0;
     }
-    if (mv->speedMode == XN_SPEED_SURFACE) {
+    if (xn_sim_station::EnumRaw(mv->speedMode) == XN_SPEED_SURFACE) {   // **按位取值**
         double cap = 0.0;
         if (mv->rpmMax > 0.0) {
             cap = mv->rpmMax;
@@ -701,7 +724,7 @@ XnStatus sRunTimeline(const XnToolpath* tp, double toolDia, double spindleRpmMax
         }
         const double len = xn_sim_segment::SegmentLength(prev, mv);
 
-        switch (mv->kind) {
+        switch (xn_sim_station::EnumRaw(mv->kind)) {   // **按位取值**（不读枚举值）
         case XN_MOVE_RAPID:
             tl.nRapidMoves += 1;
             tl.rapidLength += len;
@@ -745,7 +768,7 @@ XnStatus sRunTimeline(const XnToolpath* tp, double toolDia, double spindleRpmMax
                     tl.spindleRevs += mv->rpm / 60.0 * segTime;
                 }
             }
-        } else if (mv->kind == XN_MOVE_RAPID) {
+        } else if (xn_sim_station::EnumRaw(mv->kind) == XN_MOVE_RAPID) {   // **按位取值**
             if (rapidRate > kTimeEps && len > kLenEps) {
                 segTime = len / rapidRate * 60.0;
                 tl.rapidTimeSec += segTime;
@@ -754,8 +777,9 @@ XnStatus sRunTimeline(const XnToolpath* tp, double toolDia, double spindleRpmMax
 
         // ── 定位稳定事件（快移后 / 进退刀后各计一次；换刀后不计）────────────
         if (settleSec > 0.0) {
-            if (mv->kind == XN_MOVE_RAPID || mv->kind == XN_MOVE_LEAD_IN ||
-                mv->kind == XN_MOVE_LEAD_OUT) {
+            if (xn_sim_station::EnumRaw(mv->kind) == XN_MOVE_RAPID ||   // **按位取值**
+                xn_sim_station::EnumRaw(mv->kind) == XN_MOVE_LEAD_IN ||
+                xn_sim_station::EnumRaw(mv->kind) == XN_MOVE_LEAD_OUT) {
                 tl.nSettleEvents += 1;
                 tl.settleTimeSec += settleSec;
             }
@@ -940,11 +964,18 @@ typedef struct XnGougeOutcome {
 /// pt**）——快移、停留、进退刀**不判**（D-145 的口径：只对真正吃材料的 Move
 /// 判过切；快移越过毛坯不构成"切坏毛坯"）。
 ///
-/// @param kind Move 类型
+/// @param kind Move 类型（**按位取值**判 ⇒ 对越界值安全）
 /// @return 非 0 = 该 Move 参与过切判定
-bool sIsGougeJudged(XnMoveKind kind)
+///
+/// @note **枚举读取口径（D-109 ③）**：`kind` 是**公共结构体 `XnMove` 的字段** ⇒
+///       宿主**可以**构造 ⇒ 属**引擎外**的值 ⇒ 越界值**一读即 UB** ⇒ "先读再判"
+///       的守卫**自身**成了缺陷。形参取 **const 引用** ⇒ 调用点**不触发**
+///       lvalue-to-rvalue 转换；体内**按位取值**（`xn_sim_station::EnumRaw`）⇒
+///       **case 集合与返回值一字未改**（越界值走 `default` ⇒ 非切削类 ⇒ 改前是
+///       UB 下的"通常结果"、改后是**定义良好的**⇒ **移除 UB 面，不是新增行为**）。
+bool sIsGougeJudged(const XnMoveKind& kind)
 {
-    switch (kind) {
+    switch (xn_sim_station::EnumRaw(kind)) {   // **按位取值**（不读枚举值）
     case XN_MOVE_FEED:
     case XN_MOVE_ARC:
     case XN_MOVE_HELIX:

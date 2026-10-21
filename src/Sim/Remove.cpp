@@ -85,6 +85,15 @@
  *  线程:   partition-confined（只读刀路；残料写入为串行阶段）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev3  **W198：清掉 `XnRemoveCursor.source` 的**残余读点**
+ *                    （D-109 ③）**——`XnRemoveCursor` 是**公共结构体**，且宿主
+ *                    **经 `XnRemoveRequest.cursor` 直接给出**（`XnRemoveRequest` 是
+ *                    公共结构体、`cursor` 是宿主填的指针）⇒ 属**引擎外**的值 ⇒
+ *                    越界值**一读即 UB** ⇒ "先读再判"的守卫**自身**成了缺陷。
+ *                    处置：新增本 TU 的 `sEnumRaw`（**按位取值**）⇒ 来源绑定判定
+ *                    改**按整数值**比。**判据与错误码一字未动**（D-102 ①：仍以
+ *                    "来源一变 ⇒ 游标作废"为准）⇒ **合法路径逐位不变**。**零 ABI**：
+ *                    公共头**一字未动**。
  *      2026-10-20  rev2  W70：`XnRemoveOpts` 的三个浮点（`cellXY` / `layerDZ` /
  *                     `minThk`）逐字段**非有限拒绝** ⇒ `XN_BAD_PARAM`（D-94 /
  *                     D-102 ①）；`<= 0` 仍是合法值（不拒）；失败时出参未改写
@@ -98,8 +107,24 @@
 #include "XN/Sim/Remove.h"
 
 #include <cmath>
+#include <string.h>
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
 
 // ── 内部：推进请求的公共校验（空指针 / 版本 / 精度哨兵）───────────────────
 //
@@ -192,7 +217,7 @@ bool sCursorNeedsFullRepush(const XnRemoveCursor* cursor, XnStockSource modelSrc
     if (cursor == nullptr) {
         return true;  // 无游标 ⇒ 全条推进
     }
-    return cursor->source != modelSrc;
+    return sEnumRaw(cursor->source) != modelSrc;   // **按位取值**（不读枚举值）
 }
 
 }  // namespace

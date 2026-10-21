@@ -104,6 +104,22 @@
  *  线程:   ctx-confined（判据为纯函数；状态由状态机独占）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev3  **W198：清掉 `XnModalEvent` / `XnModalState` / `XnMove`
+ *                    的**残余读点**（D-109 ③）**——三者都是**宿主直接给的公共结构体**
+ *                    （`XnModal_Decide(st, mev, …)` / `XnModal_Join(opts, a, b, …)`）
+ *                    ⇒ 属**引擎外**的值 ⇒ 越界值**一读即 UB**。处置：① 内部
+ *                    `MotionModeOf` 的形参由**按值**改 **const 引用**、体内改
+ *                    **按位取值**（D-118 ① 的既定修法），且**返回 `int32_t` 而非
+ *                    枚举对象** ⇒ 越界的 `cur` **不会**经返回值传播成"越界的枚举
+ *                    对象"；② `st->motion` / `mev->plane` / `mev->comp` / `st->plane`
+ *                    / `st->comp` 的比较一律**按位取值**；③ `a->kind` / `b->kind`
+ *                    / `a->comp` / `b->comp`（`XnModal_Join` 的 `XnMove*` **不经**
+ *                    IR 写入门 ⇒ **无值域收口**）一律**按位取值**；④ 事件种类的
+ *                    边界掩码改走**内部** `sFullBoundaryRaw`（**按整数值**）⇒
+ *                    **绕开**公共 `XnModal_FullBoundary` 的**按值**枚举形参
+ *                    （D-118 ④：调用点的 lvalue-to-rvalue 转换消不掉）⇒ 公共函数
+ *                    改为转调同一份 `switch`（**对外行为逐位不变**）。**判据与错误码
+ *                    一字未动**（D-102 ①）。**零 ABI**：公共头**一字未动**。
  *      2026-10-20  rev1  初版（W26：模态判据 + 强制全量边界 + 块合并 + 圆弧拟合容差）
  *      2026-10-20  rev2  **接通两个"写而不读"的字段**（D-50 派工）：`joinTolMm`
  *                      真实参与块合并判定（退化段拒绝）；`XnArcFit` 的 `arcFull` /
@@ -182,6 +198,14 @@
 #include <math.h>
 #include <string.h>
 
+/// 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）——
+///
+/// **前置声明**（定义见本文件下方 `sEnumRaw`）：`MotionModeOf` 在其定义之前就要用
+/// ⇒ 先声明。**放在文件作用域**（与下方**定义**同域 ⇒ 不是另一个重载；
+/// 与 `src/Post/NcWriter.cpp:169` 的**同款**做法）。
+template <typename E>
+int32_t sEnumRaw(const E& e);
+
 namespace {
 
 // ── 缺省容差（选项给 0 或负值时取用）──────────────────────────────────────
@@ -190,11 +214,17 @@ constexpr double kDefaultFitTolMm  = 1e-3;   ///< 圆弧拟合弦高容差缺省
 constexpr double kDefaultFitTolDeg = 0.01;   ///< 圆弧拟合张角容差缺省（度）
 
 /// 取某类 Move 对应的**运动模态**。
-/// @param kind Move 类型。
-/// @param cur  当前运动模态（供"该 Move 不改变运动模态"的种类沿用）。
-/// @return 运动模态（`XN_MOVE_RAPID` / `XN_MOVE_FEED` / `XN_MOVE_ARC`）。
-XnMoveKind MotionModeOf(XnMoveKind kind, XnMoveKind cur) {
-    switch (kind) {
+/// @param kind Move 类型（**按位取值**判 ⇒ 对越界值安全）。
+/// @param cur  当前运动模态（**按位取值**；供"该 Move 不改变运动模态"的种类沿用）。
+/// @return 运动模态的**整数值**（`XN_MOVE_RAPID` / `XN_MOVE_FEED` / `XN_MOVE_ARC`）。
+///
+/// @note **枚举读取口径（D-109 ③）**：形参取 **const 引用** ⇒ 调用点**不触发**
+///       lvalue-to-rvalue 转换；体内**按位取值**。**返回 `int32_t` 而非枚举对象**
+///       ⇒ 越界的 `cur` **不会**经返回值传播成"越界的枚举对象"（C++：把值域外的
+///       值装进枚举对象本身即 UB）。合法值上返回值**逐位等价** ⇒ 零行为变化。
+int32_t MotionModeOf(const XnMoveKind& kind, const XnMoveKind& cur) {
+    const int32_t curRaw = sEnumRaw(cur);            // **按位取值**（不读枚举值）
+    switch (sEnumRaw(kind)) {                       // **按位取值**（不读枚举值）
         case XN_MOVE_RAPID:     return XN_MOVE_RAPID;
         case XN_MOVE_FEED:      return XN_MOVE_FEED;
         case XN_MOVE_ARC:       return XN_MOVE_ARC;
@@ -203,10 +233,10 @@ XnMoveKind MotionModeOf(XnMoveKind kind, XnMoveKind cur) {
         case XN_MOVE_LEAD_IN:   return XN_MOVE_FEED;
         case XN_MOVE_LEAD_OUT:  return XN_MOVE_FEED;
         case XN_MOVE_DRILL:     return XN_MOVE_FEED;
-        case XN_MOVE_DWELL:     return cur;   ///< 停留：无运动，模态不变
-        case XN_MOVE_ARC_MORPH: return cur;   ///< 刀轴渐变：只动刀轴，模态不变
+        case XN_MOVE_DWELL:     return curRaw;   ///< 停留：无运动，模态不变
+        case XN_MOVE_ARC_MORPH: return curRaw;   ///< 刀轴渐变：只动刀轴，模态不变
     }
-    return cur;
+    return curRaw;
 }
 
 /// 取边界位掩码对应的判定理由。
@@ -287,12 +317,21 @@ int32_t sEnumRaw(const E& e)
     return raw;
 }
 
-extern "C" XnStatus XnModal_FullBoundary(XnPostEvent ev, uint32_t* mask) {
-    if (mask == nullptr) {
-        return XN_BAD_PARAM;
-    }
+/// 内部：按**整数值**算全量边界掩码（值域外的值 ⇒ 掩码 0）。
+///
+/// @param evRaw 事件种类的**整数值**（**按位取值**得来）
+/// @return 边界掩码（`XN_MODAL_FULL_*` 的按位或）
+///
+/// @note **为什么要有这个内部入口（D-109 ③）**：`XnModal_FullBoundary` 的形参
+///       `ev` 是**按值**枚举 ⇒ 公共头不能改（D-118 ④：改 `const E&` 属**破坏性**
+///       ⇒ 归下一版本）⇒ **调用点**的 lvalue-to-rvalue 转换消不掉。
+///       但**引擎内部**的调用点（`XnModal_Decide` 读宿主给的 `mev->event`）可以
+///       绕开该公共入口 ⇒ 直接调本内部函数 ⇒ **不再有枚举对象的读**。
+///       **对外行为逐位不变**：公共 `XnModal_FullBoundary` 改为转调本函数，
+///       **同一个 `switch`、同一组 case、同一返回值**。
+uint32_t sFullBoundaryRaw(int32_t evRaw) {
     uint32_t m = 0;
-    switch (sEnumRaw(ev)) {                           // **按位取值**（不读枚举值）
+    switch (evRaw) {
         case XN_EV_PROGRAM_BEGIN:
             m = static_cast<uint32_t>(XN_MODAL_FULL_PROG_BEGIN);
             break;
@@ -327,6 +366,14 @@ extern "C" XnStatus XnModal_FullBoundary(XnPostEvent ev, uint32_t* mask) {
             m = static_cast<uint32_t>(XN_MODAL_FULL_NONE);
             break;
     }
+    return m;
+}
+
+extern "C" XnStatus XnModal_FullBoundary(XnPostEvent ev, uint32_t* mask) {
+    if (mask == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    uint32_t m = sFullBoundaryRaw(sEnumRaw(ev));           // **按位取值**（不读枚举值）
     *mask = m;
     return XN_OK;
 }
@@ -363,11 +410,12 @@ extern "C" XnStatus XnModal_Decide(const XnModalState* st, const XnModalEvent* m
         return XN_BAD_PARAM;
     }
     // ① 强制全量边界（由**事件种类**决定，与当前状态无关）
-    uint32_t mask = 0;
-    XnStatus stt = XnModal_FullBoundary(mev->event, &mask);
-    if (!XN_SUCCEEDED(stt)) {
-        return stt;
-    }
+    // ⚠️ `mev->event` 是**宿主给的公共结构体字段** ⇒ 属**引擎外**的值 ⇒ 越界值
+    //    **一读即 UB**（D-109 ③）⇒ **按位取值**；且**绕开**公共入口
+    //    `XnModal_FullBoundary`（其形参 `ev` 是**按值**枚举 ⇒ 调用点的
+    //    lvalue-to-rvalue 转换消不掉，D-118 ④）⇒ 直接调内部
+    //    `sFullBoundaryRaw`（**同一组 case、同一返回值** ⇒ 逐位等价）。
+    uint32_t mask = sFullBoundaryRaw(sEnumRaw(mev->event));   // **按位取值**（不读枚举值）
     dec->fullMask = mask;
     if (mask != 0u) {
         dec->full = 1;
@@ -381,11 +429,16 @@ extern "C" XnStatus XnModal_Decide(const XnModalState* st, const XnModalEvent* m
         return XN_OK;
     }
     // ② 逐项比较：值不同者其 need* 置 1（"值不同才输出"，不是"相同就省略"）
-    const XnMoveKind mode = MotionModeOf(mev->kind, st->motion);
-    dec->needMotion = (mode != st->motion) ? 1 : 0;
-    dec->needPlane = (mev->plane != st->plane) ? 1 : 0;
+    // ⚠️ `st` / `mev` 都是**宿主给的公共结构体** ⇒ 它们的枚举字段属**引擎外**的值
+    //    ⇒ 越界值**一读即 UB**（D-109 ③）⇒ 一律**按位取值**再**按整数值**比。
+    //    `st->motion` 的**值域外**情形：由 `MotionModeOf` **按位**沿用 ⇒ 与改前
+    //    "沿用当前模态"的口径**逐位相同**（改前是 UB 下的"通常结果"）。
+    const int32_t curMotionRaw = sEnumRaw(st->motion);      // **按位取值**
+    const int32_t modeRaw = MotionModeOf(mev->kind, st->motion);
+    dec->needMotion = (modeRaw != curMotionRaw) ? 1 : 0;
+    dec->needPlane = (sEnumRaw(mev->plane) != sEnumRaw(st->plane)) ? 1 : 0;
     dec->needFeed = (mev->feed != st->feed) ? 1 : 0;
-    dec->needComp = (mev->comp != st->comp) ? 1 : 0;
+    dec->needComp = (sEnumRaw(mev->comp) != sEnumRaw(st->comp)) ? 1 : 0;
     dec->needSpindle = (mev->rpm != st->rpm) ? 1 : 0;
     dec->full = 0;
     // `joinable` 不由本函数判定：块合并的判据需要**相邻两块** Move（`XnModal_Join`），
@@ -513,11 +566,15 @@ extern "C" XnStatus XnModal_Join(const XnModalOpts* opts, const XnMove* a,
         return XN_OK;
     }
     // ② 两块均为直线切削
-    if ((a->kind != XN_MOVE_FEED) || (b->kind != XN_MOVE_FEED)) {
+    // ⚠️ `a` / `b` 是**宿主给的 `XnMove*`**（本入口**不经** IR 写入门 ⇒ **无值域
+    //    收口**）⇒ 其枚举字段属**引擎外**的值 ⇒ 越界值**一读即 UB**（D-109 ③）
+    //    ⇒ 一律**按位取值**再**按整数值**比。
+    if ((sEnumRaw(a->kind) != XN_MOVE_FEED) || (sEnumRaw(b->kind) != XN_MOVE_FEED)) {
         return XN_OK;
     }
     // ③ 刀具号 / 补偿模式 / 进给相同
-    if ((a->tool != b->tool) || (a->comp != b->comp) || (a->feed != b->feed)) {
+    if ((a->tool != b->tool) || (sEnumRaw(a->comp) != sEnumRaw(b->comp)) ||
+        (a->feed != b->feed)) {
         return XN_OK;
     }
     // ④ **共线容差 `opts->joinTolMm` 真的参与判定**（rev2）：合同第 ④ 条的"三点

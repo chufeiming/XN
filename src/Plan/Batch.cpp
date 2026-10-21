@@ -84,6 +84,27 @@
  *           引擎级共享，初始化期写、运行期只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev6  W198（续）：清掉 `XnParamDesc.type` 的**残余读点**
+ *                    （D-109 ③）——参数表由宿主经 `XnStrategy_Register` 的
+ *                    `desc->params` 给出（`XnStrategy_AskParams` **借出**该表；
+ *                    宿主**可在登记后改写**它，见 W102 段）⇒ `pd.type` 属
+ *                    **引擎外**的值 ⇒ 越界值**一读即 UB** ⇒ 区间判据里
+ *                    "先读再判"的那一处**自身**成了缺陷。处置：改**按位取值**
+ *                    （`sEnumRaw`；本 TU 既有助手）后**按整数值**比。**判据与
+ *                    错误码一字未动**（D-102 ①：`ranged` 的取值集合逐条不变、
+ *                    仍报 `XN_PLAN_FAULT`）⇒ **合法路径逐位不变**。**零 ABI**：
+ *                    公共头**一字未动**。
+ *      2026-10-21  rev5  W198：清掉 `XnParamRoleEntry.role` / `.limit` 的**残余读点**
+ *                    （D-109 ③）——两者是**公共结构体**的字段、宿主**可构造**
+ *                    （入口 `XnBatch_DeclareRole` 收 `const XnParamRoleEntry*`）⇒
+ *                    属**引擎外**的值 ⇒ 越界值**一读即 UB** ⇒ "先读再判"的守卫
+ *                    **自身**成了缺陷。处置：既有守卫（只拒 `XN_PROLE_NONE`）改
+ *                    **按位取值**；登记**落笔**改 `memcpy` 写**原始整数**（避免
+ *                    "把越界值赋给枚举对象"这**第二处** UB）；查重、限额
+ *                    校核、回写调用方**一律按位取值**。**值域集合与错误码一字
+ *                    未动**（D-102 ①：仍只拒 `XN_PROLE_NONE`、仍报 `XN_BAD_PARAM`
+ *                    / `XN_PLAN_FAULT`）⇒ **合法路径逐位不变**。**零 ABI**：公共头
+ *                    **一字未动**（本波**未**改任何公共头）。
  *      2026-10-20  rev4  W93（承接 W91/W92 的 Plan 层残余）：`XnBatch_CheckLimits` 补**第三类浮点入参**守卫（D-94）——
  *                    本入口读的 `set->items[i].v` 经**指针数组**到达 ⇒ 门禁**枚举不到**
  *                    ⇒ 本层自守：`NaN` / `-Inf` ⇒ `XN_BAD_PARAM`（**新增覆盖** ⇒
@@ -114,6 +135,13 @@
 #include <string.h>
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）——
+//
+// **前置声明**（定义见本文件下方 `sEnumRaw`）：`sLookupRole` 在其定义之前就要用
+// ⇒ 先声明（与 `src/Post/NcWriter.cpp:169` 的**同款**做法）。
+template <typename E>
+int32_t sEnumRaw(const E& e);
 
 // ── 容量常量（固定容量 ⇒ 运行期零分配 ⇒ 零异常的前提之一）────────────────────
 constexpr int32_t kBatchMaxEntries = 32;    ///< 批处理注册表槽位数
@@ -323,8 +351,15 @@ XnStatus sLookupRole(const char* stratKey, const char* paramKey, XnParamRoleEntr
     const XnRoleSlot& r = s_roles[idx];
     out->stratKey = r.stratKey;
     out->paramKey = r.paramKey;
-    out->role = r.role;
-    out->limit = r.limit;
+    /* 登记表里的两个枚举字段**按位取值**再**按位写回**（D-109 ③）：宿主可在
+     * `XnBatch_DeclareRole` 登记一个**值域外**的角色（既有守卫只拒 `XN_PROLE_NONE`
+     * ⇒ 其余越界值**照收**）⇒ 直接 `out->role = r.role;` 既是**读**越界枚举（UB）
+     * 又是"把越界值赋给枚举对象"（第二处 UB）⇒ 两处都走 `memcpy` 的原始整数
+     * （合法值上**逐字节相同** ⇒ 零行为变化）。*/
+    const int32_t roleRaw = sEnumRaw(r.role);
+    const int32_t limitRaw = sEnumRaw(r.limit);
+    memcpy(&out->role, &roleRaw, sizeof(roleRaw));
+    memcpy(&out->limit, &limitRaw, sizeof(limitRaw));
     return XN_OK;
 }
 
@@ -496,8 +531,12 @@ extern "C" XnStatus XnBatch_Ask(XnHandle h, XnBatch* out)
         XnParamRoleEntry& e = s.roles[s.nRoles];
         e.stratKey = s_roles[i].stratKey;
         e.paramKey = s_roles[i].paramKey;
-        e.role = s_roles[i].role;
-        e.limit = s_roles[i].limit;
+        /* 同 `sLookupRole`：**按位取值** ＋ **按位写入**（D-109 ③；登记表里的
+         * 角色可能是宿主登记的**值域外**值 ⇒ 直读直赋都是 UB）。*/
+        const int32_t roleRaw = sEnumRaw(s_roles[i].role);
+        const int32_t limitRaw = sEnumRaw(s_roles[i].limit);
+        memcpy(&e.role, &roleRaw, sizeof(roleRaw));
+        memcpy(&e.limit, &limitRaw, sizeof(limitRaw));
         ++s.nRoles;
     }
     out->nRoles = s.nRoles;
@@ -692,10 +731,17 @@ extern "C" XnStatus XnBatch_DeclareRole(const XnParamRoleEntry* e)
     if (!generic && !sAsciiOk(e->stratKey, kRoleStratKeyMax)) {
         return XN_BAD_PARAM;
     }
-    if (e->role == XN_PROLE_NONE) {
+    if (sEnumRaw(e->role) == XN_PROLE_NONE) {   // **按位取值**（不读枚举值）
         return XN_BAD_PARAM;                // 未分类不是一条可用的登记
     }
     const char* stratKey = generic ? "" : e->stratKey;
+    /* 宿主给的两个枚举字段**按位取值**一次（`e->role` / `e->limit` 是**公共结构体**
+     * `XnParamRoleEntry` 的字段 ⇒ 宿主**可构造** ⇒ 越界值**一读即 UB**，D-109 ③）。
+     * 落笔时用 `memcpy` 写**原始整数** ⇒ 避免"把越界值赋给枚举对象"这第二处 UB
+     * （C++：赋一个值域外的值给枚举对象同样是 UB）——与 `src/IK/Inverse.cpp` 的
+     * `memcpy(&eff.mode, &modeRaw, sizeof(modeRaw));` **同款**做法。*/
+    const int32_t roleRaw = sEnumRaw(e->role);
+    const int32_t limitRaw = sEnumRaw(e->limit);
 
     /* 查重：同 (策略键, 参数键) 已登记时，内容必须完全一致。*/
     for (int32_t i = 0; i < s_roleCount; ++i) {
@@ -706,7 +752,8 @@ extern "C" XnStatus XnBatch_DeclareRole(const XnParamRoleEntry* e)
             strcmp(s_roles[i].paramKey, e->paramKey) != 0) {
             continue;
         }
-        if (s_roles[i].role == e->role && s_roles[i].limit == e->limit) {
+        if (sEnumRaw(s_roles[i].role) == roleRaw &&
+            sEnumRaw(s_roles[i].limit) == limitRaw) {
             return XN_OK;                   // 幂等：重复登记不报错
         }
         return XN_PLAN_FAULT;               // 同一参数有两种矛盾定义
@@ -719,8 +766,8 @@ extern "C" XnStatus XnBatch_DeclareRole(const XnParamRoleEntry* e)
     XnRoleSlot& r = s_roles[at];
     (void)sCopyBounded(r.stratKey, kRoleStratBuf, stratKey);
     (void)sCopyBounded(r.paramKey, kRoleParamBuf, e->paramKey);
-    r.role = e->role;
-    r.limit = e->limit;
+    memcpy(&r.role, &roleRaw, sizeof(roleRaw));    // **按位写入**（不 assigns 越界值）
+    memcpy(&r.limit, &limitRaw, sizeof(limitRaw));  // **按位写入**
     r.used = 1;
     return XN_OK;
 }
@@ -814,8 +861,14 @@ extern "C" XnStatus XnBatch_Substitute(XnHandle h, XnHandle tmpl, const XnResolv
         }
         if (pi >= 0) {
             const XnParamDesc& pd = params[pi];
-            const bool ranged = (pd.type == XN_PARAM_DOUBLE || pd.type == XN_PARAM_INT ||
-                                 pd.type == XN_PARAM_ENUM);
+            /* **按位取值**（D-109 ③ / D-118 ①）：参数表由宿主经
+               `XnStrategy_Register` 的 `desc->params` 给出（`XnStrategy_AskParams`
+               借出该表）⇒ `pd.type` 是**引擎外**的值 ⇒ **读越界的枚举对象本身
+               即 UB** ⇒ "先读再判"的判据自身成了缺陷。判据与错误码**一字不动**
+               （D-102 ①）：`ranged` 的取值集合逐位不变。*/
+            const int32_t pdTypeRaw = sEnumRaw(pd.type);
+            const bool ranged = (pdTypeRaw == XN_PARAM_DOUBLE || pdTypeRaw == XN_PARAM_INT ||
+                                 pdTypeRaw == XN_PARAM_ENUM);
             if (ranged && pd.minVal <= pd.maxVal &&
                 (value < pd.minVal || value > pd.maxVal)) {
                 return XN_PLAN_FAULT;       // 越界 ⇒ 报错，不裁剪
@@ -942,7 +995,7 @@ extern "C" XnStatus XnBatch_CheckLimits(XnHandle h, const XnParamSet* set, XnHan
             continue;                       // 未登记 ⇒ 无额定对应 ⇒ 不校核
         }
         double limit = 0.0;
-        switch (role.limit) {
+        switch (sEnumRaw(role.limit)) {   // **按位取值**（不读枚举值）
             case XN_LIMIT_VC: limit = t.maxVc; break;
             case XN_LIMIT_FZ: limit = t.maxFz; break;
             case XN_LIMIT_AE: limit = t.maxAe; break;

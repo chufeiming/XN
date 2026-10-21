@@ -87,6 +87,25 @@
  *  线程:   ctx-confined（写出器实例由调用方独占；方言表只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev10 **W198（续）：清掉 `XnNcOp` 枚举字段的**残余读点**
+ *                    （D-109 ③）——`XnNcCompare` 收的是**调用方给的**两份
+ *                    `XnNcNorm`，其 `ops[]` 是**宿主自有的** `XnNcOp` 数组 ⇒
+ *                    `kind` / `motion` / `plane` / `comp` 属**引擎外**的值 ⇒
+ *                    越界值**一读即 UB** ⇒ 等价性比对判据里"先读再判"的那一处
+ *                    **自身**成了缺陷（且差异类别会**静默误判** ⇒ 漏报 ⇒ 过切侧，
+ *                    D-98）。处置：四个字段改**按位取值**（`sEnumRaw`；本 TU 既有
+ *                    助手）后**按整数值**比。**判据与错误码一字未动**（D-102 ①：
+ *                    差异类别 `XN_NC_DIFF_KIND` / `XN_NC_DIFF_MODAL` 与返回码
+ *                    `XN_OK` 逐条不变）⇒ **合法路径逐位不变**。**零 ABI**：公共头
+ *                    **一字未动**。
+ *      2026-10-21  rev9  **W198：清掉 `XnDialectToken.word` / `XnNcWord.kind` 的
+ *                    **残余读点**（D-109 ③）**——`XnDialectToken` 是**公共结构体**、
+ *                    宿主**可构造**（方言表由宿主注册）⇒ 属**引擎外**的值 ⇒ 越界值
+ *                    **一读即 UB**。处置：字序模板的**终止标记判定**（**2** 处）与
+ *                    `XnNcWord.kind` 的 F 字判定（**1** 处）一律改**按位取值**
+ *                    （`sEnumRaw`；本 TU 的**前置声明**前移到本文件上方 ⇒ 先于
+ *                    使用点可见）。**判据与错误码一字未动**（D-102 ①）⇒ **合法路径
+ *                    逐位不变**。**零 ABI**：公共头**一字未动**。
  *      2026-10-21  rev8  **W170：定点量化与生效 decimals 的算式提成共享实现**
  *                     （层内内部头 `<Post/Format.h>`）——① `FormatValue` 的量化算术
  *                     改调共享实现（**语义逐条不变** ⇒ NC 产出**逐字节不变**）；
@@ -160,6 +179,14 @@
 
 #include <math.h>
 #include <string.h>
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// **前置声明**（定义见本文件下方"G8 三层自检"节）：本文件有三处**读宿主给的
+// 方言表字种类**（`XnDialectToken.word` / `XnNcWord.kind`）的读点，位于**定义
+// 之前** ⇒ 先声明（W137 已为 `block->event` 做过同样的前置声明）。
+template <typename E>
+int32_t sEnumRaw(const E& e);
 
 /// 写出器本体（不透明类型 `XnNcWriter` 的私有布局；公共头只前置声明）
 struct XnNcWriter {
@@ -363,8 +390,15 @@ int32_t FormatValue(char* buf, int32_t cap, double value, int32_t decimals,
 
 /// 取地址字对应的 ISO 6983 字母（**固定，不随方言变**）。
 /// @return 字母；`XN_DIALECT_WORD_NONE` 返回空串（= 字面量）。
-const char* AddressLetter(XnDialectWord w) {
-    switch (w) {
+///
+/// @note **枚举读取口径（D-109 ③）**：`w` 是**公共结构体 `XnNcWord` 的字段**、
+/// 宿主**可构造**（`XnNcWriter_Append` 收宿主给的 `XnNcBlock`，其 `words` 由宿主
+/// 填）⇒ 属**引擎外**的值 ⇒ 越界值**一读即 UB**。形参取 **const 引用** ⇒ 调用点
+/// **不触发** lvalue-to-rvalue 转换；体内**按位取值**（`sEnumRaw`）⇒ 域外值落到
+/// `default`（返回空串 ⇒ 该字不渲染）⇒ 与改前**逐位同结果**（改前是 UB 下的
+/// "通常结果"）。
+const char* AddressLetter(const XnDialectWord& w) {
+    switch (sEnumRaw(w)) {                      // **按位取值**（不读枚举值）
         case XN_DIALECT_WORD_X:    return "X";
         case XN_DIALECT_WORD_Y:    return "Y";
         case XN_DIALECT_WORD_Z:    return "Z";
@@ -419,8 +453,11 @@ int32_t CountRenderedWords(const XnNcBlock* b) {
 
 /// 判定该地址字按整数输出（见文件头"整数字与定点字的分工"）。
 /// @return 非 0 = 按整数输出。
-int32_t IsIntegralWord(XnDialectWord w) {
-    switch (w) {
+///
+/// @note **枚举读取口径（D-109 ③）**：形参取 **const 引用** + 体内**按位取值**
+/// ⇒ 对越界值定义良好（域外值 ⇒ 非整数字 ⇒ 与改前**逐位同结果**）。
+int32_t IsIntegralWord(const XnDialectWord& w) {
+    switch (sEnumRaw(w)) {                      // **按位取值**（不读枚举值）
         case XN_DIALECT_WORD_F:
         case XN_DIALECT_WORD_S:
         case XN_DIALECT_WORD_T:
@@ -435,8 +472,11 @@ int32_t IsIntegralWord(XnDialectWord w) {
 
 /// 判定该地址字是长度量（英制时需换算）。
 /// @return 非 0 = 长度量。
-int32_t IsLengthWord(XnDialectWord w) {
-    switch (w) {
+///
+/// @note **枚举读取口径（D-109 ③）**：形参取 **const 引用** + 体内**按位取值**
+/// ⇒ 对越界值定义良好（域外值 ⇒ 非长度字 ⇒ 与改前**逐位同结果**）。
+int32_t IsLengthWord(const XnDialectWord& w) {
+    switch (sEnumRaw(w)) {                      // **按位取值**（不读枚举值）
         case XN_DIALECT_WORD_X:
         case XN_DIALECT_WORD_Y:
         case XN_DIALECT_WORD_Z:
@@ -758,7 +798,7 @@ void ScanCodesInTokens(const XnDialectToken* toks, XnNcCodeSet* set) {
     if (toks == nullptr) {
         return;
     }
-    for (int32_t i = 0; toks[i].word != XN_DIALECT_WORD_NONE ||
+    for (int32_t i = 0; sEnumRaw(toks[i].word) != XN_DIALECT_WORD_NONE ||
                         (toks[i].text != nullptr); ++i) {
         if (toks[i].text != nullptr) {
             ScanCodesInText(toks[i].text, set);
@@ -880,7 +920,7 @@ XnStatus RenderBlockTo(char* buf, int64_t cap, const XnNcWriter* w,
             double v = wd->value;
             if ((w->metric == 0) &&
                 ((IsLengthWord(wd->kind) != 0) ||
-                 (wd->kind == XN_DIALECT_WORD_F))) {
+                 (sEnumRaw(wd->kind) == XN_DIALECT_WORD_F))) {
                 v /= kUnitInch;
             }
             char tmp[32];
@@ -920,7 +960,7 @@ int32_t TemplateCode(const XnDialectToken* toks, char letter) {
     if (toks == nullptr) {
         return -1;
     }
-    for (int32_t i = 0; toks[i].word != XN_DIALECT_WORD_NONE ||
+    for (int32_t i = 0; sEnumRaw(toks[i].word) != XN_DIALECT_WORD_NONE ||
                         (toks[i].text != nullptr); ++i) {
         const char* t = toks[i].text;
         if ((t != nullptr) && (t[0] == letter) && IsDigit(t[1])) {
@@ -1822,12 +1862,24 @@ extern "C" XnStatus XnNcCompare(const XnNcNorm* a, const XnNcNorm* b,
         const XnNcOp* oa = &a->ops[i];
         const XnNcOp* ob = &b->ops[i];
         XnNcDiffKind kind = XN_NC_DIFF_NONE;
-        if (oa->kind != ob->kind) {
+        /* **按位取值**（D-109 ③ / D-118 ①）：`a` / `b` 是**调用方给的**
+           `XnNcNorm` ⇒ `ops[]` 里的枚举字段是**引擎外**的值 ⇒ **读越界的枚举
+           对象本身即 UB** ⇒ 比对判据自身成了缺陷。形参取 const 引用 ⇒ 调用点
+           不触发 lvalue-to-rvalue 转换。判据与错误码**一字不动**（D-102 ①）。*/
+        const int32_t oaKindRaw = sEnumRaw(oa->kind);
+        const int32_t obKindRaw = sEnumRaw(ob->kind);
+        const int32_t oaMotionRaw = sEnumRaw(oa->motion);
+        const int32_t obMotionRaw = sEnumRaw(ob->motion);
+        const int32_t oaPlaneRaw = sEnumRaw(oa->plane);
+        const int32_t obPlaneRaw = sEnumRaw(ob->plane);
+        const int32_t oaCompRaw = sEnumRaw(oa->comp);
+        const int32_t obCompRaw = sEnumRaw(ob->comp);
+        if (oaKindRaw != obKindRaw) {
             kind = XN_NC_DIFF_KIND;
         } else if ((oa->tool != ob->tool)) {
             kind = XN_NC_DIFF_TOOL;
-        } else if ((oa->motion != ob->motion) || (oa->plane != ob->plane) ||
-                   (oa->comp != ob->comp) ||
+        } else if ((oaMotionRaw != obMotionRaw) || (oaPlaneRaw != obPlaneRaw) ||
+                   (oaCompRaw != obCompRaw) ||
                    (fabs(oa->feed - ob->feed) > kEps) ||
                    (fabs(oa->rpm - ob->rpm) > kEps)) {
             kind = XN_NC_DIFF_MODAL;

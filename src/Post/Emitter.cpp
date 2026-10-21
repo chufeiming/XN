@@ -213,6 +213,18 @@
  *  线程:   ctx-confined（状态机实例由调用方独占；方言表与机床句柄只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev15 **W198：清掉 `XnDialectToken.word` 的**残余读点**（D-109 ③）**——
+ *                    `XnDialectToken` 是**公共结构体**、宿主**可构造**（方言表由
+ *                    `XnDialect_Register` 收宿主给的表）⇒ 其枚举字段属**引擎外**的值
+ *                    ⇒ 越界值**一读即 UB** ⇒ "先读再判"的守卫**自身**成了缺陷。
+ *                    处置：两处字序模板循环（换刀 `toolChangeWords` / 固定循环
+ *                    `cycleDrillWords`）的**终止标记判定**与**逐字判定**（**14 处**
+ *                    读点）一律改**按位取值**（`sEnumRaw`）⇒ 值域外的 `word`
+ *                    **确定地**落到既有的"其余字 ⇒ 不可表达"分支
+ *                    （`XN_POST_UNREPRESENTABLE`）⇒ **与改前逐位同结果**（改前是
+ *                    UB 下的"通常结果"）⇒ **移除 UB 面，不是新增行为**。
+ *                    **判据与错误码一字未动**（D-102 ①）。**零 ABI**：公共头
+ *                    **一字未动**（本波**未**改任何公共头）。
  *      2026-10-21  rev14 **G2 的「一致」判据改为按控制器分辨率量化后相等**（W170 / D-197 ⑤①）
  *      2026-10-21  rev13 **补偿号 `D` 的两处缺陷**（W160 / D-191 ⑦）：取值滞后 + 不随换刀重发
  *      2026-10-21  rev12 **块元数据的运行期可观测面**（W138 / D-158 ②）：追加 `XnEmitter_BlockInfo`
@@ -1175,18 +1187,19 @@ XnStatus EmitToolChange(XnEmitter* em, int32_t tool) {
     }
     XnWordList l;
     memset(&l, 0, sizeof(l));
-    for (int32_t i = 0; d->toolChangeWords[i].word != XN_DIALECT_WORD_NONE ||
+    for (int32_t i = 0; sEnumRaw(d->toolChangeWords[i].word) != XN_DIALECT_WORD_NONE ||
                         (d->toolChangeWords[i].text != nullptr); ++i) {
         const XnDialectToken* tk = &d->toolChangeWords[i];
-        if (tk->word == XN_DIALECT_WORD_NONE) {
+        const int32_t wordRaw = sEnumRaw(tk->word);   // **按位取值**（不读枚举值）
+        if (wordRaw == XN_DIALECT_WORD_NONE) {
             AddText(&l, tk->text);
             continue;
         }
-        if (tk->word == XN_DIALECT_WORD_T) {
+        if (wordRaw == XN_DIALECT_WORD_T) {
             AddNum(&l, XN_DIALECT_WORD_T, static_cast<double>(tool));
             continue;
         }
-        if (tk->word == XN_DIALECT_WORD_D) {
+        if (wordRaw == XN_DIALECT_WORD_D) {
             // 补偿号约定与刀号同值（控制器事实上的默认约定）
             AddNum(&l, XN_DIALECT_WORD_D, static_cast<double>(tool));
             continue;
@@ -1795,27 +1808,28 @@ XnStatus BuildCycle(XnEmitter* em, const XnMove* mv, XnWordList* l) {
             return rst;
         }
     }
-    for (int32_t i = 0; d->cycleDrillWords[i].word != XN_DIALECT_WORD_NONE ||
+    for (int32_t i = 0; sEnumRaw(d->cycleDrillWords[i].word) != XN_DIALECT_WORD_NONE ||
                         (d->cycleDrillWords[i].text != nullptr); ++i) {
         const XnDialectToken* tk = &d->cycleDrillWords[i];
-        if (tk->word == XN_DIALECT_WORD_NONE) {
+        const int32_t wordRaw = sEnumRaw(tk->word);   // **按位取值**（不读枚举值）
+        if (wordRaw == XN_DIALECT_WORD_NONE) {
             AddText(l, tk->text);
             continue;
         }
-        if (tk->word == XN_DIALECT_WORD_X) {
-            AddNum(l, tk->word, mv->pt.x);
+        if (wordRaw == XN_DIALECT_WORD_X) {
+            AddNum(l, XN_DIALECT_WORD_X, mv->pt.x);   // **按位取值**已证其等于该值
             continue;
         }
-        if (tk->word == XN_DIALECT_WORD_Y) {
-            AddNum(l, tk->word, mv->pt.y);
+        if (wordRaw == XN_DIALECT_WORD_Y) {
+            AddNum(l, XN_DIALECT_WORD_Y, mv->pt.y);   // 同上
             continue;
         }
-        if (tk->word == XN_DIALECT_WORD_Z) {
-            AddNum(l, tk->word, mv->pt.z);
+        if (wordRaw == XN_DIALECT_WORD_Z) {
+            AddNum(l, XN_DIALECT_WORD_Z, mv->pt.z);   // 同上
             continue;
         }
-        if (tk->word == XN_DIALECT_WORD_F) {
-            AddNum(l, tk->word, mv->feed);
+        if (wordRaw == XN_DIALECT_WORD_F) {
+            AddNum(l, XN_DIALECT_WORD_F, mv->feed);   // 同上
             continue;
         }
         // 其余字（Q 切深 / R 退刀面 / P 暂停 / L 次数）：IR 无来源 ⇒ 不可表达

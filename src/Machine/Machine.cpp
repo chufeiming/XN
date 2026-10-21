@@ -350,9 +350,16 @@ XnStatus sNormalizeWcs(XnWcs* wcs)
 }
 
 // ── 关节类型是否合法 ─────────────────────────────────────────────────────
-bool sValidJointType(XnJointType type)
+//
+// **枚举读取口径（D-109 ③）**：`type` 是**公共结构体 `XnJoint` 的字段**、
+// 宿主**可构造**（`XnMachineOpts.chain` 由宿主给出）⇒ 属**引擎外**的值 ⇒ 越界值
+// **一读即 UB** ⇒ "先读再判"的守卫**自身**成了缺陷。形参取 **const 引用** ⇒ 调用点
+// **不触发** lvalue-to-rvalue 转换；体内**按位取值**（`sEnumRaw`）⇒ **值域集合
+// 与错误码一字未动**（D-102 ①：仍只放行 LINEAR / ROTARY / MILLAR、仍报
+// `XN_BAD_PARAM`）。
+bool sValidJointType(const XnJointType& type)
 {
-    switch (type) {
+    switch (sEnumRaw(type)) {                   // **按位取值**（不读枚举值）
     case XN_JOINT_LINEAR:
     case XN_JOINT_ROTARY:
     case XN_JOINT_MILLAR:

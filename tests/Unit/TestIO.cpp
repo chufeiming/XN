@@ -208,6 +208,7 @@
 #include "XN/Motion/Toolpath.h"
 
 #include <limits>
+#include <stddef.h>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -827,6 +828,27 @@ XN_TEST(Unit, IoFormatFailurePaths)
         memset(&tightBinRes, 0, sizeof(tightBinRes));
         tightBinRes.structSize = static_cast<int32_t>(sizeof(XnClResult));
         XN_CHECK_STATUS_EQ(XnCl_Export(clTp, &tightBin, arena, &tightBinRes), XN_IO_LIMIT);
+
+        /* ⑨-j **W198（D-109 ③）：`form` 的值域外 ⇒ 守卫**自身**曾成缺陷**——
+         *   `form` 是**公共结构体 `XnClOpts` 的字段** ⇒ 宿主**可构造** ⇒ 属
+         *   **引擎外**的值 ⇒ 越界值**一读即 UB** ⇒ "先读再判"的守卫**自身**成了
+         *   缺陷。**注入手法**：**按字节偏移 `memcpy`** 写原始整数——**不得**写
+         *   `opts.form = 99`（**把越界整数转成枚举本身就是第二处 UB**，那样注入点
+         *   自己先炸 ⇒ 证明不了引擎读点）。**判据与错误码一字未动**（D-102 ①）：
+         *   仍只放行 `TEXT` / `BINARY`、仍报 `XN_BAD_PARAM`。 */
+        {
+            XnClOpts badForm = clOpts;
+            const int32_t kBadRaw = 99;   // 值域外的整数
+            memcpy(reinterpret_cast<unsigned char*>(&badForm) + offsetof(XnClOpts, form),
+                   &kBadRaw, sizeof(kBadRaw));
+            XnClResult badFormRes;
+            memset(&badFormRes, 0, sizeof(badFormRes));
+            badFormRes.structSize = static_cast<int32_t>(sizeof(XnClResult));
+            XN_CHECK_STATUS_EQ(XnCl_Export(clTp, &badForm, arena, &badFormRes), XN_BAD_PARAM);
+            /* 失败路径**不改写调用方出参**（两段式失败契约）⇒ 计数仍为 0。 */
+            XN_CHECK_EQ(badFormRes.nMoves, 0);
+            XN_CHECK_TRUE(badFormRes.text == nullptr);
+        }
 
         /* ⑨-i 等价性比对同样走默认路径（传 0 不再立刻 XN_IO_LIMIT）。 */
         XnClBlob blobA;

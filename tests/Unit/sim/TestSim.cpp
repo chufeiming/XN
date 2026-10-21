@@ -186,6 +186,7 @@
 
 #include <cmath>
 #include <limits>
+#include <stddef.h>
 #include <string.h>
 
 #include "Framework/Assert.h"
@@ -763,6 +764,37 @@ XN_TEST(Unit, SimFailureContract)
     XnToolpath* tp = nullptr;
     XN_CHECK_STATUS(MakeBoxToolpath(arena, 100.0, &tp));
     XN_REQUIRE_TRUE(tp != nullptr);
+
+    /* ── **W198（D-109 ③ / D-167 ③）**：IR 写入门把**全部 6 个**枚举字段收口在
+     *     值域内 ⇒ 仿真层（`src/Sim/Sim.cpp`）读到的 Move 枚举字段**必在值域内**
+     *     ⇒ 门面的读点改成"按位取值"是**移除 UB 面**、**不是新增行为**。
+     *     **本断言钉住那条写入门**（它是"零行为变化"论证的**支点**）：
+     *     值域外的 `kind` ⇒ 写入门**拒收**（`XN_BAD_PARAM`）⇒ 宿主**无法**把
+     *     越界枚举塞进 IR ⇒ 仿真层的读点**取不到**越界值。
+     *     **注入手法**：**按字节偏移 `memcpy`** 写原始整数——**不得**写
+     *     `mv.kind = 99`（**把越界整数转成枚举本身就是第二处 UB**）。 */
+    {
+        XnMove badMove;
+        memset(&badMove, 0, sizeof(badMove));
+        badMove.structSize = static_cast<int32_t>(sizeof(XnMove));
+        badMove.kind = XN_MOVE_FEED;
+        badMove.pt.x = 0.0; badMove.pt.y = 0.0; badMove.pt.z = 0.0;
+        badMove.axis.x = 0.0; badMove.axis.y = 0.0; badMove.axis.z = 1.0;
+        badMove.feed = 100.0;
+        badMove.speedMode = XN_SPEED_RPM;
+        badMove.rpm = 1000.0;
+        badMove.rpmMax = 0.0;
+        badMove.arcPlane = XN_ARC_NONE;
+        badMove.arcSense = XN_ARC_CCW;
+        badMove.comp = XN_COMP_OFF;
+        badMove.link = XN_LINK_NONE;
+        const int32_t kBadRaw = 99;                 // 值域外的整数
+        memcpy(reinterpret_cast<unsigned char*>(&badMove) + offsetof(XnMove, kind),
+               &kBadRaw, sizeof(kBadRaw));
+        XN_CHECK_STATUS_EQ(XnToolpath_Push(tp, &badMove), XN_BAD_PARAM);
+        /* 拒收 ⇒ **流长不变**（失败路径不写入 IR）。 */
+        XN_CHECK_TRUE(XnToolpath_Count(tp) > 0);
+    }
 
     /* ── 负体素 ⇒ 参数非法（**在动手之前就拒**）：报告**一个字节都不动** ── */
     {
