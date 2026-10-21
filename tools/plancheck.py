@@ -46,6 +46,14 @@ r"""============================================================================
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev4  **L011 的判红语分两档**（D-202 ①）：盒式头**格式完好**却
+ *                   **超出 400 行扫描窗口**时，旧措辞「未以 `*====...*/` 收尾」
+ *                   **误导**（读起来像「文件坏了」，实则是「写得太长」）⇒ **连续四波**
+ *                   （W173 / W175 / W176 / W177）都撞在这条措辞上 ⇒ ⇒ 现在**报出
+ *                   实际收尾行号与超出多少**，并指明处置方向（**压缩盒式头，不删
+ *                   事实**）；确实**无收尾**时补上「已扫 400 行仍无收尾 ⇒ **畸形**」。
+ *                   ⇒ **判据本身未变**（该红还是红）⇒ 配套新增 1 组 selftest：超窗
+ *                   ⇒ **判红**，且判红语必须含「超出扫描窗口」。
  *      2026-10-20  rev3  **三处判据缺口修复**（同一轮；本脚本的 selftest
  *                   **长期红着** ⇒ 门禁的判据本身从没被钉住）：
  *                   ① **盒式头的"扫描窗口"不是"行数上限"**：原实现只在起始行
@@ -234,8 +242,23 @@ def check_box(rel: str, src: str) -> list[str]:
         end = next((i for i in range(top, min(top + BOX_SCAN_LINES, len(lines)))
                     if bot_re.match(lines[i].rstrip())), None)
         if end is None:
-            out.append(f"[L011] {rel}: 盒式头未以"
-                       f"{'裸三引号（Python docstring）' if is_py else '`*====...*/`'} 收尾")
+            # ★ **区分「太长」与「畸形」**（D-202 ①）：盒式头**格式完好**却
+            #   **超出扫描窗口**时，旧措辞「未以 `*====...*/` 收尾」**误导**
+            #   （读起来像「文件坏了」，实则是「写得太长」）⇒ 而**连续四波**
+            #   （W173 / W175 / W176 / W177）都撞在这条措辞上 ⇒ ⇒ 现在
+            #   **报出实际收尾行号与超出多少**，并指明处置方向
+            #   （**压缩盒式头，不删事实**）⇒ 判据**本身未变**（该红还是红）。
+            far = next((i for i in range(top + BOX_SCAN_LINES, len(lines))
+                        if bot_re.match(lines[i].rstrip())), None)
+            if far is not None:
+                out.append(
+                    f"[L011] {rel}: 盒式头**超出扫描窗口**（{BOX_SCAN_LINES} 行）"
+                    f"——收尾在第 {far + 1} 行（超出 {far + 1 - (top + BOX_SCAN_LINES)} 行）"
+                    f"⇒ 请**压缩盒式头**（把别处已有正本的重复叙述挪走），**不删事实**")
+            else:
+                out.append(f"[L011] {rel}: 盒式头未以"
+                           f"{'裸三引号（Python docstring）' if is_py else '`*====...*/`'}"
+                           f" 收尾（已扫 {BOX_SCAN_LINES} 行仍无收尾 ⇒ **畸形**）")
             box = lines[top:top + BOX_SCAN_LINES]
         else:
             box = lines[top:end + 1]
@@ -560,11 +583,27 @@ def selftest() -> int:
         if got != want:
             print(f"selftest FAILED 守卫名派生 {rel}：期望 {want}，实得 {got}")
             bad += 1
+    # rev5（D-202 ①）：**超出扫描窗口但格式完好**的盒式头 ⇒ 判红**且判红语要说清**
+    #   「是太长、不是畸形」并报出**实际收尾行号**。旧措辞「未以 `*====...*/` 收尾」
+    #   读起来像「文件坏了」⇒ **连续四波**（W173/W175/W176/W177）都撞在这条措辞上
+    #   ⇒ ⇒ 措辞本身就是一种缺陷（判据没错，**报错语**误导）。
+    over = box(full).replace(" *" + "=" * 77 + "*/\n", "")
+    over += "".join(f" *      追加修订条目 {i:03d}：事实一条未删，只是行数变长。\n"
+                    for i in range(BOX_SCAN_LINES + 20))
+    over += " *" + "=" * 77 + "*/\n"
+    probs_over = check_box("T.h", over)
+    if not probs_over:
+        print("selftest FAILED 超出扫描窗口的盒式头：应判红")
+        bad += 1
+    elif not any("超出扫描窗口" in p for p in probs_over):
+        print("selftest FAILED 超出扫描窗口的盒式头：判红语应说明「超出扫描窗口」，"
+              f"实得 {probs_over}")
+        bad += 1
     if bad:
         print(f"selftest FAILED: {bad} 项失败")
         return 1
     print(f"selftest OK: 盒式头 字段齐全性/空字段/同义归一/`==*` 畸形/"
-          f"守卫名路径派生 共 {len(cases) + len(guard_cases)} 条判据全部命中预期")
+          f"超窗措辞/守卫名路径派生 共 {len(cases) + len(guard_cases) + 1} 条判据全部命中预期")
     return 0
 
 
