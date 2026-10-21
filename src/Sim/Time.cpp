@@ -175,6 +175,14 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev9  **W167（执行契约缺口 ⑥ / 台账 D-174 ⑥）：段长 / 弧长算法
+ *                    提到层内内部头 `src/Sim/SegmentLength.h`**——本文件复制的
+ *                    `sDist` / `sAzimuthDeg` / `sArcLength` / `sSegmentLength`（与
+ *                    `src/Sim/Sim.cpp` / `src/Sim/Material.cpp` **逐份相同**）收敛为
+ *                    **一份**实现 ⇒ 三处**不可能**再分叉；`kTwoPi` / `kRadToDeg` /
+ *                    `kDegToRad` **随算法同迁**（**值的字面量一字不改** ⇒ 逐位不变）。
+ *                    ⇒ **本文件头契约缺口 ⑥ 由此闭合**（"两处必须逐位一致；改动其一
+ *                    必须同步另一" ⇒ 从此**改一处即改全部**）。**零行为变化**。
  *      2026-10-21  rev8  **W153 / D-183 ① / D-187 ①：**只改注释**——把文件头缺口 ②
  *                    的"歧义**待裁**"更新为**已裁定**（「上限」语义作废 ⇒ 机床字段 =
  *                    默认倍率**因子**；写入面 = `XnMachine_SetOverride`），并登记
@@ -253,6 +261,13 @@
    **公共头路径前缀**白名单）⇒ 公共头的引用路径**一个未改**。 */
 #include <Sim/StationIndex.h>
 
+/* **层内内部头**（段长 / 弧长算法的**唯一**实现；**非公共头** ⇒ 不进 ABI 面）：
+   公共工时层与门面侧（`src/Sim/Sim.cpp`）、材料侧（`src/Sim/Material.cpp`）
+   **共用同一份**段长算法 ⇒ 三处**不可能**分叉（W167；执行本文件头契约缺口 ⑥）。
+   同样用**尖括号**（理由同上：路径与 CWD 无关，且不进 lint / depscan 的引号
+   include 扫描）。 */
+#include <Sim/SegmentLength.h>
+
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -276,11 +291,9 @@ int32_t sEnumRaw(const E& e)
     return raw;
 }
 
-// ── 常量 ────────────────────────────────────────────────────────────────────
+// ── 常量（`kTwoPi` / `kRadToDeg` / `kDegToRad` **已搬到**层内内部头
+// `src/Sim/SegmentLength.h`——它们**只**服务于段长 / 弧长算法 ⇒ 随算法同迁）────
 constexpr double kPi = 3.14159265358979323846;       ///< π
-constexpr double kTwoPi = 6.28318530717958647692;     ///< 2π
-constexpr double kRadToDeg = 57.29577951308232087680; ///< 弧度 → 度
-constexpr double kDegToRad = 0.01745329251994329577;  ///< 度 → 弧度
 constexpr double kLenEps = 1.0e-9;                    ///< 段长判零容差（mm）
 constexpr double kTimeEps = 1.0e-12;                  ///< 时间判零容差（s）
 constexpr double kMinToSec = 60.0;                    ///< 分钟 → 秒
@@ -313,57 +326,6 @@ bool sIsCutKind(const XnMoveKind& kind)
         return true;
     default:
         return false;
-    }
-}
-
-// ── 两点距离 ────────────────────────────────────────────────────────────────
-double sDist(const XnVec3& a, const XnVec3& b)
-{
-    const double dx = a.x - b.x;
-    const double dy = a.y - b.y;
-    const double dz = a.z - b.z;
-    return sqrt(dx * dx + dy * dy + dz * dz);
-}
-
-// ── 绕圆心的方位角（度）：取值域 [0, 360) ───────────────────────────────────
-double sAzimuthDeg(const XnVec3& p, const XnVec3& center)
-{
-    const double a = atan2(p.y - center.y, p.x - center.x) * kRadToDeg;
-    return (a < 0.0) ? (a + 360.0) : a;
-}
-
-// ── 圆弧类段长：radius × |Δθ|（带符号小角差；整圆取 2π）────────────────────
-double sArcLength(const XnMove* mv, const XnVec3& prev)
-{
-    if (mv->arcFull != 0) {
-        return mv->radius * kTwoPi;
-    }
-    double d = sAzimuthDeg(mv->pt, mv->center) - sAzimuthDeg(prev, mv->center);
-    if (d > 180.0) {
-        d -= 360.0;
-    } else if (d < -180.0) {
-        d += 360.0;
-    }
-    return mv->radius * fabs(d) * kDegToRad;
-}
-
-// ── 段长：自上一 Move 的刀尖到本 Move 刀尖（首段无起点，长度记 0）──────────
-double sSegmentLength(const XnMove* prev, const XnMove* mv)
-{
-    if (prev == nullptr) {
-        return 0.0;
-    }
-    switch (sEnumRaw(mv->kind)) {      // **按位取值**（不读枚举值）
-    case XN_MOVE_ARC:
-    case XN_MOVE_HELIX:
-        return sArcLength(mv, prev->pt);
-    case XN_MOVE_TROCHOID:
-        return sDist(prev->pt, mv->pt);  // 摆线段取弦长（IR 未携带摆线幅度）
-    case XN_MOVE_DWELL:
-    case XN_MOVE_ARC_MORPH:
-        return 0.0;                      // 无位移
-    default:
-        return sDist(prev->pt, mv->pt);
     }
 }
 
@@ -872,7 +834,7 @@ XnStatus sAccumulateTime(const XnToolpath* tp, const XnTimeCtx& ctx,
         if (stMv != XN_OK || mv == nullptr) {
             return (stMv != XN_OK) ? stMv : XN_BAD_PARAM;
         }
-        const double len = sSegmentLength(prev, mv);
+        const double len = xn_sim_segment::SegmentLength(prev, mv);
         const bool drill = (sEnumRaw(mv->kind) == XN_MOVE_DRILL);   // **按位取值**
         const bool cutMove = drill ? (ctx.o.countDrillAsCut != 0) : sIsCutKind(mv->kind);
 

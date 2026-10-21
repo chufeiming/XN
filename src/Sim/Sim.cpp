@@ -210,6 +210,23 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev14 **W167（执行契约缺口 ⑥ / 台账 D-174 ⑥）：段长 / 弧长算法
+ *                    提到层内内部头 `src/Sim/SegmentLength.h`**——本文件原先复制的
+ *                    `sDist` / `sAzimuthDeg` / `sArcLength` / `sSegmentLength` **四份**
+ *                    拷贝（与 `src/Sim/Time.cpp` / `src/Sim/Material.cpp` **逐份相同**）
+ *                    收敛为**一份**实现 ⇒ 三处**不可能**再分叉；`kTwoPi` / `kRadToDeg`
+ *                    / `kDegToRad` **随算法同迁**（**值的字面量一字不改** ⇒ 逐位不变）。
+ *                    ① 本文件 `sSegmentLength` 的 `switch (mv->kind)`（**直接读枚举**）
+ *                    **统一为按位取值** ⇒ 与另两份逐字一致；**零行为变化**（可证：IR
+ *                    写入门 `XnToolpath_Push` 已按 `sMoveEnumsInDomain`
+ *                    （`src/Motion/Toolpath.cpp:312-317` / `:626`）把 `kind` 收口在
+ *                    值域内，且 `XnToolpath` 不透明 ⇒ 全部可达输入上两种写法等价）。
+ *                    ② **刻意不动**：`sIsCutting`（排除法 ⇒ 把 `ARC_MORPH` 当切削类）
+ *                    与工时 / 材料侧 `sIsCutKind`（白名单 ⇒ 不当）的**口径分叉**（已被
+ *                    断言 R3 钉死）⇒ 属**待裁项**，本波**不改**（已在 `sIsCutting`
+ *                    旁加注记，防下一个人"顺手统一"）。
+ *                    ③ rev10 段里的 `sSegmentLength` / `sArcLength` 指**当时**的函数名，
+ *                    现已搬到 `src/Sim/SegmentLength.h`（**历史条目不改写**）。
  *      2026-10-21  rev13 **D-187 ①（订正）**：门面的进给倍率解析**删去「负数 ⇒
  *                    不缩放」特例** ⇒ 改为 **`<= 0` ⇒ 取机床默认**（机床无可用
  *                    默认 ⇒ 1.0 不缩放）⇒ **与工时层既有归一逐字同款**
@@ -386,6 +403,12 @@
    ⇒ 本文件与 `src/Sim/Time.cpp` 的工位划分**共用同一份判据**（W146）。 */
 #include <Sim/StationIndex.h>
 
+/* **层内内部头**（段长 / 弧长算法的**唯一**实现；**非公共头** ⇒ 不进 ABI 面）：
+   门面的私有时间轴与工时侧（`src/Sim/Time.cpp`）、材料侧（`src/Sim/Material.cpp`）
+   **共用同一份**段长算法 ⇒ 三处**不可能**分叉（W167）。同样用**尖括号**
+   （理由同上：路径与 CWD 无关，且不进 lint / depscan 的引号 include 扫描）。 */
+#include <Sim/SegmentLength.h>
+
 #include <cmath>
 #include <math.h>
 #include <string.h>
@@ -405,11 +428,9 @@ namespace {
 // **工位标记判据共用同一份实现**（本文件原先只有这一处读 `link` 枚举 ⇒
 // 判据**不可能**分叉）。此处**不再**保留副本。
 
-// ── 常量 ────────────────────────────────────────────────────────────────────
+// ── 常量（`kTwoPi` / `kRadToDeg` / `kDegToRad` **已搬到**层内内部头
+// `src/Sim/SegmentLength.h`——它们**只**服务于段长 / 弧长算法 ⇒ 随算法同迁）────
 constexpr double kPi = 3.14159265358979323846;       ///< 圆周率
-constexpr double kTwoPi = 6.28318530717958647692;     ///< 2π
-constexpr double kRadToDeg = 57.29577951308232087680; ///< 弧度 → 度
-constexpr double kDegToRad = 0.01745329251994329577;  ///< 度 → 弧度
 constexpr double kLenEps = 1.0e-9;                    ///< 段长判零容差（mm）
 constexpr double kTimeEps = 1.0e-12;                  ///< 时间判零容差（s）
 
@@ -435,60 +456,15 @@ typedef struct XnSimTimeline {
 } XnSimTimeline;
 
 // ── 该 Move 是否参与切削（L7 口径：排除 RAPID 与 DWELL）────────────────────
+//
+// ⚠️ **口径分叉（刻意保留，勿"顺手统一"）**：本助手用**排除法** ⇒ `XN_MOVE_ARC_MORPH`
+// （刀轴渐变；**只动 axis 不动 pt**）被算作切削类；工时 / 材料侧的 `sIsCutKind` 用
+// **白名单**（**刻意排除** `ARC_MORPH`）⇒ 两端口径**不一致** ⇒ 表现为门面的
+// `nSpeedCapped` 比公共端**多 1**（该分歧**已被断言 R3 钉死**：
+// `tests/Unit/sim/TestSim.cpp:2766-2822`）⇒ **属待裁项**，等负责人裁定。
 bool sIsCutting(XnMoveKind kind)
 {
     return kind != XN_MOVE_RAPID && kind != XN_MOVE_DWELL;
-}
-
-// ── 两点距离 ────────────────────────────────────────────────────────────────
-double sDist(const XnVec3& a, const XnVec3& b)
-{
-    const double dx = a.x - b.x;
-    const double dy = a.y - b.y;
-    const double dz = a.z - b.z;
-    return sqrt(dx * dx + dy * dy + dz * dz);
-}
-
-// ── 绕圆心的方位角（度）：取值域 [0, 360) ───────────────────────────────────
-double sAzimuthDeg(const XnVec3& p, const XnVec3& center)
-{
-    const double a = atan2(p.y - center.y, p.x - center.x) * kRadToDeg;
-    return (a < 0.0) ? (a + 360.0) : a;
-}
-
-// ── 圆弧类段长：radius × |Δθ|（带符号小角差；整圆取 2π）────────────────────
-double sArcLength(const XnMove* mv, const XnVec3& prev)
-{
-    if (mv->arcFull != 0) {
-        return mv->radius * kTwoPi;
-    }
-    double d = sAzimuthDeg(mv->pt, mv->center) - sAzimuthDeg(prev, mv->center);
-    if (d > 180.0) {
-        d -= 360.0;
-    } else if (d < -180.0) {
-        d += 360.0;
-    }
-    return mv->radius * fabs(d) * kDegToRad;
-}
-
-// ── 段长：自上一 Move 的刀尖到本 Move 刀尖（首段无起点，长度记 0）──────────
-double sSegmentLength(const XnMove* prev, const XnMove* mv)
-{
-    if (prev == nullptr) {
-        return 0.0;
-    }
-    switch (mv->kind) {
-    case XN_MOVE_ARC:
-    case XN_MOVE_HELIX:
-        return sArcLength(mv, prev->pt);
-    case XN_MOVE_TROCHOID:
-        return sDist(prev->pt, mv->pt);  // 摆线段取弦长（IR 未携带摆线幅度）
-    case XN_MOVE_DWELL:
-    case XN_MOVE_ARC_MORPH:
-        return 0.0;                      // 无位移
-    default:
-        return sDist(prev->pt, mv->pt);
-    }
 }
 
 // ── 实际进给反算（恒线速封顶后的真实值；`capped` ⟺ 因封顶降速）────────────
@@ -642,7 +618,7 @@ XnStatus sRunTimeline(const XnToolpath* tp, double toolDia, double spindleRpmMax
         if (st != XN_OK || mv == nullptr) {
             return st != XN_OK ? st : XN_BAD_PARAM;
         }
-        const double len = sSegmentLength(prev, mv);
+        const double len = xn_sim_segment::SegmentLength(prev, mv);
 
         switch (mv->kind) {
         case XN_MOVE_RAPID:

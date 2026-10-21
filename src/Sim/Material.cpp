@@ -103,6 +103,14 @@
  *  线程:   partition-confined（只读刀路与残料模型；本地场随调用创建与销毁）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-21  rev6  **W167（执行契约缺口 ⑥ / 台账 D-174 ⑥）：段长 / 弧长算法
+ *                    提到层内内部头 `src/Sim/SegmentLength.h`**——本文件复制的
+ *                    `sDist` / `sAzimuthDeg` / `sArcLength` / `sSegmentLength`（与
+ *                    `src/Sim/Sim.cpp` / `src/Sim/Time.cpp` **逐份相同**）收敛为
+ *                    **一份**实现 ⇒ 三处**不可能**再分叉；`kTwoPi` / `kRadToDeg` /
+ *                    `kDegToRad` **随算法同迁**（**值的字面量一字不改** ⇒ 逐位不变）。
+ *                    ⇒ 文件头 rev3 段提到的"π 需求由 `kTwoPi` 覆盖"现已改由层内内部头
+ *                    提供（**历史条目不改写**）。**零行为变化**。
  *      2026-10-20  rev5  W90：补**宿主递入非有限浮点的逐点守卫**（D-94 第三类浮点
  *                    入参）：`tool->dia` / `wearR`（`sJudge`）、`tool->maxVc` /
  *                    `maxFz` / `fluteZ` 与 `opts->wearFactor` / `matFactor` /
@@ -139,6 +147,12 @@
 #include "XN/Sim/Material.h"
 #include "XN/Sim/Time.h"
 
+/* **层内内部头**（段长 / 弧长算法的**唯一**实现；**非公共头** ⇒ 不进 ABI 面）：
+   材料判读与门面侧（`src/Sim/Sim.cpp`）、工时侧（`src/Sim/Time.cpp`）**共用同一份**
+   段长算法 ⇒ 三处**不可能**分叉（W167）。同样用**尖括号**（理由同上：路径与 CWD
+   无关，且不进 lint / depscan 的引号 include 扫描）。 */
+#include <Sim/SegmentLength.h>
+
 #include <cmath>
 #include <math.h>
 #include <string.h>
@@ -161,10 +175,8 @@ int32_t sEnumRaw(const E& e)
 
 namespace {
 
-// ── 常量 ────────────────────────────────────────────────────────────────────
-constexpr double kTwoPi = 6.28318530717958647692;     ///< 2π
-constexpr double kRadToDeg = 57.29577951308232087680; ///< 弧度 → 度
-constexpr double kDegToRad = 0.01745329251994329577;  ///< 度 → 弧度
+// ── 常量（`kTwoPi` / `kRadToDeg` / `kDegToRad` **已搬到**层内内部头
+// `src/Sim/SegmentLength.h`——它们**只**服务于段长 / 弧长算法 ⇒ 随算法同迁）────
 constexpr double kLenEps = 1.0e-9;                    ///< 段长判零容差（mm）
 constexpr double kTimeEps = 1.0e-12;                  ///< 时间判零容差（s）
 constexpr double kMinToSec = 60.0;                    ///< 分钟 → 秒
@@ -223,8 +235,8 @@ bool sIsCutKind(const XnMoveKind& kind)
 
 // ── 该 Move 是否**带圆弧场**（`center` / `radius` 在此才被读）────────────────
 //
-// **与 `sSegmentLength` 的 switch 同一集合口径**（ARC / HELIX）⇒ 守卫范围
-// 与**实际读取范围**逐字一致（**不读 ⇒ 不判**，避免过度校验）。按位取值
+// **与 `xn_sim_segment::SegmentLength` 的 switch 同一集合口径**（ARC / HELIX）⇒
+// 守卫范围与**实际读取范围**逐字一致（**不读 ⇒ 不判**，避免过度校验）。按位取值
 // （读越界的枚举对象本身即 UB，D-109 ③）。
 bool sHasArcFields(const XnMoveKind& kind)
 {
@@ -235,15 +247,6 @@ bool sHasArcFields(const XnMoveKind& kind)
     default:
         return false;
     }
-}
-
-// ── 两点距离 ────────────────────────────────────────────────────────────────
-double sDist(const XnVec3& a, const XnVec3& b)
-{
-    const double dx = a.x - b.x;
-    const double dy = a.y - b.y;
-    const double dz = a.z - b.z;
-    return sqrt(dx * dx + dy * dy + dz * dz);
 }
 
 // ── 有限性守卫（第三类浮点入参，D-94）：**非有限一律拒绝，绝不夹值** ────────
@@ -260,48 +263,6 @@ double sDist(const XnVec3& a, const XnVec3& b)
 bool sVec3Finite(const XnVec3& v)
 {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
-}
-
-// ── 绕圆心的方位角（度）：取值域 [0, 360) ───────────────────────────────────
-double sAzimuthDeg(const XnVec3& p, const XnVec3& center)
-{
-    const double a = atan2(p.y - center.y, p.x - center.x) * kRadToDeg;
-    return (a < 0.0) ? (a + 360.0) : a;
-}
-
-// ── 圆弧类段长：radius × |Δθ|（带符号小角差；整圆取 2π）────────────────────
-double sArcLength(const XnMove* mv, const XnVec3& prev)
-{
-    if (mv->arcFull != 0) {
-        return mv->radius * kTwoPi;
-    }
-    double d = sAzimuthDeg(mv->pt, mv->center) - sAzimuthDeg(prev, mv->center);
-    if (d > 180.0) {
-        d -= 360.0;
-    } else if (d < -180.0) {
-        d += 360.0;
-    }
-    return mv->radius * fabs(d) * kDegToRad;
-}
-
-// ── 段长：自上一 Move 的刀尖到本 Move 刀尖（首段无起点，长度记 0）──────────
-double sSegmentLength(const XnMove* prev, const XnMove* mv)
-{
-    if (prev == nullptr) {
-        return 0.0;
-    }
-    switch (sEnumRaw(mv->kind)) {    // **按位取值**（不读枚举值）
-    case XN_MOVE_ARC:
-    case XN_MOVE_HELIX:
-        return sArcLength(mv, prev->pt);
-    case XN_MOVE_TROCHOID:
-        return sDist(prev->pt, mv->pt);  // 摆线段取弦长（IR 未携带摆线幅度）
-    case XN_MOVE_DWELL:
-    case XN_MOVE_ARC_MORPH:
-        return 0.0;                      // 无位移
-    default:
-        return sDist(prev->pt, mv->pt);
-    }
 }
 
 // ── 材料判读的内部产物（**不进公共 ABI**）──────────────────────────────────
@@ -515,7 +476,7 @@ XnStatus sJudgeRun(XnMaterialField* field, const XnToolpath* tp, const XnTool* t
         //
         // `pt` 进扫掠体的**列下标换算** ⇒ 非有限 ⇒ `(int32_t)NaN`（UB）⇒ 野指针
         // 写 ⇒ SIGSEGV。`center` / `radius` **只在圆弧类 kind 上被读**
-        // （`sArcLength`）⇒ **不读 ⇒ 不判**（避免过度校验）。
+        // （`xn_sim_segment::ArcLength`）⇒ **不读 ⇒ 不判**（避免过度校验）。
         // ⚠️ IR 写入门（`XnToolpath_Push`）已拒非有限的 Move ⇒ 本守卫是**读
         // 边界上的纵深防御**（对绕过写入门、事后改写已入库 Move 的宿主可见）。
         if (!sVec3Finite(mv->pt)) {
@@ -525,7 +486,7 @@ XnStatus sJudgeRun(XnMaterialField* field, const XnToolpath* tp, const XnTool* t
             (!sVec3Finite(mv->center) || !std::isfinite(mv->radius))) {
             return XN_BAD_PARAM;
         }
-        const double len = sSegmentLength(prev, mv);
+        const double len = xn_sim_segment::SegmentLength(prev, mv);
         if (!sIsCutKind(mv->kind)) {
             prev = mv;
             continue;  // 不参与判读的 Move
