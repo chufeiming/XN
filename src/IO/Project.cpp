@@ -206,6 +206,26 @@
  *  线程:   immutable（纯编解码与校验，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev12 **W235：引用闭合检查由 O(n²) 改 O(n)**（性能债 N-05 的
+ *                    **残余二次项**）——旧代码用 `ContainsId`（**线性扫描**）判
+ *                    "这个 id 在不在表里"，而"**每条 X 都要问一次表 Y**"的引用
+ *                    闭合检查因此是 `|X| × |Y|` 的**二次项**：最贵的一处是
+ *                    **刀路引用的工序**（`ContainsId(operations, …)` 被**每条
+ *                    刀路**调用 ⇒ 每条刀路都把整张工序表扫一遍 ⇒ ≈0.5·n² 次
+ *                    内层迭代）。⇒ 改为**一次建索引、多处复用**的**私有**开放
+ *                    寻址 id 索引（**按需建**：第一次用到某族时才建那张表）。
+ *                    ⇒ 校验阶段的二次项消失。
+ *                    ⚠️ **诊断逐位不变**：索引判的与旧 `ContainsId` **同一件事**
+ *                    （`∃ i: items[i].id == id`）⇒ 判定结果逐位相同 ⇒ **报出的
+ *                    下标 / 对象 id / 消息文本 / 错误码一字不变**；**检查顺序
+ *                    一字未动** ⇒ 多个错误并存时先报哪一个也逐位相同。
+ *                    ⚠️ **暂存不经调用方的 Arena**（自带**私有** Arena ⇒ 宿主
+ *                    不可见、用完即销）⇒ 失败路径"调用方的 Arena **未分配**"仍
+ *                    成立；私有 Arena 分配失败 ⇒ 退回**旧的精确线性扫描**
+ *                    （`ContainsId` 逐字复用 ⇒ 结果逐位相同、**不新增错误码**）。
+ *                    **确定性（P6）**：混合函数定值、无随机种子与地址参与、表不按
+ *                    迭代序遍历 ⇒ 同一输入两次跑逐位相同。
+ *                    零公共头改动、零 ABI 变化。
  *      2026-10-22  rev11 **W232：重复 id 校验由 O(n²) 改 O(n)**（性能债 N-05 的
  *                    **主修法**）——`FindDuplicateId`（六族 id 唯一）与刀路的
  *                    "一个工序至多一条刀路"两处**双层扫描**改为**单遍扫描** +
@@ -1685,6 +1705,211 @@ int32_t FindDuplicateId(const T* items, int32_t n) {
     return FindDuplicateByField(items, n, &T::id);
 }
 
+// ── 引用闭合的 id 索引（**一次建索引、多处复用**；把 O(n²) 压成 O(n)）────────
+//
+// ⚠️ **为什么要有它**：旧代码用 `ContainsId(表, n, id)` 判"这个 id 在不在表里"，
+//    而 `ContainsId` 是**线性扫描** ⇒ 凡是"**每条 X 都要问一次表 Y**"的引用闭合
+//    检查，都是 `|X| × |Y|` 的**二次项**。最贵的一处是**刀路引用的工序**：
+//    `ContainsId(operations, nOperations, p.operationId)` 被**每条刀路**调用
+//    ⇒ 每条刀路都把**整张工序表**扫一遍 ⇒ n 条刀路 × 平均 n/2 次内层迭代
+//    ≈ **0.5·n²** 次迭代（命中位置平均落在表的中段 ⇒ 提前退出）。
+//    ⇒ 本索引把"表里有没有这个 id"从"**每次**线性扫描"改成"**一次**建表、
+//    **多次**查询"⇒ 该二次项消失。
+//
+// ⚠️ **语义等价（硬约束：诊断逐位不变）**：旧 `ContainsId` 判的是
+//    `∃ i ∈ [0,n): items[i].id == id`；索引判的是**同一件事**（把每条记录的 id
+//    放进开放寻址表 ⇒ "命中" ⇔ "存在同 id 的记录"）⇒ 判定结果**逐位相同**
+//    ⇒ **报出的下标 / 对象 id / 消息文本 / 错误码一字不变**。
+//    ⇒ **检查顺序一字未动**（仍是"族内按下标升序、逐条按字段序"）⇒ 多个错误
+//    并存时**先报哪一个**也逐位相同。
+//
+// ⚠️ **暂存不经调用方的 Arena**：自带**私有** Arena（宿主不可见、用完即销）
+//    ⇒ 失败路径上调用方的 Arena 仍"**未分配**"。
+//    私有 Arena 分配失败 ⇒ 退回**旧的精确线性扫描**（`ContainsId` 逐字复用）
+//    ⇒ 结果逐位相同、**不新增错误码**。
+//
+// ⚠️ **确定性（P6）**：混合函数是**定值**整数运算（无随机种子、无地址参与）；
+//    探测是线性探测；表**只查找/插入、从不按迭代序遍历** ⇒ 同一输入两次跑
+//    逐位相同。
+
+/// 引用闭合索引的**族编号**（六族 ＝ 被引用的六张表）。
+enum XnRefFamily {
+    kRefMachines = 0,  ///< 机床族
+    kRefResources,     ///< 资源族
+    kRefSetups,        ///< 装夹族
+    kRefGroups,        ///< 工序组族
+    kRefTools,         ///< 刀具族
+    kRefOperations,    ///< 工序族
+    kRefFamilyCount    ///< 族数（**数组维度**）
+};
+
+/// id 索引的槽位（开放寻址 + 线性探测；槽位数为 2 的幂）。
+///
+/// @note 槽位记"键 + 已占用"；空槽以 `used == 0` 标记 ⇒ **免初始化**
+///       （Arena 的分配零初始化即可当空槽）。
+typedef struct XnIdSlot {
+    int64_t key;  ///< 槽位键（仅 `used` 非 0 的槽位上有效）
+    int32_t used; ///< 1 ＝ 该槽位已占用（0 ＝ 空槽）
+    int32_t pad;  ///< 显式填充（令槽位为 16 字节 ⇒ 键 8 字节对齐）
+} XnIdSlot;
+
+/// 引用闭合索引的**私有暂存**（自带 Arena ⇒ 宿主不可见）。
+///
+/// @note 六族各一张表；**按需建**（第一次用到某族时才建那张表 ⇒ 没有引用
+///       该族的工程**零额外分配**）。
+typedef struct XnRefIndex {
+    XnArena* arena;                       ///< 私有 Arena（**与调用方的 Arena 无关**）
+    XnIdSlot* slots[kRefFamilyCount];     ///< 各族的槽位数组（未建 ＝ 空指针）
+    uint32_t cap[kRefFamilyCount];         ///< 各族的槽位数（2 的幂）
+    bool built[kRefFamilyCount];           ///< 该族是否已尝试建表
+    bool ok[kRefFamilyCount];              ///< 该族的表是否可用（不可用 ⇒ 退回线性扫描）
+} XnRefIndex;
+
+/// 某族所需的槽位数（不小于 2n 的最小 2 的幂；装载率 ≤ 0.5 ⇒ 探测期望常数）。
+///
+/// @return 槽位数；0 ＝ 该族为空或条目过多（⇒ 索引不可用 ⇒ 退回线性扫描）。
+uint32_t RefIndexCap(int32_t n)
+{
+    if (n <= 0) {
+        return 0;
+    }
+    const uint64_t want = static_cast<uint64_t>(n) << 1;
+    uint32_t cap = 8;
+    while (static_cast<uint64_t>(cap) < want && cap < (1u << 30)) {
+        cap <<= 1;
+    }
+    if (static_cast<uint64_t>(cap) < want) {
+        return 0;               // 条目过多 ⇒ 索引不可用 ⇒ 调用方退回线性扫描
+    }
+    return cap;
+}
+
+/// 建**私有** Arena（宿主不可见；用完即销 ⇒ 调用方的 Arena 逐字节不变）。
+bool RefArenaCreate(XnRefIndex* ix)
+{
+    XnArenaQuota quota;
+    memset(&quota, 0, sizeof(quota));
+    quota.structSize = static_cast<int32_t>(sizeof(XnArenaQuota));
+    quota.maxBytes = 512LL * 1024LL * 1024LL;   // 私有暂存上限（与调用方无关）
+    quota.maxBlocks = 32;                       // 私有块数上限（超出 ⇒ 退回线性扫描）
+    if (XnArena_Create(&ix->arena, &quota) != XN_OK) {
+        ix->arena = nullptr;
+        return false;
+    }
+    return true;
+}
+
+/// 初始化私有索引（**必须先于任何使用**：`built` / `ok` / `slots` / `cap` 全部
+/// 归零 ⇒ 未建表的族一律走"退回线性扫描"的路）。
+void RefIndexInit(XnRefIndex* ix)
+{
+    ix->arena = nullptr;
+    for (int32_t f = 0; f < kRefFamilyCount; ++f) {
+        ix->slots[f] = nullptr;
+        ix->cap[f] = 0;
+        ix->built[f] = false;
+        ix->ok[f] = false;
+    }
+}
+
+/// 按需建某族的 id 索引（**第一次用到该族时才建**）。
+///
+/// @return true ＝ 该族已建表（可用）；false ＝ **不可用** ⇒ 调用方**退回精确
+///         线性扫描**（结果逐位相同、**不新增错误码**）。
+template <typename T>
+bool RefIndexEnsure(XnRefIndex* ix, XnRefFamily fam, const T* items, int32_t n)
+{
+    if (ix->built[fam]) {
+        return ix->ok[fam];
+    }
+    ix->built[fam] = true;
+    ix->ok[fam] = false;
+    ix->slots[fam] = nullptr;
+    ix->cap[fam] = 0;
+    if (n <= 0) {
+        ix->ok[fam] = true;      // 空表 ⇒ 恒"不存在"（与旧扫描一致）
+        return true;
+    }
+    const uint32_t cap = RefIndexCap(n);
+    if (cap == 0) {
+        return false;            // 条目过多 ⇒ 退回线性扫描
+    }
+    if (ix->arena == nullptr && !RefArenaCreate(ix)) {
+        return false;            // 私有 Arena 不可用 ⇒ 退回线性扫描
+    }
+    void* raw = nullptr;
+    const int64_t bytes =
+        static_cast<int64_t>(cap) * static_cast<int64_t>(sizeof(XnIdSlot));
+    if (XnArena_Alloc(ix->arena, bytes, 16, &raw) != XN_OK) {
+        return false;            // 分配失败 ⇒ 退回线性扫描
+    }
+    XnIdSlot* const slots = static_cast<XnIdSlot*>(raw);
+    const uint32_t mask = cap - 1;
+    for (int32_t i = 0; i < n; ++i) {
+        const int64_t key = items[i].id;
+        uint32_t slot =
+            static_cast<uint32_t>(DupMixKey(static_cast<uint64_t>(key))) & mask;
+        for (;;) {
+            XnIdSlot& s = slots[slot];
+            if (s.used == 0) {
+                s.key = key;
+                s.used = 1;
+                break;
+            }
+            if (s.key == key) {
+                break;           // 同 id 只入表一次（重复 id 已在**前面**报过）
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+    ix->slots[fam] = slots;
+    ix->cap[fam] = cap;
+    ix->ok[fam] = true;
+    return true;
+}
+
+/// 判 id 是否在表中出现（**索引优先**；索引不可用 ⇒ 退回**精确线性扫描**）。
+///
+/// @note 与旧 `ContainsId` **逐位等价**（判的都是 `∃ i ∈ [0,n): items[i].id == id`）。
+template <typename T>
+bool RefIndexHas(XnRefIndex* ix, XnRefFamily fam, const T* items, int32_t n, int64_t id)
+{
+    if (!RefIndexEnsure(ix, fam, items, n)) {
+        return ContainsId(items, n, id);   // 退回**旧的精确线性扫描**（逐位相同）
+    }
+    const uint32_t cap = ix->cap[fam];
+    if (cap == 0) {
+        return false;            // 空表 ⇒ 恒"不存在"（与旧扫描一致）
+    }
+    const uint32_t mask = cap - 1;
+    uint32_t slot = static_cast<uint32_t>(DupMixKey(static_cast<uint64_t>(id))) & mask;
+    for (;;) {
+        const XnIdSlot& s = ix->slots[fam][slot];
+        if (s.used == 0) {
+            return false;
+        }
+        if (s.key == id) {
+            return true;
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
+/// 释放私有索引（**宿主不可见**：与调用方的 Arena 无关；用完即销）。
+void RefIndexFree(XnRefIndex* ix)
+{
+    if (ix->arena != nullptr) {
+        XnArena_Destroy(ix->arena);
+    }
+    ix->arena = nullptr;
+    for (int32_t f = 0; f < kRefFamilyCount; ++f) {
+        ix->slots[f] = nullptr;
+        ix->cap[f] = 0;
+        ix->built[f] = false;
+        ix->ok[f] = false;
+    }
+}
+
 /// 资源相对路径是否合法（**禁**绝对路径、盘符、UNC 前缀与越界 `..`）。
 bool IsLegalRelPath(const char* p) {
     if (p == nullptr || p[0] == '\0') {
@@ -1777,8 +2002,13 @@ XnStatus GetSection(const XnFormatView* view, uint32_t tag, const uint8_t** data
 }  // namespace
 
 // ── 校验 ──────────────────────────────────────────────────────────────────
-XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
-                             XnProjectDiag* diag) {
+/// 校验**主体**（**检查顺序一字未动**；`ix` 提供"引用闭合"的 id 索引）。
+///
+/// @note 单独成函数的原因：私有索引的**生命周期**必须**包住**全部引用闭合检查
+///       （跨 ⑤–⑧ 四段），而校验有**多处提前返回** ⇒ 索引的"建 / 销"放在
+///       **调用方**（薄壳）里 ⇒ **只有一条出口** ⇒ 不会漏销。
+XnStatus ValidateBody(const XnProject* proj, const XnFormatLimits* limits,
+                      XnProjectDiag* diag, XnRefIndex* ix) {
     if (proj == nullptr) {
         return XN_BAD_PARAM;
     }
@@ -1874,21 +2104,25 @@ XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
         }
         for (int32_t i = 0; i < proj->nSetups; ++i) {
             const XnProjectSetup& s = proj->setups[i];
-            if (s.machineId != -1 && !ContainsId(proj->machines, proj->nMachines, s.machineId)) {
+            if (s.machineId != -1 &&
+                !RefIndexHas(ix, kRefMachines, proj->machines, proj->nMachines, s.machineId)) {
                 SetDiag(diag, XN_IOFAULT_MALFORMED, s.id, i, "装夹引用的机床不存在");
                 return XN_IO_MALFORMED;
             }
-            if (s.partId != -1 && !ContainsId(proj->resources, proj->nResources, s.partId)) {
+            if (s.partId != -1 &&
+                !RefIndexHas(ix, kRefResources, proj->resources, proj->nResources, s.partId)) {
                 SetDiag(diag, XN_IOFAULT_MALFORMED, s.id, i, "装夹引用的零件资源不存在");
                 return XN_IO_MALFORMED;
             }
             if (s.stockSolidId != -1 &&
-                !ContainsId(proj->resources, proj->nResources, s.stockSolidId)) {
+                !RefIndexHas(ix, kRefResources, proj->resources, proj->nResources,
+                             s.stockSolidId)) {
                 SetDiag(diag, XN_IOFAULT_MALFORMED, s.id, i, "装夹引用的毛坯资源不存在");
                 return XN_IO_MALFORMED;
             }
             if (s.fixtureSolidId != -1 &&
-                !ContainsId(proj->resources, proj->nResources, s.fixtureSolidId)) {
+                !RefIndexHas(ix, kRefResources, proj->resources, proj->nResources,
+                             s.fixtureSolidId)) {
                 SetDiag(diag, XN_IOFAULT_MALFORMED, s.id, i, "装夹引用的夹具资源不存在");
                 return XN_IO_MALFORMED;
             }
@@ -1903,12 +2137,13 @@ XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
         }
         for (int32_t i = 0; i < proj->nGroups; ++i) {
             const XnProjectGroup& g = proj->groups[i];
-            if (g.setupId != -1 && !ContainsId(proj->setups, proj->nSetups, g.setupId)) {
+            if (g.setupId != -1 &&
+                !RefIndexHas(ix, kRefSetups, proj->setups, proj->nSetups, g.setupId)) {
                 SetDiag(diag, XN_IOFAULT_MALFORMED, g.id, i, "工序组引用的装夹不存在");
                 return XN_IO_MALFORMED;
             }
             if (g.geomSetId != -1 &&
-                !ContainsId(proj->resources, proj->nResources, g.geomSetId)) {
+                !RefIndexHas(ix, kRefResources, proj->resources, proj->nResources, g.geomSetId)) {
                 SetDiag(diag, XN_IOFAULT_MALFORMED, g.id, i, "工序组引用的几何资源不存在");
                 return XN_IO_MALFORMED;
             }
@@ -1924,11 +2159,13 @@ XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
         }
         for (int32_t i = 0; i < proj->nOperations; ++i) {
             const XnProjectOperation& o = proj->operations[i];
-            if (o.groupId != -1 && !ContainsId(proj->groups, proj->nGroups, o.groupId)) {
+            if (o.groupId != -1 &&
+                !RefIndexHas(ix, kRefGroups, proj->groups, proj->nGroups, o.groupId)) {
                 SetDiag(diag, XN_IOFAULT_MALFORMED, o.id, i, "工序引用的工序组不存在");
                 return XN_IO_MALFORMED;
             }
-            if (o.toolId != -1 && !ContainsId(proj->tools, proj->nTools, o.toolId)) {
+            if (o.toolId != -1 &&
+                !RefIndexHas(ix, kRefTools, proj->tools, proj->nTools, o.toolId)) {
                 SetDiag(diag, XN_IOFAULT_MALFORMED, o.id, i, "工序引用的刀具不存在");
                 return XN_IO_MALFORMED;
             }
@@ -1960,7 +2197,8 @@ XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
         }
         for (int32_t i = 0; i < proj->nPaths; ++i) {
             const XnProjectPath& p = proj->paths[i];
-            if (!ContainsId(proj->operations, proj->nOperations, p.operationId)) {
+            if (!RefIndexHas(ix, kRefOperations, proj->operations, proj->nOperations,
+                             p.operationId)) {
                 SetDiag(diag, XN_IOFAULT_MALFORMED, p.operationId, i,
                         "刀路引用的工序不存在");
                 return XN_IO_MALFORMED;
@@ -2053,6 +2291,24 @@ XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
         }
     }
     return XN_OK;
+}
+
+/// 校验入口（**薄壳**）：建 / 销**私有**引用闭合索引 ⇒ 调用方的 Arena 逐字节不变。
+///
+/// @note ⚠️ **失败路径不改写调用方出参**：私有索引自带**私有** Arena（宿主不可见、
+///       用完即销）⇒ 校验失败时调用方的 Arena 仍"**未分配**"、`*out` 仍
+///       "**逐字节未改写**"。
+///       ⚠️ **私有 Arena 分配失败 ⇒ 退回精确线性扫描**（结果逐位相同、
+///       **不新增错误码**）。
+/// @note 校验**主体**见 `ValidateBody`（**检查顺序一字未动**）。
+XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
+                             XnProjectDiag* diag)
+{
+    XnRefIndex ix;
+    RefIndexInit(&ix);
+    const XnStatus st = ValidateBody(proj, limits, diag, &ix);
+    RefIndexFree(&ix);
+    return st;
 }
 
 // ── 写工程文件 ───────────────────────────────────────────────────────────

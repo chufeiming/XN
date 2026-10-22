@@ -319,6 +319,148 @@ int64_t FindLeF64(const uint8_t* p, int64_t n, double v)
     return -1;
 }
 
+/// 校验入口报出的**全部**诊断量（逐位快照；消息文本拷进自带缓冲 ⇒ 可逐位比对）。
+typedef struct XnDiagSnapshot {
+    XnStatus status;   ///< 校验入口返回的状态码
+    int32_t fault;     ///< 故障分类（`XN_IOFAULT_*`）
+    int64_t objectId;  ///< 报出的对象 id
+    int32_t index;     ///< 报出的记录下标
+    char message[128]; ///< 报出的消息文本（**逐位**）
+} XnDiagSnapshot;
+
+/// 跑一次校验并取回**全部**诊断量（逐位快照）。
+XnDiagSnapshot SnapshotValidate(const XnProject* proj, const XnFormatLimits* lim)
+{
+    XnProjectDiag d;
+    memset(&d, 0, sizeof(d));
+    d.structSize = static_cast<int32_t>(sizeof(XnProjectDiag));
+    XnDiagSnapshot s;
+    memset(&s, 0, sizeof(s));
+    s.status = XnProject_Validate(proj, lim, &d);
+    s.fault = static_cast<int32_t>(d.fault);
+    s.objectId = d.objectId;
+    s.index = d.index;
+    if (d.message != nullptr) {
+        int32_t k = 0;
+        while (d.message[k] != '\0' && k < static_cast<int32_t>(sizeof(s.message)) - 1) {
+            s.message[k] = d.message[k];
+            ++k;
+        }
+        s.message[k] = '\0';
+    }
+    return s;
+}
+
+/// FNV-1a 64（**测试自带**：钉住"工程文件逐字节不变"；不依赖被测代码的内部工具）。
+uint64_t Fnv1a64(const void* data, int64_t n)
+{
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    uint64_t h = 14695981039346656037ULL;
+    for (int64_t i = 0; i < n; ++i) {
+        h ^= static_cast<uint64_t>(p[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+/// ⑯-5 钉住的**工程文件**指纹（**取自改前实现**：W235 只改校验的**内部成本**，
+/// 写出的字节**逐字节不变** ⇒ 字节数与哈希一并钉住）。
+constexpr int64_t kRefFileBytes = 2020;          ///< 写出的工程文件字节数（**改前实现实测**）
+constexpr int64_t kRefFileHashLo = 3471530704;   ///< FNV-1a 64 低 32 位（**改前实现实测**）
+constexpr int64_t kRefFileHashHi = 3419870830;   ///< FNV-1a 64 高 32 位（**改前实现实测**）
+
+/// ⑯ 段的**基准工程**：一机一刀一装夹一组两工序两刀路（引用**全部闭合** ⇒ 校验必过）。
+typedef struct XnRefBase {
+    XnProjectMeta meta;        ///< 元信息
+    XnProjectMachine machine;  ///< 机床
+    XnProjectTool tool;        ///< 刀具
+    XnProjectSetup setup;      ///< 装夹
+    XnProjectGroup group;      ///< 工序组
+    XnProjectOperation ops[2]; ///< 工序（两个）
+    XnProjectPath paths[2];    ///< 刀路（两个）
+    XnProject proj;            ///< 组装好的工程
+} XnRefBase;
+
+/// 填 ⑯ 段的基准工程（**引用全部闭合** ⇒ 校验必过 ⇒ 任何报错都是被注入的）。
+void FillRefBase(XnRefBase* b)
+{
+    memset(b, 0, sizeof(*b));
+    b->meta.structSize = static_cast<int32_t>(sizeof(XnProjectMeta));
+    b->meta.versionMajor = 1;
+    b->meta.versionMinor = 0;
+    b->meta.unit = XN_UNIT_MM;
+    b->meta.feedUnit = XN_UNIT_MM_MIN;
+    b->meta.strategyVersion = 1;
+    b->meta.chordTol = 0.01;
+    b->meta.surfTol = 0.01;
+    b->meta.geomTol = 0.01;
+
+    b->machine.structSize = static_cast<int32_t>(sizeof(XnProjectMachine));
+    b->machine.id = 11;
+    b->machine.name = "M1";
+    b->machine.chain.nJoints = 3;
+    b->machine.chain.kin = XN_KIN_3AXIS;
+
+    b->tool.structSize = static_cast<int32_t>(sizeof(XnProjectTool));
+    b->tool.id = 21;
+    b->tool.name = "T1";
+    b->tool.kind = XN_TOOL_MILL;
+    b->tool.geom = XN_GEOM_FLAT;
+
+    b->setup.structSize = static_cast<int32_t>(sizeof(XnProjectSetup));
+    b->setup.id = 31;
+    b->setup.machineId = 11;
+    b->setup.partId = -1;
+    b->setup.stockSolidId = -1;
+    b->setup.fixtureSolidId = -1;
+    b->setup.name = "S1";
+
+    b->group.structSize = static_cast<int32_t>(sizeof(XnProjectGroup));
+    b->group.id = 41;
+    b->group.setupId = 31;
+    b->group.geomSetId = -1;
+    b->group.name = "G1";
+
+    for (int32_t i = 0; i < 2; ++i) {
+        b->ops[i].structSize = static_cast<int32_t>(sizeof(XnProjectOperation));
+        b->ops[i].id = 101 + i;
+        b->ops[i].groupId = 41;
+        b->ops[i].toolId = 21;
+        b->ops[i].number = i + 1;
+        b->ops[i].seq = i;
+        b->ops[i].enabled = 1;
+        b->ops[i].simulated = 0;
+        b->ops[i].stockAllow = 0.5;
+        b->ops[i].strategyVersion = 1;
+        b->ops[i].strategy = "zlevel";
+        b->ops[i].comment = nullptr;
+        b->ops[i].nParams = 0;
+        b->ops[i].params = nullptr;
+
+        b->paths[i].structSize = static_cast<int32_t>(sizeof(XnProjectPath));
+        b->paths[i].operationId = 101 + i;
+        b->paths[i].nMoves = 0;
+        b->paths[i].cl = nullptr;
+        b->paths[i].bytes = 0;
+        b->paths[i].crc = 0;
+    }
+
+    b->proj.structSize = static_cast<int32_t>(sizeof(XnProject));
+    b->proj.meta = b->meta;
+    b->proj.nMachines = 1;
+    b->proj.machines = &b->machine;
+    b->proj.nTools = 1;
+    b->proj.tools = &b->tool;
+    b->proj.nSetups = 1;
+    b->proj.setups = &b->setup;
+    b->proj.nGroups = 1;
+    b->proj.groups = &b->group;
+    b->proj.nOperations = 2;
+    b->proj.operations = b->ops;
+    b->proj.nPaths = 2;
+    b->proj.paths = b->paths;
+}
+
 } // namespace
 
 // ── L12-① 容器：显式小端 + 8 字节对齐 + 三级 CRC + 往返 + 确定性 ────────────
@@ -2677,6 +2819,235 @@ XN_TEST(Unit, IoFormatFailurePaths)
         }
         XN_NOTE("W232 实测：重复 id / 重复刀路的**报出下标逐位不变**（仍报最早的那个），"
                 "失败路径调用方出参未改写、调用方 Arena 未分配");
+    }
+
+    /* ── ⑯ W235：引用闭合检查的**诊断逐位不变**（性能债 N-05 的残余二次项）──
+     *   引用闭合检查由"**每条 X 线性扫整张 Y**"（二次）改成"**一次建索引、
+     *   多处复用**"（线性）⇒ 判定结果必须**逐位相同**：报出的**下标 / 对象 id /
+     *   消息文本 / 错误码**一字不变；且**多个错误并存时先报哪一个**也不变
+     *   （**检查顺序一字未动**）。
+     *   ⚠️ **判别力**：若实现把索引的"命中"判反（空槽当成命中 ⇒ 悬空引用被判成
+     *   "存在"），⑯-1 / ⑯-2 的断言**必红**。 */
+    {
+        /* ⑯-1 九处**引用闭合检查点**：每处注入一个悬空引用 ⇒ 诊断**逐位**钉住。 */
+        {   /* S1：装夹引用的机床不存在 */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.setup.machineId = 999;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 31);
+            XN_CHECK_EQ(s.index, 0);
+            XN_CHECK_TRUE(strcmp(s.message, "装夹引用的机床不存在") == 0);
+        }
+        {   /* S2：装夹引用的零件资源不存在 */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.setup.partId = 998;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 31);
+            XN_CHECK_EQ(s.index, 0);
+            XN_CHECK_TRUE(strcmp(s.message, "装夹引用的零件资源不存在") == 0);
+        }
+        {   /* S3：装夹引用的毛坯资源不存在 */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.setup.stockSolidId = 997;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 31);
+            XN_CHECK_EQ(s.index, 0);
+            XN_CHECK_TRUE(strcmp(s.message, "装夹引用的毛坯资源不存在") == 0);
+        }
+        {   /* S4：装夹引用的夹具资源不存在 */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.setup.fixtureSolidId = 996;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 31);
+            XN_CHECK_EQ(s.index, 0);
+            XN_CHECK_TRUE(strcmp(s.message, "装夹引用的夹具资源不存在") == 0);
+        }
+        {   /* S5：工序组引用的装夹不存在 */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.group.setupId = 995;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 41);
+            XN_CHECK_EQ(s.index, 0);
+            XN_CHECK_TRUE(strcmp(s.message, "工序组引用的装夹不存在") == 0);
+        }
+        {   /* S6：工序组引用的几何资源不存在 */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.group.geomSetId = 994;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 41);
+            XN_CHECK_EQ(s.index, 0);
+            XN_CHECK_TRUE(strcmp(s.message, "工序组引用的几何资源不存在") == 0);
+        }
+        {   /* S7：工序引用的工序组不存在（工序 0） */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.ops[0].groupId = 993;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 101);
+            XN_CHECK_EQ(s.index, 0);
+            XN_CHECK_TRUE(strcmp(s.message, "工序引用的工序组不存在") == 0);
+        }
+        {   /* S8：工序引用的刀具不存在（工序 1 ⇒ 下标 **1**） */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.ops[1].toolId = 992;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 102);
+            XN_CHECK_EQ(s.index, 1);
+            XN_CHECK_TRUE(strcmp(s.message, "工序引用的刀具不存在") == 0);
+        }
+        {   /* S9：刀路引用的工序不存在（刀路 1 ⇒ 下标 **1**） */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.paths[1].operationId = 991;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 991);
+            XN_CHECK_EQ(s.index, 1);
+            XN_CHECK_TRUE(strcmp(s.message, "刀路引用的工序不存在") == 0);
+        }
+
+        /* ⑯-2 **定序**：多个错误并存时**先报哪一个**必须逐位不变
+         *     （⇒ **检查顺序一字未动**：索引化不得重排任何一段检查）。 */
+        {   /* O1：工序 id 重复（⑦ 的族内重复检查）**先于**刀路悬空引用（⑧） */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.ops[1].id = 101;                 // 与工序 0 重复
+            b.paths[1].operationId = 991;      // 刀路 1 的悬空引用
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 101);
+            XN_CHECK_EQ(s.index, 0);           // ★ 重复下标（仍是**最早**的那个）
+            XN_CHECK_TRUE(strcmp(s.message, "工序 id 重复") == 0);
+        }
+        {   /* O2：工序 0 的参数类型非法 **先于** 工序 1 的工序组悬空引用
+             *     （二者同在 ⑦ 的**同一条循环**里 ⇒ 顺序按工序下标） */
+            XnProjectParam prm[1];
+            memset(prm, 0, sizeof(prm));
+            prm[0].structSize = static_cast<int32_t>(sizeof(XnProjectParam));
+            prm[0].type = 999;                            // 值域外（`type` 是 int32_t）
+            prm[0].key = "zlevel_stepdown";
+            prm[0].num = 2.0;
+            XnRefBase b;
+            FillRefBase(&b);
+            b.ops[0].nParams = 1;
+            b.ops[0].params = prm;
+            b.ops[1].groupId = 993;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 101);
+            XN_CHECK_EQ(s.index, 0);
+            XN_CHECK_TRUE(strcmp(s.message, "工序参数类型非法") == 0);
+        }
+        {   /* O3：装夹悬空机床（⑤）**先于** 工序组悬空装夹（⑥） */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.setup.machineId = 999;
+            b.group.setupId = 995;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 31);
+            XN_CHECK_EQ(s.index, 0);
+            XN_CHECK_TRUE(strcmp(s.message, "装夹引用的机床不存在") == 0);
+        }
+        {   /* O4：工序组悬空几何资源（⑥）**先于** 工序悬空工序组（⑦） */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.group.geomSetId = 994;
+            b.ops[0].groupId = 993;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 41);
+            XN_CHECK_EQ(s.index, 0);
+            XN_CHECK_TRUE(strcmp(s.message, "工序组引用的几何资源不存在") == 0);
+        }
+        {   /* O5：工序悬空工序组（⑦）**先于** 刀路悬空工序（⑧） */
+            XnRefBase b;
+            FillRefBase(&b);
+            b.ops[0].groupId = 993;
+            b.paths[1].operationId = 991;
+            const XnDiagSnapshot s = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_STATUS_EQ(s.status, XN_IO_MALFORMED);
+            XN_CHECK_EQ(s.fault, static_cast<int32_t>(XN_IOFAULT_MALFORMED));
+            XN_CHECK_EQ(s.objectId, 101);
+            XN_CHECK_EQ(s.index, 0);
+            XN_CHECK_TRUE(strcmp(s.message, "工序引用的工序组不存在") == 0);
+        }
+
+        /* ⑯-3 **确定性（P6）**：同一输入两次跑 ⇒ 诊断**逐位相同**。 */
+        {
+            XnRefBase b;
+            FillRefBase(&b);
+            b.paths[1].operationId = 991;
+            const XnDiagSnapshot s1 = SnapshotValidate(&b.proj, nullptr);
+            const XnDiagSnapshot s2 = SnapshotValidate(&b.proj, nullptr);
+            XN_CHECK_TRUE(memcmp(&s1, &s2, sizeof(s1)) == 0);
+        }
+
+        /* ⑯-4 **失败路径**：写端**不改写调用方出参**、**不分配调用方的 Arena**
+         *   （引用闭合的索引自带**私有** Arena ⇒ 调用方的 Arena 逐字节不变）。 */
+        {
+            XnRefBase b;
+            FillRefBase(&b);
+            b.paths[1].operationId = 991;
+            XnBytes out;
+            memset(&out, 0x5A, sizeof(out));
+            out.structSize = static_cast<int32_t>(sizeof(XnBytes));
+            out.bytes = 777;                              // 哨兵
+            const XnBytes before = out;
+            const int64_t arenaBefore = XnArena_Bytes(arena);
+            XN_CHECK_STATUS_EQ(XnProject_Write(&b.proj, nullptr, arena, &out), XN_IO_MALFORMED);
+            XN_CHECK_TRUE(memcmp(&out, &before, sizeof(out)) == 0);
+            XN_CHECK_EQ(XnArena_Bytes(arena), arenaBefore);
+        }
+
+        /* ⑯-5 **工程文件逐字节不变**：写出的字节数 + FNV-1a 64 哈希**钉住改前的值**
+         *   （常量取自**改前**实现 ⇒ 任何字节变化必红）。 */
+        {
+            XnRefBase b;
+            FillRefBase(&b);
+            XnFormatLimits lim;
+            memset(&lim, 0, sizeof(lim));
+            lim.structSize = static_cast<int32_t>(sizeof(XnFormatLimits));
+            XnBytes bytes;
+            memset(&bytes, 0, sizeof(bytes));
+            bytes.structSize = static_cast<int32_t>(sizeof(XnBytes));
+            XN_CHECK_STATUS(XnProject_Write(&b.proj, &lim, arena, &bytes));
+            XN_CHECK_EQ(bytes.bytes, kRefFileBytes);
+            const uint64_t h = Fnv1a64(bytes.data, bytes.bytes);
+            XN_CHECK_EQ(static_cast<long long>(static_cast<uint32_t>(h & 0xFFFFFFFFULL)),
+                        kRefFileHashLo);
+            XN_CHECK_EQ(static_cast<long long>(static_cast<uint32_t>(h >> 32)), kRefFileHashHi);
+        }
+        XN_NOTE("W235 实测：九处引用闭合检查点与五组定序用例的**诊断逐位不变**，"
+                "失败路径调用方出参未改写、调用方 Arena 未分配，工程文件逐字节不变");
     }
 
     XnArena_Destroy(arena);
