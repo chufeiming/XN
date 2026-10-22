@@ -55,6 +55,13 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev5  W245：★ **消掉负向测试自身的枚举域 UB**（M1/M2）——
+ *                    `Unit.MathUnitConvert` 此前用 `static_cast<XnUnit>(99)`
+ *                    构造「未登记的单位值」⇒ **域外的 `int→E` 转换本身就是
+ *                    UB**（W241 的 C1；UBSan **不**检查枚举**转换** ⇒ 仓内
+ *                    「零报告」不等于「无 UB」）⇒ 改为**按位注入**值域内但
+ *                    **未登记**的 id（7）⇒ 引擎仍拒（`XN_BAD_PARAM`）⇒
+ *                    **断言含义不变**，且**零 UBSan 报告**。
  *      2026-10-22  rev4  W218：并入**有限但极端的值不得被守卫误拒**的断言
  *                    （`DBL_MAX` / `-DBL_MAX` / 最小正规数 / 次正规数 / `±0`
  *                    × 螺旋 12 字段 ⇒ 新增守卫**不得**返回 `XN_BAD_PARAM`）——
@@ -250,11 +257,29 @@ XN_TEST(Unit, MathUnitConvert)
                         XN_BAD_PARAM);
     XN_CHECK_NEAR(out, kSentinel, 0.0, "解析：失败不改写出参 ⇒ 哨兵原样保留");
 
-    /* 未登记的单位枚举值：参数非法。 */
-    XN_CHECK_STATUS_EQ(XnUnit_Convert(1.0, static_cast<XnUnit>(99), XN_UNIT_MM, &out),
-                        XN_BAD_PARAM);
-    XN_CHECK_STATUS_EQ(XnUnit_Convert(1.0, XN_UNIT_MM, static_cast<XnUnit>(99), &out),
-                        XN_BAD_PARAM);
+    /* 未登记的单位枚举值：参数非法。
+     * ★ W245：改前写的是 `static_cast<XnUnit>(99)` ⇒ **测试自身带 UB**
+     *   （**域外**的 `int→E` 转换；W241 的 C1：UBSan **不**检查枚举**转换**）
+     *   ⇒ 改为**按位注入**（`memcpy`，与 `TestPost.cpp` 的 M3 同型）：7 落在
+     *   `XnUnit` 的**值域**（0..7；枚举项只有 0..6）**之内** ⇒ **不是** UB
+     *   （域内），却是**未登记**的单位 id ⇒ 引擎仍拒（`FamilyOf` 的 `default`
+     *   ⇒ `XN_UF_INVALID` ⇒ `XN_BAD_PARAM`）⇒ **断言含义不变**（仍是「未登记的
+     *   单位值 ⇒ 参数非法」）。★ 域外的 99 **改不动**（公共头形参仍是枚举型：
+     *   传整数要么走 `int→E` 转换、要么读枚举 lvalue ⇒ **两处都是 UB**）——
+     *   真正消除它要等 H1（形参改 `int32_t`）的版本批。 */
+    {
+        const int32_t oob = 7;               // 值域内（0..7）但**未登记**的单位 id
+        XnUnit unitOob;
+        memcpy(&unitOob, &oob, sizeof(oob)); // **按位注入**（不写 `= 7`）
+        out = kSentinel;
+        XN_CHECK_STATUS_EQ(XnUnit_Convert(1.0, unitOob, XN_UNIT_MM, &out),
+                            XN_BAD_PARAM);
+        XN_CHECK_NEAR(out, kSentinel, 0.0, "解析：失败不改写出参 ⇒ 哨兵原样保留");
+        out = kSentinel;
+        XN_CHECK_STATUS_EQ(XnUnit_Convert(1.0, XN_UNIT_MM, unitOob, &out),
+                            XN_BAD_PARAM);
+        XN_CHECK_NEAR(out, kSentinel, 0.0, "解析：失败不改写出参 ⇒ 哨兵原样保留");
+    }
 
     /* 空指针：参数非法。 */
     XN_CHECK_STATUS_EQ(XnUnit_Convert(1.0, XN_UNIT_MM, XN_UNIT_INCH, nullptr),

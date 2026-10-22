@@ -115,6 +115,18 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev11 W245（M4）：★ **CL 二进制形态的枚举值域回归**——
+ *                    ① ⑬-c 改喂**合法但不同**的 kind（`XN_MOVE_ARC`）：改前喂的是
+ *                    **越界** kind（99），而改后**记录读端先拒**（`src/IO/CL.cpp`
+ *                    rev9）⇒ 等价性路径**不再**把越界块判成「可解析」⇒ 原断言
+ *                    （「越界 ⇒ 逐字段不等」）已**失效**，改后仍覆盖 `SameMove`
+ *                    的「首个不等字段」定位，且 `diff.left` / `diff.right` 里
+ *                    **不再**带越界枚举对象（改前那句「不得直接读
+ *                    `diff.left.kind`」的告警随之作废）；
+ *                    ② **新增 ⑬-d**（M4 的**判别性**回归）：越界的外部字节 ⇒
+ *                    导入路径报 `XN_IO_MALFORMED` ＋ 内容通道未交出（**与改前
+ *                    逐位一致**）＋ **等价性路径报 `XN_IO_MALFORMED`**（改前
+ *                    判成「可解析」、自比时判 `equal = 1` ⇒ **改前必红**）。
  *      2026-10-22  rev10 W232（性能债 N-05 的主修法）：重复 id 校验由 O(n²) 改
  *                    O(n) ⇒ **报出的重复下标是宿主可见的诊断内容** ⇒ 在既有用例
  *                    `Unit.IoFormatFailurePaths` 内新增 ⑮ 段，把"**报出的重复下标
@@ -2435,15 +2447,18 @@ XN_TEST(Unit, IoFormatFailurePaths)
                     kFieldName[f]);
         }
 
-        /* ⑬-c 等价性路径（`SameMove` 的枚举比较）：越界 kind ⇒ 逐字段不等，
-         *   首个不等字段 = `XN_CLFIELD_KIND`（**定位单位不变**）。
-         *   ⚠️ `diff.left` / `diff.right` 里带着**越界的枚举对象** ⇒ **不得直接读**
-         *   `diff.left.kind`（那本身就是第二处 UB）⇒ 此处只断言定位字段。 */
+        /* ⑬-c 等价性路径（`SameMove` 的枚举比较）：**合法但不同**的 kind ⇒
+         *   逐字段不等，首个不等字段 = `XN_CLFIELD_KIND`（**定位单位不变**）。
+         *   ★ W245：改前这里喂的是**越界** kind（99）⇒ 改后**记录读端先拒**
+         *   （M4）⇒ 等价性路径**不再**把越界块判成「可解析」⇒ 本断言改喂
+         *   **合法但不同**的 kind（`XN_MOVE_ARC`）⇒ `SameMove` 的比较逻辑仍被
+         *   覆盖，且 `diff.left` / `diff.right` 里**不再**带越界枚举对象 ⇒ 改前
+         *   那句「不得直接读 `diff.left.kind`」的告警随之作废。 */
         {
             uint8_t bad[kBufMax];
             XN_REQUIRE_TRUE(binRes.bytes <= kBufMax);
             memcpy(bad, binRes.data, static_cast<size_t>(binRes.bytes));
-            PutLe32(bad + kRecOff, 99u);      // **改字节**（不写 `= 99`）
+            PutLe32(bad + kRecOff, static_cast<uint32_t>(XN_MOVE_ARC)); // **合法**但不同
             XnClBlob a;
             memset(&a, 0, sizeof(a));
             a.structSize = static_cast<int32_t>(sizeof(XnClBlob));
@@ -2458,6 +2473,67 @@ XN_TEST(Unit, IoFormatFailurePaths)
             XN_CHECK_EQ(diff.equal, 0);
             XN_CHECK_EQ(diff.moveIndex, 0);
             XN_CHECK_EQ(diff.field, XN_CLFIELD_KIND);
+        }
+
+        /* ⑬-d ★ **W245（M4）：枚举字段越界的外部字节 ⇒ 在**导入边界**被拒**。
+         *
+         *   ★ **判别力**（本波的核心要求）：改前 `ReadBinaryRecord` 把外部字节
+         *     **直接**转成枚举（无值域校验）⇒ 而**等价性路径从不调**
+         *     `ValidateMove` ⇒ 改前**越界块被判成「可解析」**（拿自己去比自己的
+         *     时候甚至判 `equal = 1`）⇒ 下面两条断言（要求 `XN_IO_MALFORMED`）
+         *     在改前**必红**（实测读数见 `build/wave/w245/`）。
+         *
+         *   ⑬-d-1 **导入路径**：越界字节 ⇒ `XN_IO_MALFORMED` ＋ 内容通道未交出。
+         *     ★ 与改前**逐位一致**（错误码 / `fault` / `moveIndex` / `offset`
+         *     全部不变）⇒ 改前改后**对外行为一字未动**（D-102 ①）。
+         *   ⑬-d-2 **等价性路径**：越界块**不可解析** ⇒ `XN_IO_MALFORMED`
+         *     （冻结头 `XnCl_Equivalent` 的 `@retval XN_IO_MALFORMED 数据不可解析`
+         *     口径；改前该口径**未被兑现**）。 */
+        {
+            uint8_t bad[kBufMax];
+            XN_REQUIRE_TRUE(binRes.bytes <= kBufMax);
+            memcpy(bad, binRes.data, static_cast<size_t>(binRes.bytes));
+            PutLe32(bad + kRecOff, 99u);      // **改字节**（不写 `= 99`）
+
+            /* ⑬-d-1 导入路径。 */
+            XnClResult res;
+            memset(&res, 0, sizeof(res));
+            res.structSize = static_cast<int32_t>(sizeof(XnClResult));
+            const int32_t kSent = 0x5A5A5A5A;
+            res.nMoves = kSent;              // 哨兵（入口会清零内容通道）
+            res.bytes = kSent;
+            XN_CHECK_STATUS_EQ(XnCl_Import(bad, binRes.bytes, &binOpts, arena, &res),
+                               XN_IO_MALFORMED);
+            XN_CHECK_EQ(res.fault, XN_IOFAULT_MALFORMED);
+            XN_CHECK_EQ(res.moveIndex, 0);
+            XN_CHECK_EQ(res.offset, kRecOff);
+            XN_CHECK_EQ(res.nMoves, 0);       // 内容通道被清零 ⇒ 未交出刀路
+            XN_CHECK_EQ(res.bytes, 0);
+            XN_CHECK_TRUE(res.toolpath == nullptr);
+            XN_CHECK_TRUE(res.data == nullptr);
+            XN_CHECK_TRUE(res.text == nullptr);
+
+            /* ⑬-d-2 等价性路径：越界块**不可解析**（自比亦然）。 */
+            XnClBlob good;
+            memset(&good, 0, sizeof(good));
+            good.structSize = static_cast<int32_t>(sizeof(XnClBlob));
+            good.data = binRes.data;
+            good.bytes = binRes.bytes;
+            XnClBlob corrupt = good;
+            corrupt.data = bad;
+            XnClDiff dSelf;
+            memset(&dSelf, 0, sizeof(dSelf));
+            dSelf.structSize = static_cast<int32_t>(sizeof(XnClDiff));
+            XN_CHECK_STATUS_EQ(XnCl_Equivalent(&corrupt, &corrupt, &binOpts, &dSelf),
+                               XN_IO_MALFORMED);
+            XN_CHECK_EQ(dSelf.equal, 0);
+            XN_CHECK_EQ(dSelf.moveIndex, 0);
+            XnClDiff dMix;
+            memset(&dMix, 0, sizeof(dMix));
+            dMix.structSize = static_cast<int32_t>(sizeof(XnClDiff));
+            XN_CHECK_STATUS_EQ(XnCl_Equivalent(&corrupt, &good, &binOpts, &dMix),
+                               XN_IO_MALFORMED);
+            XN_CHECK_EQ(dMix.equal, 0);
         }
     }
 

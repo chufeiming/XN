@@ -26,8 +26,12 @@
  *
  *      **导入不信任外部数据**：字节数、Move 条数、字段取值域全部限额；
  *      **非有限值（NaN/Inf）一律拒绝**（引擎不变量：坐标恒有限）；非法 Move
- *      **结构化报错**（记录下标 + 字段名 + 位置），**绝不静默跳过**——跳过一条
+ *      **结构化报错**（记录下标 + 位置），**绝不静默跳过**——跳过一条
  *      非法 Move 会让刀路"看起来成功"却少一段切削，那是过切事故的典型成因。
+ *      ⚠️ **定位只到"记录 + 位置"，不到"字段"**（W249 订正，与冻结头 `CL.h`
+ *      `XnCl_Import` 的 `@note` 同源）：出参 `XnClResult` **没有** `field` 成员
+ *      ⇒ 导入路径**不给出字段名**（字段标识只在 `XnCl_Equivalent` 的出参
+ *      `XnClDiff` 里给出）——见本文件说明段的契约缺口 ⑥。
  *
  *      **二进制形态复用 XNFormat 的标量入口**：写入用 `XnFormat_Writer_*`、
  *      读取用 `XnFormat_Reader_Get`，故二进制形态的字段布局**由标量线型唯一
@@ -77,6 +81,22 @@
  *         字段覆盖"导出结果 / **输入数据**"）⇒ 文本导入不再无字节上限。
  *         ⚠️ **不夹取**：本层仍只兑现"`<= 0` = 默认"——宿主显式传大于引擎默认的
  *         `maxBytes` 时**原样保留**（夹取会改变宿主显式传值时的行为）。
+ *      ⑥ **导入路径丢弃了 `ValidateMove` 算出的字段标识**（W249 登记；契约缺口，
+ *         **零 ABI 处置 = 订正冻结头措辞**）：`ValidateMove()` 返回 `XnClField`
+ *         （**哪个字段**非法），但**导入路径**（`ImportText` / `ImportBinary`）
+ *         只用它的 `!= XN_CLFIELD_NONE` 做**判据**，把那个值**丢弃** ⇒ 出参
+ *         `XnClResult` **没有** `field` 成员可写 ⇒ 宿主只能拿到「记录下标
+ *         （`moveIndex`）+ 位置（`line` / `offset`）」，**拿不到字段名**。
+ *         （**导出路径** `ExportText` / `ExportBinary` **同形**——但冻结头
+ *         `XnCl_Export` 的 `@note` **从未承诺**字段名，故那里只是**能力缺失**，
+ *         不是**假承诺**。）
+ *         依据：冻结头 `CL.h` 的 `XnCl_Import` `@note` 旧措辞承诺了「字段
+ *         （`field`，经 `XnCl_FieldText` 取名）」——那是**出参结构里根本不存在的
+ *         成员**（`field` 只在 `XnCl_Equivalent` 的出参 `XnClDiff` 里）⇒ 冻结头
+ *         承诺了一个**假承诺**。处置：**订正冻结头的 `@note` 为如实描述**（W249，
+ *         纯注释 ⇒ **零 ABI**）；**不改实现**。待裁：若确需字段名，只能走
+ *         **新结构体 + 新入口**（给 `XnClResult` 追加字段 ≡ 破坏性变更）⇒ 属
+ *         **版本批（0.3.0）级**公共 API 扩展，另行立项。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、motion/toolpath、io/xnformat
  *  导出:   XnCl_Export、XnCl_Import、XnCl_Equivalent、XnCl_FieldText
@@ -88,6 +108,25 @@
  *  线程:   ctx-confined（写入器与导入结果均驻留调用方提供的 Arena）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev9  W245：★ **补上二进制导入边界的枚举值域校验**（M4）——
+ *                    `ReadBinaryRecord` 此前把**外部文件字节** `u[0]`..`u[6]`
+ *                    **直接** `static_cast` 成 6 个枚举字段（改前 `:1317-1323`），
+ *                    **中间无值域校验** ⇒ 越界的外部数据在**转换那一步**就是
+ *                    **未定义行为**（[expr.static.cast]/10：转成值域外的枚举
+ *                    无定义）⇒ 处置：新增内部 `sBinaryEnumsInDomain()`
+ *                    （**按整数值**比范围 ⇒ **先判后转**）⇒ 越界在**转换之前**
+ *                    即被拒，报**既有** `XN_IO_MALFORMED`（冻结头 `CL.h` 的
+ *                    `@retval` 已把「记录字段越界 / 域违规」钉在该码上）＋
+ *                    `XN_IOFAULT_MALFORMED` ＋ `moveIndex` / `offset`（记录首字节）
+ *                    ⇒ **拒绝集合、错误码、定位信息与改前逐位一致**（D-102 ①）
+ *                    ⇒ **导入路径的对外行为一字未变**。
+ *                    ⚠️ **等价性路径的对外行为变了（向冻结头靠拢）**：
+ *                    `EquivalentBinary` **从不调** `ValidateMove` ⇒ 改前它把
+ *                    **枚举字段越界的二进制块**判成「可解析」（拿自己去比自己时
+ *                    甚至判 `equal = 1`）⇒ 改后记录读端即拒 ⇒
+ *                    `XnCl_Equivalent` 返回 `XN_IO_MALFORMED` ⇒ 正是冻结头
+ *                    `@retval XN_IO_MALFORMED 数据不可解析` 的口径。
+ *                    **零 ABI**：公共头一字未动（本波**未**改任何公共头）。
  *      2026-10-21  rev8  W198：清掉 `XnClOpts.form` 的**残余读点**（D-109 ③）——
  *                    `form` 是**公共结构体 `XnClOpts` 的字段** ⇒ 宿主**可构造** ⇒
  *                    属**引擎外**的值 ⇒ 越界值**一读即 UB** ⇒ "先读再判"的守卫
@@ -1284,6 +1323,30 @@ XnStatus ReadBinaryHeader(XnFormatReader* r, int32_t* nMoves, XnClResult* out) {
     return XN_OK;
 }
 
+/// 二进制记录里 **6 个枚举字段**的值域白名单（**按整数值判**；**不转枚举**）。
+///
+/// @param u 记录已读入的 9 个 u32 原始字段（`u[0]`..`u[6]` 是枚举字段）
+/// @return 非 0 = 六个字段**全部**落在各自枚举的值域内
+///
+/// @note ★ **先按整数值比范围、再转枚举**（W245）：把外部字节**直接**
+///       `static_cast<XnMoveKind>(u[0])` 转成枚举，在**值域外**时本身就是
+///       **未定义行为**（[expr.static.cast]/10）⇒ 判定必须发生在**转换之前**，
+///       且判定用**整数值**（与 `sEnumRaw` 的按位取值同一思路）。
+/// @note 判据与 `ValidateMove` 的**逐条白名单一字不差**（D-102 ①）：六个枚举的
+///       枚举项都是 **0..N 连续**（`Toolpath.h:137-193`）⇒ 「`<= N`」与「落在
+///       枚举项集合内」**等价** ⇒ 拒绝集合**不变** ⇒ 失败时的错误码与定位信息
+///       与改前**逐位一致**。
+bool sBinaryEnumsInDomain(const uint32_t* u)
+{
+    if (u[0] > static_cast<uint32_t>(XN_MOVE_ARC_MORPH)) { return false; }  // kind
+    if (u[2] > static_cast<uint32_t>(XN_SPEED_SURFACE)) { return false; }   // speedMode
+    if (u[3] > static_cast<uint32_t>(XN_ARC_YZ)) { return false; }           // arcPlane
+    if (u[4] > static_cast<uint32_t>(XN_ARC_CW)) { return false; }            // arcSense
+    if (u[5] > static_cast<uint32_t>(XN_COMP_RIGHT)) { return false; }       // comp
+    if (u[6] > static_cast<uint32_t>(XN_LINK_STATION)) { return false; }      // link
+    return true;
+}
+
 /// 二进制形态：读一条定长记录（168 字节）。
 XnStatus ReadBinaryRecord(XnFormatReader* r, XnMove* mv, XnClResult* out,
                           int32_t index) {
@@ -1312,6 +1375,19 @@ XnStatus ReadBinaryRecord(XnFormatReader* r, XnMove* mv, XnClResult* out,
         out->fault = XN_IOFAULT_MALFORMED;
         out->moveIndex = index;
         out->offset = r->pos;
+        return XN_IO_MALFORMED;
+    }
+    /* ★ **枚举字段的值域校验必须发生在转换之前**（W245 / M4）：`u[]` 是**外部
+     *   文件字节** ⇒ 值由外部文件决定 ⇒ 转成枚举的那一步在**值域外**时就是
+     *   **未定义行为** ⇒ 故这里**先按整数值**判范围，**判过才转**。
+     *   失败信息与改前**逐位一致**：`ValidateMove` 的兜底路径给的是
+     *   `XN_IO_MALFORMED` ＋ `XN_IOFAULT_MALFORMED` ＋ `moveIndex` ＋
+     *   **记录首字节**的 `offset`（`ImportBinary` 的同一口径）⇒ 改前改后
+     *   **对外行为一字未变**（D-102 ①）。 */
+    if (!sBinaryEnumsInDomain(u)) {
+        out->fault = XN_IOFAULT_MALFORMED;
+        out->moveIndex = index;
+        out->offset = kClBinaryHeader + static_cast<int64_t>(index) * kClRecordBytes;
         return XN_IO_MALFORMED;
     }
     mv->kind = static_cast<XnMoveKind>(u[0]);
@@ -1390,6 +1466,12 @@ XnStatus ImportText(const uint8_t* data, int64_t len, const XnClOpts* opts,
             out->moveIndex = i;
             return st;
         }
+        /* ★ **已知缺口（W249）**：`ValidateMove` 算出的 `bad`（**哪个字段**非法）
+         *   在**导入路径**上**被丢弃**——只用作 `!= XN_CLFIELD_NONE` 判据 ⇒ 出参
+         *   `XnClResult` **没有** `field` 成员可写 ⇒ 宿主只拿到「记录下标
+         *   （`moveIndex`）+ 位置（`line`）」，**拿不到字段名**。冻结头 `CL.h` 的
+         *   `XnCl_Import` `@note` **已按现状订正**（W249，纯注释 ⇒ 零 ABI）
+         *   ⇒ 契约与实现一致。补字段名须走**新结构体 + 新入口**（另立项）。 */
         const XnClField bad = ValidateMove(mv);
         if (bad != XN_CLFIELD_NONE) {
             out->fault = XN_IOFAULT_MALFORMED;
@@ -1493,6 +1575,12 @@ XnStatus ImportBinary(const uint8_t* data, int64_t len, const XnClOpts* opts,
         if (!XN_SUCCEEDED(st)) {
             return st;
         }
+        /* ★ **已知缺口（W249）**：`ValidateMove` 算出的 `bad`（**哪个字段**非法）
+         *   在**导入路径**上**被丢弃**——只用作 `!= XN_CLFIELD_NONE` 判据 ⇒ 出参
+         *   `XnClResult` **没有** `field` 成员可写 ⇒ 宿主只拿到「记录下标
+         *   （`moveIndex`）+ 位置（`offset`）」，**拿不到字段名**。冻结头 `CL.h` 的
+         *   `XnCl_Import` `@note` **已按现状订正**（W249，纯注释 ⇒ 零 ABI）
+         *   ⇒ 契约与实现一致。补字段名须走**新结构体 + 新入口**（另立项）。 */
         const XnClField bad = ValidateMove(mv);
         if (bad != XN_CLFIELD_NONE) {
             out->fault = XN_IOFAULT_MALFORMED;
