@@ -198,6 +198,24 @@
  *                    ③ **重解幂等**（同一刀路解两次 ⇒ 序列**逐位相同**）；
  *                    ④ **加字段不改变既有数值**（带标记与不带标记的**同一条**刀路
  *                    解出的 `tip`/`axis`/`joints`/状态/统计**逐位相同**）。
+ *      2026-10-23  rev8  W246：**MIN_TURN 分块 DP 的「多候选选优」**断言体
+ *                    （`RunMinTurnDpMultiCandidate`，由
+ *                    `Unit.IkBatchPathLongToolpathStackSafety` 调用）——
+ *                    **未新增用例名**、**未新建测试文件**（`TestMain.cpp` 的用例
+ *                    声明清单是全仓共享文件，不在本组路权内 ⇒ 同
+ *                    `RunNonFiniteInputRejected` 的既有做法）：
+ *                    ① **多候选构型**：T-T 五轴（双摆台，`XN_KIN_TABLE_TABLE`，旋轴
+ *                       行程 ±120°）的**翻转象限**（B、C 同为约 60°..120°）⇒ 每刀位
+ *                       枚举出 **2 支**候选（实测 40/40 点 `br.n == 2`）且**两支都落在
+ *                       行程内** ⇒ 被淘汰的那支是**合法备选**，不是超限作废；
+ *                    ② **DP 的选优结果**（逐位）：钉住每点**选中哪一支**、解的数值、
+ *                       **块边界（31→32）处**的连续性（步长恒定、无跳变）；
+ *                    ③ **确定性**：同输入连跑 3 次 ⇒ 明细与统计**逐位相同**；
+ *                    ④ **失败语义**：`XN_OVERFLOW` 的「需求数」= **刀位数**（40），
+ *                       失败**不改写**调用方出参（明细哨兵 / 统计哨兵 / 刀路不就地回填）。
+ *                    ⚠️ 期望值取自**实测**（W246 探针 9）⇒ 其中「DP 恒选主支」是
+ *                    **当前实测行为**，而**转角最优**应选补支（见 W246 报告「发现但
+ *                    未修」一节）⇒ `src/` 修复后本组期望值必须同步更新。
  *============================================================================*/
 #include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
@@ -668,6 +686,16 @@ void RunIncrementalTravelLimit(XnTestPartition& fx);
 /// @note 独立成函数而非独立用例：理由同 `RunNonFiniteInputRejected`（用例声明清单
 ///       是全仓共享文件 ⇒ 本组**不新增用例名**、**不新建测试文件**）。
 void RunPreRotationZeroToolAxis(XnTestPartition& fx);
+
+/// W246：**MIN_TURN 分块 DP 的「多候选选优」**断言体（由
+/// `Unit.IkBatchPathLongToolpathStackSafety` 调用）。
+///
+/// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
+/// @note 独立成函数而非独立用例：理由同 `RunNonFiniteInputRejected`（用例声明清单
+///       是全仓共享文件 ⇒ 本组**不新增用例名**、**不新建测试文件**）。
+/// @note 钉的是**当前实测行为**（多候选下 DP **恒选主支**）；`src/` 侧的选优缺陷
+///       修好后，本组期望值必须同步更新（见 W246 报告「发现但未修」一节）。
+void RunMinTurnDpMultiCandidate(XnTestPartition& fx);
 
 /// 构造带**非零 β 与 G54 偏置**的 T-T 机床选项（与 `TableTableOpts()` **同链、
 /// 同姿态**：`wcs.frame` 留零 ⇒ 建机时归一为机床系 ⇒ 唯一变量是工件系的
@@ -1786,6 +1814,11 @@ XN_TEST(Unit, IkBatchPathLongToolpathStackSafety)
                 static_cast<unsigned long long>(DoubleBits(det[n - 1].joints[ridx[1]])),
                 stat.turnTotal);
     }
+
+    /* ★ W246：**MIN_TURN 分块 DP 的「多候选选优」**——多候选构型下 DP 逐位选哪一支。
+     *   断言体独立成函数、**未新增用例名**（`TestMain.cpp` 的用例声明清单是全仓
+     *   共享文件，不在本组路权内 ⇒ 同 `RunNonFiniteInputRejected` 的既有做法）。 */
+    RunMinTurnDpMultiCandidate(fx);
 
     XnArena_Destroy(arena);
     TeardownPartition(&fx);
@@ -3893,6 +3926,363 @@ void RunPreRotationZeroToolAxis(XnTestPartition& fx)
                           "D4：立式机的零位姿态解逐位不变（修前基线 = 全零）");
         }
     }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ *  W246：MIN_TURN 分块 DP 的「多候选选优」断言体
+ * ════════════════════════════════════════════════════════════════════════════
+ *
+ *  **背景（D-245 派工）**：此前的实测构型里**每刀位只有 1 个候选** ⇒ 分块 DP 退化
+ *  ⇒ **DP 的选优逻辑从未被验证过**。本断言体构造**每刀位 ≥2 支候选**的输入，
+ *  把「选哪一支」逐位钉住。
+ *
+ *  **构型为什么是 T-T**：只有「两轴同时有闭式双支」的构型才枚举出 >1 候选
+ *  （`src/IK/Inverse.cpp` 的 `XnIk_RotTableTable`：B 主支 + B 补支）。MIXED 族
+ *  **恒 1 候选**（`include/XN/IK/Inverse.h:334`：`out->n` 恒为 1）⇒ DP 在 MIXED
+ *  上必退化 ⇒ 选优无从验证。
+ *
+ *  **象限为什么是「翻转象限」**：T-T 的补支旋转角为 `B − 180°` / `180° − C`。
+ *  普通象限（B 或 C 接近 0°）的补支会超出 ±120° 行程 ⇒ 补支被行程剔除 ⇒ 只剩
+ *  1 支有效；B、C 同为约 60°..120° 时**两支都落在行程内** ⇒ 每刀位两支**都有效**
+ *  （实测 40/40 点 `br.n == 2` 且两支均未超行程）。
+ *
+ *  **量具纪律**：全部期望值取自 **W246 探针 9 的实测输出**
+ *  （`build/wave/w246/probe_mc9.out`），不是从规范推导的。
+ */
+
+/// W246：多候选刀路的**刀位数**（> 块长 32 ⇒ 跨块 ⇒ 分块 DP 真被触发）。
+constexpr int32_t kMcPts = 40;
+
+/// W246：T-T 旋轴的**行程**（度；与 `TableTableOpts()` 同值）。
+constexpr double kMcRotTravel = 120.0;
+
+/// W246：多候选刀路的**关节角序列**（第 i 个刀位）。
+///
+/// @note B、C 同为约 60°..120°（「翻转象限」）⇒ T-T 的补支也落在 ±120° 行程内
+///       ⇒ 每刀位两支候选**都有效**（实测 40/40 点 `br.n == 2`）。
+/// @note 平移关节取常数 ⇒ 旋转核的输入姿态只由 (B, C) 决定。
+void McPathJoint(int32_t i, double q[5])
+{
+    const double t = static_cast<double>(i) / static_cast<double>(kMcPts - 1);
+    q[0] = 110.0 - 40.0 * t;
+    q[1] = 88.0 - 26.0 * t;
+    q[2] = 10.0;
+    q[3] = 5.0;
+    q[4] = -3.0;
+}
+
+/// W246：造一条**多候选**刀路（FK 从已知关节角生成 ⇒ 每个刀位都可达）。
+///
+/// @return 刀路；失败时返回空指针（调用方以 REQUIRE 拦截）。
+XnToolpath* BuildMcToolpath(XnArena* arena, XnHandle mach, int32_t nJoints)
+{
+    XnToolpath* tp = nullptr;
+    if (XnToolpath_Create(arena, &tp) != XN_OK) {
+        return nullptr;
+    }
+    if (XnToolpath_Reserve(tp, kMcPts) != XN_OK) {
+        return nullptr;
+    }
+    for (int32_t i = 0; i < kMcPts; ++i) {
+        double q[5];
+        McPathJoint(i, q);
+        XnVec3 tip;
+        XnAxis axis;
+        if (XnIk_Forward(mach, q, nJoints, &tip, &axis) != XN_OK) {
+            return nullptr;
+        }
+        const XnMove mv = MakeFeedMove(tip, axis);
+        if (XnToolpath_Push(tp, &mv) != XN_OK) {
+            return nullptr;
+        }
+    }
+    return tp;
+}
+
+/// W246：**MIN_TURN 分块 DP 的多候选选优**断言体（由
+/// `Unit.IkBatchPathLongToolpathStackSafety` 调用）。
+///
+/// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
+/// @note 钉的四件事：① 每刀位**确有 2 支候选**且两支都有效；② **DP 逐位选中
+///       哪一支** ＋ 解的数值 ＋ **块边界（31→32）处**的连续性；③ **确定性**
+///       （同输入连跑 3 次 ⇒ 逐位相同）；④ **失败语义**（`XN_OVERFLOW` 的需求数
+///       ＋ 失败不改写调用方出参）。
+/// @note ⚠️ 其中「DP 恒选主支」是**当前实测行为**（W246 探针 9），而**转角最优**
+///       应选补支（块 0：实测 264.00000 → 最优 228.00000）⇒ `src/` 侧的选优缺陷
+///       修好后，**本组期望值必须同步更新**（见 W246 报告「发现但未修」一节）。
+void RunMinTurnDpMultiCandidate(XnTestPartition& fx)
+{
+    /* ── 构型：T-T 五轴（双摆台）────────────────────────────────────────── */
+    XnMachineOpts mo = TableTableOpts();
+    XnHandle mach = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &mo, &mach));
+
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+    XN_REQUIRE_TRUE(arena != nullptr);
+
+    XnMachine machInfo;
+    XN_CHECK_STATUS(XnMachine_Ask(mach, &machInfo));
+    const int32_t nJoints = machInfo.chain.nJoints;
+    XN_CHECK_EQ(nJoints, 5);
+
+    /* ── ① 刀路：40 个刀位（跨过块长 32 ⇒ 分块 DP 真被触发）────────────── */
+    XnToolpath* tp = BuildMcToolpath(arena, mach, nJoints);
+    XN_REQUIRE_TRUE(tp != nullptr);
+    XN_CHECK_EQ(XnToolpath_Count(tp), kMcPts);
+
+    /* ── ② 批量解算（真实入口 `XnIkXf_SolvePath` ⇒ 内部走 MIN_TURN 分块 DP）─ */
+    XnIkMoveSolve* det = nullptr;
+    XN_CHECK_STATUS(XN_ARENA_NEW(arena, XnIkMoveSolve, kMcPts, &det));
+    XN_REQUIRE_TRUE(det != nullptr);
+    for (int32_t i = 0; i < kMcPts; ++i) {
+        det[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+    }
+    XnIkPathStat stat;
+    memset(&stat, 0, sizeof(stat));
+    stat.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+    XnIkPathReq req;
+    memset(&req, 0, sizeof(req));
+    req.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+    req.cap = kMcPts;
+    req.out = det;
+    req.stat = &stat;
+
+    XnIkOpts opts = BaseIkOpts();
+    opts.mode = XN_IK_MIN_TURN;
+
+    XN_CHECK_STATUS(XnIkXf_SolvePath(mach, tp, &opts, &req));
+    XN_CHECK_EQ(stat.nOk, kMcPts);
+    XN_CHECK_EQ(stat.nBad, 0);
+    XN_CHECK_EQ(stat.nLocked, 0);
+    XN_CHECK_EQ(stat.nSwapped, 0);
+    XN_CHECK_EQ(static_cast<long long>(stat.lockedMask), 0LL);
+    XN_CHECK_EQ(req.nOut, kMcPts);
+    /* 总转角 = 首刀位**入口代价**（|110| + |88| = 198）＋ 39 步 × 1.692307692
+     * = 264。实测 264.00000000000028（与 264 差 2.8e-13）⇒ 容差 1e-9 度。 */
+    XN_CHECK_NEAR(stat.turnTotal, 264.0, 1e-9, "实测 264.00000000000028 ⇒ 与 264 差 2.8e-13");
+
+    /* ── ③ 逐位：多候选 + DP 的选优结果 + 解的数值 ─────────────────────── */
+    int32_t nTwoCand = 0;      // 枚举出 2 支候选的刀位数
+    int32_t nPickedMain = 0;   // DP 选中**主支**（下标 0）的刀位数
+    int32_t nPickedOther = 0;  // DP 选中**补支**（下标 1）的刀位数
+    int32_t nNoMatch = 0;      // 两支都不匹配（异常）⇒ 应恒为 0
+    int32_t firstNoMatch = -1;
+    double maxStepSum = 0.0;
+    double seamStepSum = 0.0;
+    double maxPosErr = 0.0;
+    double maxAxisErr = 0.0;
+
+    for (int32_t i = 0; i < kMcPts; ++i) {
+        const XnMove* view = nullptr;
+        XN_CHECK_STATUS(XnToolpath_At(tp, i, &view));
+        XN_REQUIRE_TRUE(view != nullptr);
+
+        /* ③a 旋转核的**分支表**（公开 API）：本刀位枚举出几支、共享诊断量。 */
+        XnIkRotCtx rctx;
+        memset(&rctx, 0, sizeof(rctx));
+        rctx.structSize = static_cast<int32_t>(sizeof(XnIkRotCtx));
+        rctx.nRot = 2;
+        rctx.mode = XN_IK_MIN_TURN;
+        rctx.lockAxis = -1;
+        rctx.idx[0] = 0;
+        rctx.idx[1] = 1;
+        rctx.idx[2] = -1;
+        rctx.tolDeg = 0.0;
+        rctx.target = view->axis;
+        rctx.rot[0] = machInfo.chain.joints[0];
+        rctx.rot[1] = machInfo.chain.joints[1];
+        XnIkRotBranches br;
+        memset(&br, 0, sizeof(br));
+        br.structSize = static_cast<int32_t>(sizeof(XnIkRotBranches));
+        XN_CHECK_STATUS(XnIk_RotTableTable(&rctx, &br));
+        XN_CHECK_EQ(br.n, 2);                               // **每刀位两个候选**
+        XN_CHECK_EQ(static_cast<long long>(br.status), static_cast<long long>(XN_IK_OK));
+        XN_CHECK_EQ(static_cast<long long>(br.lockedMask), 0LL);
+        if (br.n == 2) {
+            ++nTwoCand;
+        }
+        /* 两支**都**在旋轴行程内 ⇒ 被淘汰的那支是「合法备选」而非「超限作废」。 */
+        bool bothWithin = true;
+        for (int32_t b = 0; b < br.n; ++b) {
+            for (int32_t r = 0; r < 2; ++r) {
+                if (fabs(br.angle[b][r]) > kMcRotTravel) {
+                    bothWithin = false;
+                }
+            }
+        }
+        XN_CHECK_TRUE(bothWithin);
+        /* 两支**相距足够远** ⇒ 「选中哪一支」这件事**不歧义**。 */
+        XN_CHECK_TRUE(fabs(br.angle[1][0] - br.angle[0][0]) > 90.0);
+
+        /* ③b 批量明细的诊断量与解的数值。 */
+        XN_CHECK_EQ(static_cast<long long>(det[i].status), static_cast<long long>(XN_IK_OK));
+        XN_CHECK_EQ(static_cast<long long>(det[i].lockedMask), 0LL);
+        XN_CHECK_EQ(det[i].nJoints, nJoints);
+        double q[5];
+        McPathJoint(i, q);
+        for (int32_t j = 0; j < 5; ++j) {
+            XN_CHECK_NEAR(det[i].joints[j], q[j], 1e-9,
+                          "实测：解与 FK 输入角逐点同值（偏差 ≤ 5.7e-14 度）");
+        }
+
+        /* ③c **选中哪一支**：把解的旋转角与分支表逐支比对。 */
+        int32_t picked = -1;
+        for (int32_t b = 0; b < br.n; ++b) {
+            const double db = fabs(det[i].joints[0] - br.angle[b][0]);
+            const double dc = fabs(det[i].joints[1] - br.angle[b][1]);
+            if (db <= 1e-9 && dc <= 1e-9) {
+                picked = b;
+                break;
+            }
+        }
+        if (picked == 0) {
+            ++nPickedMain;
+        } else if (picked == 1) {
+            ++nPickedOther;
+        } else {
+            ++nNoMatch;
+            if (firstNoMatch < 0) {
+                firstNoMatch = i;
+            }
+        }
+
+        /* ③d 单点入口：候选数与被选中候选的诊断量（公开 API）。 */
+        XnIkSolveDetail one;
+        memset(&one, 0, sizeof(one));
+        one.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+        XN_CHECK_STATUS(XnIk_SolveDetail(mach, &view->pt, &view->axis, &opts, &one));
+        XN_CHECK_EQ(one.nCandidates, 2);                   // 枚举出两支
+        XN_CHECK_EQ(static_cast<long long>(one.status), static_cast<long long>(XN_IK_OK));
+        XN_CHECK_EQ(static_cast<long long>(one.lockedMask), 0LL);
+
+        /* ③e FK 往返：解出的关节角必须还原目标刀位。 */
+        XnIkVerify vf;
+        memset(&vf, 0, sizeof(vf));
+        vf.structSize = static_cast<int32_t>(sizeof(XnIkVerify));
+        vf.nJoints = nJoints;
+        vf.tip = view->pt;
+        vf.axis = view->axis;
+        for (int32_t j = 0; j < 6; ++j) {
+            vf.joints[j] = det[i].joints[j];
+        }
+        XN_CHECK_STATUS(XnIk_VerifyFk(mach, &vf));
+        XN_CHECK_TRUE(vf.posErr <= 1e-9);
+        XN_CHECK_TRUE(vf.axisErr <= 1e-9);
+        if (vf.posErr > maxPosErr) {
+            maxPosErr = vf.posErr;
+        }
+        if (vf.axisErr > maxAxisErr) {
+            maxAxisErr = vf.axisErr;
+        }
+    }
+
+    /* ── ④ 汇总：**多候选确实存在** ＋ **DP 逐位选中主支**（当前实测行为）── */
+    XN_CHECK_EQ(nTwoCand, kMcPts);         // 40/40 刀位都有两个候选
+    XN_CHECK_EQ(nPickedMain, kMcPts);       // DP 逐位选中**主支**（下标 0）
+    XN_CHECK_EQ(nPickedOther, 0);           // 一支都没选补支
+    XN_CHECK_EQ(nNoMatch, 0);               // 每点都能对上某一支
+    XN_CHECK_EQ(firstNoMatch, -1);
+
+    /* ── ⑤ 块边界连续性：步长恒定、块缝处无跳变 ───────────────────────── */
+    for (int32_t i = 1; i < kMcPts; ++i) {
+        const double dB = fabs(Wrap180(det[i].joints[0] - det[i - 1].joints[0]));
+        const double dC = fabs(Wrap180(det[i].joints[1] - det[i - 1].joints[1]));
+        XN_CHECK_NEAR(dB, 40.0 / 39.0, 1e-9,
+                      "实测 dB ∈ [1.0256410256409936, 1.0256410256410504]");
+        XN_CHECK_NEAR(dC, 26.0 / 39.0, 1e-9,
+                      "实测 dC ∈ [0.66666666666662877, 0.66666666666674246]");
+        const double s = dB + dC;
+        if (s > maxStepSum) {
+            maxStepSum = s;
+        }
+        if (i == kIkBlockSize) {
+            seamStepSum = s;
+        }
+    }
+    /* 块缝（31→32）处的步长 == 全程最大步长 ⇒ 分块处**无跳变**。 */
+    XN_CHECK_NEAR(seamStepSum, maxStepSum, 1e-9,
+                  "实测块缝步长 1.6923076923077076 == 全程最大 1.6923076923077645");
+
+    /* ── ⑥ 确定性（P6）：同输入连跑 3 次 ⇒ 明细与统计逐位相同 ─────────── */
+    static XnIkMoveSolve firstDet[kMcPts];
+    static XnIkPathStat firstStat;
+    memcpy(firstDet, det, sizeof(XnIkMoveSolve) * kMcPts);
+    firstStat = stat;
+    for (int32_t run = 1; run < 3; ++run) {
+        XnToolpath* tp2 = BuildMcToolpath(arena, mach, nJoints);
+        XN_REQUIRE_TRUE(tp2 != nullptr);
+        XnIkMoveSolve* det2 = nullptr;
+        XN_CHECK_STATUS(XN_ARENA_NEW(arena, XnIkMoveSolve, kMcPts, &det2));
+        XN_REQUIRE_TRUE(det2 != nullptr);
+        for (int32_t i = 0; i < kMcPts; ++i) {
+            det2[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+        }
+        XnIkPathStat stat2;
+        memset(&stat2, 0, sizeof(stat2));
+        stat2.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+        XnIkPathReq req2;
+        memset(&req2, 0, sizeof(req2));
+        req2.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+        req2.cap = kMcPts;
+        req2.out = det2;
+        req2.stat = &stat2;
+        XN_CHECK_STATUS(XnIkXf_SolvePath(mach, tp2, &opts, &req2));
+        int32_t diff = 0;
+        for (int32_t i = 0; i < kMcPts; ++i) {
+            if (memcmp(&firstDet[i], &det2[i], sizeof(det2[i])) != 0) {
+                ++diff;
+            }
+        }
+        XN_CHECK_EQ(diff, 0);
+        XN_CHECK_TRUE(memcmp(&firstStat, &stat2, sizeof(stat2)) == 0);
+    }
+
+    /* ── ⑦ 失败语义：`XN_OVERFLOW` 的「需求数」与「失败不改写出参」───────── */
+    {
+        XnToolpath* tp3 = BuildMcToolpath(arena, mach, nJoints);
+        XN_REQUIRE_TRUE(tp3 != nullptr);
+        XnIkMoveSolve* det3 = nullptr;
+        XN_CHECK_STATUS(XN_ARENA_NEW(arena, XnIkMoveSolve, kMcPts, &det3));
+        XN_REQUIRE_TRUE(det3 != nullptr);
+        for (int32_t i = 0; i < kMcPts; ++i) {
+            det3[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+        }
+        det3[0].joints[0] = 12345.0;                  // 明细哨兵
+        det3[0].joints[1] = 12345.0;
+        XnIkPathStat stat3;
+        memset(&stat3, 0, sizeof(stat3));
+        stat3.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+        stat3.nOk = 777;                              // 统计哨兵
+        XnIkPathReq req3;
+        memset(&req3, 0, sizeof(req3));
+        req3.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+        req3.cap = kMcPts - 1;                        // 容量不足 1 个刀位
+        req3.out = det3;
+        req3.stat = &stat3;
+        const XnStatus ovf = XnIkXf_SolvePath(mach, tp3, &opts, &req3);
+        XN_CHECK_STATUS_EQ(ovf, XN_OVERFLOW);
+        /* 「需求数」= **刀位数**（40），与候选数（每点 2 支）无关。 */
+        XN_CHECK_EQ(req3.nOut, kMcPts);
+        /* 失败**不改写**调用方出参：统计哨兵、明细哨兵、刀路均保持原样。 */
+        XN_CHECK_EQ(stat3.nOk, 777);
+        XN_CHECK_EQ(stat3.nBad, 0);
+        XN_CHECK_NEAR(stat3.turnTotal, 0.0, 1e-12, "失败不改写统计（turnTotal 仍为 0）");
+        XN_CHECK_NEAR(det3[0].joints[0], 12345.0, 1e-12, "失败不改写明细");
+        XN_CHECK_NEAR(det3[0].joints[1], 12345.0, 1e-12, "失败不改写明细");
+        const XnMove* v3 = nullptr;
+        XN_CHECK_STATUS(XnToolpath_At(tp3, 0, &v3));
+        XN_REQUIRE_TRUE(v3 != nullptr);
+        XN_CHECK_EQ(v3->jointValid, 0);                // 不就地回填
+    }
+
+    XN_NOTE("W246 多候选 DP：每刀位 2 支候选 %d/%d｜DP 选支 主支 %d / 补支 %d"
+            "｜turnTotal=%.17g｜块缝步长=%.17g（全程最大 %.17g）"
+            "｜FK 往返 posErr=%.3e axisErr=%.3e",
+            nTwoCand, kMcPts, nPickedMain, nPickedOther, stat.turnTotal, seamStepSum,
+            maxStepSum, maxPosErr, maxAxisErr);
+
+    XnArena_Destroy(arena);
 }
 
 /* ════════════════════════════════════════════════════════════════════════════

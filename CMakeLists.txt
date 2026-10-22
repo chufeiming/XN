@@ -363,6 +363,24 @@ endif()
 option(XN_BUILD_TESTS "构建测试可执行" ON)
 option(XN_BUILD_BENCH "构建性能基准可执行（release 预设必需）" ON)
 
+# ── Fuzz（诚实桩：选项为真，但目标未实现 ⇒ 开启即硬失败，不静默假绿）────────────
+# ⚠️ **为什么需要这个 option**：`CMakePresets.json` 的 `fuzz` 预设设 `XN_ENABLE_FUZZ=ON`，
+#   而本文件**从未声明过这个选项** ⇒ 它是个**死变量** ⇒ 配出来的「fuzz 构型」**其实就是一个
+#   普通 ASan 构建**（名字叫 fuzz，不 fuzz）⇒ 与 AGENTS.md §3.4「诚实桩原则」、
+#   台账 6520「门禁『不见了』比『门禁红了』更危险」同族 ⇒ **假绿比红更危险**。
+#   ⇒ 处置：**声明为真选项**（默认 OFF ⇒ 不影响任何既有构型）＋ **ON 时配置期硬失败**，
+#     把「尚未实现」写在配置期，而不是让人以为 fuzz 跑过了。
+#   依据：`txt/XN/01_工程与代码规范.md` §1.2 的预设表把 `fuzz` 标为「⬜ 规划中」
+#   （fuzz 面落点＝NC 方言解析器 ＋ 后处理模态状态机）⇒ 实现前不得宣称可用。
+option(XN_ENABLE_FUZZ "构建 libFuzzer 模糊测试目标（**尚未实现** ⇒ 开启即硬失败）" OFF)
+if(XN_ENABLE_FUZZ)
+    message(FATAL_ERROR
+        "XN: XN_ENABLE_FUZZ=ON —— **fuzz 目标尚未实现**（仓内无 libFuzzer harness）。\n"
+        "     与其配出一个「名为 fuzz、实为普通 ASan 构建」的假绿构型，不如在此硬失败。\n"
+        "     实现落点见 txt/XN/01_工程与代码规范.md §1.2（NC 方言解析器 ＋ 后处理模态状态机）；\n"
+        "     在此之前请用 -DXN_ENABLE_FUZZ=OFF（默认），或改用 asan 预设。")
+endif()
+
 # ⚠️ **骨架期守卫**：`tests/` 与 `bench/` 在 M1 落地前没有 CMakeLists.txt，
 # 此时 `add_subdirectory` 会让**首次配置直接失败**——对一个"契约已冻结、
 # 实现未开工"的仓库来说，这是最糟糕的失败点：新人 clone 下来第一条命令就红，

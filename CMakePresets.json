@@ -1,6 +1,12 @@
 {
-  "//": "XN 构建预设（01 篇 §1.1）。dev 日常 / debug 断言 / release 为 G6 性能门禁唯一有效构型。",
-  "//sanitize": "消毒器仅在 Linux 可用：Windows 本机 MSYS2/ucrt64 不提供 libasan，ASan 须在 CI 的 ubuntu 上跑（XK 已踩过此坑）。",
+  "vendor": {
+    "xn.local/notes": {
+      "why": "注释载体说明：cmake 4.2.3 的 preset 根对象**不认**「//」注释键（实测报错 Invalid extra field // in root object，version 3 与 version 10 **均如此**）⇒ 本文件历史上那两个「//」注释键**本身就让整个 preset 文件非法**；官方注释键是 `$comment`，但它**要求 version ≥ 10**（⇒ 预设侧最低 cmake 3.31）⇒ 本仓保持 version 3（不抬高 cmake 门槛）⇒ 注释改放 `vendor`（手册：CMake 不解释其内容，只校验它是 map）。⚠️ 不要再把注释改回「//」键。",
+      "build": "XN 构建预设（01 篇 §1.1）。dev 日常 / debug 断言 / release 为 G6 性能门禁唯一有效构型。",
+      "sanitize": "消毒器仅在 Linux 可用：Windows 本机 MSYS2/ucrt64 不提供 libasan，ASan 须在 CI 的 ubuntu 上跑（XK 已踩过此坑）。",
+      "buildParallel": "buildPresets 刻意**不写并行度字段**：cmake 4.2.3 的 buildPresets 合法字段里**没有 parallel**（与 targets / configuration / cleanFirst / verbose 等并列的只有 jobs），而 jobs 是**只接受写死整数**的字段（手册未给宏展开）⇒ 写死会在小核机／CI runner 上超订、在大核机上欠并行 ⇒ 故整段省略 ⇒ `cmake --build --preset <x>` 走 cmake 的默认并行度（本仓预设用 Ninja 生成器 ⇒ ninja 自带的「CPU 核数+2」）。⚠️ 历史上此处写的是 parallel: true ⇒ 该字段名不存在 ⇒ cmake 判定整个 preset 文件非法 ⇒ `cmake --list-presets` 与 `--preset <x>` 全部 rc=1（**与 version 号无关**）。"
+    }
+  },
   "version": 3,
   "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
 
@@ -87,13 +93,13 @@
   ],
 
   "buildPresets": [
-    { "name": "dev", "configurePreset": "dev", "parallel": true },
-    { "name": "debug", "configurePreset": "debug", "parallel": true },
-    { "name": "release", "configurePreset": "release", "parallel": true },
-    { "name": "asan", "configurePreset": "asan", "parallel": true },
-    { "name": "ubsan", "configurePreset": "ubsan", "parallel": true },
-    { "name": "tsan", "configurePreset": "tsan", "parallel": true },
-    { "name": "fuzz", "configurePreset": "fuzz", "parallel": true }
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "asan", "configurePreset": "asan" },
+    { "name": "ubsan", "configurePreset": "ubsan" },
+    { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "fuzz", "configurePreset": "fuzz" }
   ],
 
   "testPresets": [

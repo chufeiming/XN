@@ -155,8 +155,13 @@ if(XN_BUILD_TYPE_LOWER STREQUAL "release" AND EXISTS "${XN_BENCH_BASELINE}" AND 
         ARGS    --baseline "${XN_BENCH_BASELINE}"
                 --bench "$<TARGET_FILE:xn_bench>")
 else()
-    message(STATUS "XN G6：仅 release 构型下有效，当前构型 '${CMAKE_BUILD_TYPE}' 跳过"
-                   "（跳过是设计行为，非失败）")
+    message(STATUS "XN G6：跳过性能门禁比对（跳过是设计行为，非失败）。"
+                   "本门禁生效须三者**同时**成立：① 构型为 release ② 基线文件存在 "
+                   "③ bench 目标 xn_bench 已构建。"
+                   "★ 最常见的根因是 ③ 不成立——**bench 目标未构建**"
+                   "（XN_BUILD_BENCH=OFF，或该构型不含 bench 目标）⇒ 无从取到耗时可比对；"
+                   "**此因与构型名无关，即使构型为 release 也一样**。"
+                   "本次未同时满足上述三条（当前构型 '${CMAKE_BUILD_TYPE}'）⇒ 跳过。")
 endif()
 
 # ── 幽灵 API / 死选项 ───────────────────────────────────────────────────────

@@ -39,9 +39,12 @@
  *
  *      **导入不信任外部数据**（`01 篇 §8`）：字节数、Move 条数、字段取值域
  *      全部限额；**非有限值（NaN/Inf）一律拒绝**（引擎不变量：坐标恒有限）；
- *      非法 Move **结构化报错**（记录下标 + 字段名 + 出错位置），**绝不静默跳过**
+ *      非法 Move **结构化报错**（记录下标 + 出错位置），**绝不静默跳过**
  *      ——跳过一条非法 Move 会让刀路"看起来成功"却少一段切削，那是过切事故的
  *      典型成因。
+ *      ⚠️ **定位只到"记录 + 位置"，不到"字段"**：出参 `XnClResult` **没有** `field`
+ *      成员 ⇒ 导入路径**不给出字段名**（字段标识只在 `XnCl_Equivalent` 的出参
+ *      `XnClDiff` 里给出）⇒ 宿主若要字段名，须自行按 `moveIndex` 复检该记录。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、motion/toolpath（IR 契约面）、io/xnformat
  *  导出:   XnClForm、XnClField、XnClOpts、XnClResult、XnClBlob、XnClDiff、
@@ -52,6 +55,14 @@
  *  线程:   ctx-confined（写入器与导入结果均驻留调用方提供的 Arena）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  ★ **订正 `XnCl_Import` 的 `@note` 里的不实承诺**（W249，
+ *                    **纯注释、零 ABI**）：旧措辞承诺出参给出「记录下标 + **字段**
+ *                    （`field`）+ 位置」，但 `XnClResult` **没有** `field` 成员
+ *                    （`field` 只在 `XnCl_Equivalent` 的出参 `XnClDiff` 里）⇒
+ *                    冻结头承诺了一个**出参结构里根本不存在的成员**。本轮把 `@note`
+ *                    改为**如实描述现状**：出参给「记录下标（`moveIndex`）+ 位置
+ *                    （`line` / `offset`）」，并**明确写出导入路径不给出字段名**。
+ *                    **零 ABI**：未改任何声明 / 成员 / 宏 / `structSize` 语义。
  *      2026-10-19  rev1  初版（阶段二：L12 数据交换契约冻结）
  *============================================================================*/
 #ifndef XN_IO_CL_H
@@ -248,8 +259,14 @@ XnStatus XnCl_Export(const XnToolpath* tp, const XnClOpts* opts, XnArena* arena,
  * @retval XN_IO_LIMIT 字节数或 Move 数超出上限。
  * @retval XN_OOM Arena 配额不足。
  * @note **非法记录不静默跳过**：第一条非法记录即失败，出参给出**记录下标
- *       （`moveIndex`）+ 字段（`field`，经 `XnCl_FieldText` 取名）+ 位置
- *       （`line` / `offset`）**。跳过一条会让刀路"看起来成功"却少一段切削。
+ *       （`moveIndex`）+ 位置（`line` / `offset`）**。跳过一条会让刀路"看起来成功"
+ *       却少一段切削。
+ * @note **导入路径不给出字段名**：出参 `XnClResult` **没有** `field` 成员 ⇒ 本入口
+ *       **只报告"哪一条记录 + 在哪里"**（`moveIndex` + `line` / `offset`），
+ *       **不报告"是哪个字段非法"**。字段标识（`XnClField`）**只在**
+ *       `XnCl_Equivalent` 的出参 `XnClDiff`（其 `field` 成员，经 `XnCl_FieldText`
+ *       取名）里给出 ⇒ 宿主若需要字段名，只能自行按 `moveIndex` 定位到该记录后
+ *       **逐字段复检**。
  * @note **导入不修改源数据**：所有解析在调用方缓冲上进行，只读。
  */
 XnStatus XnCl_Import(const uint8_t* data, int64_t len, const XnClOpts* opts,
