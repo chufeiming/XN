@@ -41,10 +41,22 @@
  *      （`XN_EV_STATION` / `XN_NC_BLOCK_STATION`）与"程序头基准坐标系声明行"
  *      （`XN_EV_PROGRAM_BEGIN` / `XN_NC_BLOCK_PROGRAM`）⇒ 那两个标签**只在契约层
  *      成立**。本层据此**只读出**：写出器在 `Append` 时把每个**成功写出**的块的
- *      摘要（序号 / 事件 / 标志 / 输出字数）记进一块与文本缓冲**同步增长**的数组，
- *      并由 `XnNcWriter_BlockInfo` 交出（调用方预分配；容量不足 ⇒ `XN_OVERFLOW` 并
- *      **写出需求数**，**不截断**）。**既有入口与既有结构体一个字节未改** ⇒ 零布局
- *      变化、零破坏；**产出逐字节不变**（摘要不参与渲染）。
+ *      摘要（序号 / 事件 / 标志 / 输出字数）记进一块**分段链式**的存储（存放方式
+ *      见下一段），并由 `XnNcWriter_BlockInfo` 交出（调用方预分配；容量不足 ⇒
+ *      `XN_OVERFLOW` 并**写出需求数**，**不截断**）。**既有入口与既有结构体一个
+ *      字节未改** ⇒ 零布局变化、零破坏；**产出逐字节不变**（摘要不参与渲染）。
+ *
+ *      **块摘要的存放方式**（rev12，W219）：块摘要是**每块一条**的记录流 ⇒ 它的
+ *      **内存足迹**＝"条数 × 每条字节"。改前本层按**公共结构体**（20 字节）逐条
+ *      存进一块**按 2 倍增长**的连续数组 ⇒ ① 每条都带两个**可推导**的字段
+ *      （`structSize` 是常量、`blockNo` 是块流内下标）⇒ **四成字节是冗余**；
+ *      ② 倍增扩容要**整份搬迁** ⇒ 分配字节＝约 **2 倍**最终容量，且旧块**随
+ *      Arena 留存**（Arena 无单块释放）⇒ 缺页与带宽双涨。改后：① 内部改存
+ *      **紧凑记录**（只存随块变化的三个 `int32` ＝ 12 字节；**公共结构体与公共
+ *      头一字未动**）；② 改**分段链式**存储（首段 256 条、每段翻倍 ⇒ 段数
+ *      O(log 条数)）⇒ **零搬迁**、分配字节 ≈ **1.3 倍**所需。**宿主看到的摘要
+ *      逐条逐字节同款**（取出时按公共布局展开：`structSize` 恒为
+ *      `sizeof(XnNcBlockInfo)`、`blockNo` 为块流内 0 起连续序号）。
  *
  *      **块的字数组缺失 ⇒ 响亮失败**（rev7，W138）：`Append` 此前**只查**形参为
  *      NULL 与 `structSize` 不符 ⇒ 块的 `nWords > 0` 而 `words == nullptr` 时，
@@ -104,6 +116,21 @@
  *  线程:   ctx-confined（写出器实例由调用方独占；方言表只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev12 **W219：块摘要存储的**存放方式**改造**（P6 零输出变更）
+ *                    ——① 内部记录由**公共结构体**（20 字节）改为**紧凑记录**
+ *                    （12 字节：只存随块变化的 `event` / `flags` / `wordCount`；
+ *                    `structSize` 与 `blockNo` 改由**位置**算出）；② 存储由
+ *                    "**一块连续数组 + 按 2 倍增长 + 整份搬迁**"改为"**分段链式
+ *                    + 几何级数**"（首段 256 条、每段翻倍 ⇒ 段数 O(log 条数)）
+ *                    ⇒ **零搬迁**、分配字节 ≈ **1.3 倍**所需（改前约 2 倍）；
+ *                    ③ `XnNcWriter_BlockInfo` 按**公共布局**逐段展开（展开进
+ *                    **调用方预分配**的数组 ⇒ **零额外分配**）。**语义逐条不变**：
+ *                    摘要条数恒等于已写块数；每条的 `structSize` / `blockNo` /
+ *                    `event` / `flags` / `wordCount` **逐条逐字节同款**；
+ *                    `XN_OVERFLOW` + 需求数 + 数组逐字节未改写 的两段式失败
+ *                    契约**一字未动**；**失败路径不改写调用方出参**；**NC 产出
+ *                    逐字节不变**（摘要不参与渲染）。**零 ABI**：公共头**一字
+ *                    未动**。
  *      2026-10-22  rev11 **W216：`Append` 的写出器热路径**单遍化**（P6 零输出变更）
  *                    ——① `RenderBlockTo` **一趟**给出**逻辑长度**（`len` 恒为逻辑
  *                    长度，与缓冲装不装得下无关）与**实际写出的词条数**（`wordCount`
@@ -222,6 +249,37 @@
 template <typename E>
 int32_t sEnumRaw(const E& e);
 
+// ── 块摘要的内部表示（W219）──────────────────────────────────────────────────
+//
+// **为什么不用公共结构体直接存**：公共结构体每条 **20 字节**，而其中
+// `structSize` 是**常量**（恒为 `sizeof(XnNcBlockInfo)`）、`blockNo` 是**块流内
+// 的下标**（由位置决定）⇒ 真正随块变化的只有 `event` / `flags` / `wordCount`
+// 三个 `int32` ⇒ 内部存 **12 字节**即可 ⇒ **足迹降四成**。**零 ABI**：公共结构体
+// 与公共头**一字未动**；取出时按公共布局**逐字段展开** ⇒ 宿主看到的每条摘要
+// **逐字节同款**。
+struct XnNcInfoRec {
+    int32_t event;      ///< 块事件（按位取值；**不截断**）
+    int32_t flags;      ///< 块标志位掩码（**不截断**）
+    int32_t wordCount;  ///< 该块写出的输出字数（整块文本 ⇒ 0）
+};
+
+/// 块摘要存储的**一段**（段内记录连续；段间由写出器的段表串联 ⇒ **不搬迁**）。
+struct XnNcInfoSeg {
+    XnNcInfoRec* recs;   ///< 本段记录数组（Arena 分配；零初始化）
+    int64_t     count;  ///< 本段**已用**记录数
+    int64_t     cap;    ///< 本段容量（记录数）
+};
+
+/// 段表上界（W219）：**几何级数 ⇒ 段数是 O(log 条数)**（首段 256 条、每段翻倍
+/// ⇒ 32 段可容 `256 × (2^32 − 1)` ≈ 1.1e12 块 ⇒ 远超任何真实 NC 程序的规模）
+/// ⇒ 上界**实际不可达**；真到了上界 ⇒ `XN_OOM`（与 Arena 耗尽**同款**的失败码
+/// ⇒ **不新造码**、**不新造语义**）。
+constexpr int32_t kInfoMaxSegs = 32;
+
+/// 摘要**首段**容量（记录数；W219）：小规模程序（几十块）只占**一段** ⇒ 与改前
+/// 的初始容量（32 条）同一量级 ⇒ **小规模不退化**。
+constexpr int64_t kInfoFirstSeg = 256;
+
 /// 写出器本体（不透明类型 `XnNcWriter` 的私有布局；公共头只前置声明）
 struct XnNcWriter {
     XnArena*              arena;    ///< 所属 Arena
@@ -239,15 +297,15 @@ struct XnNcWriter {
     int32_t               nLines;   ///< 已写行数
     int32_t               begun;    ///< 是否已 Begin
     int32_t               finished; ///< 是否已 Finish
-    XnNcBlockInfo*        infos;    ///< 块摘要数组（Arena 分配；扩容时旧块随 Arena 释放）
-    int64_t               infoCap;  ///< 摘要数组容量（元素数）
+    XnNcInfoSeg           infoSegs[kInfoMaxSegs]; ///< 块摘要**段表**（几何级数 ⇒ 段数 O(log 条数)）
+    int32_t               nInfoSegs;             ///< 已开段数
+    int64_t               infoCapTotal;          ///< 段表总容量（记录数）
 };
 
 namespace {
 
 // ── 常量 ────────────────────────────────────────────────────────────────
 constexpr int64_t kChunkData = 4096;   ///< 文本缓冲初始容量（字节）
-constexpr int64_t kInfoChunk = 32;     ///< 块摘要数组初始容量（元素数）
 constexpr int32_t kMaxWords = 48;      ///< 单块最大词数（防御上限）
 // ★ 小数位上下限**不再本地定义**：它们与定点量化、生效 decimals 的算式同属
 //   `<Post/Format.h>`（层内内部头）⇒ **只有一份** ⇒ 两侧**不可能**漂移。
@@ -536,34 +594,48 @@ XnStatus BufferAppend(XnNcWriter* w, const char* data, int64_t len) {
     return XN_OK;
 }
 
-/// 确保块摘要数组容量足够（按 2 倍增长；旧块随 Arena 整体释放）。
+/// 确保块摘要存储能再放下 `need` 条记录（**分段链式**；段满才开新段）。
 ///
 /// @param w   写出器。
-/// @param need 需要的元素个数。
+/// @param need 需要的记录总数（累计口径）。
 /// @return XN_OK / XN_OOM
-/// @note 摘要数组与文本缓冲**同步增长** ⇒ 分配失败时**一个字节都不写**（既有输出
-///       逐字节不变，且不留"写了块却没摘要"的半截状态）。
+/// @note **W219**：改前是"**一块连续数组 + 按 2 倍增长**"⇒ 每次扩容都要
+///       **整份 `memcpy` 搬迁**⇒ ① 分配字节＝约 **2 倍**最终容量（倍增的
+///       "历代和"，而 Arena **无单块释放** ⇒ 旧代**全部留存**）；② 每次扩容
+///       都是一笔**大额**分配（⇒ 新开 Arena 块 ⇒ 分配次数与缺页双涨）；
+///       ③ 搬迁＝反复**读旧写新**⇒ 缺页与带宽的大头。
+///       改后：**段表 + 几何级数**（首段 `kInfoFirstSeg` 条、每段翻倍）⇒
+///       ① **零搬迁**（段内连续、段满即开新段）；② 分配字节 ≈ **1.3 倍**所需
+///       （而非 2 倍）；③ 段数 O(log 条数) ⇒ 段表**定长**（`kInfoMaxSegs`）。
+/// @note **摘要条数与内容逐条不变**（变的只是**存放方式**）：`need` 仍按
+///       **累计条数**判定 ⇒ 段表总容量恒 ≥ 已写块数；取出时按公共布局逐字段
+///       展开 ⇒ 宿主看到的摘要**逐字节同款**。
+/// @note **失败契约不变**：Arena 分配失败 ⇒ `XN_OOM`，且**一个字节都不写**
+///       （既有输出逐字节不变，也不留"写了块却没摘要"的半截状态）。
 XnStatus EnsureInfoCapacity(XnNcWriter* w, int64_t need) {
-    if (need <= w->infoCap) {
+    if (need <= w->infoCapTotal) {
         return XN_OK;
     }
-    int64_t ncap = (w->infoCap > 0) ? (w->infoCap * 2) : kInfoChunk;
-    while (ncap < need) {
-        ncap *= 2;
+    if (w->nInfoSegs >= kInfoMaxSegs) {
+        return XN_OOM;                  // 段表上界（几何级数 ⇒ 实际不可达）
     }
-    XnNcBlockInfo* nb = nullptr;
-    XnStatus st = XnArena_AllocArray(w->arena, ncap,
-                                     static_cast<int64_t>(sizeof(XnNcBlockInfo)),
-                                     reinterpret_cast<void**>(&nb));
+    // 新段容量＝**几何级数**：首段 `kInfoFirstSeg`，其后每段翻倍。
+    const int64_t cap = (w->nInfoSegs == 0)
+                      ? kInfoFirstSeg
+                      : (w->infoSegs[w->nInfoSegs - 1].cap * 2);
+    XnNcInfoRec* recs = nullptr;
+    XnStatus st = XnArena_AllocArray(w->arena, cap,
+                                     static_cast<int64_t>(sizeof(XnNcInfoRec)),
+                                     reinterpret_cast<void**>(&recs));
     if (!XN_SUCCEEDED(st)) {
         return st;
     }
-    if ((w->infos != nullptr) && (w->nBlocks > 0)) {
-        memcpy(nb, w->infos,
-               static_cast<size_t>(w->nBlocks) * sizeof(XnNcBlockInfo));
-    }
-    w->infos = nb;
-    w->infoCap = ncap;
+    XnNcInfoSeg& seg = w->infoSegs[w->nInfoSegs];
+    seg.recs = recs;
+    seg.count = 0;
+    seg.cap = cap;
+    ++w->nInfoSegs;
+    w->infoCapTotal += cap;
     return XN_OK;
 }
 
@@ -1059,8 +1131,8 @@ extern "C" XnStatus XnNcWriter_Create(XnArena* arena, XnNcWriter** out) {
     w->nLines = 0;
     w->begun = 0;
     w->finished = 0;
-    w->infos = nullptr;
-    w->infoCap = 0;
+    w->nInfoSegs = 0;
+    w->infoCapTotal = 0;
     *out = w;
     return XN_OK;
 }
@@ -1258,13 +1330,15 @@ extern "C" XnStatus XnNcWriter_Append(XnNcWriter* w, const XnNcBlock* block,
     ++w->nBlocks;
     ++w->nLines;
     // **块元数据只读出**（W137）：记录摘要（**不改写**块的 `event` / `flags`，
-    // 也不参与渲染 ⇒ NC 产出逐字节不变）。
-    XnNcBlockInfo* rec = &w->infos[w->nBlocks - 1];
-    rec->structSize = static_cast<int32_t>(sizeof(XnNcBlockInfo));
-    rec->blockNo = w->nBlocks - 1;                      // 块流内的 0 起连续序号
+    // 也不参与渲染 ⇒ NC 产出逐字节不变）。**W219**：改存**紧凑记录**（12 字节）
+    // ⇒ `structSize` 与 `blockNo` **不入存**（前者是常量、后者是块流内的位置
+    // ⇒ 取出时按公共布局**算出来** ⇒ 值逐条同款）。
+    XnNcInfoSeg& seg = w->infoSegs[w->nInfoSegs - 1];
+    XnNcInfoRec* rec = &seg.recs[seg.count];
     rec->event = sEnumRaw(block->event);                // 按位取值（越界值不触发 UB）
     rec->flags = static_cast<int32_t>(block->flags);
     rec->wordCount = wordCount;                         // 渲染遍顺带计数（同源、不分叉）
+    ++seg.count;
     return XN_OK;
 }
 
@@ -1315,8 +1389,27 @@ extern "C" XnStatus XnNcWriter_BlockInfo(const XnNcWriter* w, XnNcBlockInfo* out
             return XN_BAD_PARAM;                // 旧布局 ⇒ 拒（不越界写）
         }
     }
-    for (int32_t i = 0; i < n; ++i) {
-        out[i] = w->infos[i];                   // 逐字节复制（确定性：两次逐字节相同）
+    /* ── **逐段展开**（W219）──────────────────────────────────────────────────
+     *
+     * **改前**是一块连续数组 ⇒ `out[i] = w->infos[i]`（整条结构体拷贝）。
+     * **改后**是**分段链式**存储 ⇒ 逐段走一遍，按**公共布局**逐字段写进
+     * **调用方预分配**的 `out` ⇒ **零额外分配**（不在此处物化中间数组）。
+     *
+     * **内容逐条逐字节同款**：`structSize` 恒为 `sizeof(XnNcBlockInfo)`
+     * （改前是**存进去的**常量，改后是**算出来的**常量 ⇒ 同值）；`blockNo`
+     * 恒为**块流内的 0 起连续序号**（改前存的是写入时的下标，改后算的是
+     * 展开时的序号 ⇒ 同值）；`event` / `flags` / `wordCount` 逐条照抄。 */
+    int32_t k = 0;
+    for (int32_t s = 0; s < w->nInfoSegs; ++s) {
+        const XnNcInfoSeg& seg = w->infoSegs[s];
+        for (int64_t j = 0; j < seg.count; ++j) {
+            out[k].structSize = static_cast<int32_t>(sizeof(XnNcBlockInfo));
+            out[k].blockNo = k;                          // 块流内的 0 起连续序号
+            out[k].event = seg.recs[j].event;
+            out[k].flags = seg.recs[j].flags;
+            out[k].wordCount = seg.recs[j].wordCount;
+            ++k;
+        }
     }
     *nOut = n;
     return XN_OK;

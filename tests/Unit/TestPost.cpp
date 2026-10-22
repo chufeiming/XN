@@ -136,6 +136,7 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev21 **W219：块摘要存储的**分配足迹**钉死**（容量策略回归判据）——并入既有用例
  *      2026-10-22  rev20 **W216：词条计数的边界口径**（计数与渲染**同源**）——并入既有用例
  *      2026-10-21  rev19 **W183：偏置非零 ⇒ 一条 WARN 诊断**（D-203 的门面侧）
  *      2026-10-21  rev18 **W177：盒式头「说明」段去重压缩（纯注释、零行为变化、零 ABI）**
@@ -203,6 +204,18 @@
 //
 //  **不指向别的文件**：本段是**同一文件内**的细节正本（"集中文档"方案已否）。
 // ─────────────────────────────────────────────────────────────────────────────
+//
+// **rev21 / 2026-10-22** —— 残补（该条**独有**的事实；**原措辞逐字保留**）：
+//   2026-10-22  rev21 **W219：块摘要存储的**分配足迹**钉死**（容量策略回归判据）——
+//   并入既有用例 `Unit.PostNcOutput`（**未新增用例名**；清单在
+//   `tests/Framework/TestMain.cpp`），补 ⑰.7 段：① 摘要存储的**分配次数**与
+//   **分配字节数**用 Arena 的**确定性**计数（`XnArena_Count` / `XnArena_Bytes`）
+//   钉死（**机器无关**）；② 钉的三件事：段表**首段容量 256 条**、段容量**几何
+//   级数**（每段翻倍）、内部记录 **12 字节**；③ 两个场景（256 条 ⇒ 1 段、
+//   300 条 ⇒ 2 段 ⇒ **跨段边界**）⇒ 期望值 **2 笔 / 7168 B** 与
+//   **3 笔 / 13312 B**；④ 文本侧**固定**（整块文本 "N1" + `lineNumbers = -1`
+//   ⇒ 每行恒 3 字节 ⇒ 文本缓冲恒 1 笔 4096 B）⇒ 差额只反映摘要存储。
+//   **既有断言一条未改**。
 //
 // **rev20 / 2026-10-22** —— 残补（该条**独有**的事实；**原措辞逐字保留**）：
 //   2026-10-22  rev20 **W216：块摘要 `wordCount` 的边界口径**（写出器热路径
@@ -4832,7 +4845,8 @@ XN_TEST(Unit, PostNcOutput)
      * （条数 == 产出块数、序号 0 起连续、字数与实际写出的一致）；⑰.3 **容量不足**
      * ⇒ `XN_OVERFLOW` + **写出需求数** + 摘要数组**逐字节未改写**；⑰.4 **零块**
      * ⇒ 成功、需求数 0；⑰.5 **既有产出逐字节不变**（有/无摘要调用）；⑰.6
-     * **确定性**（同一输入两次 ⇒ 摘要数组逐字节相同）。
+     * **确定性**（同一输入两次 ⇒ 摘要数组逐字节相同）；⑰.7 **分配足迹**
+     * （W219：摘要存储的**分配次数／字节数** ⇒ 容量策略**钉死**为回归判据）。
      */
     {
         /* 运动块的三条字（X / Y / F）——**逐字复刻**状态机的打标与块的承载方式。 */
@@ -5084,6 +5098,100 @@ XN_TEST(Unit, PostNcOutput)
                 static_cast<unsigned long long>(Fnv1a64(id1, sizeof(id1))),
                 static_cast<int>(id1[0].event), static_cast<int>(id1[1].event),
                 static_cast<int>(id1[0].flags), static_cast<int>(id1[1].flags));
+
+        /* ── ⑰.7 **块摘要存储的分配足迹**（W219：容量策略**钉死**为回归判据）──────
+         *
+         * **为什么钉它**：块摘要（W137 契约面）是**每块一条**的记录流 ⇒ 它的**内存
+         * 足迹**＝"条数 × 每条字节" ⇒ 这是**唯一**能把它压下来的地方 ⇒ W216 之后
+         * 「分配次数／字节数」已被登记为**回归判据**（D-221）⇒ 改容量策略**必须**
+         * 同步更新本段的期望值并**说明原因**，**不许**删掉或放宽。
+         *
+         * **钉的三件事**（**机器无关**：Arena 的分配次数与字节数是**确定性**的）：
+         * ① 段表**首段容量** = 256 条；② 段容量**几何级数**（每段翻倍）⇒ 256 条
+         * 用 **1** 段、300 条用 **2** 段（256 + 512）；③ 内部记录 **12 字节**（只存
+         * `event` / `flags` / `wordCount`；`structSize` 与 `blockNo` 由**位置**算出）。
+         *
+         * **口径**：**专用 Arena**（与本用例其余部分隔离 ⇒ 只看得出写出器自己的
+         * 分配）；基线取 `XnNcWriter_Create` **之后**（写出器本体那 1 笔不计）。
+         * **文本侧固定**：块用**整块文本**（`text` = "N1"，2 字节）且写出选项
+         * `lineNumbers = -1`（**不输出 N 块号**）⇒ 每行恒为 **3 字节**（"N1\n"）
+         * ⇒ 256 块 = 768 B、300 块 = 900 B ⇒ 文本缓冲恒为**首块 4096 字节**
+         * （**1 笔**）⇒ 文本侧两场景**完全同款** ⇒ 差额只反映摘要存储。 */
+        {
+            XnNcWriterOpts wo;
+            memset(&wo, 0, sizeof(wo));
+            wo.structSize = static_cast<int32_t>(sizeof(XnNcWriterOpts));
+            wo.lineNumbers = -1;                 // 不输出 N 块号 ⇒ 每行恒 3 字节
+            XnNcBlock blkTxt;
+            memset(&blkTxt, 0, sizeof(blkTxt));
+            blkTxt.structSize = static_cast<int32_t>(sizeof(XnNcBlock));
+            blkTxt.event = XN_EV_CUT_BEGIN;
+            blkTxt.flags = 0;
+            blkTxt.nWords = 0;
+            blkTxt.text = "N1";
+            blkTxt.textLen = 2;
+
+            /* ── 场景 A：256 条（**恰好装满首段** ⇒ 1 段）────────────────────── */
+            {
+                XnArena* aA = nullptr;
+                XN_CHECK_STATUS(XnArena_Create(&aA, nullptr));
+                XN_REQUIRE_TRUE(aA != nullptr);
+                XnNcWriter* wA = nullptr;
+                XN_CHECK_STATUS(XnNcWriter_Create(aA, &wA));
+                XN_REQUIRE_TRUE(wA != nullptr);
+                const int64_t baseCnt = XnArena_Count(aA);
+                const int64_t baseBytes = XnArena_Bytes(aA);
+                XN_CHECK_STATUS(XnNcWriter_Begin(wA, fanuc, &wo));
+                for (int32_t i = 0; i < 256; ++i) {
+                    XN_CHECK_STATUS(XnNcWriter_Append(wA, &blkTxt, nullptr));
+                }
+                /* 分配次数：文本缓冲 1 笔 + 摘要**首段** 1 笔 = **2 笔**。 */
+                XN_CHECK_EQ(XnArena_Count(aA) - baseCnt, 2);
+                /* 分配字节：文本缓冲 4096 + 首段 256 × 12 = **7168**。 */
+                XN_CHECK_EQ(XnArena_Bytes(aA) - baseBytes, 7168);
+                int32_t needA = -1;
+                XN_CHECK_STATUS_EQ(XnNcWriter_BlockInfo(wA, nullptr, 0, &needA),
+                                   XN_OVERFLOW);
+                XN_CHECK_EQ(needA, 256);
+                XnArena_Destroy(aA);
+            }
+
+            /* ── 场景 B：300 条（**跨段**：256 + 512 ⇒ 2 段）────────────────── */
+            {
+                XnArena* aB = nullptr;
+                XN_CHECK_STATUS(XnArena_Create(&aB, nullptr));
+                XN_REQUIRE_TRUE(aB != nullptr);
+                XnNcWriter* wB = nullptr;
+                XN_CHECK_STATUS(XnNcWriter_Create(aB, &wB));
+                XN_REQUIRE_TRUE(wB != nullptr);
+                const int64_t baseCnt = XnArena_Count(aB);
+                const int64_t baseBytes = XnArena_Bytes(aB);
+                XN_CHECK_STATUS(XnNcWriter_Begin(wB, fanuc, &wo));
+                for (int32_t i = 0; i < 300; ++i) {
+                    XN_CHECK_STATUS(XnNcWriter_Append(wB, &blkTxt, nullptr));
+                }
+                /* 分配次数：文本缓冲 1 笔 + 摘要**两段** 2 笔 = **3 笔**。 */
+                XN_CHECK_EQ(XnArena_Count(aB) - baseCnt, 3);
+                /* 分配字节：文本缓冲 4096 + (256 + 512) × 12 = **13312**。 */
+                XN_CHECK_EQ(XnArena_Bytes(aB) - baseBytes, 13312);
+                /* 跨段边界的**逐条内容**必须与单段时同款（摘要语义不变）。 */
+                XnNcBlockInfo infos[300];
+                memset(infos, 0, sizeof(infos));
+                int32_t nB = -1;
+                XN_CHECK_STATUS(XnNcWriter_BlockInfo(wB, infos, 300, &nB));
+                XN_CHECK_EQ(nB, 300);
+                for (int32_t i = 0; i < nB; ++i) {
+                    XN_CHECK_EQ(infos[i].structSize,
+                                static_cast<int32_t>(sizeof(XnNcBlockInfo)));
+                    XN_CHECK_EQ(infos[i].blockNo, i);      // 0 起连续序号
+                    XN_CHECK_EQ(infos[i].event,
+                                static_cast<int32_t>(XN_EV_CUT_BEGIN));
+                    XN_CHECK_EQ(infos[i].flags, 0);
+                    XN_CHECK_EQ(infos[i].wordCount, 0);     // 整块文本 ⇒ 0
+                }
+                XnArena_Destroy(aB);
+            }
+        }
     }
 
     /* ── ⑱ **门面层的逐块元数据**（W138 / D-158 ②）─────────────────────────────
