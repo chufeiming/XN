@@ -224,6 +224,7 @@ SRC_PRIVATE_HEADS: dict[str, str] = {
     "Sim/CutKind.h":         "Sim",
     "Sim/SegmentLength.h":   "Sim",
     "Sim/StationIndex.h":    "Sim",
+    "Sim/SimFacade.h":       "Sim",   # 2026-10-22 W231：仿真门面层拆 TU 用的层内私有头（同层引用）
     "Post/Format.h":         "Post",
 }
 

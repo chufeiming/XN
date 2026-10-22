@@ -1795,6 +1795,28 @@ XN_TEST(Unit, SimFailureContract)
             XN_CHECK_STATUS(stNoStock);
             XN_CHECK_EQ(repNoStock.coverage, 0u);
             XN_CHECK_EQ(repNoStock.nGouge, 0);
+
+            /* ── ★ W231：**热路径输出的逐位不变**契约（`XnSim_Run` 留在原 TU，
+             *    但它的**代码生成形态**被 W231 的 TU 拆分改变 ⇒ 宿主可见量必须
+             *    **逐位**不变）——用「同一输入再跑一次 ⇒ 三处 `memcmp` 全 0」
+             *    把这条契约钉在**既有用例**里（不新增用例名）。
+             *    ⚠️ 行为保持型优化的判别力**不是**"变异树变红"（改回去本就该
+             *    行为不变）⇒ 它的判据是"输出逐字节不变 ＋ 确定性计数器回落"
+             *    （23 篇 D-223 的正式条款）。本断言负责前半句。 ────────────── */
+            {
+                XnSimHit runHits2[8];
+                memset(runHits2, 0, sizeof(runHits2));
+                XnSimOpts optsRun2 = optsRun;
+                optsRun2.hits = runHits2;
+                optsRun2.capHits = 8;
+                XnSimReport repRun2;
+                PrepareReport(&repRun2);
+                const XnStatus stRun2 =
+                    XnSim_Run(partId, opH, tpGouge, XN_HANDLE_NULL, &optsRun2, model, &repRun2);
+                XN_CHECK_STATUS(stRun2);
+                XN_CHECK_EQ(memcmp(&repRun, &repRun2, sizeof(repRun)), 0);   // 报告逐字节相同
+                XN_CHECK_EQ(memcmp(runHits, runHits2, sizeof(runHits)), 0);   // 命中逐字节相同
+            }
         }
 
         /* ══════════════════════════════════════════════════════════════════════
@@ -2319,6 +2341,49 @@ XN_TEST(Unit, SimFailureContract)
             // `nSkipped` = 2（材料 + "工件成品面"；`checkHolder = 0` ⇒ 碰撞不在请求集内）
             XN_CHECK_EQ(wRep.nSkipped, 2);
             XN_CHECK_EQ(wRep.fault, XN_SIM_OTHER);   // 部分未执行 ⇒ 报告不完整
+
+            /* ── ★ W231：**被搬走的那个入口**的输出逐位不变契约 ────────────────
+             *  W231 把 `XnSim_RunStations` 从 `src/Sim/Sim.cpp` 搬到独立 TU
+             *  （`src/Sim/SimStations.cpp`）⇒ **搬的是实现，不是语义**
+             *  ⇒ 宿主可见的每一个量必须**逐位**不变。本组断言分三层：
+             *   ① **IEEE-754 位模式钉死**（不只是"数值相等"，而是**位**相等）：
+             *      `maxGouge` 的 4.0 / 6.0 都可精确表示 ⇒ 位模式是确定的；
+             *   ② **二次运行逐字节相同**：同一输入再跑一次 ⇒ `out[]` / `rep` /
+             *      命中缓冲三处 `memcmp` 全 0（确定性 P6 ＋ 逐位不变）；
+             *   ③ **逐工位结果数组逐字节相同**：连**填充字节**一起比对 ⇒ 任何
+             *      字段增删 / 顺序变化都判红。
+             *  ⚠️ 本组断言的判别力**不是**"变异树变红"（把实现搬回去本就该行为
+             *    不变）⇒ 判据是"输出逐字节不变 ＋ 确定性计数器回落"（23 篇
+             *    D-223 的正式条款）。本断言负责前半句。 ────────────────────────── */
+            {
+                // ① 位模式钉死（4.0 = 0x4010000000000000；6.0 = 0x4018000000000000）
+                uint64_t bits = 0;
+                memcpy(&bits, &wOut[0].maxGouge, sizeof(bits));
+                XN_CHECK_EQ(static_cast<long long>(bits), 0x4010000000000000LL);
+                memcpy(&bits, &wOut[1].maxGouge, sizeof(bits));
+                XN_CHECK_EQ(static_cast<long long>(bits), 0x4018000000000000LL);
+                memcpy(&bits, &wRep.maxGouge, sizeof(bits));
+                XN_CHECK_EQ(static_cast<long long>(bits), 0x4018000000000000LL);
+
+                // ② 二次运行 ⇒ 逐字节相同
+                XnGougeStationResult wOut2[2];
+                memset(wOut2, 0, sizeof(wOut2));
+                XnSimHit wHits2[8];
+                memset(wHits2, 0, sizeof(wHits2));
+                XnSimReport wRep2;
+                PrepareReport(&wRep2);
+                XnSimStationsReq wReq2;
+                XnSimOpts wOpts2 = wOpts;      // ★ 第二次运行必须**另配**命中缓冲
+                wOpts2.hits = wHits2;           // （否则第二次写回 wHits ⇒ 比的是同一块）
+                wOpts2.capHits = 8;
+                MakeStationsReq(&wReq2, partId, XN_HANDLE_NULL, tpW, &wOpts2, wIn, 2, nullptr,
+                                wOut2, 2, &wRep2);
+                const XnStatus stW2 = XnSim_RunStations(&wReq2);
+                XN_CHECK_STATUS(stW2);
+                XN_CHECK_EQ(memcmp(wOut, wOut2, sizeof(wOut)), 0);      // 逐工位结果逐字节相同
+                XN_CHECK_EQ(memcmp(wHits, wHits2, sizeof(wHits)), 0);    // 命中集合逐字节相同
+                XN_CHECK_EQ(memcmp(&wRep, &wRep2, sizeof(wRep)), 0);     // 汇总报告逐字节相同
+            }
 
             // ── **与 `XnSim_CheckGougeStations` 同结果**（**同一套内核** ⇒ 逐位一致）──
             {
