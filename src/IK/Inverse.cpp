@@ -207,6 +207,29 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev16 W230：**MIXED 冗余参数的候选生成器补「可行弧内部」采样**
+ *                    ——**能力缺口**：MIXED 的冗余参数 `q2` 的候选集只有 `{0}` ∪ 4 个
+ *                    **可行弧端点**（`MixedQ2Candidates`）⇒ 端点处两轴子链恰在**可达
+ *                    边界**（`λ → 0` ⇒ 肘部伸直 ⇒ `|q1| → 180°`）⇒ **健康解所在的弧
+ *                    内部从未被采样** ⇒ 几何可达的姿态被判「超限」（卧式 MIXED3 实测
+ *                    56 个目标里 **24** 个报 `XN_MACH_LIMIT`，而它们在**连续** `q2` 上
+ *                    都有库内 FK 复核通过的解 ⇒ 缺口在**候选生成器**，不在机床能力）。
+ *                    **处置**：**主候选优先 + 弧内确定性回退**——① 主候选（今日的
+ *                    `{0}` ∪ 4 端点，选法一字未改）**有效**时**直接采用** ⇒ 已解出
+ *                    的目标**逐位不变**；② 主候选**未过校核**时，按**固定次序**遍历
+ *                    **可行弧内部采样点**（`MixedQ2InteriorSamples`：每弧等分 16 段取
+ *                    段中点 ⇒ 32 点；次序 ＝ 离弧端点的**相对深度由深至浅** ⇒ 先试
+ *                    **最内部**的点（`λ` 最大 ⇒ 解最不near退化），并列按 `|q2|` 升序、
+ *                    同值取小者），每个采样点试**两轴闭式的两支**（**主支优先**，与
+ *                    `OrderBranches(kBranchAsin)` 同规则），取**第一个**过完
+ *                    「平移线性解 → 限位校核 → FK 往返校核」的候选。
+ *                    **仍只产出 1 个候选**：命中即用（`nCandidates` 仍为 1）⇒ 公共头
+ *                    `include/XN/IK/Inverse.h:334`「一目标一候选」**一字不改** ⇒
+ *                    **零 ABI**（未动任何公共头、未新增错误码、未裁剪超限解）。
+ *                    **核内不读行程**：采样与试解都在**上层**（`CollectCandidates`）
+ *                    ⇒ 旋转核**仍不读** `minT/maxT`（共同契约 ⑥ 不动）。
+ *                    **确定性**：采样集与次序**写死**（无随机初值、不依赖收敛）⇒ 同一
+ *                    输入两次跑**逐位相同**（P6）。
  *      2026-10-22  rev15 W215（D-4 主修法）：**零位刀轴预旋转到 +Z**——闭式核的
  *                    **规范形式**假定「零位刀轴 = +Z」（`sSolveTwoAxes` /
  *                    `SolveMixed` 的 `v0 = {0,0,1}`）⇒ 零位刀轴 ≠ +Z 的机床
@@ -742,6 +765,60 @@ void OrderBranches(double q0[2], double q1[2], int32_t n, BranchOrder rule)
     }
 }
 
+/// MIXED 两轴子链**可达弧**的参数（`psi` 与两个半角）。
+///
+/// 可行集是圆周上的**两段弧**：`c1(q2) = A·cos q2 + B·sin q2 ∈ [lo, hi]` ⇔
+/// `q2 − psi ∈ ±[phiHi, phiLo]` ⇒ 弧 ＝ `[psi+phiHi, psi+phiLo]` 与
+/// `[psi−phiLo, psi−phiHi]`（`psi = atan2(B, A)`、`phiHi = acos(uHi)`、
+/// `phiLo = acos(uLo)`、`uHi/uLo` ＝ 区间端点归一化值）。
+struct MixedArc {
+    double psi;      ///< 弧中心相位（弧度）
+    double phiHi;    ///< **内侧**半角（弧度）：可行弧的近端
+    double phiLo;    ///< **外侧**半角（弧度）：可行弧的远端
+};
+
+/// 求 MIXED 两轴子链的**可达弧**参数（与 `MixedQ2Candidates` **同式同序**）。
+///
+/// @param[out] arc 弧参数（`psi` / `phiHi` / `phiLo`）。
+/// @return true = 存在非空可行弧（`*arc` 已填）；false = 无可行 `q2`
+///         （三种早退，与 `MixedQ2Candidates` 的三个早退**逐条对应**）：
+///         ① 两轴平行（`1 − β² <= kAxisTol`）；② `c1` 与 `q2` 无关（`amp <= kTiny`）；
+///         ③ 区间与 `[−amp, amp]` 无交。
+bool MixedFeasibleArc(const XnJoint rot[3], const XnVec3& v0, const XnVec3& v, MixedArc* arc)
+{
+    const double beta = Dot(rot[0].dir, rot[1].dir);
+    const double oneMinusBetaSq = 1.0 - beta * beta;
+    if (oneMinusBetaSq <= kAxisTol) {
+        return false;                                // 两轴平行 ⇒ 子链无解（`SolveTwoAxes` 同判）
+    }
+    const double c0 = Dot(v, rot[0].dir);
+    const double s = std::sqrt(oneMinusBetaSq * (1.0 - c0 * c0));
+    const double lo = beta * c0 - s;
+    const double hi = beta * c0 + s;
+
+    const double a = Dot(v0, rot[1].dir);
+    const double b = Dot(Cross(rot[2].dir, v0), rot[1].dir);
+    const double amp = std::sqrt(a * a + b * b);
+    if (amp <= kTiny) {
+        return false;                                // c1 与 q2 无关 ⇒ 换 q2 无用
+    }
+    double uLo = -1.0;                              // 下界：c1 >= lo
+    double uHi = 1.0;                               // 上界：c1 <= hi
+    if (lo > amp || hi < -amp) {
+        return false;                                // 区间与 [-amp, amp] 无交 ⇒ 无可行 q2
+    }
+    if (lo > -amp) {
+        uLo = lo / amp;
+    }
+    if (hi < amp) {
+        uHi = hi / amp;
+    }
+    arc->psi = std::atan2(b, a);
+    arc->phiHi = std::acos(uHi);
+    arc->phiLo = std::acos(uLo);
+    return true;
+}
+
 /// MIXED 冗余参数 `q2` 的候选（**至多 5 个**）。
 ///
 /// 两轴子链 `(d0, d1)` 从 `U` 指向 `V` 的判据（与 `SolveTwoAxes` 的球面求交**同式**）：
@@ -765,36 +842,13 @@ inline int32_t MixedQ2Candidates(const XnJoint rot[3], const XnVec3& v0, const X
     cand[0] = 0.0;                                  // 首选：附加轴留零位
     int32_t nCand = 1;
 
-    const double beta = Dot(rot[0].dir, rot[1].dir);
-    const double oneMinusBetaSq = 1.0 - beta * beta;
-    if (oneMinusBetaSq <= kAxisTol) {
-        return nCand;                               // 两轴平行 ⇒ 子链无解（`SolveTwoAxes` 同判）
+    MixedArc arc;
+    if (!MixedFeasibleArc(rot, v0, v, &arc)) {
+        return nCand;                               // 无可行弧（三种早退，见 `MixedFeasibleArc`）
     }
-    const double c0 = Dot(v, rot[0].dir);
-    const double s = std::sqrt(oneMinusBetaSq * (1.0 - c0 * c0));
-    const double lo = beta * c0 - s;
-    const double hi = beta * c0 + s;
-
-    const double a = Dot(v0, rot[1].dir);
-    const double b = Dot(Cross(rot[2].dir, v0), rot[1].dir);
-    const double amp = std::sqrt(a * a + b * b);
-    if (amp <= kTiny) {
-        return nCand;                               // c1 与 q2 无关 ⇒ 换 q2 无用
-    }
-    double uLo = -1.0;                             // 下界：c1 >= lo
-    double uHi = 1.0;                              // 上界：c1 <= hi
-    if (lo > amp || hi < -amp) {
-        return nCand;                               // 区间与 [-amp, amp] 无交 ⇒ 无可行 q2
-    }
-    if (lo > -amp) {
-        uLo = lo / amp;
-    }
-    if (hi < amp) {
-        uHi = hi / amp;
-    }
-    const double psi = std::atan2(b, a);
-    const double phiHi = std::acos(uHi);
-    const double phiLo = std::acos(uLo);
+    const double psi = arc.psi;
+    const double phiHi = arc.phiHi;
+    const double phiLo = arc.phiLo;
     const double ends[4] = { psi + phiHi, psi + phiLo, psi - phiHi, psi - phiLo };
     for (int32_t i = 0; i < 4; ++i) {
         double deg = RadToDeg(ends[i]);
@@ -830,6 +884,126 @@ inline int32_t MixedQ2Candidates(const XnJoint rot[3], const XnVec3& v0, const X
         ++nCand;
     }
     return nCand;
+}
+
+/// MIXED：给定冗余参数 `q2`，求**两轴闭式**的解（主支 + 补支）。
+///
+/// @param[in]  q2  冗余参数（度）。
+/// @param[out] out 两支的 `(q0, q1)`（度）：`out[0]` ＝ **主支**（`|q1| <= 90°`，
+///             `OrderBranches(kBranchAsin)` 的下标 0）、`out[1]` ＝ 补支（存在时）。
+/// @return 支数（0..2）：0 = 该 `q2` 下两轴子链不可达。
+/// @note 与 `SolveMixed` 的候选试解**同式同序**（同一段算式）⇒ 逐位一致。
+int32_t SolveMixedAtQ2(const XnJoint rot[3], double q2, const XnVec3& v0, const XnVec3& v,
+                        double out[2][2])
+{
+    const XnVec3 u = RotateAxis(v0, rot[2].dir, DegToRad(q2));   // U = R_{d2}(q2)·V0
+    double q0[2];
+    double q1[2];
+    const int32_t n = SolveTwoAxes(rot[0].dir, rot[1].dir, u, v, q0, q1);
+    if (n <= 0) {
+        return 0;
+    }
+    OrderBranches(q0, q1, n, kBranchAsin);  // 主支在下标 0（与 `sSolveTwoAxes` 同规则）
+    out[0][0] = q0[0];
+    out[0][1] = q1[0];
+    if (n > 1) {
+        out[1][0] = q0[1];
+        out[1][1] = q1[1];
+    }
+    return (n > 1) ? 2 : 1;
+}
+
+/// 每条可行弧的**等分数**（⇒ 每弧 `kMixedArcSeg` 个内部采样点）。
+constexpr int32_t kMixedArcSeg = 16;
+
+/// 弧内采样点的**次序判据**：相对深度降序 ⇒ `|q2|` 升序 ⇒ `q2` 升序。
+inline bool MixedSampleLess(double qa, double da, double qb, double db)
+{
+    if (da > db) {
+        return true;
+    }
+    if (da < db) {
+        return false;
+    }
+    const double aa = std::fabs(qa);
+    const double ab = std::fabs(qb);
+    if (aa < ab) {
+        return true;
+    }
+    if (aa > ab) {
+        return false;
+    }
+    return qa < qb;
+}
+
+/// MIXED 冗余参数 `q2` 的**可行弧内部采样点**（确定性；至多 `maxOut` 个）。
+///
+/// **为什么需要它（W229 裁定）**：`MixedQ2Candidates` 只给 `{0}` ∪ 4 个**弧端点**；
+/// 端点处两轴子链恰在**可达边界**（`λ → 0` ⇒ 肘部伸直 ⇒ `|q1| → 180°`）⇒
+/// **健康解所在的弧内部从未被采样** ⇒ 几何可达的姿态被判「超限」（卧式 MIXED3 实测
+/// 56 个目标里 24 个如此；W229 实测：这 24 个在**连续** `q2` 上都有**库内 FK 复核**
+/// 通过的解 ⇒ 缺口在**候选生成器**，不在机床能力）。
+///
+/// **采样规则（确定性，可写进规范）**：
+///   ① 每条可行弧等分为 `kMixedArcSeg` 段，取**段中点**（⇒ 每弧 `kMixedArcSeg` 个
+///      内部点；**不含**端点 —— 端点已由主候选覆盖，且端点处 `λ → 0` ⇒ 解退化）；
+///   ② 次序 ＝ **离弧端点的相对深度由深至浅**（`min(f, 1−f)` 降序 ⇒ 先试**最内部**
+///      的点：`λ` 最大 ⇒ 解最不near退化），并列按 **`|q2|` 升序、同值取小者**
+///      （与既有候选序**同规则**）；
+///   ③ 采样点归一到 `(−180°, 180°]`（与既有端点归一**同规则**）。
+///
+/// @param[out] out 采样到的 `q2`（度；按次序）。
+/// @return 采样点数（0..`maxOut`）：0 = 无可行弧或弧退化（无内部）。
+/// @note **不读** `minT/maxT`（与旋转核的共同契约 ⑥ 一致）：本函数只给**候选**，
+///       行程与否由上层第 ③ 步（`XnMachine_CheckJoint`）裁定。
+int32_t MixedQ2InteriorSamples(const XnJoint rot[3], const XnVec3& v0, const XnVec3& v,
+                               double out[], int32_t maxOut)
+{
+    MixedArc arc;
+    if (!MixedFeasibleArc(rot, v0, v, &arc)) {
+        return 0;                                   // 无可行弧
+    }
+    const double len = arc.phiLo - arc.phiHi;       // 弧长（弧度；≥ 0）
+    if (!(len > 0.0)) {
+        return 0;                                   // 弧退化（无内部）
+    }
+    double q2[2 * kMixedArcSeg];
+    double depth[2 * kMixedArcSeg];
+    int32_t n = 0;
+    for (int32_t a = 0; a < 2; ++a) {
+        const double start = (a == 0) ? (arc.psi + arc.phiHi) : (arc.psi - arc.phiLo);
+        for (int32_t j = 0; j < kMixedArcSeg; ++j) {
+            const double f = (2.0 * static_cast<double>(j) + 1.0)
+                           / (2.0 * static_cast<double>(kMixedArcSeg));
+            double deg = RadToDeg(start + len * f);
+            deg = std::fmod(deg, 360.0);            // 归一到 (-180, 180]（与端点同规则）
+            if (deg > 180.0) {
+                deg -= 360.0;
+            } else if (deg <= -180.0) {
+                deg += 360.0;
+            }
+            q2[n] = deg;
+            depth[n] = std::min(f, 1.0 - f);         // 相对深度（离较近端点的比例）
+            ++n;
+        }
+    }
+    for (int32_t i = 1; i < n; ++i) {               // 插入排序（定长、无分配、确定性）
+        const double kq = q2[i];
+        const double kd = depth[i];
+        int32_t j = i - 1;
+        while (j >= 0 && MixedSampleLess(kq, kd, q2[j], depth[j])) {
+            q2[j + 1] = q2[j];
+            depth[j + 1] = depth[j];
+            --j;
+        }
+        q2[j + 1] = kq;
+        depth[j + 1] = kd;
+    }
+    const int32_t nOut = (n < maxOut) ? n : maxOut;
+    for (int32_t i = 0; i < nOut; ++i) {
+        out[i] = q2[i];
+    }
+    return nOut;
 }
 
 /// MIXED（头 + 台 + 附加轴）旋转解：三轴定位的**闭式分解**（链连乘次序）。
@@ -869,14 +1043,11 @@ int32_t SolveMixed(const XnJoint rot[3], double q[3], const XnVec3& v0, const Xn
     const int32_t nCand = MixedQ2Candidates(rot, v0, v, cand);
     for (int32_t i = 0; i < nCand; ++i) {
         const double q2 = cand[i];
-        const XnVec3 u = RotateAxis(v0, rot[2].dir, DegToRad(q2));   // U = R_{d2}(q2)·V0
-        double q0[2];
-        double q1[2];
-        const int32_t n = SolveTwoAxes(rot[0].dir, rot[1].dir, u, v, q0, q1);
+        double q0q1[2][2];
+        const int32_t n = SolveMixedAtQ2(rot, q2, v0, v, q0q1);
         if (n > 0) {
-            OrderBranches(q0, q1, n, kBranchAsin);  // 主支在下标 0（与 `sSolveTwoAxes` 同规则）
-            q[0] = q0[0];                           // 两轴闭式给的是**绝对角（度）**
-            q[1] = q1[0];
+            q[0] = q0q1[0][0];                      // 两轴闭式给的是**绝对角（度）**
+            q[1] = q0q1[0][1];                      // 主支（`|q1| <= 90°`）
             q[2] = q2;
             return 1;
         }
@@ -1221,6 +1392,160 @@ void MakeSolveCtx(XnHandle mach, const XnKinChain& chain, const XnAxis& targetAx
     }
 }
 
+/// 处理**一个**旋转候选：② 平移线性解 → 锁死轴 → ③ 限位校核 → ④ FK 往返校核。
+///
+/// @param[in]  sc       求解上下文（链、选项、关节索引）。
+/// @param[in]  rotAngle 该候选的三个旋转角（度；与 `rot` 同序）。
+/// @param[out] c        候选记录（**全部字段被写**：有效时 `joints`/`mask`/`metric`
+///                     有值，无效时 `valid = false`）。
+/// @param[out] sawLimit 置位"见过超限候选"（层内分类用）。
+/// @return 1 = 该候选**有效**（过限位与 FK 往返校核）；0 = **作废**（平移解退化 /
+///         越限 / FK 不过）；-1 = **≥2 轴锁死**（该构型禁止运动 ⇒ 调用方须中止
+///         整轮枚举）。
+/// @note 与 `CollectCandidates` 的原内联体**同式同序**（只是抽成函数 ⇒ 逐位一致）。
+int32_t ProcessOneCand(const SolveCtx& sc, const XnAxis& targetAxis, const XnVec3& targetTip,
+                        const double rotAngle[3], Cand* c, bool* sawLimit)
+{
+    const XnKinChain& chain = *sc.chain;
+    for (int32_t i = 0; i < 3; ++i) {
+        c->rot[i] = rotAngle[i];
+    }
+    for (int32_t j = 0; j < 6; ++j) {
+        c->joints[j] = 0.0;
+    }
+    c->mask = 0;
+    c->metric = 0.0;
+    c->valid = false;
+    c->limitHit = false;
+
+    double joints[6] = { 0, 0, 0, 0, 0, 0 };
+    for (int32_t i = 0; i < sc.nRot && i < 3; ++i) {
+        joints[sc.ridx[i]] = rotAngle[i];
+    }
+
+    // ② 平移线性解（Step 2）
+    XnIkLinCtx lc;
+    lc.structSize = static_cast<int32_t>(sizeof(XnIkLinCtx));
+    lc.nLin = sc.nLin;
+    lc.nRot = sc.nRot;
+    lc.pad0 = 0;
+    lc.chain = &chain;
+    for (int32_t i = 0; i < 3; ++i) {
+        lc.rotAngle[i] = rotAngle[i];
+    }
+    lc.target = targetTip;
+    for (int32_t i = 0; i < 3; ++i) {
+        lc.value[i] = 0.0;
+    }
+    if (XnIk_LinSolve(&lc) != XN_OK) {
+        return 0;                                   // 该候选的平移解退化
+    }
+    for (int32_t i = 0; i < sc.nLin && i < 3; ++i) {
+        joints[sc.lidx[i]] = lc.value[i];
+    }
+
+    // 锁死轴：沿用上一刀位的值（角速度连续）。位形感知判据。
+    const XnIkLockedMask mask = LockedByPose(chain, joints, sc.ridx, sc.nRot, targetAxis);
+    if (PopCount(mask) >= 2) {
+        return -1;                                 // ≥2 轴锁死：该构型禁止运动
+    }
+    c->mask = mask;
+    if (mask != 0 && sc.hasPrev) {
+        for (int32_t j = 0; j < chain.nJoints; ++j) {
+            if ((mask & XN_IK_LOCK_BIT(j)) != 0) {
+                joints[j] = sc.opts->prev[j];
+            }
+        }
+    }
+
+    // ③ 关节空间限位校核（**不裁剪**）
+    int32_t bad = -1;
+    const XnStatus cst = XnMachine_CheckJoint(sc.mach, joints, chain.nJoints, &bad);
+    if (cst != XN_OK) {
+        if (cst == XN_MACH_LIMIT) {
+            c->limitHit = true;
+            *sawLimit = true;
+        }
+        return 0;                                   // 越界候选剔除
+    }
+
+    // ④ FK 往返校核（本层唯一的自检）
+    XnVec3 tip;
+    XnAxis axis;
+    FkChain(chain, joints, &tip, &axis);
+    const double axisErr = AxisAngleDeg(axis, targetAxis);
+    const XnVec3 dp = Sub(tip, targetTip);
+    const double posErr = std::sqrt(LenSq(dp));
+    if (axisErr > sc.rot.tolDeg || posErr > kPosTolMm) {
+        return 0;                                   // 未过校核：候选作废
+    }
+
+    for (int32_t j = 0; j < 6; ++j) {
+        c->joints[j] = joints[j];
+    }
+    c->metric = BranchMetric(sc.rot, c->rot, sc.lockAxis);
+    c->valid = true;
+    return 1;
+}
+
+/// 试一个 MIXED 冗余取值 `q2`（两轴闭式的**两支**，**主支优先**）。
+///
+/// @param[out] out 候选记录（**仅在返回 1 时有效**）。
+/// @return 1 = 命中（过完限位与 FK 校核）；0 = 该 `q2` 的两支都作废；-1 = ≥2 轴锁死。
+int32_t TryMixedQ2(const SolveCtx& sc, const XnAxis& targetAxis, const XnVec3& targetTip,
+                    double q2, const XnVec3& v0, Cand* out, bool* sawLimit)
+{
+    double q0q1[2][2];
+    const int32_t nB = SolveMixedAtQ2(sc.rot.rot, q2, v0, sc.rot.target, q0q1);
+    for (int32_t b = 0; b < nB; ++b) {
+        const double rotAngle[3] = { q0q1[b][0], q0q1[b][1], q2 };
+        const int32_t r = ProcessOneCand(sc, targetAxis, targetTip, rotAngle, out, sawLimit);
+        if (r != 0) {
+            return r;
+        }
+    }
+    return 0;
+}
+
+/// MIXED 专属回退（W230）：主候选**未过校核** ⇒ 改用**其它冗余取值**。
+///
+/// **试的取值（确定性次序）**：
+///   ① **可行弧内部**采样点（`MixedQ2InteriorSamples`）：弧**端点**处两轴子链恰在
+///      **可达边界**（`λ → 0` ⇒ 肘部伸直 ⇒ `|q1| → 180°`）⇒ 健康解**不在端点上**
+///      ⇒ 端点候选救不回来的目标靠弧内部救；
+///   ② 主候选**没用上**的其余 `q2` 候选（弧端点）：弧**退化**（可行集退化成孤立点）
+///      时弧内部为空 ⇒ 这是唯一的出路。
+///
+/// @param[in]  usedQ2 主候选用掉的 `q2`（`hasUsed` 为 false 时忽略）。
+/// @param[out] out    命中的候选（**仅在返回 1 时有效**）。
+/// @return 1 = 命中；0 = 全部候选作废；-1 = ≥2 轴锁死（调用方须中止枚举）。
+int32_t MixedFallback(const SolveCtx& sc, const XnAxis& targetAxis, const XnVec3& targetTip,
+                       double usedQ2, bool hasUsed, Cand* out, bool* sawLimit)
+{
+    const XnVec3 v0{ 0.0, 0.0, 1.0 };                // 规范系零位刀轴（与旋转核同值）
+    double samples[2 * kMixedArcSeg];
+    const int32_t nS = MixedQ2InteriorSamples(sc.rot.rot, v0, sc.rot.target, samples,
+                                               2 * kMixedArcSeg);
+    for (int32_t i = 0; i < nS; ++i) {
+        const int32_t r = TryMixedQ2(sc, targetAxis, targetTip, samples[i], v0, out, sawLimit);
+        if (r != 0) {
+            return r;
+        }
+    }
+    double cand[5];
+    const int32_t nC = MixedQ2Candidates(sc.rot.rot, v0, sc.rot.target, cand);
+    for (int32_t i = 0; i < nC; ++i) {
+        if (hasUsed && cand[i] == usedQ2) {
+            continue;                               // 主候选已试过
+        }
+        const int32_t r = TryMixedQ2(sc, targetAxis, targetTip, cand[i], v0, out, sawLimit);
+        if (r != 0) {
+            return r;
+        }
+    }
+    return 0;
+}
+
 /// 枚举并校核全部候选分支（Step 1 旋转 + Step 2 平移 + 限位 + FK 往返校核）。
 ///
 /// 返回候选数（0..`XN_IK_MAX_BRANCHES`）。`*status` 回报旋转步的结果：
@@ -1280,90 +1605,49 @@ int32_t CollectCandidates(const SolveCtx& sc, const XnAxis& targetAxis,
 
     int32_t nc = 0;
     for (int32_t b = 0; b < br.n && b < XN_IK_MAX_BRANCHES; ++b) {
-        Cand& c = cands[nc];
-        for (int32_t i = 0; i < 3; ++i) {
-            c.rot[i] = br.angle[b][i];
-        }
-        for (int32_t j = 0; j < 6; ++j) {
-            c.joints[j] = 0.0;
-        }
-        c.mask = 0;
-        c.metric = 0.0;
-        c.valid = false;
-        c.limitHit = false;
-
-        double joints[6] = { 0, 0, 0, 0, 0, 0 };
-        for (int32_t i = 0; i < sc.nRot && i < 3; ++i) {
-            joints[sc.ridx[i]] = br.angle[b][i];
-        }
-
-        // ② 平移线性解（Step 2）
-        XnIkLinCtx lc;
-        lc.structSize = static_cast<int32_t>(sizeof(XnIkLinCtx));
-        lc.nLin = sc.nLin;
-        lc.nRot = sc.nRot;
-        lc.pad0 = 0;
-        lc.chain = &chain;
-        for (int32_t i = 0; i < 3; ++i) {
-            lc.rotAngle[i] = br.angle[b][i];
-        }
-        lc.target = targetTip;
-        for (int32_t i = 0; i < 3; ++i) {
-            lc.value[i] = 0.0;
-        }
-        if (XnIk_LinSolve(&lc) != XN_OK) {
-            ++nc;
-            continue;                               // 该候选的平移解退化
-        }
-        for (int32_t i = 0; i < sc.nLin && i < 3; ++i) {
-            joints[sc.lidx[i]] = lc.value[i];
-        }
-
-        // 锁死轴：沿用上一刀位的值（角速度连续）。位形感知判据。
-        const XnIkLockedMask mask = LockedByPose(chain, joints, sc.ridx, sc.nRot, targetAxis);
-        if (PopCount(mask) >= 2) {
+        const int32_t r = ProcessOneCand(sc, targetAxis, targetTip, br.angle[b], &cands[nc],
+                                         sawLimit);
+        if (r < 0) {
             *status = XN_MACH_AXIS_LOCK;            // ≥2 轴锁死：该构型禁止运动
             return 0;
         }
-        c.mask = mask;
-        if (mask != 0 && sc.hasPrev) {
-            for (int32_t j = 0; j < chain.nJoints; ++j) {
-                if ((mask & XN_IK_LOCK_BIT(j)) != 0) {
-                    joints[j] = sc.opts->prev[j];
-                }
-            }
-        }
-
-        // ③ 关节空间限位校核（**不裁剪**）
-        int32_t bad = -1;
-        const XnStatus cst = XnMachine_CheckJoint(sc.mach, joints, chain.nJoints, &bad);
-        if (cst != XN_OK) {
-            if (cst == XN_MACH_LIMIT) {
-                c.limitHit = true;
-                *sawLimit = true;
-            }
-            ++nc;
-            continue;                               // 越界候选剔除
-        }
-
-        // ④ FK 往返校核（本层唯一的自检）
-        XnVec3 tip;
-        XnAxis axis;
-        FkChain(chain, joints, &tip, &axis);
-        const double axisErr = AxisAngleDeg(axis, targetAxis);
-        const XnVec3 dp = Sub(tip, targetTip);
-        const double posErr = std::sqrt(LenSq(dp));
-        if (axisErr > sc.rot.tolDeg || posErr > kPosTolMm) {
-            ++nc;
-            continue;                               // 未过校核：候选作废
-        }
-
-        for (int32_t j = 0; j < 6; ++j) {
-            c.joints[j] = joints[j];
-        }
-        c.metric = BranchMetric(sc.rot, c.rot, sc.lockAxis);
-        c.valid = true;
         ++nc;
+    }
+
+    /* ── MIXED 专属回退（W230）：主候选**未过校核** ⇒ 改用**可行弧内部**采样点 ──
+     *
+     * **为什么**：MIXED 的冗余参数 `q2` 的主候选只有 `{0}` ∪ 4 个**可行弧端点**
+     * ⇒ 端点处两轴子链恰在**可达边界**（`λ → 0` ⇒ 肘部伸直 ⇒ `|q1| → 180°`）⇒
+     * **健康解所在的弧内部从未被采样** ⇒ 几何可达的姿态被判「超限」（卧式 MIXED3
+     * 实测 56 个目标里 24 个报 `XN_MACH_LIMIT`，而它们在**连续** `q2` 上都有**库内
+     * FK 复核**通过的解 ⇒ 缺口在**候选生成器**，不在机床能力）。
+     *
+     * **做法**：主候选**有效**时**不进入**本段 ⇒ 已解出的目标**逐位不变**；否则按
+     * **固定次序**遍历**弧内部采样点**（`MixedQ2InteriorSamples`：确定性、无随机
+     * 初值、不依赖收敛 ⇒ P6），每个采样点试**两轴闭式的两支**（**主支优先**，与
+     * `OrderBranches(kBranchAsin)` 同规则），取**第一个**过完「平移线性解 → 限位
+     * 校核 → FK 往返校核」的候选。
+     *
+     * **仍只产出 1 个候选**：命中即写回 `cands[0]` ⇒ `nCandidates` 仍为 1 ⇒ 公共头
+     * `include/XN/IK/Inverse.h:334`「一目标一候选」**一字不改** ⇒ **零 ABI**。
+     * **核内不读行程**：采样与试解都在**本层**（上层），旋转核**仍不读** `minT/maxT`
+     * （共同契约 ⑥ 不动）；行程与否由第 ③ 步 `XnMachine_CheckJoint` 裁定。 */
+    if (sEnumRaw(chain.kin) == XN_KIN_MIXED && sc.nRot == 3 && (nc == 0 || !cands[0].valid)) {
+        const bool hasUsed = (br.n >= 1);
+        const double usedQ2 = hasUsed ? br.angle[0][2] : 0.0;
+        Cand trial;
+        const int32_t r = MixedFallback(sc, targetAxis, targetTip, usedQ2, hasUsed, &trial,
+                                        sawLimit);
+        if (r < 0) {
+            *status = XN_MACH_AXIS_LOCK;            // ≥2 轴锁死：该构型禁止运动
+            return 0;
+        }
+        if (r > 0) {
+            cands[0] = trial;                     // 命中：仍只产出 1 个候选
+            if (nc == 0) {
+                nc = 1;
+            }
+        }
     }
     return nc;
 }
