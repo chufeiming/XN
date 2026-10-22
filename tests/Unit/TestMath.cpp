@@ -770,6 +770,105 @@ XN_TEST(Unit, MathSpeedResolve)
             }
         }
 
+        /* **合并判据的拒绝集逐值钉死**（W227）：入口的「域判据」与「有限性判据」
+         * 合并成一次浮点比较后（`x > 0 ∧ finite` ⟺ `x > 0.0 && x <= DBL_MAX`；
+         * `x ≥ 0 ∧ finite` ⟺ `x >= 0.0 && x <= DBL_MAX`），两类字段的**拒绝集
+         * 必须与旧写法逐条相同**。本块把「合并」可能引入的两类误判钉死：
+         * ① 上界写成严格 `<` ⇒ `DBL_MAX` 被误拒；② 「≥ 0」类写成位模式口径
+         * ⇒ `−0.0` 被误拒（位模式口径下 `−0.0` 的阶码是 0 但符号位为 1 ⇒
+         * 「非有限」判据虽放行，而「非负」判据若按位模式写就会误杀）。
+         * 逐入口的域字段集合＝该入口公共头 `@retval XN_MATH_DEGENERATE` 的
+         * 字段清单（`radius` / `pitch` / `turns` / `rEff` / `fz` 的逐入口子集），
+         * 与 `include/XN/Math/Entry.h` 逐条一致。 */
+        {
+            /* 值表：值 + 「> 0」类是否必拒 + 「≥ 0」类是否必拒。 */
+            struct RejectCase {
+                double v;
+                bool   rejectPos;    ///< 「> 0」类：拒绝？
+                bool   rejectNonNeg;  ///< 「≥ 0」类：拒绝？
+            };
+            const RejectCase kRejectCases[] = {
+                { std::numeric_limits<double>::quiet_NaN(),      true,  true  },
+                { std::numeric_limits<double>::infinity(),       true,  true  },
+                { -std::numeric_limits<double>::infinity(),      true,  true  },
+                { 0.0,                                       true,  false },
+                { -0.0,                                      true,  false },
+                { -1.0,                                      true,  true  },
+                { 0.5,                                       false, false },
+                { 1.0,                                       false, false },
+                { std::numeric_limits<double>::max(),        false, false },
+                { std::numeric_limits<double>::min(),        false, false },
+                { std::numeric_limits<double>::denorm_min(), false, false },
+                { -std::numeric_limits<double>::denorm_min(), true,  true  },
+                { -std::numeric_limits<double>::max(),       true,  true  },
+            };
+            /* 逐入口的域字段：字段下标（与 `kHelixFields` 同序）+ 是否「≥ 0」类。 */
+            struct DomainField {
+                int  f;
+                bool nonNeg;
+            };
+            const DomainField kCheckDomain[] = {
+                { 3, false }, { 4, false }, { 5, false }, { 6, true }, { 9, false },
+            };
+            const DomainField kAngleDomain[] = { { 3, false }, { 4, false } };
+            const DomainField kPointDomain[] = { { 3, false }, { 4, false } };
+
+            for (int entry = 0; entry < 3; ++entry) {
+                const DomainField* dom = (entry == 0) ? kCheckDomain
+                                        : (entry == 1) ? kAngleDomain
+                                                       : kPointDomain;
+                const int nDom = (entry == 0) ? 5 : 2;
+                for (int d = 0; d < nDom; ++d) {
+                    const int f = dom[d].f;
+                    for (std::size_t c = 0;
+                         c < sizeof(kRejectCases) / sizeof(kRejectCases[0]); ++c) {
+                        const bool reject = dom[d].nonNeg ? kRejectCases[c].rejectNonNeg
+                                                          : kRejectCases[c].rejectPos;
+                        XnHelixOpts x = h;
+                        x.*(kHelixFields[f]) = kRejectCases[c].v;
+
+                        if (entry == 0) {
+                            int32_t mask = 0x5A5A5A5A;
+                            const XnStatus st = XnEntry_HelixCheck(&x, &mask);
+                            if (reject) {
+                                XN_CHECK_STATUS_EQ(st, XN_MATH_DEGENERATE);
+                                XN_CHECK_EQ(mask, 0x5A5A5A5A);  // 失败不改写 failMask
+                            } else {
+                                /* 域判据**通过**（可能被工艺判据判红 ⇒
+                                 * `XN_MATH_SELF_INTERSECT`，但**不得**是退化/参数非法） */
+                                XN_CHECK_TRUE(st != XN_MATH_DEGENERATE);
+                                XN_CHECK_TRUE(st != XN_BAD_PARAM);
+                            }
+                        } else if (entry == 1) {
+                            double deg = kSentinel;
+                            const XnStatus st = XnEntry_HelixAngle(&x, &deg);
+                            if (reject) {
+                                XN_CHECK_STATUS_EQ(st, XN_MATH_DEGENERATE);
+                                XN_CHECK_NEAR(deg, kSentinel, 0.0,
+                                              "失败不改写出参 ⇒ 哨兵原样保留");
+                            } else {
+                                XN_CHECK_STATUS_EQ(st, XN_OK);
+                            }
+                        } else {
+                            XnVec3 pt = Vec(kSentinel, kSentinel, kSentinel);
+                            const XnStatus st = XnEntry_HelixPoint(&x, 0.0, &pt);
+                            if (reject) {
+                                XN_CHECK_STATUS_EQ(st, XN_MATH_DEGENERATE);
+                                XN_CHECK_NEAR(pt.x, kSentinel, 0.0,
+                                              "失败不改写出参 ⇒ 哨兵原样保留");
+                                XN_CHECK_NEAR(pt.y, kSentinel, 0.0,
+                                              "失败不改写出参 ⇒ 哨兵原样保留");
+                                XN_CHECK_NEAR(pt.z, kSentinel, 0.0,
+                                              "失败不改写出参 ⇒ 哨兵原样保留");
+                            } else {
+                                XN_CHECK_STATUS_EQ(st, XN_OK);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         /* 摆线 / HSM 选项：字段序 rcOsc rBall ae v omega；同上两分类。 */
         XnEntryTrochoidOpts t = {};
         t.structSize = static_cast<int32_t>(sizeof(XnEntryTrochoidOpts));

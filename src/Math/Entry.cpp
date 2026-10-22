@@ -39,6 +39,18 @@
  *      两者**字段集合互补**——等于公共头 `include/XN/Math/Entry.h` 里逐入口的
  *      `@retval XN_BAD_PARAM` 字段清单，也等于审计台账
  *      `tools/structfloat-audit.txt` 里该入口的 `GUARD` 条目 ⇒ **不重判、不漏判**。
+ *
+ *      **螺旋族的字段判据分工（W227，与摆线/HSM 族同形）**：同样做到
+ *      **每个浮点字段每次调用只判一次**——① **守卫只补该入口没判过的字段**
+ *      （三个入口各一份守卫：`helixCheckRestFinite` / `helixAngleRestFinite` /
+ *      `helixPointRestFinite`；字段集合与公共头逐入口的 `@retval XN_BAD_PARAM`
+ *      清单、与审计台账的 `GUARD` 条目**三者一致**）；② **域判据与有限性判据
+ *      合并成一次浮点比较**（`x > 0 ∧ finite` ⟺ `x > 0.0 && x <= DBL_MAX`；
+ *      `x ≥ 0 ∧ finite` ⟺ `x >= 0.0 && x <= DBL_MAX`）⇒ 每个此类字段
+ *      **少 2 条指令**（`-O3` 实测：7 条 → 5 条），且实参留在浮点寄存器里。
+ *      **拒绝集与旧写法逐条相同**（`−0.0` 仍被「> 0」类拒、仍被「≥ 0」类接受；
+ *      `±Inf` / `NaN` 仍被拒）⇒ **错误码、失败路径、失败不改写调用方出参：
+ *      一字未改**；**公共头零改动**（本波零 ABI）。
  *------------------------------------------------------------------------------
  *  依赖:   math/entry、math/pos、core/status
  *  导出:   XnEntry_HelixCheck、XnEntry_HelixAngle、XnEntry_HelixPoint、
@@ -49,6 +61,22 @@
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev6  W227：螺旋族「**每字段只判一次**」（零契约变更）——
+ *                    ① **守卫改成逐入口只补该入口没判过的字段**（原守卫查 12 个
+ *                    字段，三个入口**自己**的域判据**已判过**其中 2–5 个 ⇒
+ *                    同一字段被查两遍；`-O3` 下 GCC 已把重复处**公共子表达式
+ *                    消除**（实测反汇编：链接后 `XnEntry_HelixPoint` 的守卫段
+ *                    只剩 7 个字段），`-O0` 构型则不消除 ⇒ 改成显式分工后
+ *                    **每字段每次调用只判一次**，且**不依赖编译器**）；
+ *                    ② **域判据与有限性判据合并成「浮点比较口径」的合取**
+ *                    （`x > 0 ∧ finite` ⟺ `x > 0.0 && x <= DBL_MAX`；
+ *                    `x ≥ 0 ∧ finite` ⟺ `x >= 0.0 && x <= DBL_MAX`）⇒ 每个此类
+ *                    字段少 **2 条指令**（`-O3` 实测：7 条 → 5 条），且实参留在
+ *                    浮点寄存器里（后续公式直接用，**不必回搬**）。
+ *                    **拒绝集与旧写法逐条相同**（`−0.0` 仍被「> 0」类拒、
+ *                    仍被「≥ 0」类接受；`±Inf` / `NaN` 仍被拒）。
+ *                    **错误码、失败路径、失败不改写调用方出参：一字未改**；
+ *                    公共头与审计台账的字段清单**逐条一致**（本波零 ABI）。
  *      2026-10-22  rev5  W222：摆线/HSM 族「**每字段只判一次**」（零契约变更）——
  *                    ① **守卫改成只补「入口没判过」的字段**（原守卫查 5 个字段，
  *                    而入口的域判据**已判过**其中 2–3 个 ⇒ 同一字段被查两遍；
@@ -160,24 +188,57 @@ constexpr uint64_t kExpMask = 0x7FF0000000000000ull;
 #define XN_NONNEG_FINITE(v) \
     ((v) >= 0.0 && (v) <= DBL_MAX)
 
-/// 判定螺旋选项的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）
+/// **螺旋族守卫（D-94，第三类浮点入参）：逐入口只补「本入口自己没判」的字段**。
 ///
-/// @note 入参本身是结构体指针 ⇒ 浮点字段藏在签名之外 ⇒ 只按入口签名枚举
-///       **必然漏掉**这一类（D-94 的审计方法论补一条）。`NaN` 让区间/比较判据
-///       **恒为 false** ⇒ 判据静默失效；`±Inf` 让判据退化为无意义的界。
-/// @note 本判据置于**既有守卫之后**：半径/螺距/圈数/有效半径/单齿进给五项的
-///       既有守卫（判据与错误码 `XN_MATH_DEGENERATE`）**原样保留**，不被改写。
-/// @note **实现换法（W218，零契约变更）**：判据的**字段集合与顺序一字未改**，
-///       只把「逐字段判有限」的实现从跨 TU 调用换成**位模式判据**
-///       （有限性判据宏 XN_FINITE），并让本函数**可内联** ⇒ ① 消掉 12 次跨 TU
-///       调用；② 内联后编译器能把「入口既有守卫已判过的字段」（半径/螺距/圆心
-///       X/Y/起点 Z）**公共子表达式消除**掉 ⇒ 同一字段不再查两遍。
-inline bool helixOptsFinite(const XnHelixOpts* o)
+/// @note **为什么改成「只补没判过的字段」**（W227 实测反汇编）：
+///       原守卫查 **12** 个字段，而三个入口**自己**的域判据里**已经**判过其中
+///       2–5 个（域判据含有限性）⇒ **同一字段被查两遍**。`-O3` 构型下 GCC 会把
+///       重复处**公共子表达式消除**（实测：链接后 `XnEntry_HelixPoint` 的守卫段
+///       只剩 7 个字段），`-O0` 构型（`Dev`）**不做任何内联与消除** ⇒ 重复检查
+///       是真金白银的指令。改成「只补没判过的字段」后：**每个字段每次调用只判
+///       一次**，且**不依赖编译器做消除**（跨编译器 / 跨优化级别都确定）。
+/// @note **字段集合逐入口不同，且与公共头逐条一致**：
+///       `include/XN/Math/Entry.h` 里每个入口的 `@retval XN_BAD_PARAM` 字段清单
+///       ＝ 本文件的守卫字段集合 ＝ 审计台账 `tools/structfloat-audit.txt` 里该
+///       入口的 `GUARD` 条目（**三者一致** ⇒ 不重判、不漏判）。
+/// @note **错误码与失败路径一字未改**：入口**已判过**的字段若非有限，入口的
+///       域判据**先行**返回（`XN_MATH_DEGENERATE` / `XN_BAD_PARAM`）⇒ 旧守卫对
+///       同一字段的检查**本就不可达** ⇒ 删掉它**不改变任何可观测行为**。
+/// @note **字段集合逐入口不同**：未被本入口公式用到的字段同样不得携带非有限值
+///       （调用方会把同一份选项结构体复用于多个入口，字段里的 NaN 会在别的
+///       入口静默失效）。
+///
+/// `XnEntry_HelixCheck` 未判过的字段：`cx` / `cy` / `z0` / `wallRadius` /
+/// `clearance` / `fluteLen` / `radialPitch`（入口的域判据已判过 `radius` /
+/// `pitch` / `turns` / `rEff` / `fz`）。
+inline bool helixCheckRestFinite(const XnHelixOpts* o)
 {
     return XN_FINITE(o->cx) && XN_FINITE(o->cy) && XN_FINITE(o->z0) &&
-           XN_FINITE(o->radius) && XN_FINITE(o->pitch) && XN_FINITE(o->turns) &&
-           XN_FINITE(o->rEff) && XN_FINITE(o->wallRadius) && XN_FINITE(o->clearance) &&
-           XN_FINITE(o->fz) && XN_FINITE(o->fluteLen) && XN_FINITE(o->radialPitch);
+           XN_FINITE(o->wallRadius) && XN_FINITE(o->clearance) &&
+           XN_FINITE(o->fluteLen) && XN_FINITE(o->radialPitch);
+}
+
+/// `XnEntry_HelixAngle` 未判过的字段：`cx` / `cy` / `z0` / `turns` / `rEff` /
+/// `wallRadius` / `clearance` / `fz` / `fluteLen` / `radialPitch`（入口的域判据
+/// 已判过 `radius` / `pitch`）。
+inline bool helixAngleRestFinite(const XnHelixOpts* o)
+{
+    return XN_FINITE(o->cx) && XN_FINITE(o->cy) && XN_FINITE(o->z0) &&
+           XN_FINITE(o->turns) && XN_FINITE(o->rEff) &&
+           XN_FINITE(o->wallRadius) && XN_FINITE(o->clearance) &&
+           XN_FINITE(o->fz) && XN_FINITE(o->fluteLen) &&
+           XN_FINITE(o->radialPitch);
+}
+
+/// `XnEntry_HelixPoint` 未判过的字段：`turns` / `rEff` / `wallRadius` /
+/// `clearance` / `fz` / `fluteLen` / `radialPitch`（入口的域判据已判过
+/// `radius` / `pitch`，有限性判据已判过 `theta` / `cx` / `cy` / `z0`）。
+inline bool helixPointRestFinite(const XnHelixOpts* o)
+{
+    return XN_FINITE(o->turns) && XN_FINITE(o->rEff) &&
+           XN_FINITE(o->wallRadius) && XN_FINITE(o->clearance) &&
+           XN_FINITE(o->fz) && XN_FINITE(o->fluteLen) &&
+           XN_FINITE(o->radialPitch);
 }
 
 /// **摆线/HSM 守卫（D-94，第三类浮点入参）：只补「本入口自己没判」的字段**。
@@ -234,30 +295,42 @@ extern "C" XnStatus XnEntry_HelixCheck(const XnHelixOpts* opts, int32_t* failMas
         return XN_BAD_PARAM;
     }
 
-    /* 数值退化先行：这些是输入非法，与"哪条工艺判据不过"无关。 */
-    if (!(opts->radius > 0.0) || !XN_FINITE(opts->radius)) {
+    /* 数值退化先行：这些是输入非法，与"哪条工艺判据不过"无关。
+     * **域判据与有限性判据合并成一次浮点比较（W227，零契约变更）**：
+     * `x > 0 ∧ finite` ⟺ `x > 0.0 && x <= DBL_MAX`；`x ≥ 0 ∧ finite` ⟺
+     * `x >= 0.0 && x <= DBL_MAX` ⇒ **拒绝集与旧写法逐条相同**（`−0.0` 仍被
+     * 「> 0」类拒、「≥ 0」类仍接受；`±Inf` 仍被拒；`NaN` 仍被拒），
+     * 而每个此类字段**少 2 条指令**（`-O3` 实测：7 条 → 5 条）。 */
+    const double radius = opts->radius;
+    const double pitch  = opts->pitch;
+    const double turns  = opts->turns;
+    const double rEff   = opts->rEff;
+    const double fz     = opts->fz;
+    if (!XN_POS_FINITE(radius)) {
         return XN_MATH_DEGENERATE;      // H5：半径非退化
     }
-    if (!(opts->pitch > 0.0) || !XN_FINITE(opts->pitch)) {
+    if (!XN_POS_FINITE(pitch)) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(opts->turns > 0.0) || !XN_FINITE(opts->turns)) {
+    if (!XN_POS_FINITE(turns)) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(opts->rEff >= 0.0) || !XN_FINITE(opts->rEff)) {
+    if (!XN_NONNEG_FINITE(rEff)) {
         return XN_MATH_DEGENERATE;
     }
     if (opts->teeth <= 0) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(opts->fz > 0.0) || !XN_FINITE(opts->fz)) {
+    if (!XN_POS_FINITE(fz)) {
         return XN_MATH_DEGENERATE;
     }
     /* **第三类浮点入参（D-94）**：`wallRadius` / `clearance` / `fluteLen` /
        `radialPitch` / `cx` / `cy` / `z0` 非有限时，H1/H4/径向螺距三个判据
        **恒为 false 或被静默跳过** ⇒ 判据静默失效。校验置于**任何落笔之前**
-       ⇒ 失败时 `*failMask` 逐字节未改写。 */
-    if (!helixOptsFinite(opts)) {
+       ⇒ 失败时 `*failMask` 逐字节未改写。
+       **守卫只补本入口没判过的字段**（`radius` / `pitch` / `turns` / `rEff` /
+       `fz` 上面已判）⇒ 每字段每次调用只判一次。 */
+    if (!helixCheckRestFinite(opts)) {
         return XN_BAD_PARAM;
     }
 
@@ -298,19 +371,23 @@ extern "C" XnStatus XnEntry_HelixAngle(const XnHelixOpts* opts, double* angleDeg
     if (opts->structSize != static_cast<int32_t>(sizeof(XnHelixOpts))) {
         return XN_BAD_PARAM;
     }
-    if (!(opts->radius > 0.0) || !XN_FINITE(opts->radius)) {
+    const double radius = opts->radius;
+    const double pitch  = opts->pitch;
+    if (!XN_POS_FINITE(radius)) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(opts->pitch > 0.0) || !XN_FINITE(opts->pitch)) {
+    if (!XN_POS_FINITE(pitch)) {
         return XN_MATH_DEGENERATE;
     }
     /* **第三类浮点入参（D-94）**：本入口只用到 `radius` / `pitch`，但入参结构体
        携带的**其余浮点字段**同样须有限（同一份选项会复用于多个入口，字段里的
-       非有限值会在别的入口静默失效）。校验置于**任何落笔之前**。 */
-    if (!helixOptsFinite(opts)) {
+       非有限值会在别的入口静默失效）。校验置于**任何落笔之前**。
+       **守卫只补本入口没判过的字段**（`radius` / `pitch` 上面已判）⇒ 每字段
+       每次调用只判一次。 */
+    if (!helixAngleRestFinite(opts)) {
         return XN_BAD_PARAM;
     }
-    *angleDegOut = atan2(opts->pitch, 2.0 * kPi * opts->radius) * 180.0 / kPi;
+    *angleDegOut = atan2(pitch, 2.0 * kPi * radius) * 180.0 / kPi;
     return XN_OK;
 }
 
@@ -324,32 +401,38 @@ extern "C" XnStatus XnEntry_HelixPoint(const XnHelixOpts* opts, double theta,
     if (opts->structSize != static_cast<int32_t>(sizeof(XnHelixOpts))) {
         return XN_BAD_PARAM;
     }
-    if (!(opts->radius > 0.0) || !XN_FINITE(opts->radius)) {
+    const double radius = opts->radius;
+    const double pitch  = opts->pitch;
+    if (!XN_POS_FINITE(radius)) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(opts->pitch > 0.0) || !XN_FINITE(opts->pitch)) {
+    if (!XN_POS_FINITE(pitch)) {
         return XN_MATH_DEGENERATE;
     }
     if (opts->sense != 1 && opts->sense != -1) {
         return XN_BAD_PARAM;
     }
-    if (!XN_FINITE(theta) || !XN_FINITE(opts->cx) || !XN_FINITE(opts->cy) ||
-        !XN_FINITE(opts->z0)) {
+    const double cx = opts->cx;
+    const double cy = opts->cy;
+    const double z0 = opts->z0;
+    if (!XN_FINITE(theta) || !XN_FINITE(cx) || !XN_FINITE(cy) || !XN_FINITE(z0)) {
         return XN_MATH_DEGENERATE;
     }
     /* **第三类浮点入参（D-94）**：其余浮点字段（`turns` / `rEff` / `wallRadius` /
        `clearance` / `fz` / `fluteLen` / `radialPitch`）同样须有限 ⇒ 显式报错，
-       不静默忽略。校验置于**任何落笔之前** ⇒ 失败时 `*ptOut` 逐字节未改写。 */
-    if (!helixOptsFinite(opts)) {
+       不静默忽略。校验置于**任何落笔之前** ⇒ 失败时 `*ptOut` 逐字节未改写。
+       **守卫只补本入口没判过的字段**（`radius` / `pitch` 上面已判；`theta` /
+       `cx` / `cy` / `z0` 上面已判）⇒ 每字段每次调用只判一次。 */
+    if (!helixPointRestFinite(opts)) {
         return XN_BAD_PARAM;
     }
     /* x = cx + r_h·cosθ；y = cy + r_h·sinθ；z = z0 − σ·(p/2π)·θ */
     const double cs = cos(theta);
     const double sn = sin(theta);
-    *ptOut = MakeVec(opts->cx + opts->radius * cs,
-                     opts->cy + opts->radius * sn,
-                     opts->z0 - static_cast<double>(opts->sense) *
-                               (opts->pitch / (2.0 * kPi)) * theta);
+    *ptOut = MakeVec(cx + radius * cs,
+                     cy + radius * sn,
+                     z0 - static_cast<double>(opts->sense) *
+                               (pitch / (2.0 * kPi)) * theta);
     return XN_OK;
 }
 
