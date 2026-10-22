@@ -206,6 +206,21 @@
  *  线程:   immutable（纯编解码与校验，无状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev11 **W232：重复 id 校验由 O(n²) 改 O(n)**（性能债 N-05 的
+ *                    **主修法**）——`FindDuplicateId`（六族 id 唯一）与刀路的
+ *                    "一个工序至多一条刀路"两处**双层扫描**改为**单遍扫描** +
+ *                    **私有暂存**的开放寻址表（线性探测；装载率 ≤ 0.5）。
+ *                    ⇒ 时间 **O(n²) → O(n)**（额外空间 O(n)）。
+ *                    ⚠️ **报出的重复下标逐位不变**：新旧语义**恒等**（旧扫描报
+ *                    "最早的、后面还有同键的那一条" = 该键的**首次**出现下标；
+ *                    新扫描取全部重复键的首次出现下标的最小值 ⇒ 恒等）⇒ 诊断
+ *                    文本 / 错误码 / `diag.index` / `diag.objectId` **一字不变**。
+ *                    ⚠️ **暂存不经调用方的 Arena**（自带**私有** Arena ⇒ 宿主不可见）
+ *                    ⇒ 失败路径"调用方的 Arena **未分配**"仍成立；私有 Arena 分配
+ *                    失败 ⇒ 退回**旧 O(n²) 精确扫描**（结果逐位相同）。
+ *                    **确定性（P6）**：混合函数定值、无随机种子与地址参与、表不按
+ *                    迭代序遍历 ⇒ 同一输入两次跑逐位相同。
+ *                    零公共头改动、零 ABI 变化。
  *      2026-10-21  rev10 **W198：清掉工程文件读写路径上的**枚举直读与直转**
  *                    （D-109 ③）**——`XnProjectMeta` / `XnProjectTool` /
  *                    `XnProjectSetup` / `XnJoint` / `XnKinChain` 都是**公共结构体**
@@ -286,6 +301,7 @@
 #include "XN/IO/CL.h"
 #include "XN/IO/Project.h"
 
+#include <stdint.h>
 #include <string.h>
 
 namespace {
@@ -1498,17 +1514,175 @@ bool ContainsId(const T* items, int32_t n, int64_t id) {
     return false;
 }
 
-/// 判表内是否有重复 id；返回首个重复项的下标（无重复 ⇒ -1）。
+// ── 重复键扫描（**单遍 O(n)**；报出的下标与旧 O(n²) 扫描**逐位相同**）────────
+//
+// ⚠️ **语义等价性（硬约束：重复下标是宿主可见的诊断内容）**：旧的双层扫描返回
+//    `min{ i | ∃ j>i, key[i] == key[j] }`（"最早的、后面还有同键的那一条"）；
+//    本扫描返回 `min{ first(v) | 键 v 在表中出现 ≥2 次 }`。
+//    二者**恒等**：对每个重复键 v，旧扫描的候选下标集恰是"v 的除末次外的全部
+//    出现位置"，其最小值 = v 的**首次**出现位置 ⇒ 对全部重复键取最小 ⇒ 恒等。
+//    ⇒ 报出的下标**逐位相同**、扫描顺序语义不变、**仍报最早的那个**。
+//
+// ⚠️ **暂存内存不经调用方的 Arena**：`XnProject_Validate` 的失败契约要求"失败时
+//    调用方的 Arena 未分配"（写端在**任何分配与落笔之前**先校验）⇒ 暂存表自带
+//    **私有** Arena（宿主不可见、用完即销）⇒ 调用方的 Arena 逐字节不变。
+//    私有 Arena 分配失败 ⇒ 退回**旧 O(n²) 精确扫描**（报出的下标逐位相同）。
+//
+// ⚠️ **确定性（P6）**：混合函数是**定值**整数运算（无随机种子、无地址参与）；探测
+//    是线性探测；表**只查找/插入、从不按迭代序遍历** ⇒ 同一输入两次跑逐位相同。
+
+/// 重复键扫描的**私有暂存槽位**（开放寻址 + 线性探测；槽位数为 2 的幂）。
+///
+/// @note 槽位记"键 + 该键的**首次**出现下标"；空槽以 `first == 0` 标记
+///       （存的是"下标 + 1"⇒ **免初始化**：Arena 的分配零初始化即可当空槽）。
+typedef struct XnDupSlot {
+    int64_t key;   ///< 槽位键（仅 `first` 非 0 的槽位上有效）
+    int32_t first; ///< 该键的**首次**出现下标 **+1**（0 = 空槽）
+    int32_t pad;   ///< 显式填充（令槽位为 16 字节 ⇒ 键 8 字节对齐）
+} XnDupSlot;
+
+/// 重复键扫描的**私有暂存表**（自带 Arena ⇒ 宿主不可见）。
+typedef struct XnDupTable {
+    XnArena* arena;   ///< 私有 Arena（**与调用方的 Arena 无关**）
+    XnDupSlot* slots; ///< 槽位数组（`cap` 个）
+    uint32_t cap;     ///< 槽位数（2 的幂；装载率 ≤ 0.5 ⇒ 探测期望常数）
+} XnDupTable;
+
+/// 键的确定性混合（splitmix64 终局器）：**无随机种子、无地址参与** ⇒ P6 确定性。
+uint64_t DupMixKey(uint64_t x)
+{
+    x += UINT64_C(0x9E3779B97F4A7C15);
+    x = (x ^ (x >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    x = (x ^ (x >> 27)) * UINT64_C(0x94D049BB133111EB);
+    return x ^ (x >> 31);
+}
+
+/// 建私有暂存表；失败返回 false（调用方退回 O(n²) 精确扫描 ⇒ 结果逐位相同）。
+bool DupTableInit(XnDupTable* tbl, int32_t n)
+{
+    tbl->arena = nullptr;
+    tbl->slots = nullptr;
+    tbl->cap = 0;
+    if (n <= 0) {
+        return true;
+    }
+    // 槽位数 = 不小于 2n 的最小 2 的幂（装载率 ≤ 0.5 ⇒ 探测期望常数）
+    const uint64_t want = static_cast<uint64_t>(n) << 1;
+    uint32_t cap = 8;
+    while (static_cast<uint64_t>(cap) < want && cap < (1u << 30)) {
+        cap <<= 1;
+    }
+    if (static_cast<uint64_t>(cap) < want) {
+        return false;               // 条目过多 ⇒ 暂存不可用 ⇒ 调用方退回 O(n²)
+    }
+    XnArenaQuota quota;
+    memset(&quota, 0, sizeof(quota));
+    quota.structSize = static_cast<int32_t>(sizeof(XnArenaQuota));
+    quota.maxBytes = static_cast<int64_t>(cap) *
+                     static_cast<int64_t>(sizeof(XnDupSlot)) +
+                     static_cast<int64_t>(65536);
+    quota.maxBlocks = 8;
+    if (XnArena_Create(&tbl->arena, &quota) != XN_OK) {
+        tbl->arena = nullptr;
+        return false;
+    }
+    void* raw = nullptr;
+    const int64_t bytes = static_cast<int64_t>(cap) *
+                          static_cast<int64_t>(sizeof(XnDupSlot));
+    if (XnArena_Alloc(tbl->arena, bytes, 16, &raw) != XN_OK) {
+        XnArena_Destroy(tbl->arena);
+        tbl->arena = nullptr;
+        return false;
+    }
+    tbl->slots = static_cast<XnDupSlot*>(raw);
+    tbl->cap = cap;
+    return true;
+}
+
+/// 释放私有暂存表（**宿主不可见**：与调用方的 Arena 无关）。
+void DupTableFree(XnDupTable* tbl)
+{
+    if (tbl->arena != nullptr) {
+        XnArena_Destroy(tbl->arena);
+    }
+    tbl->arena = nullptr;
+    tbl->slots = nullptr;
+    tbl->cap = 0;
+}
+
+/// 单遍扫描：在键序列上求"首个重复项的下标"（无重复 ⇒ -1）。
+///
+/// @note 报出的下标与旧 O(n²) 双层扫描**逐位相同**（见本节说明）。
 template <typename T>
-int32_t FindDuplicateId(const T* items, int32_t n) {
+int32_t FindFirstDuplicate(const T* items, int32_t n, int64_t T::*field,
+                            const XnDupTable* tbl)
+{
+    int32_t best = -1;
+    const uint32_t mask = tbl->cap - 1;
+    for (int32_t i = 0; i < n; ++i) {
+        const int64_t key = items[i].*field;
+        uint32_t slot =
+            static_cast<uint32_t>(DupMixKey(static_cast<uint64_t>(key))) & mask;
+        for (;;) {
+            XnDupSlot& s = tbl->slots[slot];
+            if (s.first == 0) {
+                s.key = key;
+                s.first = i + 1;      // 首次出现 ⇒ 记录（后续同键**不覆盖**）
+                break;
+            }
+            if (s.key == key) {
+                const int32_t cand = s.first - 1;   // 该键的**首次**出现下标
+                if (best < 0 || cand < best) {
+                    best = cand;
+                }
+                break;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+    return best;
+}
+
+/// 旧的双层扫描（**O(n²)**）：仅作私有暂存分配失败时的**精确回落**。
+///
+/// @note 报出的下标与单遍扫描**逐位相同**（二者语义恒等，见本节说明）。
+template <typename T>
+int32_t FindDuplicateSlow(const T* items, int32_t n, int64_t T::*field)
+{
     for (int32_t i = 0; i < n; ++i) {
         for (int32_t j = i + 1; j < n; ++j) {
-            if (items[i].id == items[j].id) {
+            if (items[i].*field == items[j].*field) {
                 return i;
             }
         }
     }
     return -1;
+}
+
+/// 判表内是否有重复键；返回**首个重复项**的下标（无重复 ⇒ -1）。
+///
+/// @note 报出的下标与旧 O(n²) 扫描**逐位相同**（见本节说明）。
+template <typename T>
+int32_t FindDuplicateByField(const T* items, int32_t n, int64_t T::*field)
+{
+    if (n < 2) {
+        return -1;                   // 0/1 条 ⇒ 不可能有重复（与旧扫描一致）
+    }
+    XnDupTable tbl;
+    if (!DupTableInit(&tbl, n)) {
+        return FindDuplicateSlow(items, n, field);
+    }
+    const int32_t dup = FindFirstDuplicate(items, n, field, &tbl);
+    DupTableFree(&tbl);
+    return dup;
+}
+
+/// 判表内是否有重复 id；返回**首个重复项**的下标（无重复 ⇒ -1）。
+///
+/// @note 报出的下标与旧 O(n²) 扫描**逐位相同**（见本节说明）。
+template <typename T>
+int32_t FindDuplicateId(const T* items, int32_t n) {
+    return FindDuplicateByField(items, n, &T::id);
 }
 
 /// 资源相对路径是否合法（**禁**绝对路径、盘符、UNC 前缀与越界 `..`）。
@@ -1775,14 +1949,14 @@ XnStatus XnProject_Validate(const XnProject* proj, const XnFormatLimits* limits,
     }
     // ⑧ 刀路：工序必须存在 + 每个工序至多一条 + CRC 必须相符
     {
-        for (int32_t i = 0; i < proj->nPaths; ++i) {
-            for (int32_t j = i + 1; j < proj->nPaths; ++j) {
-                if (proj->paths[i].operationId == proj->paths[j].operationId) {
-                    SetDiag(diag, XN_IOFAULT_MALFORMED, proj->paths[i].operationId, i,
-                            "工序刀路重复（一个工序至多一条刀路）");
-                    return XN_IO_MALFORMED;
-                }
-            }
+        // ⚠️ **重复下标的语义逐位不变**：旧的双层扫描报的是"最早的那条"（重复
+        //    `operationId` 的**首次**出现下标）⇒ 新扫描同口径（同键 ⇒ 同下标）。
+        const int32_t dup = FindDuplicateByField(proj->paths, proj->nPaths,
+                                                 &XnProjectPath::operationId);
+        if (dup >= 0) {
+            SetDiag(diag, XN_IOFAULT_MALFORMED, proj->paths[dup].operationId, dup,
+                    "工序刀路重复（一个工序至多一条刀路）");
+            return XN_IO_MALFORMED;
         }
         for (int32_t i = 0; i < proj->nPaths; ++i) {
             const XnProjectPath& p = proj->paths[i];

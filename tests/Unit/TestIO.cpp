@@ -115,6 +115,18 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev10 W232（性能债 N-05 的主修法）：重复 id 校验由 O(n²) 改
+ *                    O(n) ⇒ **报出的重复下标是宿主可见的诊断内容** ⇒ 在既有用例
+ *                    `Unit.IoFormatFailurePaths` 内新增 ⑮ 段，把"**报出的重复下标
+ *                    逐位不变**（同一个重复项、顺序不变、仍报最早的那个）"钉成
+ *                    契约：⑮-1 工序族的两组退化输入（ids = {5,7,7,5} ⇒ 报 **0**；
+ *                    ids = {1,2,3,2} ⇒ 报 **1**，**不是** 2/3）；⑮-2 刀路族的两组
+ *                    退化输入（`operationId` = {10,20,10,20} ⇒ 报 **0**；
+ *                    = {30,40,40,50} ⇒ 报 **1**）；⑮-3 **确定性（P6）**：同一输入
+ *                    两次跑 ⇒ `diag` **逐位相同**；⑮-4 **失败路径**：写端**不改写
+ *                    调用方出参**、**不分配调用方的 Arena**（重复扫描的暂存表自带
+ *                    **私有** Arena ⇒ 调用方的 Arena 逐字节不变）。**未新增 `XN_TEST`
+ *                    名、未新建测试文件、未改 `TestMain.cpp`。**
  *      2026-10-20  rev9  W109（D-149）：文本 CL 的 `link` **新增名字值** `STATION`
  *                    （换面标记贯通）——`XN_LINK_STATION = 5` 已由 W105 冻结进
  *                    `Toolpath.h`（**既有值 0..4 一个未动**）⇒ 文本 CL 的**名字表**与
@@ -2522,6 +2534,149 @@ XN_TEST(Unit, IoFormatFailurePaths)
             XN_REQUIRE_TRUE(mv != nullptr);
             XN_CHECK_EQ(static_cast<int32_t>(mv->link), static_cast<int32_t>(kLinks[i]));
         }
+    }
+
+    /* ── ⑮ W232：重复 id 校验的**下标语义逐位不变**（性能债 N-05 的主修法）──
+     *   重复 id 校验由 O(n²) 双层扫描改成 O(n) 单遍扫描 ⇒ **报出的重复下标是宿主
+     *   可见的诊断内容**（`diag.index` / `diag.objectId` / 消息文本）⇒ 必须**逐位
+     *   不变**：同一个重复项、扫描顺序保持原序、**仍报最早的那个**（= 该重复 id 的
+     *   **首次**出现下标，**不是**第二次出现的下标）。
+     *   ⚠️ **判别力**：若实现改成"报后一次出现"或"报最后一条"，本段的 `diag.index`
+     *   断言**必红**（退化输入 ② 的 ids = {1,2,3,2} ⇒ 必须报 1，不是 2/3）。 */
+    {
+        /* 退化输入 ①：ids = {5, 7, 7, 5}（两个重复键）⇒ 最早的重复在**下标 0**。
+         *   退化输入 ②：ids = {1, 2, 3, 2}（唯一的重复键）⇒ **首次**出现在下标 1
+         *   ⇒ 必须报 **1**（报 2 或 3 都是错的）。 */
+        const int64_t kIds[2][4] = {
+            { 5, 7, 7, 5 },
+            { 1, 2, 3, 2 },
+        };
+        const int32_t kWantIndex[2] = { 0, 1 };
+        for (int32_t c = 0; c < 2; ++c) {
+            XnProjectOperation ops[4];
+            memset(ops, 0, sizeof(ops));
+            for (int32_t i = 0; i < 4; ++i) {
+                ops[i].structSize = static_cast<int32_t>(sizeof(XnProjectOperation));
+                ops[i].id = kIds[c][i];
+                ops[i].groupId = -1;                 // 无引用（-1 = 无，合法）
+                ops[i].toolId = -1;
+                ops[i].number = i + 1;
+                ops[i].seq = i;
+                ops[i].enabled = 1;
+                ops[i].simulated = 0;
+                ops[i].stockAllow = 0.0;
+                ops[i].strategyVersion = 1;
+                ops[i].strategy = "zlevel";
+                ops[i].comment = nullptr;
+                ops[i].nParams = 0;
+                ops[i].params = nullptr;
+            }
+            XnProject p;
+            memset(&p, 0, sizeof(p));
+            p.structSize = static_cast<int32_t>(sizeof(XnProject));
+            p.meta.structSize = static_cast<int32_t>(sizeof(XnProjectMeta));
+            p.meta.versionMajor = 1;
+            p.meta.versionMinor = 0;
+            p.meta.unit = XN_UNIT_MM;
+            p.meta.feedUnit = XN_UNIT_MM_MIN;
+            p.meta.strategyVersion = 1;
+            p.nOperations = 4;
+            p.operations = ops;
+
+            XnProjectDiag d1;
+            memset(&d1, 0, sizeof(d1));
+            d1.structSize = static_cast<int32_t>(sizeof(XnProjectDiag));
+            XN_CHECK_STATUS_EQ(XnProject_Validate(&p, nullptr, &d1), XN_IO_MALFORMED);
+            XN_CHECK_EQ(d1.fault, XN_IOFAULT_MALFORMED);
+            XN_CHECK_EQ(d1.index, kWantIndex[c]);        // ★ 报出的重复下标（逐位）
+            XN_CHECK_EQ(d1.objectId, kIds[c][kWantIndex[c]]);
+            XN_REQUIRE_TRUE(d1.message != nullptr);
+            XN_CHECK_TRUE(strstr(d1.message, "工序 id 重复") != nullptr);
+
+            /* 确定性（P6）：同一输入两次跑 ⇒ 诊断**逐位相同**。 */
+            XnProjectDiag d2;
+            memset(&d2, 0, sizeof(d2));
+            d2.structSize = static_cast<int32_t>(sizeof(XnProjectDiag));
+            XN_CHECK_STATUS_EQ(XnProject_Validate(&p, nullptr, &d2), XN_IO_MALFORMED);
+            XN_CHECK_TRUE(memcmp(&d1, &d2, sizeof(d1)) == 0);
+
+            /* 失败路径：写端**不改写调用方出参**、**不分配调用方的 Arena**
+             *   （重复扫描的暂存表自带**私有** Arena ⇒ 调用方的 Arena 逐字节不变）。 */
+            XnBytes b;
+            memset(&b, 0x5A, sizeof(b));
+            b.structSize = static_cast<int32_t>(sizeof(XnBytes));
+            b.bytes = 777;                              // 哨兵
+            const XnBytes bBefore = b;
+            const int64_t arenaBefore = XnArena_Bytes(arena);
+            XN_CHECK_STATUS_EQ(XnProject_Write(&p, nullptr, arena, &b), XN_IO_MALFORMED);
+            XN_CHECK_TRUE(memcmp(&b, &bBefore, sizeof(b)) == 0);
+            XN_CHECK_EQ(XnArena_Bytes(arena), arenaBefore);
+        }
+
+        /* 退化输入 ③：刀路的 `operationId` = {10, 20, 10, 20} ⇒ 必须报**下标 0**；
+         *   ④ = {30, 40, 40, 50} ⇒ 唯一的重复键**首次**出现在下标 1 ⇒ 必须报 **1**。 */
+        {
+            const int64_t kPathIds[2][4] = {
+                { 10, 20, 10, 20 },
+                { 30, 40, 40, 50 },
+            };
+            const int32_t kPathWant[2] = { 0, 1 };
+            for (int32_t c = 0; c < 2; ++c) {
+                XnProjectOperation ops[2];
+                memset(ops, 0, sizeof(ops));
+                for (int32_t i = 0; i < 2; ++i) {
+                    ops[i].structSize = static_cast<int32_t>(sizeof(XnProjectOperation));
+                    ops[i].id = 100 + i;              // 工序 id 互不相同（不触发工序族重复）
+                    ops[i].groupId = -1;
+                    ops[i].toolId = -1;
+                    ops[i].number = i + 1;
+                    ops[i].seq = i;
+                    ops[i].enabled = 1;
+                    ops[i].simulated = 0;
+                    ops[i].stockAllow = 0.0;
+                    ops[i].strategyVersion = 1;
+                    ops[i].strategy = "zlevel";
+                    ops[i].comment = nullptr;
+                    ops[i].nParams = 0;
+                    ops[i].params = nullptr;
+                }
+                XnProjectPath paths[4];
+                memset(paths, 0, sizeof(paths));
+                for (int32_t i = 0; i < 4; ++i) {
+                    paths[i].structSize = static_cast<int32_t>(sizeof(XnProjectPath));
+                    paths[i].operationId = kPathIds[c][i];
+                    paths[i].nMoves = 0;
+                    paths[i].cl = nullptr;
+                    paths[i].bytes = 0;
+                    paths[i].crc = 0;
+                }
+                XnProject p;
+                memset(&p, 0, sizeof(p));
+                p.structSize = static_cast<int32_t>(sizeof(XnProject));
+                p.meta.structSize = static_cast<int32_t>(sizeof(XnProjectMeta));
+                p.meta.versionMajor = 1;
+                p.meta.versionMinor = 0;
+                p.meta.unit = XN_UNIT_MM;
+                p.meta.feedUnit = XN_UNIT_MM_MIN;
+                p.meta.strategyVersion = 1;
+                p.nOperations = 2;
+                p.operations = ops;
+                p.nPaths = 4;
+                p.paths = paths;
+
+                XnProjectDiag d;
+                memset(&d, 0, sizeof(d));
+                d.structSize = static_cast<int32_t>(sizeof(XnProjectDiag));
+                XN_CHECK_STATUS_EQ(XnProject_Validate(&p, nullptr, &d), XN_IO_MALFORMED);
+                XN_CHECK_EQ(d.fault, XN_IOFAULT_MALFORMED);
+                XN_CHECK_EQ(d.index, kPathWant[c]);       // ★ 报出的重复下标（逐位）
+                XN_CHECK_EQ(d.objectId, kPathIds[c][kPathWant[c]]);
+                XN_REQUIRE_TRUE(d.message != nullptr);
+                XN_CHECK_TRUE(strstr(d.message, "工序刀路重复") != nullptr);
+            }
+        }
+        XN_NOTE("W232 实测：重复 id / 重复刀路的**报出下标逐位不变**（仍报最早的那个），"
+                "失败路径调用方出参未改写、调用方 Arena 未分配");
     }
 
     XnArena_Destroy(arena);
