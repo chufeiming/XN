@@ -15,12 +15,21 @@
 #   **只登记真正审计并处理完的条目**；不得把全树一次性登记为已审计（那是假绿）
 #   ⇒ 未登记的条目让门禁**如实红着**，作为下一批清零的驱动。
 #
-# ── 当前状态（W103 批次后 = **第三类浮点审计清零**，2026-10-20；**唯一**的实时统计段）──
-#   全树清单 1066 条（64 个公共头 / 117 个含 double 的结构体 / 147 个入参方向入口）
-#   本台账已登记 1024 条（逐条）+ 35 条（族级 / 不可枚举）
+# ── 当前状态（**W225 补最后 2 条后 = 第三类浮点审计清零**，2026-10-22；
+#   **唯一**的实时统计段）──
+#   全树清单 **1088** 条（64 个公共头 / **120** 个含 double 的结构体 /
+#   **157** 个入参方向入口 / 6 条类型别名）
+#   本台账已登记 **1040** 条（逐条）+ 35 条（族级 / 不可枚举）
 #   ⇒ 未审计 **0** 条 + 盲区 **0** 个 ⇒ 待处理 0 条
-#   ⇒ 合计违规 **0** ⇒ 门禁**绿**（此前是**故意红**：未审计即红 ⇒ 驱动清零）
+#   ⇒ 合计违规 **0** ⇒ 门禁**绿**
 #   台账陈旧 0 条 / 坏条目 0 条。
+#   ⚠️⚠️ **「清零」是一次性状态，不是永久属性**（D-143 记的清零只对当刻成立）：
+#   此后清单从 1053 涨到 **1088**（+35）、入口从 146 涨到 **157**（+11）⇒
+#   **W153 新增入口当天就把门禁重新弄红，而无人知晓**（因为它当时**未注册**进
+#   `cmake/XNGates.cmake`）⇒ ⇒ **2026-10-22（D-229）本门禁首次接线**（D-94 ③ 规定的
+#   前置条件「清零到 0 才接进 `cmake/XNGates.cmake`」在 W225 达成）⇒ ⇒
+#   **此后新增浮点承载结构体 / 新增入参方向入口 ⇒ 会自动进清单 ⇒ 门禁当天就会红**
+#   ⇒ ⇒ **本段是「投影」，事实源是门禁的实时统计**（`python3 tools/structfloat.py`）。
 #   ⚠️ 门禁转绿**不是终点而是新常态**：此后任何新增的浮点承载结构体 / 入参
 #   入口都会**自动进清单 ⇒ 自动变红** ⇒ 必须当场审计并登记（D-94 的防新增）。
 #   （下方各批次的"未审计 N 条"是该批次的**历史快照**，不是当前值。）
@@ -1564,3 +1573,5 @@ STRUCTFLOAT | XnSim_CheckGougeEx | XnStockModel.bbMax.z | GUARD | 本入口拿 b
 STRUCTFLOAT | XnSim_CheckGougeEx | XnSimOpts.feedOverride | NA | 本入口只读 opts 的 hits / capHits（Sim.h rev3 头注明写“其余字段忽略”）⇒ 不读该字段 ⇒ 不做跨域校验 | W99 | W99 Sim组
 STRUCTFLOAT | XnSim_CheckGougeEx | XnStockModel.residualVol | NA | 本入口不读该字段（只读包围盒）⇒ 不适用 | W99 | W99 Sim组
 STRUCTFLOAT | XnSim_CheckGougeEx | XnStockModel.removedVol | NA | 本入口不读该字段（只读包围盒）⇒ 不适用 | W99 | W99 Sim组
+STRUCTFLOAT | XnMachine_SetOverride | XnMachineOverride.feedOverride | PRE-EXISTING | 既有守卫已覆盖（处置依据取自实现源码逐行核对，**非**从头文件注释推得）：入口 src/Machine/Machine.cpp:817 的 XnMachine_SetOverride 在内容校验段 src/Machine/Machine.cpp:836-838 判「isfinite(ov->feedOverride) 且 ov->feedOverride > 0.0 两个条件同时成立才继续」（源码原判据写作非有限**或**非正）⇒ NaN/±Inf/0/负数一律 ⇒ XN_BAD_PARAM；错误码取 XN_BAD_PARAM 而非 XN_MACH_TOPO_BAD 的理由：本字段是 W153/D-183 ① 的**新增覆盖**字段（不是「既有守卫已覆盖的字段」）⇒ 判据属**形态非法** ⇒ 与公共头 include/XN/Machine/Machine.h:296-298（形态非法 ⇒ XN_BAD_PARAM）及 :299-302（值非法与既有守卫字段才 ⇒ XN_MACH_TOPO_BAD）的分层口径一致，亦与本入口自身 @retval（include/XN/Machine/Machine.h:347）一致；**两段式**：校验段 src/Machine/Machine.cpp:835-841 两字段**全部**通过后才落笔 src/Machine/Machine.cpp:843-844 ⇒ 失败时机床 feedOverride/rapidOverride **逐字节未改写**（既有用例 tests/Unit/TestEntities.cpp:1110-1135 哨兵 memcmp 取证：NaN/+Inf/-Inf/0/-1 共 10 组非法入参 ⇒ XN_BAD_PARAM 且两倍率逐位仍为 0.5/0.25）；合法值生效（tests/Unit/TestEntities.cpp:1091-1100 写 0.5/0.25 ⇒ 读回逐位相同）；判别性实测（变异已复原，src/Machine/Machine.cpp 逐字节还原 sha256 5cf809ad6a53a7cfa2c1c51991f7c19e7cda2d16d5aea963dbf3ef639f766e59）：把 :836 的判据放宽成恒真（永不拒）⇒ Unit.MachineChainConsistency 转红 failed=16（红在 :1129 状态断言与 :1133 逐字节未改写断言） | W225 | W225 Machine组
+STRUCTFLOAT | XnMachine_SetOverride | XnMachineOverride.rapidOverride | PRE-EXISTING | 既有守卫已覆盖（处置依据取自实现源码逐行核对，**非**从头文件注释推得）：入口 src/Machine/Machine.cpp:817 的 XnMachine_SetOverride 在内容校验段 src/Machine/Machine.cpp:839-841 判「isfinite(ov->rapidOverride) 且 ov->rapidOverride > 0.0 两个条件同时成立才继续」（源码原判据写作非有限**或**非正）⇒ NaN/±Inf/0/负数一律 ⇒ XN_BAD_PARAM；错误码取 XN_BAD_PARAM 而非 XN_MACH_TOPO_BAD 的理由：本字段是 W153/D-183 ① 的**新增覆盖**字段（不是「既有守卫已覆盖的字段」）⇒ 判据属**形态非法** ⇒ 与公共头 include/XN/Machine/Machine.h:296-298（形态非法 ⇒ XN_BAD_PARAM）及 :299-302（值非法与既有守卫字段才 ⇒ XN_MACH_TOPO_BAD）的分层口径一致，亦与本入口自身 @retval（include/XN/Machine/Machine.h:347）一致；**本字段的守卫同时承担「两段式不写半个字段」的语义**：rapidOverride 判据位于 feedOverride 判据之后（:836 ⇒ :839）且两段皆过才落笔 src/Machine/Machine.cpp:843-844 ⇒ feedOverride 合法而 rapidOverride 非法时**不得**写进半个字段（既有用例 tests/Unit/TestEntities.cpp:1116-1120 的 {0.5,0} 与 {0.5,NaN} 两组 + :1130-1134 哨兵 memcmp 取证 ⇒ XN_BAD_PARAM 且两倍率逐位仍为 0.5/0.25）；合法值生效（tests/Unit/TestEntities.cpp:1091-1100 写 0.5/0.25 ⇒ 读回逐位相同）；判别性实测（变异已复原，src/Machine/Machine.cpp 逐字节还原 sha256 5cf809ad6a53a7cfa2c1c51991f7c19e7cda2d16d5aea963dbf3ef639f766e59）：把 :839 的判据放宽成恒真（永不拒）⇒ Unit.MachineChainConsistency 转红 failed=11（红在 :1129 状态断言与 :1134 逐字节未改写断言） | W225 | W225 Machine组
