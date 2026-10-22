@@ -136,6 +136,7 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev22 **W224：文本缓冲的**分配足迹**钉死**（容量策略回归判据）——并入既有用例
  *      2026-10-22  rev21 **W219：块摘要存储的**分配足迹**钉死**（容量策略回归判据）——并入既有用例
  *      2026-10-22  rev20 **W216：词条计数的边界口径**（计数与渲染**同源**）——并入既有用例
  *      2026-10-21  rev19 **W183：偏置非零 ⇒ 一条 WARN 诊断**（D-203 的门面侧）
@@ -204,6 +205,22 @@
 //
 //  **不指向别的文件**：本段是**同一文件内**的细节正本（"集中文档"方案已否）。
 // ─────────────────────────────────────────────────────────────────────────────
+//
+// **rev22 / 2026-10-22** —— 残补（该条**独有**的事实；**原措辞逐字保留**）：
+//   2026-10-22  rev22 **W224：文本缓冲的**分配足迹**钉死**（容量策略回归判据）——
+//   并入既有用例 `Unit.PostNcOutput`（**未新增用例名**；清单在
+//   `tests/Framework/TestMain.cpp`），补 ⑰.8 段：① 文本缓冲改**分段链式**
+//   （**零搬迁**）后，其**分配次数**与**分配字节数**用 Arena 的**确定性**计数
+//   （`XnArena_Count` / `XnArena_Bytes`）**钉死**（**机器无关**）；② 钉的四件事：
+//   文本缓冲**分段链式**、**首段容量 4096 字节**、段容量**几何级数**（每段 **×2**
+//   ⇒ 第 2 段 = 8192 字节）、交出视图前**物化**一份连续副本（`长度 + 1` 字节）；
+//   ③ 三个场景（C：1366 块 = **4098 字节** ⇒ **跨段** ⇒ 文本 2 笔 / 12288 B
+//   ＋ 摘要 3 笔 / 21504 B ＋ 物化 1 笔 / 4099 B ⇒ 合计 **6 笔 / 37891 B**；
+//   D：300 块 = 900 字节 ⇒ **单段** ⇒ `Finish` **零额外分配**（前后同款
+//   3 笔 / 13312 B）；E：单段与跨段的文本**前缀逐字节相同**）⇒ **跨段**与**单段**
+//   两路都被钉住；④ **⑰.7 段的期望值一字未改**（文本首段容量仍是 4096 字节 ⇒
+//   那两场景的文本仍是**单段** ⇒ 分配次数与字节数**逐条同款** ⇒ **不是放宽**）。
+//   **既有断言一条未改**。
 //
 // **rev21 / 2026-10-22** —— 残补（该条**独有**的事实；**原措辞逐字保留**）：
 //   2026-10-22  rev21 **W219：块摘要存储的**分配足迹**钉死**（容量策略回归判据）——
@@ -5115,8 +5132,13 @@ XN_TEST(Unit, PostNcOutput)
          * 分配）；基线取 `XnNcWriter_Create` **之后**（写出器本体那 1 笔不计）。
          * **文本侧固定**：块用**整块文本**（`text` = "N1"，2 字节）且写出选项
          * `lineNumbers = -1`（**不输出 N 块号**）⇒ 每行恒为 **3 字节**（"N1\n"）
-         * ⇒ 256 块 = 768 B、300 块 = 900 B ⇒ 文本缓冲恒为**首块 4096 字节**
-         * （**1 笔**）⇒ 文本侧两场景**完全同款** ⇒ 差额只反映摘要存储。 */
+         * ⇒ 256 块 = 768 B、300 块 = 900 B ⇒ 文本缓冲恒为**首段 4096 字节**
+         * （**1 笔**）⇒ 文本侧两场景**完全同款** ⇒ 差额只反映摘要存储。
+         * ★ **W224 后本段的期望值一字未改**：文本缓冲改**分段链式**后，**首段容量
+         *   仍是 4096 字节**（与改前的初始容量**同款** ⇒ 小规模程序**不退化**）
+         *   ⇒ 这两场景的文本仍是**单段**（768 / 900 B < 4096）⇒ 分配次数与字节数
+         *   **逐条同款** ⇒ 本段**不必**更新期望值（**不是**放宽：判据照旧精确）。
+         *   文本侧的**跨段**情形由 **⑰.8 段**另钉。 */
         {
             XnNcWriterOpts wo;
             memset(&wo, 0, sizeof(wo));
@@ -5190,6 +5212,144 @@ XN_TEST(Unit, PostNcOutput)
                     XN_CHECK_EQ(infos[i].wordCount, 0);     // 整块文本 ⇒ 0
                 }
                 XnArena_Destroy(aB);
+            }
+        }
+
+        /* ── ⑰.8 **文本缓冲的分配足迹**（W224：容量策略**钉死**为回归判据）──────────
+         *
+         * **为什么钉它**：与 ⑰.7 **同款**理由——NC 文本是**逐块追加**的字节流 ⇒
+         * 它的**内存足迹**＝"文本总量 × 倍增的冗余" ⇒ 这是**唯一**能把它压下来的
+         * 地方 ⇒ W216 起「分配次数／字节数」已被登记为**回归判据**（D-221）⇒
+         * 改容量策略**必须**同步更新期望值并**说明原因**，**不许**删掉或放宽。
+         *
+         * **钉的四件事**（**机器无关**：Arena 的分配次数与字节数是**确定性**的）：
+         * ① 文本缓冲改**分段链式**（**零搬迁**）；② **首段容量 4096 字节**（与改前
+         * 的初始容量**同款** ⇒ 小规模程序**不退化**）；③ 段容量**几何级数**（每段
+         * **×2**）⇒ 第 2 段 = 8192 字节；④ 交出视图前**物化**一份连续副本
+         * （尺寸口径 `长度 + 1` 字节，与改前**同款**）⇒ **跨段**时必然多这一笔。
+         *
+         * **场景 C（跨段）**：1366 块 × 3 字节 = **4098 字节**文本 ⇒ 首段（4096）
+         * 写满 ⇒ spill 进第 2 段（8192）⇒ 文本侧 **2 笔 / 12288 字节**；摘要侧
+         * 1366 条 ⇒ 3 段（256 + 512 + 1024）× 12 = **21504 字节 / 3 笔**；
+         * `Finish` 的连续化 ⇒ **1 笔 / 4099 字节** ⇒ 合计 **6 笔 / 37891 字节**。
+         *
+         * **场景 D（单段零拷贝）**：300 块 = 900 字节（**只占首段**）⇒ `Finish` 的
+         * 连续化**原地补 NUL** ⇒ **零额外分配** ⇒ `Finish` **前后**的分配次数与
+         * 字节数**完全相同**（3 笔 / 13312 字节，与 ⑰.7 场景 B 同款）⇒ 证明
+         * "小规模程序零拷贝、零额外分配"这条性质被**钉住**（不是"碰巧如此"）。
+         *
+         * **场景 E（语义等价）**：同一段文本在**单段**（300 块）与**跨段**（1366 块）
+         * 两种情形下，物化出的文本**前缀必须逐字节相同**、且 1366 块的全文必须**逐
+         * 字节等于**期望的 "N1\n" × 1366 ⇒ 证明分段拼接**不丢字节、不重字节、
+         * 不错位**（**宿主可见的文本语义不变**）。 */
+        {
+            XnNcWriterOpts wo;
+            memset(&wo, 0, sizeof(wo));
+            wo.structSize = static_cast<int32_t>(sizeof(XnNcWriterOpts));
+            wo.lineNumbers = -1;                 // 不输出 N 块号 ⇒ 每行恒 3 字节
+            XnNcBlock blkTxt;
+            memset(&blkTxt, 0, sizeof(blkTxt));
+            blkTxt.structSize = static_cast<int32_t>(sizeof(XnNcBlock));
+            blkTxt.event = XN_EV_CUT_BEGIN;
+            blkTxt.flags = 0;
+            blkTxt.nWords = 0;
+            blkTxt.text = "N1";
+            blkTxt.textLen = 2;
+
+            /* ── 场景 C：1366 块（**跨段**：4098 字节 > 首段 4096）───────────── */
+            {
+                XnArena* aC = nullptr;
+                XN_CHECK_STATUS(XnArena_Create(&aC, nullptr));
+                XN_REQUIRE_TRUE(aC != nullptr);
+                XnNcWriter* wC = nullptr;
+                XN_CHECK_STATUS(XnNcWriter_Create(aC, &wC));
+                XN_REQUIRE_TRUE(wC != nullptr);
+                const int64_t baseCnt = XnArena_Count(aC);
+                const int64_t baseBytes = XnArena_Bytes(aC);
+                XN_CHECK_STATUS(XnNcWriter_Begin(wC, fanuc, &wo));
+                for (int32_t i = 0; i < 1366; ++i) {
+                    XN_CHECK_STATUS(XnNcWriter_Append(wC, &blkTxt, nullptr));
+                }
+                /* 分配次数：文本**两段** 2 笔 + 摘要**三段** 3 笔 = **5 笔**。 */
+                XN_CHECK_EQ(XnArena_Count(aC) - baseCnt, 5);
+                /* 分配字节：文本 (4096 + 8192) + 摘要 (256+512+1024)×12 = 33792。 */
+                XN_CHECK_EQ(XnArena_Bytes(aC) - baseBytes, 12288 + 21504);
+                XnNcText txtC;
+                memset(&txtC, 0, sizeof(txtC));
+                txtC.structSize = static_cast<int32_t>(sizeof(XnNcText));
+                XN_CHECK_STATUS(XnNcWriter_Finish(wC, &txtC));
+                /* `Finish` 的连续化多一笔：4098 + 1 = **4099 字节** ⇒ 合计 6 笔。 */
+                XN_CHECK_EQ(XnArena_Count(aC) - baseCnt, 6);
+                XN_CHECK_EQ(XnArena_Bytes(aC) - baseBytes,
+                            12288 + 21504 + 4099);
+                /* 宿主可见的文本：长度、内容、NUL 结尾（公共头**不变量**）。 */
+                XN_CHECK_EQ(txtC.bytes, 4098);
+                XN_REQUIRE_TRUE(txtC.text != nullptr);
+                XN_CHECK_EQ(txtC.text[4098], '\0');
+                char expect[1366 * 3];
+                for (int32_t i = 0; i < 1366; ++i) {
+                    expect[3 * i + 0] = 'N';
+                    expect[3 * i + 1] = '1';
+                    expect[3 * i + 2] = '\n';
+                }
+                XN_CHECK_EQ(memcmp(txtC.text, expect, sizeof(expect)), 0);
+                XnArena_Destroy(aC);
+            }
+
+            /* ── 场景 D：300 块（**单段**）⇒ `Finish` **零额外分配** ──────────── */
+            {
+                XnArena* aD = nullptr;
+                XN_CHECK_STATUS(XnArena_Create(&aD, nullptr));
+                XN_REQUIRE_TRUE(aD != nullptr);
+                XnNcWriter* wD = nullptr;
+                XN_CHECK_STATUS(XnNcWriter_Create(aD, &wD));
+                XN_REQUIRE_TRUE(wD != nullptr);
+                const int64_t baseCnt = XnArena_Count(aD);
+                const int64_t baseBytes = XnArena_Bytes(aD);
+                XN_CHECK_STATUS(XnNcWriter_Begin(wD, fanuc, &wo));
+                for (int32_t i = 0; i < 300; ++i) {
+                    XN_CHECK_STATUS(XnNcWriter_Append(wD, &blkTxt, nullptr));
+                }
+                XnNcText txtD;
+                memset(&txtD, 0, sizeof(txtD));
+                txtD.structSize = static_cast<int32_t>(sizeof(XnNcText));
+                XN_CHECK_STATUS(XnNcWriter_Finish(wD, &txtD));
+                /* 单段且有余量 ⇒ 原地补 NUL ⇒ **零额外分配**（与 ⑰.7 场景 B 同款）。 */
+                XN_CHECK_EQ(XnArena_Count(aD) - baseCnt, 3);
+                XN_CHECK_EQ(XnArena_Bytes(aD) - baseBytes, 4096 + (256 + 512) * 12);
+                XN_CHECK_EQ(txtD.bytes, 900);
+                XN_REQUIRE_TRUE(txtD.text != nullptr);
+                XN_CHECK_EQ(txtD.text[900], '\0');
+                XnArena_Destroy(aD);
+            }
+
+            /* ── 场景 E：**单段**与**跨段**的文本**前缀逐字节相同** ───────────── */
+            {
+                XnArena* aE = nullptr;
+                XN_CHECK_STATUS(XnArena_Create(&aE, nullptr));
+                XN_REQUIRE_TRUE(aE != nullptr);
+                XnNcWriter* wE = nullptr;
+                XN_CHECK_STATUS(XnNcWriter_Create(aE, &wE));
+                XN_REQUIRE_TRUE(wE != nullptr);
+                XN_CHECK_STATUS(XnNcWriter_Begin(wE, fanuc, &wo));
+                for (int32_t i = 0; i < 300; ++i) {
+                    XN_CHECK_STATUS(XnNcWriter_Append(wE, &blkTxt, nullptr));
+                }
+                XnNcText txtE;
+                memset(&txtE, 0, sizeof(txtE));
+                txtE.structSize = static_cast<int32_t>(sizeof(XnNcText));
+                XN_CHECK_STATUS(XnNcWriter_Finish(wE, &txtE));
+                XN_REQUIRE_TRUE(txtE.text != nullptr);
+                XN_CHECK_EQ(txtE.bytes, 900);
+                /* 300 块（单段）的文本必须与 ⑰.7 场景 B 的期望逐字节相同。 */
+                char expect300[300 * 3];
+                for (int32_t i = 0; i < 300; ++i) {
+                    expect300[3 * i + 0] = 'N';
+                    expect300[3 * i + 1] = '1';
+                    expect300[3 * i + 2] = '\n';
+                }
+                XN_CHECK_EQ(memcmp(txtE.text, expect300, sizeof(expect300)), 0);
+                XnArena_Destroy(aE);
             }
         }
     }

@@ -58,6 +58,21 @@
  *      逐条逐字节同款**（取出时按公共布局展开：`structSize` 恒为
  *      `sizeof(XnNcBlockInfo)`、`blockNo` 为块流内 0 起连续序号）。
  *
+ *      **文本缓冲的存放方式**（rev13，W224）：NC 文本是**逐块追加**的字节流 ⇒
+ *      它的**内存足迹**＝"文本总量 × 倍增的冗余"。改前本层用**一块连续数组**、
+ *      **按 2 倍增长**：① 每次扩容都要**整份 `memcpy` 搬迁**；② 倍增的"历代和"
+ *      ＝**约 2 倍**最终容量，而 Arena **无单块释放** ⇒ 旧代**全部留存** ⇒
+ *      **4.19 MB 的累计流量只装下 1.27 MB 的文本**（缓冲占用**远大于**实际文本
+ *      量）；③ 每次扩容都是一笔**大额**分配 ⇒ 分配次数与缺页双涨。改后：
+ *      **分段链式 + 几何级数**（首段 4096 字节、每段 ×2）⇒ ① **零搬迁**（段满即
+ *      开新段，**旧段原地留用**）；② **段和** ≈ **1.6 倍**实文本（改前的累计 ≈
+ *      **3.3 倍**）＋ 末尾物化 1.0 倍 ⇒ **合计 ≈ 2.6 倍**（改前 3.3 倍）⇒ 缓冲
+ *      占用**贴近**实际文本量。**代价与处置**：分段后文本**不再连续**，而
+ *      `XnNcText::text` 是 **`const char*` 借用视图**（公共头冻结 ⇒ **零 ABI**
+ *      ⇒ 不可改成分段视图）⇒ 交出视图前**物化**一份连续副本；**单段且有余量**
+ *      ⇒ **原地补 NUL**（**零拷贝、零额外分配**）⇒ **小规模程序与改前逐字节
+ *      同款**。**宿主看到的文本逐字节同款**（长度、内容、NUL 结尾均不变）。
+ *
  *      **块的字数组缺失 ⇒ 响亮失败**（rev7，W138）：`Append` 此前**只查**形参为
  *      NULL 与 `structSize` 不符 ⇒ 块的 `nWords > 0` 而 `words == nullptr` 时，
  *      渲染层（`RenderBlockTo` 的 `&b->words[i]`）**解引用空指针** ⇒ **宿主可
@@ -116,6 +131,21 @@
  *  线程:   ctx-confined（写出器实例由调用方独占；方言表只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev13 **W224：文本缓冲的**存放方式**改造**（P6 零输出变更）
+ *                    ——① 文本缓冲由"**一块连续数组 + 按 2 倍增长 + 整份搬迁**"改为
+ *                    "**分段链式 + 几何级数**"（首段 4096 字节、每段 ×2 ⇒ 段数
+ *                    O(log 字节数)）⇒ **零搬迁**、**段和** ≈ **1.6 倍**实文本
+ *                    （改前累计 ≈ **3.3 倍**：4.19 MB / 1.27 MB）＋ 末尾物化 1.0 倍
+ *                    ⇒ **合计 ≈ 2.6 倍**（改前 3.3 倍）；② 因
+ *                    `XnNcText::text` 是 **`const char*` 借用视图**（公共头冻结 ⇒
+ *                    **零 ABI**）⇒ 交出视图前**物化**一份连续副本（尺寸口径
+ *                    `长度 + 1`，与改前**同款**）；**单段且有余量** ⇒ **原地补 NUL**
+ *                    （**零拷贝、零额外分配** ⇒ 小规模程序与改前**逐字节同款**）。
+ *                    **语义逐条不变**：NC 产出**逐字节不变**；`bytes` 与实际长度
+ *                    一致、文本以 NUL 结尾（公共头**不变量**不动）；**失败路径
+ *                    不改写调用方出参**（物化失败 ⇒ `XN_OOM` 且 `*out` 未改写）；
+ *                    **检查顺序不动**（不可表达 ⇒ 超长 ⇒ 分配 ⇒ 落笔 ⇒ 记摘要）。
+ *                    **零 ABI**：公共头**一字未动**。
  *      2026-10-22  rev12 **W219：块摘要存储的**存放方式**改造**（P6 零输出变更）
  *                    ——① 内部记录由**公共结构体**（20 字节）改为**紧凑记录**
  *                    （12 字节：只存随块变化的 `event` / `flags` / `wordCount`；
@@ -280,6 +310,36 @@ constexpr int32_t kInfoMaxSegs = 32;
 /// 的初始容量（32 条）同一量级 ⇒ **小规模不退化**。
 constexpr int64_t kInfoFirstSeg = 256;
 
+/// 文本缓冲的**一段**（段内连续；段间由写出器的段表串联 ⇒ **不搬迁**）。
+struct XnNcTextSeg {
+    char*   data;   ///< 本段字节区（Arena 分配；零初始化）
+    int64_t used;   ///< 本段**已用**字节数
+    int64_t cap;    ///< 本段容量（字节）
+};
+
+/// 文本缓冲**首段**容量（字节；W224）：**与改前的初始容量同款**（4096 字节）⇒
+/// 小规模程序（文本 ≤ 4 KB）的分配足迹**逐字节同款**（1 笔 4096 B）⇒ 不退化。
+constexpr int64_t kTextFirstSeg = 4096;
+
+/// 文本段容量的**几何级数**（W224）：每段 **×2**（与**块摘要存储**同款：每段翻倍）。
+///
+/// @note **为什么 ×2 就够、且是唯一"跨规模档都不亏"的选择**（实测见报告）：
+///       ① **倍增的"历代和"**＝`4096 × (2^m − 1)`（m ＝ 代数）⇒ 连续数组的**累计
+///       分配**是**最终容量的 2 倍**；改成分段链式后累计＝`4096 × (2^n − 1)`
+///       （n ＝ 段数）⇒ **整整省掉一代**（那一代＝最终容量）⇒ 这才是"倍增搬迁"
+///       改造的**主要来源**；② 末尾的**连续化拷贝**要付 `长度 + 1` 字节 ⇒ 净收益
+///       ＝「末代容量 − 文本长度」⇒ **恒 ≥ 0**（末代容量 ∈ (长度, 2×长度]）⇒
+///       **任何规模档都不比改前更差**；③ 底数**取 2**（不取 3/4）⇒ 实测三个规模档
+///       （small/medium/large）**全部下降**（底数 3 ⇒ small 与 large 两档**反升**）
+///       ⇒ **底数是本波最敏感的参数 ⇒ 由实测选定，不靠估计**。
+constexpr int64_t kTextSegFactor = 2;
+
+/// 文本段表上界（W224）：32 段 × 几何级数 ⇒ 文本上界 ≈
+/// `4096 × (2^32 − 1)` ≈ 1.76e13 字节 ⇒ **远超任何真实 NC 程序的规模**
+/// ⇒ 上界**实际不可达**；真到了上界 ⇒ `XN_OOM`（与 Arena 耗尽**同款**的失败码
+/// ⇒ **不新造码**、**不新造语义**）。
+constexpr int32_t kTextMaxSegs = 32;
+
 /// 写出器本体（不透明类型 `XnNcWriter` 的私有布局；公共头只前置声明）
 struct XnNcWriter {
     XnArena*              arena;    ///< 所属 Arena
@@ -290,9 +350,11 @@ struct XnNcWriter {
     int32_t               noStart;  ///< 块号起始值
     int32_t               noStep;   ///< 块号增量
     int32_t               metric;   ///< 1 = 公制（0 = 英制，换算只在此发生）
-    char*                 buf;      ///< 文本缓冲（Arena 分配；扩容时旧块随 Arena 释放）
-    int64_t               cap;      ///< 缓冲容量
-    int64_t               len;      ///< 已用长度
+    XnNcTextSeg           textSegs[kTextMaxSegs]; ///< 文本缓冲**段表**（几何级数 ⇒ 段数 O(log 字节数)）
+    int32_t               nTextSegs;             ///< 已开段数
+    int32_t               textCur;               ///< 当前写入段下标（段满即开新段 ⇒ 恒 < nTextSegs）
+    int64_t               textLen;               ///< 已写文本总字节数（= 各段 used 之和）
+    const char*           textView;              ///< 宿主可见的**连续**文本（`Finish` 时确定；借用视图）
     int32_t               nBlocks;  ///< 已写块数
     int32_t               nLines;   ///< 已写行数
     int32_t               begun;    ///< 是否已 Begin
@@ -305,7 +367,8 @@ struct XnNcWriter {
 namespace {
 
 // ── 常量 ────────────────────────────────────────────────────────────────
-constexpr int64_t kChunkData = 4096;   ///< 文本缓冲初始容量（字节）
+// ★ 文本缓冲的初始容量**不再本地定义**：W224 起它由**文本段表**的
+//   `kTextFirstSeg`（文件上方，与段表同处）承担 ⇒ **只有一份**。
 constexpr int32_t kMaxWords = 48;      ///< 单块最大词数（防御上限）
 // ★ 小数位上下限**不再本地定义**：它们与定点量化、生效 decimals 的算式同属
 //   `<Post/Format.h>`（层内内部头）⇒ **只有一份** ⇒ 两侧**不可能**漂移。
@@ -555,42 +618,132 @@ int32_t IsLengthWord(const XnDialectWord& w) {
 
 // ── 文本缓冲管理 ────────────────────────────────────────────────────────
 
-/// 确保文本缓冲容量足够（按 2 倍增长；旧块随 Arena 整体释放）。
+/// 开一个新的文本段（**几何级数**：首段 `kTextFirstSeg` 字节、其后每段 ×2）。
 /// @return XN_OK / XN_OOM
-XnStatus EnsureCapacity(XnNcWriter* w, int64_t need) {
-    if (need <= w->cap) {
-        return XN_OK;
+///
+/// @note **W224**：改前是"**一块连续数组 + 按 2 倍增长**"⇒ 每次扩容都要
+///       **整份 `memcpy` 搬迁**⇒ ① 累计分配字节＝倍增的"历代和"＝**约 2 倍**
+///       最终容量（4 KB+8 KB+…+2 MB ＝ 4.19 MB，而实文本仅 1.27 MB ⇒ **缓冲
+///       占用远大于实际文本量**）；② 每次扩容都是一笔**大额**分配（⇒ 新开 Arena
+///       块 ⇒ 分配次数与缺页双涨）；③ 搬迁＝反复**读旧写新**。
+///       改后：**段表 + 几何级数**（首段 `kTextFirstSeg` 字节、每段 ×2）⇒
+///       ① **零搬迁**（段满即开新段，**旧段原地留用**）；② **段和** ≈ **1.6 倍**
+///       实文本（改前累计 ≈ **3.3 倍**：4.19 MB / 1.27 MB）＋ 末尾物化 1.0 倍
+///       ⇒ **合计 ≈ 2.6 倍**（改前 3.3 倍）。
+/// @note **失败契约不变**：Arena 分配失败 ⇒ `XN_OOM`，且**一个字节都不写**
+///       （既有输出逐字节不变，也不留"写了块却没文本"的半截状态）。
+XnStatus OpenTextSegment(XnNcWriter* w) {
+    if (w->nTextSegs >= kTextMaxSegs) {
+        return XN_OOM;                  // 段表上界（几何级数 ⇒ 实际不可达）
     }
-    int64_t ncap = (w->cap > 0) ? (w->cap * 2) : kChunkData;
-    while (ncap < need) {
-        ncap *= 2;
-    }
-    char* nb = nullptr;
-    XnStatus st = XnArena_Alloc(w->arena, ncap, 16,
-                                 reinterpret_cast<void**>(&nb));
+    // 新段容量＝**几何级数**：首段 `kTextFirstSeg`，其后每段 ×2。
+    const int64_t cap = (w->nTextSegs == 0)
+                      ? kTextFirstSeg
+                      : (w->textSegs[w->nTextSegs - 1].cap * kTextSegFactor);
+    char* data = nullptr;
+    XnStatus st = XnArena_Alloc(w->arena, cap, 16,
+                                 reinterpret_cast<void**>(&data));
     if (!XN_SUCCEEDED(st)) {
         return st;
     }
-    if ((w->buf != nullptr) && (w->len > 0)) {
-        memcpy(nb, w->buf, static_cast<size_t>(w->len));
-    }
-    w->buf = nb;
-    w->cap = ncap;
+    XnNcTextSeg& seg = w->textSegs[w->nTextSegs];
+    seg.data = data;
+    seg.used = 0;
+    seg.cap = cap;
+    ++w->nTextSegs;
     return XN_OK;
 }
 
-/// 向文本缓冲追加字节。
+/// 确保文本缓冲能再放下 `len` 字节（**分段链式**；段满才开新段）。
+/// @return XN_OK / XN_OOM
+///
+/// @note **"先备后写"**：需要的**新段全部先分配**（失败 ⇒ `XN_OOM`）**再落笔**
+///       ⇒ 失败时**一个字节都不写**（与改前 `EnsureCapacity` 同款：改前也是
+///       "先扩容成功、再 memcpy"）。
+/// @note **跨段可 spill**：当前段的**剩余**空间先被用满，**再**写进新段 ⇒ 除
+///       **末段**外，每段都是**满的** ⇒ 累计分配 ≈ 实文本（而非"每段都浪费尾巴"）。
+XnStatus EnsureTextCapacity(XnNcWriter* w, int64_t len) {
+    int64_t avail = 0;
+    if (w->nTextSegs > 0) {
+        const XnNcTextSeg& seg = w->textSegs[w->textCur];
+        avail = seg.cap - seg.used;
+    }
+    while (avail < len) {
+        XnStatus st = OpenTextSegment(w);
+        if (!XN_SUCCEEDED(st)) {
+            return st;                  // 一个字节都不写
+        }
+        avail += w->textSegs[w->nTextSegs - 1].cap;
+    }
+    return XN_OK;
+}
+
+/// 向文本缓冲追加字节（**跨段**：当前段写满后 spill 进下一段）。
 /// @return XN_OK / XN_OOM
 XnStatus BufferAppend(XnNcWriter* w, const char* data, int64_t len) {
     if (len <= 0) {
         return XN_OK;
     }
-    XnStatus st = EnsureCapacity(w, w->len + len + 1);
+    XnStatus st = EnsureTextCapacity(w, len);
     if (!XN_SUCCEEDED(st)) {
         return st;
     }
-    memcpy(w->buf + w->len, data, static_cast<size_t>(len));
-    w->len += len;
+    int64_t off = 0;
+    int32_t idx = w->textCur;
+    while (off < len) {
+        XnNcTextSeg& seg = w->textSegs[idx];
+        if (seg.used >= seg.cap) {      // 当前段已满 ⇒ 跳到下一段（已备好）
+            ++idx;
+            continue;
+        }
+        const int64_t room = seg.cap - seg.used;
+        const int64_t n = (room < (len - off)) ? room : (len - off);
+        memcpy(seg.data + seg.used, data + off, static_cast<size_t>(n));
+        seg.used += n;
+        off += n;
+    }
+    w->textCur = idx;
+    w->textLen += len;
+    return XN_OK;
+}
+
+/// 把分段文本**连续化**（宿主可见的 `text` 是**连续**的借用视图 ⇒ 必须有一段
+/// 连续内存）。
+/// @return XN_OK / XN_OOM
+///
+/// @note **W224**：分段链式的**代价**是"文本不再连续"⇒ 而 `XnNcText::text` 是
+///       **`const char*` 借用视图**（公共头冻结 ⇒ **零 ABI** ⇒ 不能改成段表）
+///       ⇒ 必须在交出视图前**物化**一份连续副本（**长度 + 1**：与改前
+///       `EnsureCapacity(w->len + 1)` **同款**的尺寸口径）。
+/// @note **小规模零拷贝**：文本**只占一段**且该段**有余量**（`used < cap`）⇒
+///       原地补 NUL 即可（**零额外分配、零拷贝**）⇒ 与改前**逐字节同款**。
+/// @note **失败契约不变**：Arena 分配失败 ⇒ `XN_OOM`，且**不改写调用方出参**
+///       （`Finish` 在物化失败时**直接返回**，`*out` 逐字节未改写）。
+XnStatus MaterializeText(XnNcWriter* w) {
+    const int64_t len = w->textLen;
+    if ((w->nTextSegs == 1) && (w->textSegs[0].used < w->textSegs[0].cap)) {
+        w->textSegs[0].data[len] = '\0';       // 原地补 NUL（零拷贝）
+        w->textView = w->textSegs[0].data;
+        return XN_OK;
+    }
+    char* dst = nullptr;
+    XnStatus st = XnArena_Alloc(w->arena, len + 1, 16,
+                                 reinterpret_cast<void**>(&dst));
+    if (!XN_SUCCEEDED(st)) {
+        return st;
+    }
+    int64_t off = 0;
+    for (int32_t i = 0; (i < w->nTextSegs) && (off < len); ++i) {
+        const XnNcTextSeg& seg = w->textSegs[i];
+        int64_t n = seg.used;
+        if (n > (len - off)) {
+            n = len - off;
+        }
+        memcpy(dst + off, seg.data, static_cast<size_t>(n));
+        off += n;
+    }
+    dst[len] = '\0';
+    w->textView = dst;
     return XN_OK;
 }
 
@@ -1124,9 +1277,10 @@ extern "C" XnStatus XnNcWriter_Create(XnArena* arena, XnNcWriter** out) {
     w->noStart = 1;
     w->noStep = 1;
     w->metric = 1;
-    w->buf = nullptr;
-    w->cap = 0;
-    w->len = 0;
+    w->nTextSegs = 0;
+    w->textCur = 0;
+    w->textLen = 0;
+    w->textView = nullptr;
     w->nBlocks = 0;
     w->nLines = 0;
     w->begun = 0;
@@ -1352,16 +1506,15 @@ extern "C" XnStatus XnNcWriter_Finish(XnNcWriter* w, XnNcText* out) {
     if ((w->begun == 0) || (w->finished != 0)) {
         return XN_BAD_PARAM;
     }
-    XnStatus st = EnsureCapacity(w, w->len + 1);
+    XnStatus st = MaterializeText(w);
     if (!XN_SUCCEEDED(st)) {
-        return st;
+        return st;                        // 失败不改写 *out（既有失败契约）
     }
-    w->buf[w->len] = '\0';
     out->nBlocks = w->nBlocks;
     out->nLines = w->nLines;
     out->reserved0 = 0;
-    out->bytes = w->len;
-    out->text = w->buf;
+    out->bytes = w->textLen;
+    out->text = w->textView;
     w->finished = 1;
     return XN_OK;
 }
