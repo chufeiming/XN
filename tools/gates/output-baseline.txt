@@ -1,0 +1,25 @@
+# XN 输出基线（W240 / P3）——「逐字节不变」类断言的机器检查
+#
+# ── 格式（7 段，缺一即判红；与 tools/deadopts-bless.txt 同形）───────────────
+#   OUTPUT | <对象> | <sha256> | <字节数> | <理由> | <轮次> | <负责人>
+#   <对象> := demo_stdout | nc:<filename>
+#   <sha256> := **归一化后**内容的 sha256（归一化规则见 tools/output_baseline.py
+#               顶部「归一化规则」一节，共 5 条：N1..N5）
+#   <字节数> := **归一化后**的字节数
+#
+# ── 采集命令（机器生成，不手写）──────────────────────────────────────────────
+#   python3 tools/output_baseline.py --demo <builddir>/bin/xn_demo \
+#       --write-baseline tools/output-baseline.txt
+#   ⇒ 该命令跑 xn_demo **两遍**（cwd = 系统临时目录 ⇒ 不改源码树），把 stdout 与
+#     `artifacts/nc/*.nc` 逐个归一化后取 sha256 写入本文件。
+#
+# ── 纪律 ─────────────────────────────────────────────────────────────────────
+#   ① **改基线必须同时改代码**（或说明为何改）：本文件是「行为保持型优化」的
+#      **唯一硬证据** ⇒ 随手改基线 = 亲手拆掉证据。
+#   ② **产物集合变化（多/少一个 .nc）即判红** ⇒ 那是**行为变化**，须显式重采。
+#   ③ 本文件**只由工具写出**，不手改。
+
+OUTPUT | demo_stdout | 55a930001171afb9f2d08261bd03130fd9ce2ab44c7b46ec197d6a9b70f7845a | 10176 | demo 端到端 stdout（台账「逐字节不变」断言的判据对象） | W240 | 工具组
+OUTPUT | nc:xn_demo_full.nc | 798c2680a05abd30159862425e0178efc6546f9c0831f5aecbe6f9e2e8afb0f5 | 502 | demo 产出的 NC 程序（G8 的被测对象） | W240 | 工具组
+OUTPUT | nc:xn_demo_modal.nc | f1fd14876bb1088901309c28f000bacb7c66866a2c0266408abb309b94e3dfaf | 339 | demo 产出的 NC 程序（G8 的被测对象） | W240 | 工具组
+OUTPUT | nc:xn_demo_multistation.nc | afa19ffc7acfd14245b2ab19dc2053b4054cbce1b418f2739788a0a1b81a595d | 184 | demo 产出的 NC 程序（G8 的被测对象） | W240 | 工具组

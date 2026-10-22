@@ -1,0 +1,58 @@
+# XN 门禁注册表冻结清单（tools/gates/gatereg.py 读取）
+#
+# ── 这份清单是「门禁注册表」的唯一事实源 ─────────────────────────────────────
+#   台账 6520：「**门禁『不见了』比『门禁红了』更危险**」；
+#   台账 6521：收口纪律「必须显式核对测试清单（`ctest -N`），不能只看『全绿』」。
+#   ⇒ 这条纪律此前**纯人工** ⇒ 本清单由 `tools/gatereg.py` 逐项核对。
+#
+# ── 格式（缺一即判红；与 tools/deadopts-bless.txt 同形："裸条目进不来"）──────
+#   GATE     | <TEST 名> | <SCRIPT> | <理由> | <轮次> | <负责人>      （6 段）
+#   BASELINE | <仓库相对路径> | <理由> | <轮次> | <负责人>             （5 段）
+#   **一行一条，不得折行**。理由/轮次/负责人三项缺一即判红。
+#
+# ── 纪律 ─────────────────────────────────────────────────────────────────────
+#   ① **登记即冻结**：新增/删除/改名任何一条 `xn_add_gate`，**必须**同时改这份清单，
+#      并在台账里登记理由 ⇒ 「悄悄少一道门禁」会当场判红。
+#   ② **不许手工删条目求绿**：门禁失效的正确处置是**修门禁**，不是改清单。
+#   ③ **BASELINE 行必须与 `CMakeLists.txt` 的变量指向一致**（`XN_ABI_BASELINE` /
+#      `XN_BENCH_BASELINE`）——基线改名 ⇒ 变量改指 ⇒ 清单对不上 ⇒ 判红
+#      ⇒ **堵住「基线改名 ⇒ 门禁静默摘除」那条洞**（`XNGates.cmake:105` 的
+#      `NOT EXISTS` 分支）。
+#   ④ 本清单**不**包含「哪些门禁在哪种构型下注册」的细节：`abi` 与 `benchgate`
+#      是**条件注册**（基线存在 / release 构型），但**注册块必须存在**⇒
+#      块数与登记数必须相等。
+# ── 当前状态（负责人登记 / D-243；W240 / P1 首次登记）──────────────────────
+#   `cmake/XNGates.cmake` 实有 **22** 个 `xn_add_gate(` 块（dev 构型注册 **23** 项
+#   ctest：21 门禁 − `benchgate`（仅 release）+ `xn_tests` + `xn_tests_list`）。#   ⚠️ **构型差异说明**：dev 构型下 `benchgate` 的注册条件不满足 ⇒ 该块**仍在文件里**
+#   （本清单按**文件里的块**登记）但**不产生 ctest 项** ⇒ dev 构型 ctest 项数
+#   少于 release。本清单核对的是**注册块**，不是**某次运行的 ctest 项数**
+#   （后者会随构型变 ⇒ 不能当冻结基准）。
+#   ⚠️ **ctest 项数不是本清单的比对对象**（会随构型与工具增删变）⇒ ⇒ **台账里
+#      「ctest 13/13」这类断言从此不得写死项数**（负责人 D-241 ② 已立此纪律）。
+# ── 门禁块清单（22 条，顺序与文件内一致）──────────────────────────────────
+GATE | xn_gate_depscan | depscan.py | G4 依赖只向下（层间非法依赖判红） | W240 | 工具组
+GATE | xn_gate_plancheck | plancheck.py | G4 盒式头/扇出/include 守卫 | W240 | 工具组
+GATE | xn_gate_lint | lint.py | G3 静态检查（注释/裸分配/异常/行长/覆盖率） | W240 | 工具组
+GATE | xn_gate_abi | abi.py | G5 ABI 快照冻结（零漂移；条件注册：基线存在） | W240 | 工具组
+GATE | xn_gate_bench | benchgate.py | G6 性能回归 >15% 判红（条件注册：release） | W240 | 工具组
+GATE | xn_gate_ghostapi | ghostapi.py | 幽灵 API（公共头有声明、src/ 无实现） | W240 | 工具组
+GATE | xn_gate_deadopts | deadopts.py | 死选项（写了从不读的字段/形参） | W240 | 工具组
+GATE | xn_gate_ncsyntax | ncsyntax.py | G8 NC 语义（对产物二次解析，模态/圆弧） | W240 | 工具组
+GATE | xn_gate_contract_check | contract_check.py | GC 契约交叉校验（主判据） | W240 | 工具组
+GATE | xn_gate_contract_check_selftest | contract_check.py | GC 契约交叉校验（鉴别力护栏） | W240 | 工具组
+GATE | xn_gate_structfloat | structfloat.py | GD 结构体承载浮点的入参审计（主判据） | W240 | 工具组
+GATE | xn_gate_structfloat_selftest | structfloat.py | GD 结构体承载浮点的入参审计（鉴别力护栏） | W240 | 工具组
+GATE | xn_gate_depscan_selftest | depscan.py | 十工具自测接线：依赖只向下判据的鉴别力护栏 | W240 | 工具组
+GATE | xn_gate_plancheck_selftest | plancheck.py | 十工具自测接线：结构判据的鉴别力护栏 | W240 | 工具组
+GATE | xn_gate_lint_selftest | lint.py | 十工具自测接线：静态判据的鉴别力护栏 | W240 | 工具组
+GATE | xn_gate_ghostapi_selftest | ghostapi.py | 十工具自测接线：幽灵 API 判据的鉴别力护栏 | W240 | 工具组
+GATE | xn_gate_deadopts_selftest | deadopts.py | 十工具自测接线：死选项判据的鉴别力护栏 | W240 | 工具组
+GATE | xn_gate_ncsyntax_selftest | ncsyntax.py | 十工具自测接线：NC 语义判据的鉴别力护栏 | W240 | 工具组
+GATE | xn_gate_abi_selftest | abi.py | 十工具自测接线：ABI 判据的鉴别力护栏 | W240 | 工具组
+GATE | xn_gate_benchgate_selftest | benchgate.py | 十工具自测接线：性能判据的鉴别力护栏（该工具无 --root 参数） | W240 | 工具组
+GATE | xn_gate_gatereg | gates/gatereg.py | GE 门禁注册表自检（堵「门禁不见了」；本块自身亦登记） | W240 | 工具组
+GATE | xn_gate_output_baseline | gates/output_baseline.py | GF 输出产物逐字节基线（归一化 5 条；非确定性判红） | W240 | 工具组
+#
+# ── 基线文件清单（2 条；被门禁当作「不注册」条件的文件必须在此登记）──────────
+BASELINE | docs/ABI/XN_0.2.0-abi.txt | G5 的 ABI 快照基线（改名即判红） | W240 | 工具组
+BASELINE | docs/BENCH/baseline-medium.json | G6 的性能基线（改名即判红） | W240 | 工具组

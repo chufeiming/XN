@@ -44,6 +44,32 @@
 #      ★ 与 `contract_check` 同样的登记方式：**不设"台账文件存在才注册"的条件**
 #        （门禁"不见了"比"门禁红了"更危险，D-161 ②）⇒ 直接注册。
 #
+# 2026-10-23  rev3  （W240 / D-243）**新增 10 个门禁块** ＋ **注册表自检** ＋ **输出基线**。
+#      ① **十工具自测全部接线**（8 块）：此前 10 个工具里只有 contract_check 与
+#         structfloat 的自测进了 ctest ⇒ 另 8 台工具的**判据退化完全不可见** ⇒
+#         而「判据退化 ⇒ 主判据恒绿 ⇒ 门禁假绿」正是 D-169 ④ 当初修 contract_check
+#         的**全部动机** ⇒ 同样的洞在另外 8 个工具上原样开着 ⇒ ⇒ 本波把它们全部接线。
+#         ⚠️ **benchgate 没有 `--root` 参数**（实测带上 ⇒ argparse 报错 rc=2 ⇒ 该项恒红）
+#           ⇒ 该块**只传 `--selftest`**。
+#         ⚠️ **abi 的 `--root` 取 `include/XN`**（与主判据一致）。
+#      ② **GE 门禁注册表自检**（1 块，`tools/gates/gatereg.py`）：把本文件的
+#         `xn_add_gate(` 块与冻结清单 `tools/gates/gatereg-expect.txt` **双向逐项比对**
+#         ⇒ 「门禁不见了」与「未登记的门禁」**都判红**；并核对每个 SCRIPT 与每个
+#         基线文件**存在** ⇒ ⇒ 堵住台账 6520「**门禁『不见了』比『门禁红了』更危险**」
+#         这条**至今纯人工**的纪律。★ **本块自身也登记在清单里** ⇒ 自洽。
+#      ③ **GF 输出产物逐字节基线**（1 块，`tools/gates/output_baseline.py`）：
+#         把「demo stdout 逐字节不变」这类断言（台账里出现 118 次、此前**无任何
+#         机器检查**）接上机器检查 ⇒ 归一化 5 条（N1 CRLF→LF／N2 仓库根→`<ROOT>`／
+#         N3 构建目录→`<BUILD>`／N4 ISO 时间戳→`<TS>`／N5 日期→`<DATE>`）后取 sha256
+#         与冻结基线 `tools/gates/output-baseline.txt` 比对；**非确定性 ⇒ 判红**。
+#         ★ 与 `CMakeLists.txt` 里「demo 不进任何门禁」的旧决策**抵触** ⇒ 负责人已裁定
+#         **允许注册**（理由：该旧决策的理由是「demo 是活证据、不是量具」；而本波给出了
+#         归一化规则 ＋ 冻结基线 ＋ 非确定性自检 ⇒ demo **已经是可比的确定性产物** ⇒
+#         旧理由不再成立）⇒ **原决策文本在 `CMakeLists.txt` 处按「订正」形式保留作考古线索**。
+#         ★ **纪律**：demo 输出**故意变更**时，必须**在同一个提交里**重拍基线
+#         （`tools/gates/output-baseline.txt` 随行为变更一起提交）⇒ ⇒ 变更因此变成
+#         **显式的**，而不是静默的 ⇒ **不得**先改行为、事后补基线。
+#
 set(XN_TOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tools")
 
 # ── 门禁辅助函数 ────────────────────────────────────────────────────────────
@@ -115,7 +141,13 @@ endif()
 
 # ── G6 性能门禁 ─────────────────────────────────────────────────────────────
 # 只在 release 构型下有效：dev 构型的耗时数字无意义，比对它是噪声。
-if(XN_BUILD_TYPE_LOWER STREQUAL "release" AND EXISTS "${XN_BENCH_BASELINE}")
+# ⚠️ **订正（2026-10-23，负责人 D-246 独立复验时实测发现）**：原条件只判
+#   「release 构型」＋「基线文件存在」，**没有判 `xn_bench` 目标是否存在** ⇒
+#   ⇒ **Release ＋ `XN_BUILD_BENCH=OFF` 的构型在 CMake generate 阶段就失败**：
+#   `Error evaluating generator expression: $<TARGET_FILE:xn_bench>`（实测）。
+#   ⇒ ⇒ 也就是说台账里「Release 构型可编译」这条断言**只在 bench 开着时成立**。
+#   ⇒ 修法：**同时**判 `TARGET xn_bench` ⇒ 目标不存在 ⇒ 如实登记为跳过（不是失败）。
+if(XN_BUILD_TYPE_LOWER STREQUAL "release" AND EXISTS "${XN_BENCH_BASELINE}" AND TARGET xn_bench)
     xn_add_gate(
         NAME    benchgate
         SCRIPT  benchgate.py
@@ -195,6 +227,98 @@ xn_add_gate(
     SCRIPT  structfloat.py
     TEST    xn_gate_structfloat_selftest
     ARGS    --selftest --root "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# ── 十工具自测全部接线（W240 / P2）────────────────────────────────────────────
+# ★ 为什么必须：10 个工具里只有 contract_check / structfloat 的自测进了 ctest
+#   ⇒ 另 8 台工具的**判据退化完全不可见**。而「判据退化 ⇒ 主判据恒绿 ⇒ 门禁假绿」
+#   正是 D-169 ④ 当初修 contract_check 的**全部动机** ⇒ 同样的洞在另外 8 个工具上
+#   原样开着 ⇒ ⇒ 本波全部接线。
+# ★ 每一项的判据 = 该工具自带的正反例组：任一组不满足 ⇒ 非零退出 ⇒ 红。
+# ★ 八项全部：只读仓库、不依赖网络、不写主树（实测：10 台自测跑完 git status 无变化）。
+xn_add_gate(
+    NAME    depscan_selftest
+    SCRIPT  depscan.py
+    TEST    xn_gate_depscan_selftest
+    ARGS    --selftest --root "${CMAKE_CURRENT_SOURCE_DIR}")
+
+xn_add_gate(
+    NAME    plancheck_selftest
+    SCRIPT  plancheck.py
+    TEST    xn_gate_plancheck_selftest
+    ARGS    --selftest --root "${CMAKE_CURRENT_SOURCE_DIR}")
+
+xn_add_gate(
+    NAME    lint_selftest
+    SCRIPT  lint.py
+    TEST    xn_gate_lint_selftest
+    ARGS    --selftest --root "${CMAKE_CURRENT_SOURCE_DIR}")
+
+xn_add_gate(
+    NAME    ghostapi_selftest
+    SCRIPT  ghostapi.py
+    TEST    xn_gate_ghostapi_selftest
+    ARGS    --selftest --root "${CMAKE_CURRENT_SOURCE_DIR}")
+
+xn_add_gate(
+    NAME    deadopts_selftest
+    SCRIPT  deadopts.py
+    TEST    xn_gate_deadopts_selftest
+    ARGS    --selftest --root "${CMAKE_CURRENT_SOURCE_DIR}")
+
+xn_add_gate(
+    NAME    ncsyntax_selftest
+    SCRIPT  ncsyntax.py
+    TEST    xn_gate_ncsyntax_selftest
+    ARGS    --selftest --root "${CMAKE_CURRENT_SOURCE_DIR}")
+
+xn_add_gate(
+    NAME    abi_selftest
+    SCRIPT  abi.py
+    TEST    xn_gate_abi_selftest
+    ARGS    --selftest --root "${CMAKE_CURRENT_SOURCE_DIR}/include/XN")
+
+# ⚠️ benchgate **没有 --root 参数**（tools/benchgate.py 的 argparse 里不存在）⇒
+#   带上它 ⇒ argparse 报错 **rc=2** ⇒ 该项**恒红** ⇒ 实测反证见波次报告。
+#   ⇒ 本项**只传 --selftest**（其自测是「自造数据驱动，非真实 xn_bench」⇒ 不依赖构建产物）。
+xn_add_gate(
+    NAME    benchgate_selftest
+    SCRIPT  benchgate.py
+    TEST    xn_gate_benchgate_selftest
+    ARGS    --selftest)
+
+# ── GE 门禁注册表自检（W240 / P1）─────────────────────────────────────────────
+# ★ 堵台账 6520「**门禁『不见了』比『门禁红了』更危险**」＋ 6521「必须显式核对测试
+#   清单（`ctest -N`），不能只看『全绿』」—— 这条纪律此前**纯人工**。
+#   判据：与冻结清单 `tools/gates/gatereg-expect.txt` **双向逐项比对**（按 TEST 名）：
+#   期望有而实际无 ⇒「门禁不见了」⇒ 红；实际有而期望无 ⇒「未登记的门禁」⇒ 红；
+#   同名但 SCRIPT 不同 ⇒ 红；块数 ≠ 登记数 ⇒ 红；任一 SCRIPT 文件缺失 ⇒ 红；
+#   任一基线文件缺失 ⇒ 红。
+# ★ **本块自身也登记在清单里** ⇒ 清单与文件自洽（自登记不是特例）。
+# ★ 不设"清单文件存在才注册"的条件（工具被挪走时门禁会静默消失 ⇒ 那正是本门禁要堵的洞）。
+xn_add_gate(
+    NAME    gatereg
+    SCRIPT  gates/gatereg.py
+    TEST    xn_gate_gatereg
+    ARGS    --root "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# ── GF 输出产物逐字节基线（W240 / P3）────────────────────────────────────────
+# ★ 为什么必须有：台账里「demo stdout 逐字节不变」这类断言出现 **118** 次，且被
+#   D-221 ② 当作**行为保持型优化的唯一硬证据**；但此前 `git grep` 只在台账自身命中
+#   ⇒ 代码／测试／工具**零命中** ⇒ 这条「证据」**没有任何机器检查**。
+# ★ 归一化 5 条（N1 CRLF→LF／N2 仓库根→`<ROOT>`／N3 构建目录→`<BUILD>`／
+#   N4 ISO 时间戳→`<TS>`／N5 日期→`<DATE>`）⇒ 机器相关串不进哈希。
+# ★ **非确定性 ⇒ 判红**（同一产物两遍哈希不同 ⇒ 判红，不静默跳过）。
+# ★ **纪律**：demo 输出**故意变更**时，必须**在同一个提交里**重拍基线 ⇒ 变更因此
+#   变成**显式的**；**不得**先改行为、事后补基线。
+if(TARGET xn_demo)
+    xn_add_gate(
+        NAME    output_baseline
+        SCRIPT  gates/output_baseline.py
+        TEST    xn_gate_output_baseline
+        ARGS    --demo "$<TARGET_FILE:xn_demo>" --root "${CMAKE_CURRENT_SOURCE_DIR}")
+else()
+    message(STATUS "XN GF：demo 目标不存在，跳过输出基线门禁（跳过是设计行为，非失败）")
+endif()
 
 # ── 汇总未落地门禁 ──────────────────────────────────────────────────────────
 get_property(_pending GLOBAL PROPERTY XN_PENDING_GATES)

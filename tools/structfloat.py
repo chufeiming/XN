@@ -123,6 +123,18 @@
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev4  **「重复键＝坏条目」死规则修复**（W240 / P5）：查表键与写表键
+ *                   **不同形** ⇒ 恒不命中 ⇒ 台账纪律「重复键＝坏条目」**当前无有效守门**。
+ *                   机理：原 `:631` 查**裸 `key`**（`结构体.字段`），而 `:634` 写
+ *                   **`f"{entry}|{key}"`**（入口 + 键）⇒ 两种键永不相等 ⇒ **两条完全
+ *                   相同的登记不会被判为坏条目**（W238 实测：table=1 条 / bad=0 条）。
+ *                   ⇒ 修法：查表键改为与写表键**同形**（`f"{entry}|{key}"`）——台账
+ *                   条目的身份就是**「入口 + 键」双键**（与 rev3 的陈旧判定同口径）。
+ *                   ⚠️ **为什么不是裸键**：真实台账 1040 行里裸键重复 **234** 种、双键
+ *                   重复 **0** 种 ⇒ 若误用裸键判据，真实台账会凭空多出 234 种误报 ⇒
+ *                   ⇒ 必须同时钉住**阴性对照**（不同入口同字段**不得**误报）。
+ *                   ⇒ `--selftest` 补 **2 项**（同键重复**必须**报坏条目 + 不同入口同
+ *                   字段**不得**误报）⇒ `--selftest` 14 项全绿（RC=0）。
  *      2026-10-20  rev3  **出参方向判据修复 + 陈旧判定改双键**（D-136）：① **入参
  *                   方向要求指针深度恰为 1**——`const Xxx**` 是**出参方向**（被调方
  *                   写 `*out = …`，不读 `Xxx` 的字段）⇒ 旧判据（只看类型名前缀）
@@ -628,10 +640,18 @@ def load_ledger(path: Path) -> Tuple[Dict[str, str], Dict[str, str], List[str]]:
         if not entry or not key or not reason or not rnd or not owner:
             bad.append(f"{path.as_posix()}:{ln}: 台账条目缺入口/键/理由/轮次/负责人")
             continue
-        if key in table:
-            bad.append(f"{path.as_posix()}:{ln}: 键 `{key}` 重复登记")
+        # **rev4（W240 / P5）**：查表键必须与**写表键同形**（`f"{entry}|{key}"`）。
+        # 原实现查的是**裸 `key`**（`结构体.字段`），而写表用的是**双键**
+        # （`入口|结构体.字段`）⇒ 两种键**永不相等** ⇒ 查表**恒不命中** ⇒
+        # 台账纪律「重复键＝坏条目」**从来没有生效过**（W238 实测：两条完全相同的
+        # 登记 ⇒ table 1 条 / bad 0 条 ⇒ 门禁仍绿）。
+        # ⇒ 台账条目的身份是**「入口 + 键」双键**（与 rev3 的陈旧判定同一口径：
+        # 同一结构体的**另一个**入口还在枚举 ⇒ 不是重复）。
+        _dup_key = f"{entry}|{key}"
+        if _dup_key in table:
+            bad.append(f"{path.as_posix()}:{ln}: 键 `{_dup_key}` 重复登记")
             continue
-        table[f"{entry}|{key}"] = disp
+        table[_dup_key] = disp
     return table, family, bad
 
 
@@ -858,6 +878,11 @@ def selftest() -> int:
     **五组正反例**：① 别名字段**应当**进清单；② 别名链**应当**解到最终类型；
     ③ 别名成环**不得**挂死/无限递归（**必须终止**）；④ 基础类型别名**不得**产生
     浮点字段；⑤ **有结构体定义**的 typedef **仍**按结构体展开（不得被误判成别名）。
+
+    **rev4（W240 / P5）追加第 6 组**：台账「重复键＝坏条目」判据。该判据此前是
+    **死规则**（查表键与写表键不同形 ⇒ 恒不命中 ⇒ 重复登记**永远不判红**）⇒ 必须
+    用合成台账把**两侧**都钉住：⑦ 同入口同键重复 ⇒ **必须**报坏条目；⑧ 不同入口
+    同字段 ⇒ **不得**误报。
     """
     bad = 0
 
@@ -933,10 +958,43 @@ def selftest() -> int:
         resolve_alias("C", {"C": ("D", "h.h"), "D": ("E", "h.h")}) == ("E", "h.h"),
         "别名链未传递到最终类型")
 
+    # ── **rev4（W240 / P5）**：台账「重复键＝坏条目」判据 ──────────────────────
+    # 这条判据此前是**死规则**（查表键与写表键不同形 ⇒ 恒不命中 ⇒ 重复登记永远
+    # 不会被判红）⇒ 必须钉住**两侧**：
+    #   ⑦ **正例**：两条**完全相同**的登记（同入口 + 同键）⇒ **必须**报为坏条目。
+    #   ⑧ **阴性对照**：**不同入口** + **同一字段** ⇒ **不得**误报——台账条目的
+    #     身份是「入口 + 键」**双键**；真实台账裸键重复 **234** 种、双键重复
+    #     **0** 种 ⇒ 若误用裸键判据，真实台账会凭空多出 234 种误报 ⇒ 阴性对照
+    #     是**必须**的（否则"把死规则改成另一条错规则"也算通过）。
+    with tempfile.TemporaryDirectory(prefix="xn_sf_dup_") as td:
+        led = Path(td) / "ledger.txt"
+        # ⑦ 正例：同入口 + 同键（处置/理由不同 ⇒ 仍是**重复登记**）
+        led.write_text(
+            "STRUCTFLOAT | XnT7_Take | XnDupHolder.v.x | GUARD | 理由甲 | W240 | 甲\n"
+            "STRUCTFLOAT | XnT7_Take | XnDupHolder.v.x | PRE-EXISTING | 理由乙 | W240 | 乙\n",
+            encoding="utf-8")
+        t_dup, _f_dup, b_dup = load_ledger(led)
+        # ⑧ 阴性对照：不同入口 + 同一字段 ⇒ 两个**不同**的条目
+        led.write_text(
+            "STRUCTFLOAT | XnT7_Take | XnDupHolder.v.x | GUARD | 理由甲 | W240 | 甲\n"
+            "STRUCTFLOAT | XnT8_Take | XnDupHolder.v.x | GUARD | 理由丙 | W240 | 丙\n",
+            encoding="utf-8")
+        t_two, _f_two, b_two = load_ledger(led)
+
+    chk("⑦ 同入口同键重复登记必须判为坏条目（正例）",
+        len(b_dup) == 1 and "重复登记" in b_dup[0] and len(t_dup) == 1,
+        f"期望 1 条坏条目 + 保留 1 条登记，实得 bad={len(b_dup)} 条 / table={len(t_dup)} 条"
+        f"（坏条目={b_dup}）")
+    chk("⑧ 不同入口同字段不得误报（阴性对照）",
+        len(b_two) == 0 and len(t_two) == 2,
+        f"期望 0 条坏条目 + 2 条登记，实得 bad={len(b_two)} 条 / table={len(t_two)} 条"
+        f"（坏条目={b_two}）")
+
     if bad:
         print(f"selftest FAILED: {bad} 项失败")
         return 1
-    print(f"selftest OK: 类型别名判据 5 组正反例 + 3 项解析器判据全部命中预期"
+    print(f"selftest OK: 类型别名判据 5 组正反例 + 3 项解析器判据"
+          f" + 台账重复键判据 2 项全部命中预期"
           f"（成环夹具枚举耗时 {elapsed:.3f}s）")
     return 0
 
