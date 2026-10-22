@@ -32,7 +32,12 @@ set(XN_VERSION_MINOR ${PROJECT_VERSION_MINOR})
 set(XN_VERSION_PATCH ${PROJECT_VERSION_PATCH})
 set(XN_VERSION "${XN_VERSION_MAJOR}.${XN_VERSION_MINOR}.${XN_VERSION_PATCH}")
 set(XN_ABI_BASELINE "${CMAKE_CURRENT_SOURCE_DIR}/docs/ABI/XN_${XN_VERSION}-abi.txt")
-set(XN_BENCH_BASELINE "${CMAKE_CURRENT_SOURCE_DIR}/docs/BENCH/current-bench.txt")
+# G6 性能门禁的基线：**JSON**（`tools/benchgate.py` 只认 `schema: xn-bench-baseline/1`）。
+# ⚠️ 原先指向 `docs/BENCH/current-bench.txt`（一份 txt 模板）⇒ 门禁在 release 下**照常注册**
+#    （注册条件只是「文件存在」）却**读不了基线** ⇒ 必然 rc=2 判红（D-215 ②）。
+#    那份模板是**死设计分支**：它自称由 `benchgate.py --accept` 写入，而**该参数并不存在**
+#    （工具只有 `--write-baseline`）⇒ 已删除 ⇒ **机器可读的基线只留一个来源**。
+set(XN_BENCH_BASELINE "${CMAKE_CURRENT_SOURCE_DIR}/docs/BENCH/baseline-medium.json")
 
 # ── 构型判定 ────────────────────────────────────────────────────────────────
 string(TOLOWER "${CMAKE_BUILD_TYPE}" XN_BUILD_TYPE_LOWER)
