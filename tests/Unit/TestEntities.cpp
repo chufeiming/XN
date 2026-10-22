@@ -38,6 +38,17 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev5  W214（D-217 ③）：并入**建机期校验两个洞**的行为断言
+ *                    （**并入既有用例** `Unit.MachineChainConsistency`，不新增用例名）：
+ *                    ① **跨平移块**的两根旋转轴平行 ⇒ `XN_MACH_TOPO_BAD`
+ *                    （C4 的取值范围由「相邻」扩到「链内任意两根」⇒ 退化机床
+ *                    建不出来；否则 56/56 目标报 `XN_MACH_LIMIT`——**误导为
+ *                    「超行程」，实为拓扑坏**）＋ **合法回归**：同样的跨平移块
+ *                    布局、旋转轴**不平行**时 T-H / H-T 仍建机成功（不误杀）；
+ *                    ② **构型—链一致性**：`MIXED` 恰 3 根、`MILLTURN` 恰 2 根
+ *                    旋转关节 ⇒ 少/多一律 `XN_MACH_TOPO_BAD` ⇒ **建机期契约
+ *                    ＝ 求解期契约** ⇒ 造不出**僵尸机床**（建机过、求解恒
+ *                    `XN_MACH_TOPO_BAD`）。**失败路径不改写句柄出参**照旧断言。
  *      2026-10-20  rev4  W82：并入 L5 Setup 子层的"**结构体承载浮点**"非有限拒绝
  *                    断言（D-94 第三类；**并入既有用例**，不新增用例名）：①
  *                    `XnSetup_Create` 的毛坯尺寸 `+Inf` ⇒ `XN_BAD_PARAM`、`NaN` ⇒
@@ -851,6 +862,124 @@ XN_TEST(Unit, MachineChainConsistency)
     h = kHandleSentinel;
     XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &parallelAxes, &h), XN_MACH_TOPO_BAD);
     XN_CHECK_EQ(h, kHandleSentinel);
+
+    /* ── W214（缺陷①）：**跨平移块**的两根旋转轴平行 ⇒ 同样拒绝 ────────────
+     * 防的回归：C4 的原实现只比 `joints[i-1]` 与 `joints[i]`（**相邻**）⇒ 两根
+     * 旋转轴**被平移块隔开**时不相邻 ⇒ 判据**不触发** ⇒ 退化机床**建得出来**
+     * ⇒ 建成后 56/56 个目标报 `XN_MACH_LIMIT`（**误导为「超行程」，实为拓扑
+     * 坏**）。实测（W213 探针 `build/wave/w207/probe2.out` 的 P4）：TT2（相邻）
+     * 建机 `XN_MACH_TOPO_BAD` ✓、**TH2（跨平移块）建机 `XN_OK` ✗** ⇒ 56 目标
+     * `OK=0 XN_MACH_LIMIT=56`。
+     * ⚠️ **判据范围**：C4 的语义是「两根旋转轴平行 ⇒ 双轴锁死构型子集」，该
+     * 语义与两根轴**是否相邻无关** ⇒ 判据扩到「链内任意两根旋转轴」。 */
+    {
+        /* T-H（台头）：两根旋转轴一前一后夹住平移块（[旋X][移][移][移][旋Y]）。 */
+        XnMachineOpts straddleParallel = th;
+        straddleParallel.chain.joints[4] =
+            MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);   // 与 joints[0] 同向 ⇒ 平行
+        h = kHandleSentinel;
+        XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &straddleParallel, &h),
+                           XN_MACH_TOPO_BAD);
+        XN_CHECK_EQ(h, kHandleSentinel);
+
+        /* H-T（头台）：同一条链、换 `kin` ⇒ **同样**必须被拒（判据不按构型分叉）。 */
+        XnMachineOpts htParallel = straddleParallel;
+        htParallel.chain.kin = XN_KIN_HEAD_TABLE;
+        h = kHandleSentinel;
+        XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &htParallel, &h), XN_MACH_TOPO_BAD);
+        XN_CHECK_EQ(h, kHandleSentinel);
+
+        /* **合法回归（不得误杀）**：同样的跨平移块布局、但两根旋转轴**不平行**
+         * ⇒ 仍必须建机成功（T-H 与 H-T 两个「平移块前后各一个」的构型）。 */
+        h = kHandleSentinel;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &th, &h));
+        XN_REQUIRE_TRUE(XnHandle_Valid(h) != 0);
+        XnMachineOpts ht = th;
+        ht.chain.kin = XN_KIN_HEAD_TABLE;
+        ht.name = "W214_HT_5AXIS";
+        h = kHandleSentinel;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &ht, &h));
+        XN_REQUIRE_TRUE(XnHandle_Valid(h) != 0);
+    }
+
+    /* ── W214（缺陷②）：**建机期**的构型契约必须与**求解期**一致 ────────────
+     * 防的回归：建机期放行 `MIXED` / `MILLTURN` 的 1..3 根旋转关节，而求解期
+     * 要求**恰好 3 根**（`XnIk_RotMixed`）／**恰好 2 根**（`XnIk_RotMillTurn`）
+     * ⇒ ⇒ **建机过、求解恒 `XN_MACH_TOPO_BAD`** ⇒ 造出**僵尸机床**。
+     * 实测（W213 探针 P5）：MIXED nRot=1/2、MILLTURN nRot=1/3 建机 `XN_OK` ⇒
+     * 求解 56/56 报 `XN_MACH_TOPO_BAD`。
+     * **依据**：09 篇 §4.6（MIXED ＝ 3 根旋转轴解 2 维约束、冗余 1 维）／
+     * §4.7（MILLTURN ＝ 折叠 `C_lock` 后退化为两旋转闭式）＝ 冻结头的**不变式**
+     * 「链中旋转轴的数量与位置须与 `chain.kin` 声明的构型一致」。 */
+    {
+        /* MIXED：3 根旋转关节（头 + 台 + 附加轴）⇒ 合法，必须建机成功。 */
+        XnMachineOpts mixed3 = BaseMachineOpts();
+        mixed3.chain.nJoints = 6;
+        mixed3.chain.joints[0] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+        mixed3.chain.joints[1] = MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);
+        mixed3.chain.joints[2] = MakeJoint(XN_JOINT_ROTARY, 0.0, 0.0, 1.0, -120.0, 120.0);
+        mixed3.chain.joints[3] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+        mixed3.chain.joints[4] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+        mixed3.chain.joints[5] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+        mixed3.chain.kin = XN_KIN_MIXED;
+        h = kHandleSentinel;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &mixed3, &h));
+        XN_REQUIRE_TRUE(XnHandle_Valid(h) != 0);
+
+        /* MIXED：2 根 / 1 根旋转关节 ⇒ 与声明构型不符 ⇒ 拒绝（错误码沿用
+         * `XN_MACH_TOPO_BAD`，失败路径不改写句柄出参）。 */
+        XnMachineOpts mixed2 = mixed3;
+        mixed2.chain.nJoints = 5;
+        mixed2.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+        h = kHandleSentinel;
+        XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &mixed2, &h), XN_MACH_TOPO_BAD);
+        XN_CHECK_EQ(h, kHandleSentinel);
+
+        XnMachineOpts mixed1 = mixed2;
+        mixed1.chain.nJoints = 4;
+        mixed1.chain.joints[1] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+        h = kHandleSentinel;
+        XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &mixed1, &h), XN_MACH_TOPO_BAD);
+        XN_CHECK_EQ(h, kHandleSentinel);
+
+        /* MILLTURN：2 根旋转关节（主轴索引轴 + 摆轴）⇒ 合法，必须建机成功。 */
+        XnMachineOpts millturn2 = BaseMachineOpts();
+        millturn2.chain.nJoints = 5;
+        millturn2.chain.joints[0] = MakeJoint(XN_JOINT_ROTARY, 0.0, 0.0, 1.0, -120.0, 120.0);
+        millturn2.chain.joints[1] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+        millturn2.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+        millturn2.chain.joints[3] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+        millturn2.chain.joints[4] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+        millturn2.chain.kin = XN_KIN_MILLTURN;
+        h = kHandleSentinel;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &millturn2, &h));
+        XN_REQUIRE_TRUE(XnHandle_Valid(h) != 0);
+
+        /* MILLTURN：1 根 / 3 根旋转关节 ⇒ 与声明构型不符 ⇒ 拒绝。 */
+        XnMachineOpts millturn1 = millturn2;
+        millturn1.chain.nJoints = 4;
+        millturn1.chain.joints[1] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+        h = kHandleSentinel;
+        XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &millturn1, &h), XN_MACH_TOPO_BAD);
+        XN_CHECK_EQ(h, kHandleSentinel);
+
+        XnMachineOpts millturn3 = millturn2;
+        millturn3.chain.nJoints = 6;
+        /* ⚠️ **6 个关节必须逐个填齐**：`millturn2` 只有 5 个 ⇒ 沿用它的 `joints[5]`
+         * 会是 `BaseMachineOpts` 的**零值**（`type` ＝ LINEAR ＋ `dir` ＝ 零向量）
+         * ⇒ 会被**零向量平移轴**的既有守卫拦下 ⇒ 本断言就会**因错误的原因**通过
+         * （变异树实测抓到：修 MILLTURN 判据时这条断言**没有变红**）⇒ ⇒ 这里
+         * 把 3 根旋转轴（Z / Y / X）与 3 根平移轴（X / Y / Z）**显式写全**。 */
+        millturn3.chain.joints[0] = MakeJoint(XN_JOINT_ROTARY, 0.0, 0.0, 1.0, -120.0, 120.0);
+        millturn3.chain.joints[1] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+        millturn3.chain.joints[2] = MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);
+        millturn3.chain.joints[3] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+        millturn3.chain.joints[4] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+        millturn3.chain.joints[5] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+        h = kHandleSentinel;
+        XN_CHECK_STATUS_EQ(XnMachine_Create(fx.id, &millturn3, &h), XN_MACH_TOPO_BAD);
+        XN_CHECK_EQ(h, kHandleSentinel);
+    }
 
     /* 旋转轴轴向未单位化 ⇒ 拒绝（非单位化的轴向会让 IK 解出错误的旋转角）。 */
     XnMachineOpts unnormalized = tt;
