@@ -142,6 +142,20 @@
  *  线程:   ctx-confined（数据；说明文本侧表在引擎级共享，初始化期写、运行期读写）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev16 W210：补 `XnWorkflow_Evaluate` 的**条件维度枚举值域守卫**——
+ *                     `conds[i].cond.dim` 是**宿主可写**的公共枚举字段（条件表由
+ *                     **调用方**给出）⇒ 域外取值**一读即 UB**（D-109 ③）⇒ 本入口
+ *                     在**任何读取之前**按位取值（`sEnumRaw`）并判域，域外 ⇒
+ *                     `XN_BAD_PARAM`（**只报错、绝不修正**）；置于**任何落笔之前**
+ *                     ⇒ 失败时 `*out` 逐字节未改写；合法入参逐位不变。
+ *                     本文件 **4 处读点**（`:1038` / `:1044` / `:1060` / `:1069`）
+ *                     改**按位取值** ⇒ 与 `Template.cpp` 的**模板路径**（W73 已改）
+ *                     **口径统一**；`sCondDimIsNumeric` 形参改 `const XnCondDim&`
+ *                     （镜像 `Template.cpp`）、`sCondDetail` 形参改 `int32_t`
+ *                     （W204 先例）⇒ 调用点不再触发 lvalue-to-rvalue 转换。
+ *                     ⚠️ **`XN_COND_NONE` 仍被接受**（既有语义"无条件 ⇒ 恒执行"
+ *                     一字未动；`Template.cpp` 那条路径拒 NONE —— 两条路径**本就
+ *                     不同**，本波不动）。**零 ABI**（未动公共头）。
  *      2026-10-21  rev15 W159 rev2：装配层**刀具查号的两病因分离**（D-69 的兑现）——
  *                         rev1 的 `sToolNumberOf` 把 `XnTool_Ask` 的**任何**失败都折成
  *                         0（"查不到 ⇒ 不写、不失败"）⇒ **跨分区这一病因被静默吞掉**。
@@ -585,9 +599,15 @@ int32_t sIndexOfOp(const XnOpOrder* ord, XnHandle op)
 }
 
 /// 条件不成立的说明（固定字面量 ⇒ 借用视图恒有效）。
-const char* sCondDetail(XnCondDim dim)
+///
+/// **形参收原始整数**（`int32_t`）而**不收枚举**（D-109 ③；W204 在
+/// `src/Motion/Toolpath.cpp` 的先例）：调用点传的是**按位取出**的整数值 ⇒
+/// 调用点**不发生** lvalue-to-rvalue 转换 ⇒ 链路上没有枚举值的读取。
+/// `switch` 的分支标签是枚举常量 ⇒ 转成整型比较，对**域内**取值**逐位等价**
+/// 于改前的枚举 `switch`。
+const char* sCondDetail(int32_t dimRaw)
 {
-    switch (dim) {
+    switch (dimRaw) {
         case XN_COND_MATERIAL:  return "material condition not met";
         case XN_COND_MACHINE:   return "machine condition not met";
         case XN_COND_STOCKTYPE: return "stock type condition not met";
@@ -599,9 +619,32 @@ const char* sCondDetail(XnCondDim dim)
 /// 判据维度是否为**数值维度**（数值维度才允许 GE / LE；与 `Template.cpp` 的
 /// 同名助手**同一语义**——本处只复制"维度分类"这一**纯枚举判据**，条件求值
 /// 本身仍单点实现在 XnPlan_CondHolds（`Template.cpp`）里，避免两处语义漂移）。
-bool sCondDimIsNumeric(XnCondDim dim)
+bool sCondDimIsNumeric(const XnCondDim& dim)
 {
-    return (dim == XN_COND_STOCKTYPE) || (dim == XN_COND_STOCKDIM);
+    const int32_t dimRaw = sEnumRaw(dim);        // **按位取值**（不读枚举值）
+    return (dimRaw == XN_COND_STOCKTYPE) || (dimRaw == XN_COND_STOCKDIM);
+}
+
+/// 判定条件维度枚举是否在**登记值域**内（**按整数值判**）。
+///
+/// **口径**——与 `Template.cpp` 的同类守卫**同一集合**（`XN_COND_NONE` ..
+/// `XN_COND_STOCKDIM`）。⚠️ **含 `XN_COND_NONE`**（= 0）：`XnWorkflow.h` 的
+/// `XnOpCondition.cond.dim` 明写「`dim` 为 `XN_COND_NONE` 表示无条件 ⇒ 恒执行」
+/// ⇒ 本入口**既有行为**（NONE ⇒ 跳过该判据）**一字不动**（D-102 ①）；本守卫
+/// 只拒**登记值之外**的取值。（`Template.cpp` 那条路径把 NONE 当哨兵拒绝——
+/// 两条路径的既有语义**本就不同**，本波**不动**它。）
+bool sValidCondDimRaw(int32_t raw)
+{
+    switch (raw) {
+    case XN_COND_NONE:
+    case XN_COND_MATERIAL:
+    case XN_COND_MACHINE:
+    case XN_COND_STOCKTYPE:
+    case XN_COND_STOCKDIM:
+        return true;
+    default:
+        return false;
+    }
 }
 
 /// 机床的旋转关节数（判定五轴联动能力）。
@@ -1035,13 +1078,25 @@ extern "C" XnStatus XnWorkflow_Evaluate(XnHandle setup, const XnOpCondition* con
         return XN_BAD_PARAM;                // 形态非法：NaN / ±Inf
     }
     for (int32_t i = 0; i < nConds; ++i) {
+        /* **枚举值域守卫（W210）**：`conds[i].cond.dim` 是**公共结构 `XnCond` 的
+           字段**、宿主**可构造**（本入口的条件表由**调用方**给出）⇒ 域外取值
+           **一读即 UB**（D-109 ③）⇒ 必须在**任何读取之前**按位取值（`sEnumRaw`）
+           并判域。域外 ⇒ `XN_BAD_PARAM`（**只报错、绝不修正**：不钳位、不换缺省
+           ——`00 篇` §3.3 禁"自动修正"）。置于**任何落笔之前**（本入口的落笔在
+           下方 Arena 分配与 `*out = set`）⇒ 失败时 `*out` 逐字节未改写；
+           合法入参逐位不变。 */
+        const int32_t dimRaw = sEnumRaw(conds[i].cond.dim);   // **按位取值**（不读枚举值）
+        if (!sValidCondDimRaw(dimRaw)) {
+            return XN_BAD_PARAM;            // 枚举值域外 ⇒ 形态非法
+        }
         if (sCondDimIsNumeric(conds[i].cond.dim) && !isfinite(conds[i].cond.num)) {
             return XN_BAD_PARAM;            // 形态非法：NaN / ±Inf
         }
     }
     int32_t nSkip = 0;
     for (int32_t i = 0; i < nConds; ++i) {
-        if (conds[i].cond.dim == XN_COND_NONE) {
+        const int32_t dimRaw = sEnumRaw(conds[i].cond.dim);   // **按位取值**（不读枚举值）
+        if (dimRaw == XN_COND_NONE) {
             continue;                        // 无条件 ⇒ 恒执行
         }
         if (XnPlan_CondHolds(&conds[i].cond, ctx) == 0) {
@@ -1057,7 +1112,8 @@ extern "C" XnStatus XnWorkflow_Evaluate(XnHandle setup, const XnOpCondition* con
     }
     int32_t w = 0;
     for (int32_t i = 0; i < nConds; ++i) {
-        if (conds[i].cond.dim == XN_COND_NONE) {
+        const int32_t dimRaw = sEnumRaw(conds[i].cond.dim);   // **按位取值**（不读枚举值）
+        if (dimRaw == XN_COND_NONE) {
             continue;
         }
         if (XnPlan_CondHolds(&conds[i].cond, ctx) != 0) {
@@ -1066,7 +1122,7 @@ extern "C" XnStatus XnWorkflow_Evaluate(XnHandle setup, const XnOpCondition* con
         XnOpSkip& sk = items[w];
         sk.op = conds[i].op;
         sk.reason = XN_SKIP_CONDITION;
-        sk.detail = sCondDetail(conds[i].cond.dim);
+        sk.detail = sCondDetail(dimRaw);
         ++w;
     }
     XnSkipSet* set = nullptr;

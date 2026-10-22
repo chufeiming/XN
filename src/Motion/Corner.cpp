@@ -132,6 +132,14 @@
  *  线程:   ctx-confined（读输入流、产出新流；不改写输入）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev7  W210：补 `XnCorner_Apply` 的**刀具几何枚举值域守卫**——
+ *                     `tool->geom` 是**宿主可写**的公共枚举字段 ⇒ 域外取值
+ *                     **一读即 UB**（D-109 ③）⇒ 本入口在**任何读取之前**按位取值
+ *                     （`sEnumRaw`）并判域，域外 ⇒ `XN_BAD_PARAM`（**只报错、
+ *                     绝不修正**）；置于**任何落笔之前** ⇒ 失败时输出流仍为空流、
+ *                     调用方原值未改写；合法入参逐位不变。读点 `:598` 的
+ *                     `tool->geom` 直读改**按位取值** ⇒ 与同文件 `sToolRadius`
+ *                     （`:281`）**口径统一**。**零 ABI**（未动公共头）。
  *      2026-10-21  rev6  W194：**修 D-c**（morph 抹掉拐角）——取邻段改为
  *                     **按 kind 跳 `XN_MOVE_ARC_MORPH`**（它**不是路径顶点**）
  *                     ＋ **零长段兜底**（**仅在跨越过 morph 时**启用）；**两个
@@ -272,6 +280,25 @@ bool sIsMorphKind(const XnMoveKind& kind)
 bool sSamePt(const XnVec3& a, const XnVec3& b)
 {
     return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+// ── 判定几何族枚举是否合法（**按整数值判**；未登记值按参数非法处理）────────
+//
+// **值域集合与 `src/Tool/Tool.cpp` 的 `sValidGeomRaw` 同一集合**（同一个枚举
+// `XnToolGeom`）⇒ 两处口径一致（判据集合一字未动，D-102 ①）。
+bool sValidGeomRaw(int32_t raw)
+{
+    switch (raw) {
+    case XN_GEOM_FLAT:
+    case XN_GEOM_BALL:
+    case XN_GEOM_BULL:
+    case XN_GEOM_DISC:
+    case XN_GEOM_SPHERE:
+    case XN_GEOM_TORUS:
+        return true;
+    default:
+        return false;
+    }
 }
 
 // ── 刀具的有效角半径（与 L2 刀具库同口径：决定能进入的最小内圆角）────────
@@ -573,6 +600,17 @@ extern "C" XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
     if (!sApplyOptsFinite(opts) || !sToolFinite(tool)) {
         return XN_BAD_PARAM;
     }
+    /* **枚举值域守卫（W210）**：`tool->geom` 是**公共结构 `XnTool` 的字段**、
+       宿主**可构造**（本入口的刀具由**调用方**给出）⇒ 域外取值**一读即 UB**
+       （D-109 ③）⇒ 必须在**任何读取之前**按位取值（`sEnumRaw`）并判域。
+       域外 ⇒ `XN_BAD_PARAM`（**只报错、绝不修正**：不钳位、不换缺省——
+       `00 篇` §3.3 禁"自动修正"）。置于**任何落笔之前**（本入口的落笔是往输出流
+       里推 Move）⇒ 失败时输出流仍为空流、调用方原值未改写；合法入参逐位不变。
+       ⚠️ 本入口的 `*fault` 由开头的固定落笔写入（既有契约："本入口总是写入
+       fault"）⇒ 失败路径上 `*fault` 的取值与既有的浮点守卫失败路径**完全一致**。 */
+    if (!sValidGeomRaw(sEnumRaw(tool->geom))) {
+        return XN_BAD_PARAM;
+    }
     const XnCornerOpts* o = opts;
     const int32_t n = XnToolpath_Count(in);
     const double toolR = sToolRadius(*tool);
@@ -595,7 +633,8 @@ extern "C" XnStatus XnCorner_Apply(const XnCornerOpts* opts, const XnTool* tool,
     // ── 圆角半径：球头刀须由调用方预先算好球面偏置半径 ───────────────────
     double rho = o->radius;
     if (!(rho > 0.0)) {
-        if (tool->geom == XN_GEOM_BALL || tool->geom == XN_GEOM_SPHERE) {
+        const int32_t geomRaw = sEnumRaw(tool->geom);       // **按位取值**（不读枚举值）
+        if (geomRaw == XN_GEOM_BALL || geomRaw == XN_GEOM_SPHERE) {
             if (fault != nullptr) {
                 *fault = XN_CORNER_FAULT_CURVATURE;  // 未预解球面偏置
             }

@@ -174,6 +174,12 @@
  *  线程:   单线程（测试工具；每个用例自建 Arena，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev17 W210：并入 `XnCorner_Apply` 的**刀具几何枚举值域守卫**
+ *                     断言（**未新增用例名**，并入既有用例）——`tool->geom` 是
+ *                     **宿主可写**的公共枚举字段 ⇒ 域外取值**一读即 UB**
+ *                     （D-109 ③）⇒ 域外 ⇒ `XN_BAD_PARAM` + 产出流**仍为空流**
+ *                     （未落笔）。**注入手法**：**按位**写 99 / -1（**不写**
+ *                     `= 99`——把越界整数转成枚举**本身就是第二处 UB**）。
  *      2026-10-22  rev16 W204：域外枚举取值的**字节图样**扩到**两个**（用例
  *                     `Unit.MotionIrKindInvariant` 内，**未新增用例名**）——99（高位全 0，
  *                     超上界）与 **-1**（0xFFFFFFFF，符号位为 1，低于下界）⇒ 覆盖写入门
@@ -2322,6 +2328,34 @@ XN_TEST(Unit, MotionEntryBuildDeterminism)
                     XN_CHECK_STATUS_EQ(XnCorner_LimitSpeed(&co, &badTool, cin, out2,
                                                             &cfault), XN_OK);
                 }
+            }
+        }
+        /* ── W210：刀具几何枚举的值域守卫 ──
+         * `tool->geom` 是**公共结构 `XnTool` 的字段**、宿主**可写**（刀具由
+         * **调用方**给出）⇒ 域外取值**一读即 UB**（D-109 ③）⇒ 入口必须
+         * **按位取值**并判域。**注入手法**：**按位**写 99 / -1（**不写**
+         * `= 99`——把越界整数转成枚举**本身就是第二处 UB**）⇒ 域外 ⇒
+         * `XN_BAD_PARAM` + 产出流**仍为空流**（未落笔）。
+         * ⚠️ `*fault` 由入口开头的固定落笔写入（既有契约："本入口总是写入
+         * fault"）⇒ 失败路径上 `fault` 的取值与既有的浮点守卫失败路径**一致**。 */
+        {
+            const int32_t kOutOfRange[2] = { 99, -1 };    // 不在 XnToolGeom 值域内
+            for (int oi = 0; oi < 2; ++oi) {
+                XnTool badTool = ctool;
+                memcpy(&badTool.geom, &kOutOfRange[oi], sizeof(kOutOfRange[oi]));
+                XnToolpath* out = nullptr;
+                XN_CHECK_STATUS(XnToolpath_Create(arena, &out));
+                XN_REQUIRE_TRUE(out != nullptr);
+                cfault = XN_CORNER_FAULT_BUDGET;
+                const XnStatus st = XnCorner_Apply(&co, &badTool, cin, out, &cfault);
+                XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+                XN_CHECK_EQ(XnToolpath_Count(out), 0);    // 任何落笔之前拒绝
+                XN_CHECK_EQ(cfault, XN_CORNER_FAULT_NONE);
+                XN_NOTE("W210 XnCorner_Apply：tool->geom 域外(%d) ⇒ rc=%d"
+                        "（XN_BAD_PARAM=%d）；产出流条数=%d（未落笔）",
+                        kOutOfRange[oi], static_cast<int>(st),
+                        static_cast<int>(XN_BAD_PARAM),
+                        static_cast<int>(XnToolpath_Count(out)));
             }
         }
         /* 守卫**与模式无关**：在 `XN_CORNER_ROUND` 模式下同样拒（守卫位于模式

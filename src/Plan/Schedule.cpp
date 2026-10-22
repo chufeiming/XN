@@ -52,6 +52,12 @@
  *      **`XnTool` 在本层只被读一个非浮点字段**：`XnSchedule_ToolLife` 只取
  *      `tool->kind`（写入 `out->toolKind`）⇒ `XnTool` 的 14 个 `double` 本层
  *      **一个都不读** ⇒ 不拒（不误拒；台账记 `NA`）。
+ *
+ *      **`tool->kind` 的枚举值域必须自守**：`XnTool` 是宿主自备结构 ⇒ `kind` 是
+ *      **宿主可写**的公共枚举字段 ⇒ 域外取值**一读即 UB**（D-109 ③）⇒ 本入口
+ *      在**任何读取之前**按位取值（`sEnumRaw`）并判域，域外 ⇒ `XN_BAD_PARAM`
+ *      （**只报错、绝不修正**：不钳位、不换缺省）；置于**任何落笔之前** ⇒ 失败时
+ *      `out` 逐字节未改写；合法入参逐位不变。
  *------------------------------------------------------------------------------
  *  依赖:   core/mem、core/status、tool/tool、machine/machine、plan/schedule
  *  导出:   XnSchedule_PlanToolChange、XnSchedule_SumTime、XnSchedule_ToolLife、
@@ -62,6 +68,14 @@
  *  线程:   ctx-confined（纯数据；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev3  W210：补 `XnSchedule_ToolLife` 的**刀具用途枚举值域守卫**——
+ *                     `tool->kind` 是**宿主可写**的公共枚举字段 ⇒ 域外取值
+ *                     **一读即 UB**（D-109 ③）⇒ 本入口在**任何读取之前**按位取值
+ *                     （`sEnumRaw`）并判域，域外 ⇒ `XN_BAD_PARAM`（**只报错、
+ *                     绝不修正**）；置于**任何落笔之前** ⇒ 失败时 `out` 逐字节
+ *                     未改写；合法入参逐位不变。读点 `:419` 的 `out->toolKind =
+ *                     tool->kind` 改**按位写入**（不做枚举转换）⇒ 链路上无枚举值
+ *                     的读取。**零 ABI**（未动公共头）。
  *      2026-10-20  rev2  W62：结构体入参（`XnChangeCost` / `XnTimeRecord` /
  *                     `XnLifeModel`）的浮点字段拒非有限 ⇒ `XN_BAD_PARAM`（D-94）
  *      2026-10-20  rev1  初版（L11 工艺规划实现组：换刀路径 / 工时汇总 /
@@ -76,8 +90,46 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// 枚举的值域只含它列出的那几个值；调用方塞进来的越界值使该对象的值落在值域之外
+// ⇒ **读取它**即 UB ⇒ "先读再判"的守卫**自身**成了缺陷。`memcpy` 只拷**对象
+// 表示**（字节），不做枚举转换 ⇒ 对越界值安全；形参取 **const 引用** ⇒ 不在
+// 调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
+// ── 判定用途分类枚举是否合法（**按整数值判**；未登记值按参数非法处理）──────
+//
+// **值域集合与 `src/Tool/Tool.cpp` 的 `sValidKindRaw` 同一集合**（同一个枚举
+// `XnToolKind`）⇒ 两处口径一致（判据集合一字未动，D-102 ①）。
+bool sValidKindRaw(int32_t raw)
+{
+    switch (raw) {
+    case XN_TOOL_MILL:
+    case XN_TOOL_DRILL:
+    case XN_TOOL_TAP:
+    case XN_TOOL_BORE:
+    case XN_TOOL_REAM:
+    case XN_TOOL_CENTER:
+    case XN_TOOL_THREAD:
+    case XN_TOOL_GROOVE:
+    case XN_TOOL_FORM:
+        return true;
+    default:
+        return false;
+    }
+}
 
 // ── Arena 分配助手（类型化；经 void* 中转以避免常量性歧义）─────────────────
 template <typename T>
@@ -393,6 +445,16 @@ extern "C" XnStatus XnSchedule_ToolLife(const XnTool* tool, const XnTimeRecord* 
     if (!isfinite(remainPct) || remainPct < 0.0) {
         return XN_BAD_PARAM;
     }
+    /* **枚举值域守卫（W210）**：`tool->kind` 是**公共结构 `XnTool` 的字段**、
+       宿主**可构造**（本入口的刀具由**调用方**给出）⇒ 域外取值**一读即 UB**
+       （D-109 ③）⇒ 必须在**任何读取之前**按位取值（`sEnumRaw`）并判域。
+       域外 ⇒ `XN_BAD_PARAM`（**只报错、绝不修正**：不钳位、不换缺省——
+       `00 篇` §3.3 禁"自动修正"）。置于**任何落笔之前**（本入口的落笔是下方
+       的 `out->...`）⇒ 失败时 `out` 逐字节未改写；合法入参逐位不变。 */
+    const int32_t toolKindRaw = sEnumRaw(tool->kind);   // **按位取值**（不读枚举值）
+    if (!sValidKindRaw(toolKindRaw)) {
+        return XN_BAD_PARAM;
+    }
 
     double consumed = 0.0;
     if (rec->toolLifePct > 0.0) {
@@ -416,7 +478,9 @@ extern "C" XnStatus XnSchedule_ToolLife(const XnTool* tool, const XnTimeRecord* 
     out->consumedPct = consumed;
     out->remainingPct = remaining;
     out->changeDue = changeDue;
-    out->toolKind = tool->kind;
+    /* **按位写入**（D-109 ③）：`tool->kind` 是宿主给的枚举字段 ⇒ 先按位取整数值、
+       再**按位写入**出参（不做枚举转换 ⇒ 链路上没有任何枚举值的读取）。 */
+    memcpy(&out->toolKind, &toolKindRaw, sizeof(toolKindRaw));
     out->reason = (changeDue == 0)
                       ? nullptr
                       : ((over != 0) ? "consumption exceeds remaining life"

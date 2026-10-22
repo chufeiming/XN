@@ -207,6 +207,13 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev14 W210：清掉 `XnJoint.type` 的**残余直读**——`RotJointIdx`
+ *                    （:504）、`SolvePathCore`（:1572）、`LinJointIdx`（:1052）原为
+ *                    `chain.joints[j].type` **直读**枚举 ⇒ 宿主塞入域外值时
+ *                    **一读即 UB**（D-109 ③）⇒ 改 `sEnumRaw(...)` **按位取值**
+ *                    + **按整数值**判。本文件其余 `jt.type` 读点（:529 / :959 /
+ *                    :2295 / :2314）本就是按位取值 ⇒ **同文件口径统一**。
+ *                    **判据集合与错误码一字未动**（D-102 ①）；**零 ABI**（未动公共头）。
  *      2026-10-22  rev13 W205（D-212 ② 第一步）：**修增量入口
  *                    `XnIk_SolveIncremental` 的三处缺陷**——① **D-ω1**：伪逆
  *                    **漏乘 `Aᵀ`**（实现算的是 `(AᵀA+λI)⁻¹·ω`）⇒ 旋转增量投到
@@ -501,8 +508,8 @@ int32_t RotJointIdx(const XnKinChain& chain, int32_t idx[3])
 {
     int32_t n = 0;
     for (int32_t j = 0; j < chain.nJoints && n < 3; ++j) {
-        const XnJointType t = chain.joints[j].type;
-        if (t == XN_JOINT_ROTARY || t == XN_JOINT_MILLAR) {
+        const int32_t tRaw = sEnumRaw(chain.joints[j].type);   // **按位取值**（不读枚举值）
+        if (tRaw == XN_JOINT_ROTARY || tRaw == XN_JOINT_MILLAR) {
             idx[n] = j;
             ++n;
         }
@@ -1049,7 +1056,7 @@ inline int32_t LinJointIdx(const XnKinChain& chain, int32_t idx[3])
 {
     int32_t n = 0;
     for (int32_t j = 0; j < chain.nJoints && n < 3; ++j) {
-        if (chain.joints[j].type == XN_JOINT_LINEAR) {
+        if (sEnumRaw(chain.joints[j].type) == XN_JOINT_LINEAR) {   // **按位取值**（不读枚举值）
             idx[n] = j;
             ++n;
         }
@@ -1569,8 +1576,8 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
     const int32_t nRot = RotJointIdx(chain, ridx);
     int32_t nAllRot = 0;
     for (int32_t j = 0; j < chain.nJoints; ++j) {
-        const XnJointType t = chain.joints[j].type;
-        if (t == XN_JOINT_ROTARY || t == XN_JOINT_MILLAR) {
+        const int32_t tRaw = sEnumRaw(chain.joints[j].type);   // **按位取值**（不读枚举值）
+        if (tRaw == XN_JOINT_ROTARY || tRaw == XN_JOINT_MILLAR) {
             ++nAllRot;
         }
     }

@@ -86,6 +86,13 @@
  *          是纯函数，可用于离奇优化的内层循环）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev5  W210：补 `XnSingular_Distance` 的**关节类型枚举值域守卫**——
+ *                    `chain->joints[j].type` 是**宿主可写**的公共枚举字段（链由
+ *                    **调用方**给出）⇒ 域外取值**一读即 UB**（D-109 ③）⇒ 本入口
+ *                    在**任何读取之前**按位取值（`sEnumRaw`）并判域，域外 ⇒
+ *                    `XN_BAD_PARAM`（**只报错、绝不修正**）；置于**任何落笔之前**
+ *                    ⇒ 失败时 `*outDeg` 逐字节未改写；合法入参逐位不变。
+ *                    **零 ABI**（未动公共头）；**既有守卫的行为一字未动**。
  *      2026-10-20  rev4  W86 P0（D-94 / D-123）：`XnSingular_Distance` 补**链侧**
  *                    关节零位轴 `dir` 的非有限守卫——非有限 ⇒ `XN_BAD_PARAM`；
  *                    失败时 `*outDeg` 逐字节未改写（哨兵实测）；合法入参逐位不变。
@@ -106,6 +113,7 @@
 #include "XN/IK/Singular.h"
 
 #include <cmath>
+#include <string.h>
 
 namespace xn_ik {
 
@@ -119,6 +127,39 @@ double AxisAngleDegAbs(const XnAxis& a, const XnAxis& b);///< 共线取锐角语
 int32_t RotJointIdx(const XnKinChain& chain, int32_t idx[3]);///< 旋转关节链内号
 
 }  // namespace xn_ik
+
+namespace {
+
+// ── 按位取出枚举的整数值（**读枚举判越界本身就是 UB**，D-109 ③）────────────
+//
+// `memcpy` 只拷**对象表示**（字节），**不做**枚举转换 ⇒ 对越界值安全；形参取
+// **const 引用** ⇒ 不在调用点触发 lvalue-to-rvalue 转换。
+template <typename E>
+int32_t sEnumRaw(const E& e)
+{
+    static_assert(sizeof(E) == sizeof(int32_t), "枚举底层宽度须为 4 字节");
+    int32_t raw = 0;
+    memcpy(&raw, &e, sizeof(raw));
+    return raw;
+}
+
+/// 判定关节类型枚举是否合法（**按整数值判**；未登记值按参数非法处理）。
+///
+/// **值域集合与 `src/Machine/Machine.cpp` 的 `sValidJointType` 同一集合**
+/// （LINEAR / ROTARY / MILLAR）⇒ 两处口径一致（判据集合一字未动，D-102 ①）。
+bool sValidJointTypeRaw(int32_t raw)
+{
+    switch (raw) {
+    case XN_JOINT_LINEAR:
+    case XN_JOINT_ROTARY:
+    case XN_JOINT_MILLAR:
+        return true;
+    default:
+        return false;
+    }
+}
+
+}  // namespace
 
 // ── 判别奇异位形并给出锁死轴位掩码 ────────────────────────────────────────
 extern "C" XnStatus XnSingular_Detect(XnHandle mach, const XnAxis* axis,
@@ -227,6 +268,18 @@ extern "C" XnStatus XnSingular_Distance(const XnKinChain* chain, const XnAxis* a
     // （UB）⇒ 判在**任何遍历之前**。
     if (chain->nJoints < 0 || chain->nJoints > 6) {
         return XN_BAD_PARAM;
+    }
+    // **枚举值域守卫（W210）**：`chain->joints[j].type` 是**公共结构 `XnJoint` 的
+    // 字段**、宿主**可构造**（本入口的链由**调用方**给出 ⇒ "建机期已校验"这条
+    // 推理对它**不成立**，见文件头 rev4 的同一段推理）⇒ 域外取值**一读即 UB**
+    // （D-109 ③）⇒ 必须在**任何读取之前**按位取值并判域。
+    // **只报错、绝不修正**（不钳位、不换缺省：`00 篇` §3.3 禁"自动修正"）。
+    // 置于**任何落笔之前**（本入口唯一的落笔是末尾的 `*outDeg`）⇒ 失败路径
+    // **不改写调用方出参**；合法入参的返回值与出参**逐位不变**。
+    for (int32_t j = 0; j < chain->nJoints; ++j) {
+        if (!sValidJointTypeRaw(sEnumRaw(chain->joints[j].type))) {
+            return XN_BAD_PARAM;
+        }
     }
     int32_t idx[3] = { -1, -1, -1 };
     const int32_t nRot = xn_ik::RotJointIdx(*chain, idx);

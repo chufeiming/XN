@@ -45,6 +45,14 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev15 W210：并入两处**枚举值域守卫**断言（**未新增用例名**，
+ *                     并入既有用例）：① `XnSchedule_ToolLife` 的 `tool->kind`
+ *                     （**宿主可写** ⇒ 域外取值**一读即 UB**，D-109 ③）⇒ 域外 ⇒
+ *                     `XN_BAD_PARAM` + 出参**逐字节未改写**；② `XnWorkflow_Evaluate`
+ *                     的 `cond.dim` ⇒ 域外 ⇒ `XN_BAD_PARAM` + `*out` **未被改写**；
+ *                     **反向判据**：`XN_COND_NONE`（= 0）**仍被接受**（既有语义
+ *                     "无条件 ⇒ 恒执行"一字未动）。**注入手法**：**按位**写 99 / -1
+ *                     （**不写** `= 99`——把越界整数转成枚举**本身就是第二处 UB**）。
  *      2026-10-21  rev14 W159：并入 **L11 装配层补写 `XnMove.tool`（T 号）**的断言
  *                    （**并入既有用例** `Unit.ProcessTreeRoundTrip`，**未新增用例
  *                    名字**）：⑥ **IR 绑定缺口**（D-191 ③ ④ ⑤ ⑥）——IR 此前**不携带
@@ -1638,6 +1646,32 @@ XN_TEST(Unit, ProcessFailureContract)
             XN_CHECK_EQ(out.changeDue, 1);
             XN_CHECK_NEAR(out.consumedPct, 0.1, 0.0, "过载时出参仍写满（成功 + 告警）");
             XN_CHECK_NEAR(out.remainingPct, 0.0, 0.0, "剩余寿命不记负值");
+        }
+
+        /* ⑥′ **W210：刀具用途枚举的值域守卫**——`tool->kind` 是**公共结构
+         * `XnTool` 的字段**、宿主**可写**（刀具由**调用方**给出）⇒ 域外取值
+         * **一读即 UB**（D-109 ③）⇒ 入口必须**按位取值**并判域。
+         * **注入手法**：**按位**写 99 / -1（**不写** `= 99`——把越界整数转成枚举
+         * **本身就是第二处 UB**）⇒ 域外 ⇒ `XN_BAD_PARAM` + 出参**逐字节未改写**
+         * （哨兵）。 */
+        {
+            const int32_t kOutOfRange[2] = { 99, -1 };   // 不在 XnToolKind 值域内
+            for (int oi = 0; oi < 2; ++oi) {
+                XnTool bad = tool;
+                memcpy(&bad.kind, &kOutOfRange[oi], sizeof(kOutOfRange[oi]));
+                XnToolLife out;
+                memset(&out, 0xA5, sizeof(out));
+                out.structSize = static_cast<int32_t>(sizeof(XnToolLife));
+                const XnToolLife sentinel = out;
+                const XnStatus st = XnSchedule_ToolLife(&bad, &rec, &model, 1.0, &out);
+                XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+                XN_CHECK_EQ(memcmp(&out, &sentinel, sizeof(out)), 0);
+                XN_NOTE("W210 XnSchedule_ToolLife：tool->kind 域外(%d) ⇒ rc=%d"
+                        "（XN_BAD_PARAM=%d）；出参逐字节未改写=%s",
+                        kOutOfRange[oi], static_cast<int>(st),
+                        static_cast<int>(XN_BAD_PARAM),
+                        (memcmp(&out, &sentinel, sizeof(out)) == 0) ? "是" : "否");
+            }
         }
 
         /* ⑦ `XnSchedule_SumTime`：工时链**四段**非有限 ⇒ 拒；负荷域不拒 */
@@ -3766,6 +3800,47 @@ XN_TEST(Unit, ProcessSkipReason)
         XN_CHECK_STATUS_EQ(XnWorkflow_Evaluate(chain.setup, conds, 1, &ctx, arena, &bad),
                            XN_BAD_PARAM);
         XN_CHECK_TRUE(bad == kSkipSentinel);
+
+        /* ── W210：条件维度枚举的值域守卫 ──
+         * `conds[i].cond.dim` 是**公共结构 `XnCond` 的字段**、宿主**可写**
+         * （条件表由**调用方**给出）⇒ 域外取值**一读即 UB**（D-109 ③）⇒ 入口
+         * 必须**按位取值**并判域。**注入手法**：**按位**写 99 / -1（**不写**
+         * `= 99`——把越界整数转成枚举**本身就是第二处 UB**）⇒ 域外 ⇒
+         * `XN_BAD_PARAM` + `*out` **未被改写**（哨兵指针原样）。
+         * ⚠️ `XN_COND_NONE`（= 0）**仍被接受**（既有语义"无条件 ⇒ 恒执行"，
+         * 与 `Template.cpp` 那条路径拒 NONE **本就不同** ⇒ 本波不动）。 */
+        {
+            const int32_t kOutOfRange[2] = { 99, -1 };   // 不在 XnCondDim 值域内
+            XnOpCondition badConds[1];
+            memset(badConds, 0, sizeof(badConds));
+            badConds[0].op = oph;
+            badConds[0].cond.dim = XN_COND_STOCKDIM;
+            badConds[0].cond.cmp = XN_CONDOP_GE;
+            badConds[0].cond.num = 50.0;
+            for (int oi = 0; oi < 2; ++oi) {
+                memcpy(&badConds[0].cond.dim, &kOutOfRange[oi], sizeof(kOutOfRange[oi]));
+                XnSkipSet* out = kSkipSentinel;
+                const XnStatus st =
+                    XnWorkflow_Evaluate(chain.setup, badConds, 1, &ctx, arena, &out);
+                XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+                XN_CHECK_TRUE(out == kSkipSentinel);
+                XN_NOTE("W210 XnWorkflow_Evaluate：cond.dim 域外(%d) ⇒ rc=%d"
+                        "（XN_BAD_PARAM=%d）；*out 未被改写=%s",
+                        kOutOfRange[oi], static_cast<int>(st),
+                        static_cast<int>(XN_BAD_PARAM),
+                        (out == kSkipSentinel) ? "是" : "否");
+            }
+            /* 反向判据（不误拒）：`XN_COND_NONE`（= 0）**仍被接受** ⇒ 恒执行。 */
+            memset(badConds, 0, sizeof(badConds));
+            badConds[0].op = oph;
+            badConds[0].cond.dim = XN_COND_NONE;
+            badConds[0].cond.cmp = XN_CONDOP_EQ;
+            XnSkipSet* noneOut = nullptr;
+            XN_CHECK_STATUS(XnWorkflow_Evaluate(chain.setup, badConds, 1, &ctx, arena,
+                                                 &noneOut));
+            XN_REQUIRE_TRUE(noneOut != nullptr);
+            XN_CHECK_EQ(noneOut->nItems, 0);
+        }
 
         XnArena_Destroy(arena);
     }

@@ -97,6 +97,12 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev10 W210：并入 `XnSingular_Distance` 的**链侧关节类型枚举
+ *                     值域守卫**断言（**未新增用例名**，并入既有用例）——`joints[j].type`
+ *                     是**宿主可写**的公共枚举字段（链由**调用方**给出）⇒ 域外取值
+ *                     **一读即 UB**（D-109 ③）⇒ 域外 ⇒ `XN_BAD_PARAM` + `*outDeg`
+ *                     哨兵**逐字节未改写**。**注入手法**：**按位**写 99 / -1
+ *                     （**不写** `= 99`——把越界整数转成枚举**本身就是第二处 UB**）。
  *      2026-10-22  rev9  W205（D-212 ② 第一步）：**增量路径
  *                    `XnIk_SolveIncremental` 的三处契约断言**——**并入既有用例**
  *                    （`Unit.IkFkIkRoundTrip` 的断言体 `RunIncrementalRotationStep`
@@ -2499,6 +2505,36 @@ void RunNonFiniteInputRejected(XnTestPartition& fx)
                 double d3 = 0.0;
                 XN_CHECK_STATUS(XnSingular_Distance(&ch, &ax, &d3));
                 XN_CHECK_EQ(BitsOf(d3), static_cast<long long>(0x4056800000000000ULL));
+            }
+
+            // ⑬c″ **W210：链侧关节类型枚举的值域守卫**——`joints[j].type` 是
+            // **公共结构 `XnJoint` 的字段**、宿主**可写**（本入口的链由**调用方**
+            // 给出 ⇒ "建机期已校验"对它**不成立**）⇒ 域外取值**一读即 UB**
+            // （D-109 ③）⇒ 入口必须**按位取值**并判域。
+            //
+            // **注入手法**：**按位**写 99 / -1（**不写** `= 99`——把越界整数转成
+            // 枚举**本身就是第二处 UB**，D-109 ③）⇒ 造得出"货真价实的域外枚举
+            // 对象"。**两个字节图样**：99（超上界）与 -1（低于下界）⇒ 覆盖值域
+            // 守卫的**两侧**比较。
+            {
+                const int32_t kOutOfRange[2] = { 99, -1 };   // 不在 XnJointType 值域内
+                for (int oi = 0; oi < 2; ++oi) {
+                    for (int j = 0; j < 2; ++j) {           // 旋转关节 0 / 1
+                        XnKinChain ch = machInfo.chain;
+                        memcpy(&ch.joints[j].type, &kOutOfRange[oi],
+                               sizeof(kOutOfRange[oi]));
+                        double d4 = 0.0;
+                        FillSentinel(&d4, sizeof(d4));
+                        const XnStatus st4 = XnSingular_Distance(&ch, &ax, &d4);
+                        XN_CHECK_STATUS_EQ(st4, XN_BAD_PARAM);
+                        XN_CHECK_TRUE(AllSentinel(&d4, sizeof(d4)));
+                        XN_NOTE("W210 XnSingular_Distance：joints[%d].type 域外(%d) ⇒ "
+                                "rc=%d（XN_BAD_PARAM=%d）；*outDeg 哨兵未改写=%s",
+                                j, kOutOfRange[oi], static_cast<int>(st4),
+                                static_cast<int>(XN_BAD_PARAM),
+                                AllSentinel(&d4, sizeof(d4)) ? "是" : "否");
+                    }
+                }
             }
         }
     }
