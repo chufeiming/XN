@@ -109,6 +109,7 @@
       "target": "< 22 ms"
     }
   },
+  "commit": "d32d249",
   "compiler": "GNU-15.2.0",
   "cpu_cores": "36",
   "cpu_model": "Intel(R) Xeon(R) CPU E5-2696 v3 @ 2.30GHz",
@@ -119,5 +120,5 @@
   "repeat": "3",
   "samples": "11",
   "samples_total": "33",
-  "schema": "xn-bench-baseline/1"
+  "schema": "xn-bench-baseline/2"
 }
