@@ -823,6 +823,201 @@ XN_TEST(Unit, MathSpeedResolve)
                 XN_CHECK_NEAR(pt.x, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
             }
         }
+
+        /* ── W222：**有限但极端 ≠ 非法**（摆线/HSM 五入口的假阳性护栏）──────
+         * 守卫只拒「**非有限**」⇒ `DBL_MAX` / `−DBL_MAX` / 最小正规数 /
+         * 最小次正规数 / `±0` 这些**有限**的值不得被误拒成 `XN_BAD_PARAM`。
+         * 判据收紧错一边（例如把判据写成「位模式落在某个窄区间」）会在这里露出来。
+         * 域判据（`> 0` / `≥ 0`）对这些值的判决**照旧**（域外 ⇒
+         * `XN_MATH_DEGENERATE`）⇒ 此处只断言「**不是** `XN_BAD_PARAM`」
+         * ＝ 新守卫没有误伤。 */
+        {
+            const double kExtremeFinite[6] = {
+                std::numeric_limits<double>::max(),
+                -std::numeric_limits<double>::max(),
+                std::numeric_limits<double>::min(),
+                std::numeric_limits<double>::denorm_min(),
+                0.0,
+                -0.0,
+            };
+            for (int f = 0; f < 5; ++f) {
+                for (int e = 0; e < 6; ++e) {
+                    XnEntryTrochoidOpts x = t;
+                    x.*(kTrochFields[f]) = kExtremeFinite[e];
+
+                    double theta = kSentinel;
+                    double apRad = kSentinel;
+                    const XnStatus stEngage = XnEntry_TrochoidEngage(&x, &theta, &apRad);
+                    XN_CHECK_TRUE(stEngage != XN_BAD_PARAM);
+                    if (stEngage != XN_OK) {
+                        XN_CHECK_NEAR(theta, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                        XN_CHECK_NEAR(apRad, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                    }
+
+                    double hsm = kSentinel;
+                    const XnStatus stHsm = XnEntry_HsmEngageAngle(&x, &hsm);
+                    XN_CHECK_TRUE(stHsm != XN_BAD_PARAM);
+                    if (stHsm != XN_OK) {
+                        XN_CHECK_NEAR(hsm, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                    }
+
+                    double cut = kSentinel;
+                    double ret = kSentinel;
+                    const XnStatus stArc = XnEntry_TrochoidArcAngles(&x, &cut, &ret);
+                    XN_CHECK_TRUE(stArc != XN_BAD_PARAM);
+                    if (stArc != XN_OK) {
+                        XN_CHECK_NEAR(cut, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                        XN_CHECK_NEAR(ret, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                    }
+
+                    double ae = kSentinel;
+                    const XnStatus stStep = XnEntry_TrochoidStepFromApRad(&x, 0.1, &ae);
+                    XN_CHECK_TRUE(stStep != XN_BAD_PARAM);
+                    if (stStep != XN_OK) {
+                        XN_CHECK_NEAR(ae, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                    }
+
+                    XnVec3 pt = Vec(kSentinel, kSentinel, kSentinel);
+                    const XnStatus stPoint = XnEntry_TrochoidPoint(&x, 0.0, &pt);
+                    XN_CHECK_TRUE(stPoint != XN_BAD_PARAM);
+                    if (stPoint != XN_OK) {
+                        XN_CHECK_NEAR(pt.x, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                    }
+                }
+            }
+        }
+
+        /* ── W222：**域判据与有限性判据合并**后的逐值判决（等价性护栏）──────
+         * 合并后的判据是「`x > 0 ∧ finite`」/「`x ≥ 0 ∧ finite`」⇒ 两端的
+         * **边界值**必须逐个钉死（判据收紧/放宽错一边都会在这里露出来）：
+         *   · 接受集（有限且落在域内）⇒ 入口**必须**返回 `XN_OK`；
+         *   · 拒绝集 ⇒ 一律 `XN_MATH_DEGENERATE`（域判据与有限性**同一错误码**），
+         *     且**不改写调用方出参**。
+         * **「≥ 0」类域必须接受 `±0`**（IEEE：`−0.0 >= 0.0` 为真）——位模式口径
+         * 会误拒 `−0.0`，故此处显式钉住。
+         * 观测入口取「除域判据外没有别的失败源」的那几个（公式在合法域内恒成立）：
+         * `XnEntry_TrochoidEngage`（域字段 `rcOsc` / `ae`）、
+         * `XnEntry_HsmEngageAngle`（域字段 `rBall`）、
+         * `XnEntry_TrochoidPoint`（域字段 `rcOsc` / `omega`）。 */
+        {
+            /* 接受集：有限且为正（`DBL_MAX` 亦在内：它**有限**）。 */
+            const double kAccept[4] = {
+                1.0,
+                std::numeric_limits<double>::min(),
+                std::numeric_limits<double>::denorm_min(),
+                std::numeric_limits<double>::max(),
+            };
+            /* 拒绝集（两类域共用）：负值 / `±Inf` / `NaN`。 */
+            const double kReject[4] = {
+                -std::numeric_limits<double>::max(),
+                std::numeric_limits<double>::infinity(),
+                -std::numeric_limits<double>::infinity(),
+                std::numeric_limits<double>::quiet_NaN(),
+            };
+            /* 「> 0」类域额外拒绝 `±0`；「≥ 0」类域**接受** `±0`。 */
+            const double kZero[2] = { 0.0, -0.0 };
+
+            /* 「> 0」类域：Engage 的 `rcOsc`。 */
+            for (int c = 0; c < 4; ++c) {
+                XnEntryTrochoidOpts x = t;
+                x.rcOsc = kAccept[c];
+                double theta = kSentinel;
+                double apRad = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidEngage(&x, &theta, &apRad), XN_OK);
+            }
+            for (int c = 0; c < 4; ++c) {
+                XnEntryTrochoidOpts x = t;
+                x.rcOsc = kReject[c];
+                double theta = kSentinel;
+                double apRad = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidEngage(&x, &theta, &apRad),
+                                   XN_MATH_DEGENERATE);
+                XN_CHECK_NEAR(theta, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(apRad, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+            }
+            for (int c = 0; c < 2; ++c) {
+                XnEntryTrochoidOpts x = t;
+                x.rcOsc = kZero[c];
+                double theta = kSentinel;
+                double apRad = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidEngage(&x, &theta, &apRad),
+                                   XN_MATH_DEGENERATE);
+                XN_CHECK_NEAR(theta, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(apRad, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+            }
+
+            /* 「> 0」类域：HSM 的 `rBall`（`DBL_MAX` 在此**可观测**为 `XN_OK`）。 */
+            for (int c = 0; c < 4; ++c) {
+                XnEntryTrochoidOpts x = t;
+                x.rBall = kAccept[c];
+                double hsm = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_HsmEngageAngle(&x, &hsm), XN_OK);
+            }
+            for (int c = 0; c < 4; ++c) {
+                XnEntryTrochoidOpts x = t;
+                x.rBall = kReject[c];
+                double hsm = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_HsmEngageAngle(&x, &hsm), XN_MATH_DEGENERATE);
+                XN_CHECK_NEAR(hsm, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+            }
+            for (int c = 0; c < 2; ++c) {
+                XnEntryTrochoidOpts x = t;
+                x.rBall = kZero[c];
+                double hsm = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_HsmEngageAngle(&x, &hsm), XN_MATH_DEGENERATE);
+                XN_CHECK_NEAR(hsm, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+            }
+
+            /* 「≥ 0」类域：Engage 的 `ae`（`±0` **必须被接受**）。 */
+            for (int c = 0; c < 4; ++c) {
+                XnEntryTrochoidOpts x = t;
+                x.ae = kAccept[c];
+                double theta = kSentinel;
+                double apRad = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidEngage(&x, &theta, &apRad), XN_OK);
+            }
+            for (int c = 0; c < 2; ++c) {
+                XnEntryTrochoidOpts x = t;
+                x.ae = kZero[c];
+                double theta = kSentinel;
+                double apRad = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidEngage(&x, &theta, &apRad), XN_OK);
+            }
+            for (int c = 0; c < 4; ++c) {
+                XnEntryTrochoidOpts x = t;
+                x.ae = kReject[c];
+                double theta = kSentinel;
+                double apRad = kSentinel;
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidEngage(&x, &theta, &apRad),
+                                   XN_MATH_DEGENERATE);
+                XN_CHECK_NEAR(theta, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(apRad, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+            }
+
+            /* 「> 0」类域：Point 的 `omega` 与 `rcOsc`。 */
+            for (int c = 0; c < 4; ++c) {
+                XnEntryTrochoidOpts x = t;
+                x.omega = kAccept[c];
+                XnVec3 pt = Vec(kSentinel, kSentinel, kSentinel);
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidPoint(&x, 0.0, &pt), XN_OK);
+            }
+            for (int c = 0; c < 4; ++c) {
+                XnEntryTrochoidOpts x = t;
+                x.omega = kReject[c];
+                XnVec3 pt = Vec(kSentinel, kSentinel, kSentinel);
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidPoint(&x, 0.0, &pt), XN_MATH_DEGENERATE);
+                XN_CHECK_NEAR(pt.x, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(pt.y, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                XN_CHECK_NEAR(pt.z, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+            }
+            for (int c = 0; c < 2; ++c) {
+                XnEntryTrochoidOpts x = t;
+                x.omega = kZero[c];
+                XnVec3 pt = Vec(kSentinel, kSentinel, kSentinel);
+                XN_CHECK_STATUS_EQ(XnEntry_TrochoidPoint(&x, 0.0, &pt), XN_MATH_DEGENERATE);
+                XN_CHECK_NEAR(pt.x, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+            }
+        }
     }
 }
 
