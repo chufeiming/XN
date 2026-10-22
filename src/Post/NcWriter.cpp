@@ -56,6 +56,21 @@
  *      之前）⇒ 失败时**块数不增**、**文本逐字节不变**。**既有守卫的判据与错误码
  *      一字不动**（D-102 ①）。
  *
+ *      **单遍渲染 + 摘要词条数顺带计数**（rev11，W216）：`Append` 此前是**两遍**
+ *      ——① `RenderBlockTo(nullptr, 0, …)` **只算长度**（不落笔）⇒ 每个数值词被
+ *      **量化 + 格式化一次**（结果丢掉）；② 再 `RenderBlockTo(buf, …)` **真渲染**
+ *      ⇒ 同一个数值**再量化 + 再格式化一次**。而 W137 的块摘要还要**第三遍**：
+ *      `CountRenderedWords` 把该块的词条**再遍历一遍**（每词再调一次
+ *      `AddressLetter`）只为填 `wordCount`。⇒ 一个块上**同一份数值**被算了三遍。
+ *      本层改为**一遍**：`RenderBlockTo` 直接渲染进栈上小缓冲，并**同时**给出
+ *      ① **逻辑长度**（恒为逻辑长度，与缓冲装不装得下无关——装不下时只截断**写入**、
+ *      计数照走）② **实际写出的词条数**（**顺带**计数 ⇒ 摘要里的 `wordCount` 与
+ *      真正写进 NC 的词条数**同源、不可能分叉**）。
+ *      **语义逐条不变**（P6：NC 产出**逐字节相同**）：判据与错误码一字未动；
+ *      检查顺序未动（不可表达 ⇒ 超长 ⇒ 分配 ⇒ 落笔 ⇒ 记摘要）；Arena 分配尺寸
+ *      未动（仍是 `逻辑长度 + 1`、仍 16 字节对齐、仍在"装不下栈缓冲"时才分配）；
+ *      摘要内容逐字节未变（计数判据与改前的 `CountRenderedWords` **逐条同款**）。
+ *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① 整数/定点分界无契约字段：方言表只有 `decimals`（坐标小数位），无"哪些字
  *         按整数输出"的字段。本层按控制器通用约定裁决（见上），登记待裁。
@@ -82,11 +97,30 @@
  *  不变量: 同一输入（文本 + 方言表 + 选项）经 `XnNcNormalize` 得到逐字段相同的算子
  *          序列；写出的文本以 NUL 结尾且 `bytes` 与实际长度一致；失败路径不改写
  *          调用方出参（`XN_NC_CHECK_*` 的报告除外——它就是失败通道）；**块摘要条数
- *          恒等于已写块数**（摘要只记**成功写出**的块）；**块的字数组缺失**
+ *          恒等于已写块数**（摘要只记**成功写出**的块）；**块摘要的 `wordCount`
+ *          恒等于该块真正写出的词条数**（与渲染**同源**，W216 起同一次遍历给出）；
+ *          **块的字数组缺失**
  *          （`nWords > 0` 而 `words == nullptr`）⇒ **响亮失败且不落笔**
  *  线程:   ctx-confined（写出器实例由调用方独占；方言表只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev11 **W216：`Append` 的写出器热路径**单遍化**（P6 零输出变更）
+ *                    ——① `RenderBlockTo` **一趟**给出**逻辑长度**（`len` 恒为逻辑
+ *                    长度，与缓冲装不装得下无关）与**实际写出的词条数**（`wordCount`
+ *                    出参，**顺带**计数）；② `Append` 由"先算长度（不落笔）→ 再渲染"
+ *                    的**两遍**改为"**直接渲染进栈上小缓冲**"的**一遍**（块长超过栈
+ *                    缓冲时**才**改走 Arena 并重渲染，**分配尺寸与改前逐字节同**）；
+ *                    ③ W137 的块摘要 `wordCount` 改为**取渲染遍顺带给出的计数**
+ *                    ⇒ **删掉** `CountRenderedWords` 那**第三遍**词条遍历。
+ *                    **语义逐条不变**：判据与错误码一字未动（不可表达 ⇒
+ *                    `XN_POST_UNREPRESENTABLE` ＋ `fault=XN_POST_LIMIT`；超长 ⇒
+ *                    不可表达，不折行不截断）；**检查顺序未动**（不可表达 ⇒ 超长 ⇒
+ *                    分配 ⇒ 落笔 ⇒ 记摘要）⇒ "块太长 + Arena 耗尽"这组输入的返回码
+ *                    与改前**同款**；**Arena 分配次数与尺寸逐条同款**；摘要内容
+ *                    **逐字节未变**（计数判据与改前 `CountRenderedWords` 同款：整块
+ *                    文本 ⇒ 0；字面量词**有文本**才计数；数值词**有地址字母**才计数）
+ *                    ⇒ **NC 产出逐字节不变**（demo stdout sha256 与 3 份 NC 产物
+ *                    逐字节对照为证）。**零 ABI**：公共头**一字未动**。
  *      2026-10-22  rev10 **W198（续）：清掉 `XnNcOp` 枚举字段的**残余读点**
  *                    （D-109 ③）——`XnNcCompare` 收的是**调用方给的**两份
  *                    `XnNcNorm`，其 `ops[]` 是**宿主自有的** `XnNcOp` 数组 ⇒
@@ -419,36 +453,6 @@ const char* AddressLetter(const XnDialectWord& w) {
         case XN_DIALECT_WORD_PROG: return "O";
         default:                   return "";
     }
-}
-
-/// 统计一个块**实际写出**的词条数（与 `RenderBlockTo` 的渲染口径一致）。
-///
-/// @param b 待写的块（只读）。
-/// @return 写出的词条数。
-/// @note **整块文本写出**（`text` 非空）⇒ 0（无 `XnNcWord` 参与渲染）。
-/// @note 字面量词（`isText` 非 0）**有文本**才计数；数值词**有地址字母**才计数
-///       （`XN_DIALECT_WORD_NONE` 不渲染 ⇒ 不计数）。
-int32_t CountRenderedWords(const XnNcBlock* b) {
-    if (b->text != nullptr) {
-        return 0;
-    }
-    if ((b->nWords <= 0) || (b->words == nullptr)) {
-        return 0;
-    }
-    int32_t n = 0;
-    for (int32_t i = 0; i < b->nWords; ++i) {
-        const XnNcWord* wd = &b->words[i];
-        if (wd->isText != 0) {
-            if ((wd->text != nullptr) && (wd->text[0] != '\0')) {
-                ++n;
-            }
-            continue;
-        }
-        if (AddressLetter(wd->kind)[0] != '\0') {
-            ++n;
-        }
-    }
-    return n;
 }
 
 /// 判定该地址字按整数输出（见文件头"整数字与定点字的分工"）。
@@ -868,10 +872,25 @@ int32_t IsValidAddress(char c) {
 
 /// 渲染一个块到缓冲区（`buf` 可空 = 只算长度）。
 /// @param[out] len 接收写入长度（不含 NUL）。
+/// @param[out] wordCount 接收该块**实际写出**的词条数（可空 = 不要计数）。
 /// @return XN_OK；数值不可表达时返回 `XN_POST_UNREPRESENTABLE`。
+///
+/// @note **长度与词条数**：`len` 恒为**逻辑长度**（与 `buf` 是否装得下**无关**——
+///       装不下时只截断**写入**，计数照走）⇒ 调用方可据它一次性备好缓冲。
+/// @note **词条计数口径**（W216：由本函数**顺带**给出，不再另走一趟遍历）：
+///       **整块文本写出**（`text` 非空）⇒ 0（无 `XnNcWord` 参与渲染）；字面量词
+///       （`isText` 非 0）**有文本**才计数；数值词**有地址字母**才计数
+///       （`XN_DIALECT_WORD_NONE` 不渲染 ⇒ 不计数）。
+/// @note **计数与渲染同源**：本函数**一边渲染一边计数** ⇒ 「摘要里报的词条数」与
+///       「真正写进 NC 的词条数」**不可能**分叉（同一次遍历、同一套判据）。
 XnStatus RenderBlockTo(char* buf, int64_t cap, const XnNcWriter* w,
-                       const XnNcBlock* b, int32_t blockNo, int64_t* len) {
+                       const XnNcBlock* b, int32_t blockNo, int64_t* len,
+                       int32_t* wordCount) {
     int64_t k = 0;
+    int32_t nw = 0;                          // 实际写出的词条数（见文件头 @note）
+    if (wordCount != nullptr) {
+        *wordCount = 0;
+    }
     if ((w->lineNo != 0) && (blockNo > 0)) {
         char tmp[24];
         int32_t n = WriteU64(tmp, static_cast<uint64_t>(blockNo));
@@ -903,6 +922,9 @@ XnStatus RenderBlockTo(char* buf, int64_t cap, const XnNcWriter* w,
             if (wd->isText != 0) {
                 const char* t = wd->text;
                 if (t != nullptr) {
+                    if (t[0] != '\0') {
+                        ++nw;                  // 有文本 ⇒ 计入（与渲染同判据）
+                    }
                     while (*t != '\0') {
                         if (k < cap) { buf[k] = *t; }
                         ++k;
@@ -913,8 +935,9 @@ XnStatus RenderBlockTo(char* buf, int64_t cap, const XnNcWriter* w,
             }
             const char* L = AddressLetter(wd->kind);
             if (L[0] == '\0') {
-                continue;                      // 无地址字的种类不渲染
+                continue;                      // 无地址字的种类不渲染 ⇒ 不计数
             }
+            ++nw;                              // 有地址字母 ⇒ 计入
             if (k < cap) { buf[k] = L[0]; }
             ++k;
             double v = wd->value;
@@ -936,6 +959,9 @@ XnStatus RenderBlockTo(char* buf, int64_t cap, const XnNcWriter* w,
         }
     }
     *len = k;
+    if (wordCount != nullptr) {
+        *wordCount = nw;
+    }
     return XN_OK;
 }
 
@@ -1154,41 +1180,72 @@ extern "C" XnStatus XnNcWriter_Append(XnNcWriter* w, const XnNcBlock* block,
         blockNo = (block->blockNo > 0) ? block->blockNo
                  : (w->noStart + w->noStep * w->nBlocks);
     }
-    int64_t len = 0;
-    XnStatus st = RenderBlockTo(nullptr, 0, w, block, blockNo, &len);
+    /* ── **单遍渲染**（W216）──────────────────────────────────────────────────
+     *
+     * **改前是"两遍"**：① `RenderBlockTo(nullptr, 0, …)` **只算长度**（不落笔）⇒
+     * 每个数值词被**量化 + 格式化一次**（结果丢掉）；② 再 `RenderBlockTo(buf, …)`
+     * **真渲染** ⇒ 同一个数值**再量化 + 再格式化一次**。
+     * ⇒ 改前**每个数值词的格式化成本 ×2**，而渲染遍里的 `FormatValue` 是本层
+     * **最贵的算术**（定点量化 + 十进制展开）。
+     *
+     * **改后是"一遍"**：直接渲染进**栈上小缓冲**；`RenderBlockTo` 的 `len` 恒为
+     * **逻辑长度**（与缓冲装不装得下**无关**——装不下时只截断**写入**，计数照走）
+     * ⇒ 一次渲染同时给出：① 逻辑长度；② **实际写出的词条数**（顺带计数 ⇒
+     * 摘要里的 `wordCount` 与真正写进 NC 的词条数**同源、不会分叉**）。
+     *
+     * **语义逐条不变**（P6：NC 产出**逐字节相同**）：
+     * ① **判据与错误码一字不动**：数值不可表达 ⇒ 仍是 `XN_POST_UNREPRESENTABLE`
+     *    ＋ `fault = XN_POST_LIMIT`；超长 ⇒ 仍是 `XN_POST_UNREPRESENTABLE`（不折行、
+     *    不截断）。
+     * ② **检查顺序不动**：不可表达 ⇒ 超长 ⇒ 分配 ⇒ 落笔 ⇒ 记摘要（改后**分配**
+     *    仍排在**超长检查之后** ⇒ "块太长 + Arena 耗尽"这组输入的返回码与改前
+     *    **同款**：`XN_POST_UNREPRESENTABLE` 而不是 `XN_OOM`）。
+     * ③ **Arena 分配尺寸不动**：仍是 `逻辑长度 + 1`、仍是 16 字节对齐、仍在
+     *    "装不下栈缓冲"时才分配 ⇒ 分配次数与尺寸**与改前逐条同款**。
+     * ④ **块摘要**：`wordCount` 改为**取渲染遍顺带给出的计数**（判据与改前的
+     *    `CountRenderedWords` **逐条同款**：整块文本 ⇒ 0；字面量词**有文本**才
+     *    计数；数值词**有地址字母**才计数）⇒ **摘要内容逐字节不变**。
+     */
+    char stackBuf[1024];
+    char* buf = stackBuf;
+    int64_t cap = 1024;
+    char* arenaBuf = nullptr;
+    int64_t written = 0;
+    int32_t wordCount = 0;
+    XnStatus st = RenderBlockTo(stackBuf, cap, w, block, blockNo, &written,
+                                &wordCount);
     if (!XN_SUCCEEDED(st)) {
         if (fault != nullptr) {
             *fault = XN_POST_LIMIT;
         }
         return st;
     }
-    if ((w->maxLen > 0) && (len > w->maxLen)) {
+    if ((w->maxLen > 0) && (written > w->maxLen)) {
         if (fault != nullptr) {
             *fault = XN_POST_LIMIT;
         }
         return XN_POST_UNREPRESENTABLE;  // 不折行、不截断
     }
-    // 渲染到缓冲（栈上小缓冲优先，超出则走 Arena）
-    char stackBuf[1024];
-    char* buf = stackBuf;
-    int64_t cap = 1024;
-    char* arenaBuf = nullptr;
-    if (len + 1 > cap) {
-        XnStatus as = XnArena_Alloc(w->arena, len + 1, 16,
+    // 块长超过栈缓冲 ⇒ 改走 Arena（**尺寸与改前逐字节同**：`逻辑长度 + 1`）。
+    if (written + 1 > cap) {
+        XnStatus as = XnArena_Alloc(w->arena, written + 1, 16,
                                     reinterpret_cast<void**>(&arenaBuf));
         if (!XN_SUCCEEDED(as)) {
             return as;
         }
         buf = arenaBuf;
-        cap = len + 1;
-    }
-    int64_t written = 0;
-    st = RenderBlockTo(buf, cap, w, block, blockNo, &written);
-    if (!XN_SUCCEEDED(st)) {
-        if (fault != nullptr) {
-            *fault = XN_POST_LIMIT;
+        cap = written + 1;
+        int64_t written2 = 0;
+        int32_t wordCount2 = 0;
+        st = RenderBlockTo(buf, cap, w, block, blockNo, &written2, &wordCount2);
+        if (!XN_SUCCEEDED(st)) {
+            if (fault != nullptr) {
+                *fault = XN_POST_LIMIT;
+            }
+            return st;
         }
-        return st;
+        written = written2;
+        wordCount = wordCount2;
     }
     st = BufferAppend(w, buf, written);
     if (!XN_SUCCEEDED(st)) {
@@ -1207,7 +1264,7 @@ extern "C" XnStatus XnNcWriter_Append(XnNcWriter* w, const XnNcBlock* block,
     rec->blockNo = w->nBlocks - 1;                      // 块流内的 0 起连续序号
     rec->event = sEnumRaw(block->event);                // 按位取值（越界值不触发 UB）
     rec->flags = static_cast<int32_t>(block->flags);
-    rec->wordCount = CountRenderedWords(block);
+    rec->wordCount = wordCount;                         // 渲染遍顺带计数（同源、不分叉）
     return XN_OK;
 }
 

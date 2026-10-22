@@ -136,6 +136,7 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev20 **W216：词条计数的边界口径**（计数与渲染**同源**）——并入既有用例
  *      2026-10-21  rev19 **W183：偏置非零 ⇒ 一条 WARN 诊断**（D-203 的门面侧）
  *      2026-10-21  rev18 **W177：盒式头「说明」段去重压缩（纯注释、零行为变化、零 ABI）**
  *      2026-10-21  rev17 **W175 / C-1：`XN_OVERFLOW` 二义由**诊断**消歧（零 ABI）**
@@ -203,7 +204,16 @@
 //  **不指向别的文件**：本段是**同一文件内**的细节正本（"集中文档"方案已否）。
 // ─────────────────────────────────────────────────────────────────────────────
 //
-// **rev19 / 2026-10-21** —— 残补（该条**独有**的事实；**原措辞逐字保留**）：
+// **rev20 / 2026-10-22** —— 残补（该条**独有**的事实；**原措辞逐字保留**）：
+//   2026-10-22  rev20 **W216：块摘要 `wordCount` 的边界口径**（写出器热路径
+//   **单遍化** ⇒ 计数与渲染**同源**）——并入既有用例 `Unit.PostNcOutput`
+//   （**未新增用例名**；清单在 `tests/Framework/TestMain.cpp`），补 ⑰.2b 段：
+//   ① **字面量词**（`isText` 非 0）**有文本**才计数（空串 / NULL 都不计）；
+//   ② **数值词****有地址字母**才计数（`XN_DIALECT_WORD_NONE` 不渲染 ⇒ 不计）；
+//   ③ 混合块（字面量 + 空文本 + 无文本 + 数值 + 无地址字母）⇒ `wordCount`
+//   **恰为 2**，且该块**确实**渲染出 "M30" 与 "X1.000"（计数与渲染**同源**
+//   ⇒ 不可能分叉）。**既有断言一条未改**。
+//
 //   2026-10-21  rev19 **W183：偏置非零 ⇒ 一条 WARN 诊断**（D-203 的门面侧）——
 //   并入既有用例 `Unit.PostNcOutput`（**未新增用例名**），补 ㉒ 段：
 //   ① `wcsIndex > 0` ＋ 偏置非零 ⇒ **恰好一条** WARN（文本含『偏
@@ -4917,6 +4927,60 @@ XN_TEST(Unit, PostNcOutput)
         XN_CHECK_TRUE(FindNcLineContaining(txt.text, "X10") > 0);   // 运动块确实写出
         XN_CHECK_TRUE(FindNcLine(txt.text, "G54") > 0);
         XN_CHECK_TRUE(FindNcLine(txt.text, "G55") > 0);
+
+        /* ── ⑰.2b **词条计数的边界口径**（W216：计数与渲染**同源**）───────────────
+         *
+         * **背景**：W216 起 `wordCount` 由**渲染遍顺带**给出（不再另走一趟遍历）⇒
+         * 必须把"什么算一个词条"这条口径**钉死**：① **字面量词**（`isText` 非 0）
+         * **有文本**才计数（空串 / NULL 都不计）；② **数值词****有地址字母**才计数
+         * （`XN_DIALECT_WORD_NONE` 不渲染 ⇒ 不计）。
+         * **并入既有用例**（`Unit.PostNcOutput`）⇒ **未新增用例名**、未新建文件、
+         * 未动 `tests/Framework/TestMain.cpp`。 */
+        {
+            XnNcWord mw[5];
+            memset(mw, 0, sizeof(mw));
+            mw[0].kind = XN_DIALECT_WORD_NONE;
+            mw[0].isText = 1;
+            mw[0].text = "M30";                   // 有文本 ⇒ 计数
+            mw[1].kind = XN_DIALECT_WORD_NONE;
+            mw[1].isText = 1;
+            mw[1].text = "";                     // 空文本 ⇒ 不计数
+            mw[2].kind = XN_DIALECT_WORD_NONE;
+            mw[2].isText = 1;
+            mw[2].text = nullptr;                // 无文本 ⇒ 不计数
+            mw[3].kind = XN_DIALECT_WORD_X;
+            mw[3].isText = 0;
+            mw[3].value = 1.0;                   // 有地址字母 ⇒ 计数
+            mw[4].kind = XN_DIALECT_WORD_NONE;
+            mw[4].isText = 0;
+            mw[4].value = 0.0;                   // 无地址字母 ⇒ 不计数
+            XnNcBlock blkMix;
+            memset(&blkMix, 0, sizeof(blkMix));
+            blkMix.structSize = static_cast<int32_t>(sizeof(XnNcBlock));
+            blkMix.moveIndex = 0;
+            blkMix.event = XN_EV_CUT_BEGIN;
+            blkMix.flags = 0;
+            blkMix.nWords = 5;
+            blkMix.words = mw;
+            XnNcWriter* wmix = nullptr;
+            XN_CHECK_STATUS(XnNcWriter_Create(arena, &wmix));
+            XN_REQUIRE_TRUE(wmix != nullptr);
+            XN_CHECK_STATUS(XnNcWriter_Begin(wmix, fanuc, nullptr));
+            XN_CHECK_STATUS(XnNcWriter_Append(wmix, &blkMix, nullptr));
+            XnNcBlockInfo mi[2];
+            memset(mi, 0, sizeof(mi));
+            int32_t nmi = -1;
+            XN_CHECK_STATUS(XnNcWriter_BlockInfo(wmix, mi, 2, &nmi));
+            XN_REQUIRE_TRUE(nmi == 1);
+            XN_CHECK_EQ(mi[0].wordCount, 2);      // 只有 "M30" 与 "X" 两条
+            XnNcText mt;
+            memset(&mt, 0, sizeof(mt));
+            mt.structSize = static_cast<int32_t>(sizeof(XnNcText));
+            XN_CHECK_STATUS(XnNcWriter_Finish(wmix, &mt));
+            XN_REQUIRE_TRUE(mt.text != nullptr);
+            XN_CHECK_TRUE(FindNcLineContaining(mt.text, "M30") > 0);
+            XN_CHECK_TRUE(FindNcLineContaining(mt.text, "X1.000") > 0);
+        }
 
         /* ── ⑰.3 **容量不足** ⇒ `XN_OVERFLOW` + **需求数** + 数组逐字节未改写 ── */
         XnNcBlockInfo small[2];
