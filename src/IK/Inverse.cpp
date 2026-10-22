@@ -207,6 +207,26 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev17 W239（0.3.0 版本批 A18）：**IK 求解次序重排 ＋
+ *                    「结构性 no-op」判据**——① **次序**：`ProcessOneCand` 的
+ *                    「锁死轴判据 ＋ 沿用上一刀位」从「② 平移线性解**之后**」提到
+ *                    「② 平移线性解**之前**」，且 ② 的旋转角改取**最终**关节值
+ *                    （`lc.rotAngle[i] = joints[sc.ridx[i]]`）⇒ 换值后刀尖仍命中。
+ *                    **能力缺口**：改前「锁死轴换值」发生在平移解**之后** ⇒ 换值
+ *                    改变刚体位姿 ⇒ ④ 的 FK 往返校核（`posErr` > `kPosTolMm`）把
+ *                    候选作废 ⇒ 立式 MIXED3 的「刀轴恰为 ±Y」两目标报
+ *                    `XN_MACH_AXIS_LOCK`（**54/56**）；改后为 **56/56**。
+ *                    ② **致命计数口径**：新增层内静态判据 `StructuralNoopMask`
+ *                    ——旋转轴 j 是「结构性 no-op」当且仅当 `dir_j ∥ toolFrame.z`
+ *                    **且**其后每根旋转轴的 `dir` 也都 ∥ `toolFrame.z` ⇒ 该轴对刀轴
+ *                    **恒等 no-op** ⇒ 它**不占用**一个「用来满足刀轴约束」的自由度
+ *                    ⇒ **不计入**「≥2 轴锁死」的致命计数，但**仍如实报进
+ *                    `lockedMask`**。③ **零 ABI**：公共头的**布局 / 枚举值 / 函数
+ *                    签名 / 结构体字段一字未动**（只改注释与文档文本）。
+ *                    ④ **失败语义不变**：不可表达 ⇒ 仍 `return 0`；致命 ⇒ 仍
+ *                    `return -1`（`XN_MACH_AXIS_LOCK`）⇒ **错误码集合零变化**。
+ *                    ⑤ **确定性（P6）**：判据只看链的**静态**量（不读关节角）⇒
+ *                    无迭代、无随机、无收敛依赖；掩码与旧次序**逐位相同**。
  *      2026-10-22  rev16 W230：**MIXED 冗余参数的候选生成器补「可行弧内部」采样**
  *                    ——**能力缺口**：MIXED 的冗余参数 `q2` 的候选集只有 `{0}` ∪ 4 个
  *                    **可行弧端点**（`MixedQ2Candidates`）⇒ 端点处两轴子链恰在**可达
@@ -1225,6 +1245,24 @@ void EffectiveAxis(const XnKinChain& chain, const double* joints, int32_t j, XnA
     *out = a;
 }
 
+/// 两轴向是否**共线**（`|dot| > 1 − XN_IK_SINGULAR_SIN_TOL`）。
+///
+/// 判据与《09 篇》§5.1 同源。**本函数是「共线」判据的唯一定义点**：
+/// `LockedByPose`（位形感知的锁死判据）与 `StructuralNoopMask`（结构性 no-op
+/// 判据）**都必须**用它 ⇒ 二者**同进同退**（若结构性 no-op 判据比锁死判据更宽，
+/// 就会出现「被判为结构性 no-op、却根本没被锁死」的轴 ⇒ 计数口径自相矛盾）。
+inline bool AxisParallel(const XnAxis& a, const XnAxis& b)
+{
+    double c = Dot(a, b);
+    if (c < 0.0) {
+        c = -c;
+    }
+    if (c > 1.0) {
+        c = 1.0;
+    }
+    return c > 1.0 - XN_IK_SINGULAR_SIN_TOL;
+}
+
 /// 锁死轴位掩码（**位形感知**）：有效轴与目标刀轴共线 ⇒ 该轴角不唯一。
 ///
 /// 判据与《09 篇》§5.1 同源（`|dot| > 1 − sinTol`），但用**当前位形的有效轴**
@@ -1241,14 +1279,7 @@ XnIkLockedMask LockedByPose(const XnKinChain& chain, const double* joints,
         }
         XnAxis eff;
         EffectiveAxis(chain, joints, j, &eff);
-        double c = Dot(target, eff);
-        if (c < 0.0) {
-            c = -c;
-        }
-        if (c > 1.0) {
-            c = 1.0;
-        }
-        if (c > 1.0 - XN_IK_SINGULAR_SIN_TOL) {
+        if (AxisParallel(target, eff)) {
             mask = mask | XN_IK_LOCK_BIT(j);
         }
     }
@@ -1265,6 +1296,59 @@ inline int32_t PopCount(XnIkLockedMask mask)
         }
     }
     return n;
+}
+
+/// **结构性 no-op 轴**（对刀轴恒等）：该轴绕自身旋转**恒不改变刀轴**。
+///
+/// 判据（**静态、只看链**，无迭代、无随机、无收敛依赖 ⇒ P6）：
+///   `dir_j ∥ toolFrame.z`（零位轴向 ∥ 零位刀轴）**且** 其后每根旋转轴的
+///   零位轴向也都 ∥ `toolFrame.z`。
+/// ⇒ 链连乘把 `dir_j` 转到刀轴方向，而其后的旋转不改 `toolFrame.z`
+/// ⇒ 该轴的**有效轴恒 ∥ 刀轴** ⇒ 它对刀轴是**恒等 no-op**（只改刀尖、
+///   不改刀轴）⇒ 它的「锁死」是**结构性的**，不是位形奇异的产物。
+///
+/// 处置：它**不计入**「≥2 轴锁死 ⇒ 禁止运动」的**致命计数**（它不占用一个
+///   「用来满足刀轴约束」的自由度），但**仍如实报进 `lockedMask`**（它对刀轴
+///   确实不唯一 ⇒ 上游仍可沿用上一刀位的该轴值）。
+///
+/// @note 层内静态判据：**不读关节角**（不看位形）⇒ 掩码与求解次序**无关**。
+/// @note 层内实现细节（公共头一字未动）⇒ 零 ABI。
+XnIkLockedMask StructuralNoopMask(const XnKinChain& chain, const int32_t idx[3], int32_t nRot)
+{
+    XnIkLockedMask m = 0;
+    const XnAxis tz = chain.toolFrame.z;
+    for (int32_t i = 0; i < nRot; ++i) {
+        const int32_t j = idx[i];
+        if (j < 0 || j >= chain.nJoints) {
+            continue;
+        }
+        const int32_t jtRaw = sEnumRaw(chain.joints[j].type);   // **按位取值**
+        if (jtRaw != XN_JOINT_ROTARY && jtRaw != XN_JOINT_MILLAR) {
+            continue;
+        }
+        if (!AxisParallel(chain.joints[j].dir, tz)) {
+            continue;                           // 零位轴向不 ∥ 零位刀轴 ⇒ 非结构性
+        }
+        bool allParallel = true;
+        for (int32_t k = i + 1; k < nRot; ++k) {
+            const int32_t jk = idx[k];
+            if (jk < 0 || jk >= chain.nJoints) {
+                continue;
+            }
+            const int32_t jtkRaw = sEnumRaw(chain.joints[jk].type);
+            if (jtkRaw != XN_JOINT_ROTARY && jtkRaw != XN_JOINT_MILLAR) {
+                continue;
+            }
+            if (!AxisParallel(chain.joints[jk].dir, tz)) {
+                allParallel = false;
+                break;
+            }
+        }
+        if (allParallel) {
+            m = m | XN_IK_LOCK_BIT(j);
+        }
+    }
+    return m;
 }
 
 /// 角度环绕到 (−180°, 180°]：**只用于比较**，不改写输出值（《09 篇》§6.1）。
@@ -1392,7 +1476,7 @@ void MakeSolveCtx(XnHandle mach, const XnKinChain& chain, const XnAxis& targetAx
     }
 }
 
-/// 处理**一个**旋转候选：② 平移线性解 → 锁死轴 → ③ 限位校核 → ④ FK 往返校核。
+/// 处理**一个**旋转候选：① 锁死轴 → ② 平移线性解 → ③ 限位校核 → ④ FK 往返校核。
 ///
 /// @param[in]  sc       求解上下文（链、选项、关节索引）。
 /// @param[in]  rotAngle 该候选的三个旋转角（度；与 `rot` 同序）。
@@ -1401,8 +1485,11 @@ void MakeSolveCtx(XnHandle mach, const XnKinChain& chain, const XnAxis& targetAx
 /// @param[out] sawLimit 置位"见过超限候选"（层内分类用）。
 /// @return 1 = 该候选**有效**（过限位与 FK 往返校核）；0 = **作废**（平移解退化 /
 ///         越限 / FK 不过）；-1 = **≥2 轴锁死**（该构型禁止运动 ⇒ 调用方须中止
-///         整轮枚举）。
+///         整轮枚举）。**致命计数不含结构性 no-op 轴**（见 `StructuralNoopMask`）。
 /// @note 与 `CollectCandidates` 的原内联体**同式同序**（只是抽成函数 ⇒ 逐位一致）。
+/// @note **次序（W239 / A18）**：① 锁死轴判据与「沿用上一刀位」**在 ② 之前**
+///       （先定锁死轴值、再解平移）——改前是「先解平移、后换锁死轴值」⇒ 换值后
+///       刀尖失配 ⇒ 候选被 ④ 作废 ⇒ 表现为「解不出」。
 int32_t ProcessOneCand(const SolveCtx& sc, const XnAxis& targetAxis, const XnVec3& targetTip,
                         const double rotAngle[3], Cand* c, bool* sawLimit)
 {
@@ -1423,7 +1510,40 @@ int32_t ProcessOneCand(const SolveCtx& sc, const XnAxis& targetAxis, const XnVec
         joints[sc.ridx[i]] = rotAngle[i];
     }
 
-    // ② 平移线性解（Step 2）
+    /* ── ① 锁死轴判据（位形感知）——**先定锁死轴值，再解平移** ──
+     *
+     * **为什么必须排在平移解之前**（W239 / D-238 体系 A18）：锁死轴要**沿用上一
+     * 刀位的值**（09 篇 §5.3：单轴不唯一 ⇒ 该轴角由上游固定 ⇒ 角速度连续）⇒
+     * 换值会**改变刚体位姿**⇒ 若平移解**先**按候选角解出、换值**后**才发生，
+     * 则平移解与最终位形**不再自洽** ⇒ ④ 的 FK 往返校核（`posErr` > `kPosTolMm`）
+     * 把候选**作废** ⇒ 表现为「**解不出**」。
+     * ⇒ 机理（可复现，且与布局一致）：只有「被换值的锁死轴位于平移块**上游**」
+     * 时才会失配（FRONT 布局：旋转全在平移之前）⇒ 下游/后置布局不失配。
+     *
+     * **掩码与次序无关（逐位相同）**：`LockedByPose` 的 `EffectiveAxis` 循环体
+     * 跳过线性关节（`src/IK/Inverse.cpp` 的 `EffectiveAxis`）⇒ 掩码**只依赖旋转
+     * 角** ⇒ 把它提到平移解之前算，掩码**逐位不变**。
+     *
+     * **致命计数剔除结构性 no-op 轴**（`StructuralNoopMask`）：该轴对刀轴**恒等**
+     * ⇒ 它**不占用**一个「用来满足刀轴约束」的自由度 ⇒ **不计入**「≥2 轴锁死」；
+     * 但**仍如实报进 `lockedMask`**（它对刀轴确实不唯一 ⇒ 上游仍可沿用其值）。
+     */
+    const XnIkLockedMask mask = LockedByPose(chain, joints, sc.ridx, sc.nRot, targetAxis);
+    const XnIkLockedMask fatalMask = mask & ~StructuralNoopMask(chain, sc.ridx, sc.nRot);
+    if (PopCount(fatalMask) >= 2) {
+        return -1;                                 // ≥2 轴锁死：该构型禁止运动
+    }
+    c->mask = mask;
+    if (mask != 0 && sc.hasPrev) {
+        for (int32_t j = 0; j < chain.nJoints; ++j) {
+            if ((mask & XN_IK_LOCK_BIT(j)) != 0) {
+                joints[j] = sc.opts->prev[j];
+            }
+        }
+    }
+
+    // ② 平移线性解（Step 2）—— **用最终旋转角**（含锁死轴沿用上一刀位的值）
+    //    ⇒ 「锁死轴保持」与「平移解」**联立** ⇒ 刀尖仍命中目标。
     XnIkLinCtx lc;
     lc.structSize = static_cast<int32_t>(sizeof(XnIkLinCtx));
     lc.nLin = sc.nLin;
@@ -1431,7 +1551,10 @@ int32_t ProcessOneCand(const SolveCtx& sc, const XnAxis& targetAxis, const XnVec
     lc.pad0 = 0;
     lc.chain = &chain;
     for (int32_t i = 0; i < 3; ++i) {
-        lc.rotAngle[i] = rotAngle[i];
+        lc.rotAngle[i] = 0.0;
+    }
+    for (int32_t i = 0; i < sc.nRot && i < 3; ++i) {
+        lc.rotAngle[i] = joints[sc.ridx[i]];       // **最终**旋转角（含沿用值）
     }
     lc.target = targetTip;
     for (int32_t i = 0; i < 3; ++i) {
@@ -1442,20 +1565,6 @@ int32_t ProcessOneCand(const SolveCtx& sc, const XnAxis& targetAxis, const XnVec
     }
     for (int32_t i = 0; i < sc.nLin && i < 3; ++i) {
         joints[sc.lidx[i]] = lc.value[i];
-    }
-
-    // 锁死轴：沿用上一刀位的值（角速度连续）。位形感知判据。
-    const XnIkLockedMask mask = LockedByPose(chain, joints, sc.ridx, sc.nRot, targetAxis);
-    if (PopCount(mask) >= 2) {
-        return -1;                                 // ≥2 轴锁死：该构型禁止运动
-    }
-    c->mask = mask;
-    if (mask != 0 && sc.hasPrev) {
-        for (int32_t j = 0; j < chain.nJoints; ++j) {
-            if ((mask & XN_IK_LOCK_BIT(j)) != 0) {
-                joints[j] = sc.opts->prev[j];
-            }
-        }
     }
 
     // ③ 关节空间限位校核（**不裁剪**）
@@ -1546,11 +1655,12 @@ int32_t MixedFallback(const SolveCtx& sc, const XnAxis& targetAxis, const XnVec3
     return 0;
 }
 
-/// 枚举并校核全部候选分支（Step 1 旋转 + Step 2 平移 + 限位 + FK 往返校核）。
+/// 枚举并校核全部候选分支（Step 1 旋转 + ① 锁死轴 + Step 2 平移 + 限位 +
+/// FK 往返校核）。
 ///
 /// 返回候选数（0..`XN_IK_MAX_BRANCHES`）。`*status` 回报旋转步的结果：
 /// `XN_OK` 表示枚举完成（可能一个候选都没有）；`XN_MACH_AXIS_LOCK` 表示
-/// ≥2 根轴同时锁死（该构型禁止运动，真失败）。
+/// ≥2 根轴同时锁死（该构型禁止运动，真失败；**结构性 no-op 轴不计入**）。
 int32_t CollectCandidates(const SolveCtx& sc, const XnAxis& targetAxis,
                           const XnVec3& targetTip, Cand* cands, bool* sawLimit,
                           XnStatus* status)
@@ -1625,8 +1735,8 @@ int32_t CollectCandidates(const SolveCtx& sc, const XnAxis& targetAxis,
      * **做法**：主候选**有效**时**不进入**本段 ⇒ 已解出的目标**逐位不变**；否则按
      * **固定次序**遍历**弧内部采样点**（`MixedQ2InteriorSamples`：确定性、无随机
      * 初值、不依赖收敛 ⇒ P6），每个采样点试**两轴闭式的两支**（**主支优先**，与
-     * `OrderBranches(kBranchAsin)` 同规则），取**第一个**过完「平移线性解 → 限位
-     * 校核 → FK 往返校核」的候选。
+     * `OrderBranches(kBranchAsin)` 同规则），取**第一个**过完「锁死轴判据 → 平移
+     * 线性解 → 限位校核 → FK 往返校核」的候选。
      *
      * **仍只产出 1 个候选**：命中即写回 `cands[0]` ⇒ `nCandidates` 仍为 1 ⇒ 公共头
      * `include/XN/IK/Inverse.h:334`「一目标一候选」**一字不改** ⇒ **零 ABI**。

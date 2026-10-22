@@ -162,7 +162,23 @@ typedef enum XnSeverity {
  * ──────────────────────────────────────────────────────────────────────── */
 #define XN_MACH_UNKNOWN          XN_MAKE_STATUS(XN_SEG_MACHINE, 1) ///< 机床型号未登记
 #define XN_MACH_TOPO_BAD         XN_MAKE_STATUS(XN_SEG_MACHINE, 2) ///< 运动链定义非法（环数/轴向不闭合）
-#define XN_MACH_LIMIT            XN_MAKE_STATUS(XN_SEG_MACHINE, 3)  ///< 超出行程/转速/扭矩限位
+/* **⚠️ `XN_MACH_LIMIT` 的语义边界（0.3.0 A18 修订；宿主须知）**
+ *
+ *   **本码在公共面上同时覆盖「不可达」与「超限」**⇒ **宿主侧分不开这两种情形**
+ *   （IK 层不区分：候选集里找不到解与「解超行程」共用本码；见
+ *   `src/IK/Inverse.cpp` 的「不可达与超限共用同一 XnStatus」处）。
+ *
+ *   ⇒ **宿主只可断言「返回码由失败转成功」，不可断言「原本几何不可达」。**
+ *
+ *   **为什么现在写清**：0.3.0 的 A18（IK 求解次序重排 ＋「结构性 no-op」判据）
+ *   使**一批**此前报本码的目标**变为可解**（实测：跨 11 个族共 **98** 例由
+ *   `XN_MACH_LIMIT` 转 `XN_OK`）⇒ 「本码 ⇒ 几何不可达」这条推断**不再成立**
+ *   ⇒ 这些目标原本是**几何不可达**、还是**求解次序/候选生成器的缺口**，**成因
+ *   未定** ⇒ **宿主不得据本码改刀路策略**（那会把「候选集里找不到」当成
+ *   「机床做不到」）。
+ *
+ *   **本码的取值不变**（`XN_MAKE_STATUS(XN_SEG_MACHINE, 3)`）⇒ 零 ABI。 */
+#define XN_MACH_LIMIT            XN_MAKE_STATUS(XN_SEG_MACHINE, 3)  ///< 超出行程/转速/扭矩限位（**亦含「不可达」**；口径见上）
 #define XN_MACH_NO_TOOL          XN_MAKE_STATUS(XN_SEG_MACHINE, 4)  ///< 刀库中无所需刀具
 #define XN_MACH_AXIS_LOCK        XN_MAKE_STATUS(XN_SEG_MACHINE, 5)  ///< 运动学奇异（轴锁死/滚翻）
 

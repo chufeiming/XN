@@ -3895,4 +3895,345 @@ void RunPreRotationZeroToolAxis(XnTestPartition& fx)
     }
 }
 
+/* ════════════════════════════════════════════════════════════════════════════
+ *  W239（A18）：IK 求解次序重排 ＋「结构性 no-op」判据 —— 回归钉
+ * ════════════════════════════════════════════════════════════════════════════
+ *
+ *  **被钉的两件事**（0.3.0 版本批 A18 的公共行为变更）：
+ *
+ *  ① **致命计数剔除「结构性 no-op 轴」** —— 立式 MIXED3 的「第 3 根旋转轴与刀轴
+ *     零位向共线」⇒ 该轴对刀轴**恒等 no-op** ⇒ 它**不占用**一个「用来满足刀轴
+ *     约束」的自由度 ⇒ **不计入**「≥2 轴锁死」的致命计数 ⇒ ⇒ 「刀轴恰为 ±Y」的
+ *     两个目标**由真失败变为可解**（立式 MIXED3：54/56 ⇒ **56/56**）。
+ *     ★ 但它**仍如实报进 `lockedMask`**（对刀轴确实不唯一）⇒ 上游仍沿用其值。
+ *
+ *  ② **锁死状态如实上报** —— 原先被 MIXED 回退**掩盖**的「本候选确实锁死」，现在
+ *     如实反映在 `status`（`XN_IK_OK` ⇒ `XN_IK_AXIS_LOCKED`）与 `lockedMask`
+ *     （0 ⇒ 2）**两个字段**上。
+ *
+ *  **量具纪律**：期望值全部来自**实测**（W239 的 A/B 逐例差分，
+ *  `build/wave/w239/out/{base,new}.txt`），不是从规范推导的。
+ */
+
+namespace {
+
+/// MIXED3 机床构造器。
+///
+/// @param horizontal 真 ⇒ **卧式**（零位刀轴 = +X）；假 ⇒ **立式**（零位刀轴 = +Z）。
+/// @param nonZeroOrigin 真 ⇒ 每个关节给**非零**原点（测「结构性 no-op」判据在
+///        非零关节原点下的行为；W236 自曝缺口 ①）。
+///
+/// @note 布局固定为 **FRONT**（3 根旋转轴**全在**平移块之前）⇒ 这正是「换值轴位于
+///       平移块**上游** ⇒ 改前必失配」的布局。
+/// @note 旋转轴向固定为 **Y / X / Z** ⇒ 第 3 根（Z）的零位轴向 ∥ 零位刀轴
+///       （立式 +Z、卧式 +X？⇒ 卧式时第 3 轴是 Z 而刀轴是 X ⇒ **不**共线）。
+///       ⇒ **卧式机没有结构性 no-op 轴** ⇒ 它的锁死是**位形性**的（真锁死）。
+XnMachineOpts Mixed3MachineOpts(bool horizontal, bool nonZeroOrigin)
+{
+    XnMachineOpts o;
+    memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnMachineOpts));
+    o.name = horizontal ? "W239_MIXED3_H" : "W239_MIXED3_V";
+    o.chain.kin = XN_KIN_MIXED;
+    o.chain.nJoints = 6;
+    o.chain.toolFrame = BaseFrame();
+    if (horizontal) {
+        // 零位刀轴 = +X（x = +Y、y = +Z；右手系）
+        o.chain.toolFrame.z = XnVec3{ 1.0, 0.0, 0.0 };
+        o.chain.toolFrame.x = XnVec3{ 0.0, 1.0, 0.0 };
+        o.chain.toolFrame.y = XnVec3{ 0.0, 0.0, 1.0 };
+    }
+    o.chain.partFrame = BaseFrame();
+    o.spindle.rpmMin = 100;
+    o.spindle.rpmMax = 10000;
+    o.spindle.powerKw = 15.0;
+    o.spindle.torqueNm = 50.0;
+    o.atc.capacity = 20;
+    o.atc.nStations = 10;
+    o.atc.initSta = 1;
+    o.wcs.frame = BaseFrame();
+
+    // 物理串联序：[旋1][旋2][旋3][X][Y][Z]（旋转**全在**平移块之前 = FRONT）
+    o.chain.joints[0] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+    o.chain.joints[1] = MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);
+    o.chain.joints[2] = MakeJoint(XN_JOINT_ROTARY, 0.0, 0.0, 1.0, -120.0, 120.0);
+    o.chain.joints[3] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+    o.chain.joints[4] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -500.0, 500.0);
+    o.chain.joints[5] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -500.0, 500.0);
+
+    if (nonZeroOrigin) {
+        const XnVec3 org[6] = {
+            XnVec3{  12.0,  0.0,   0.0}, XnVec3{   0.0, 25.0,   0.0},
+            XnVec3{   0.0,  0.0,  -8.0}, XnVec3{   3.5,  1.25, -2.0},
+            XnVec3{  -4.0,  0.5,   6.0}, XnVec3{   1.0, -2.0,   3.0}
+        };
+        for (int32_t j = 0; j < 6; ++j) { o.chain.joints[j].origin = org[j]; }
+    }
+    return o;
+}
+
+/// 由倾角/方位构造目标刀轴（度）。
+XnAxis TiltAzAxis(double tiltDeg, double azDeg)
+{
+    const double kDeg2Rad = 0.01745329251994329577;
+    const double t = tiltDeg * kDeg2Rad;
+    const double p = azDeg * kDeg2Rad;
+    return XnAxis{ std::sin(t) * std::cos(p), std::sin(t) * std::sin(p), std::cos(t) };
+}
+
+/// W239 的目标网格（与 W234/W236 **同常量** ⇒ 数字可互证）。
+const double kW239Tilts[] = { 0.0, 1.0, 10.0, 30.0, 45.0, 60.0, 90.0 };
+constexpr int32_t kW239NTilts = 7;
+const double kW239Azs[] = { 0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0 };
+constexpr int32_t kW239NAzs = 8;
+
+}  // namespace
+
+/* ── ① 致命计数剔除「结构性 no-op 轴」：立式 MIXED3 由 54/56 ⇒ 56/56 ────────── */
+XN_TEST(Unit, IkAxisLockFatalCountConvention)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnMachineOpts o = Mixed3MachineOpts(false, false);      // 立式
+    XnHandle mach = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &o, &mach));
+
+    XnIkOpts opts = BaseIkOpts();
+    const XnVec3 tip{ 0.0, 0.0, 0.0 };
+
+    int32_t nOk = 0;
+    int32_t nAxisLock = 0;
+    int32_t nLimit = 0;
+    int32_t nMaskThird = 0;                                 // lockedMask 含第 3 轴（bit 2）
+    int32_t nMaskBoth = 0;                                  // lockedMask 同时含 bit 0 与 bit 2
+    for (int32_t ti = 0; ti < kW239NTilts; ++ti) {
+        for (int32_t pi = 0; pi < kW239NAzs; ++pi) {
+            const XnAxis ax = TiltAzAxis(kW239Tilts[ti], kW239Azs[pi]);
+            XnIkSolveDetail res;
+            memset(&res, 0, sizeof(res));
+            res.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+            const XnStatus rc = XnIk_SolveDetail(mach, &tip, &ax, &opts, &res);
+            if (rc == XN_OK) {
+                ++nOk;
+            } else if (rc == XN_MACH_AXIS_LOCK) {
+                ++nAxisLock;
+            } else if (rc == XN_MACH_LIMIT) {
+                ++nLimit;
+            }
+            if (rc == XN_OK) {
+                if ((res.lockedMask & 0x4) != 0) { ++nMaskThird; }
+                if (res.lockedMask == 0x5) { ++nMaskBoth; }
+            }
+        }
+    }
+
+    /* ★ 能力面：立式 MIXED3 **56/56**（改前 54/56 ⇒ 2 例 `XN_MACH_AXIS_LOCK`）。 */
+    XN_CHECK_EQ(nOk, 56);
+    XN_CHECK_EQ(nAxisLock, 0);
+    XN_CHECK_EQ(nLimit, 0);
+    /* ★ 诚实面：第 3 根轴（结构性 no-op）**仍如实报进 `lockedMask`** ⇒ 54 个目标
+     *   的掩码含 bit 2；其中 2 个「刀轴恰为 ±Y」的目标**同时**含 bit 0 与 bit 2
+     *   （掩码 = 5）⇒ 正是这 2 例在改前被判「双锁死 ⇒ 真失败」。 */
+    XN_CHECK_EQ(nMaskThird, 56);
+    XN_CHECK_EQ(nMaskBoth, 2);
+
+    /* ★ **非零关节原点**下判据行为不变（W236 自曝缺口 ①）：同一族、每个关节原点
+     *   非零 ⇒ 仍是 56/56、0 例真失败、掩码分布逐例相同。 */
+    {
+        XnMachineOpts on = Mixed3MachineOpts(false, true);
+        XnHandle machN = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &on, &machN));
+        int32_t nOk2 = 0;
+        int32_t nAL2 = 0;
+        int32_t nM2 = 0;
+        for (int32_t ti = 0; ti < kW239NTilts; ++ti) {
+            for (int32_t pi = 0; pi < kW239NAzs; ++pi) {
+                const XnAxis ax = TiltAzAxis(kW239Tilts[ti], kW239Azs[pi]);
+                XnIkSolveDetail res;
+                memset(&res, 0, sizeof(res));
+                res.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+                const XnStatus rc = XnIk_SolveDetail(machN, &tip, &ax, &opts, &res);
+                if (rc == XN_OK) { ++nOk2; } else if (rc == XN_MACH_AXIS_LOCK) { ++nAL2; }
+                if (rc == XN_OK && (res.lockedMask & 0x4) != 0) { ++nM2; }
+            }
+        }
+        XN_CHECK_EQ(nOk2, 56);
+        XN_CHECK_EQ(nAL2, 0);
+        XN_CHECK_EQ(nM2, 56);
+    }
+
+    TeardownPartition(&fx);
+}
+
+/* ── ② 20 例「仅解不同」：锁死状态**如实上报**（`status` ＋ `lockedMask` 双钉）── */
+XN_TEST(Unit, IkLockedMaskHonestReport)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    /* 卧式 MIXED3（零位刀轴 = +X）：第 3 根轴（Z）**不**与刀轴共线 ⇒ 无结构性
+     * no-op 轴 ⇒ 它的锁死是**位形性**的（真锁死）⇒ 这 20 例在改前被 MIXED 回退
+     * **掩盖**（报 `XN_IK_OK`、掩码 0），改后**如实上报**。 */
+    XnMachineOpts o = Mixed3MachineOpts(true, false);
+    XnHandle mach = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &o, &mach));
+
+    XnMachine info;
+    memset(&info, 0, sizeof(info));
+    XN_CHECK_STATUS(XnMachine_Ask(mach, &info));
+    const int32_t nJoints = info.chain.nJoints;
+    int32_t ridx[3] = { -1, -1, -1 };
+    int32_t nRot = 0;
+    for (int32_t j = 0; j < nJoints && nRot < 3; ++j) {
+        const XnJointType jt = info.chain.joints[j].type;
+        if (jt == XN_JOINT_ROTARY || jt == XN_JOINT_MILLAR) {
+            ridx[nRot] = j;
+            ++nRot;
+        }
+    }
+    XN_CHECK_EQ(nRot, 3);
+
+    /* 20 个「数值真变」的目标（W239 实测的逐例清单：族 MH、刀尖 (10,0,−5)）：
+     *   C2（链式 prev）3 个 + F2（定值 prev）17 个。 */
+    struct Case { int32_t mode; double tilt; double az; };
+    const Case cases[20] = {
+        { 1,  1.0, 180.0}, { 1, 10.0, 180.0}, { 1, 30.0, 180.0},
+        { 2,  0.0,   0.0}, { 2,  0.0,  45.0}, { 2,  0.0,  90.0}, { 2,  0.0, 135.0},
+        { 2,  0.0, 180.0}, { 2,  0.0, 225.0}, { 2,  0.0, 270.0}, { 2,  0.0, 315.0},
+        { 2,  1.0,   0.0}, { 2,  1.0, 180.0}, { 2, 10.0,   0.0}, { 2, 10.0, 180.0},
+        { 2, 30.0,   0.0}, { 2, 30.0, 180.0}, { 2, 45.0,   0.0}, { 2, 60.0,   0.0},
+        { 2, 90.0,   0.0}
+    };
+    const XnVec3 tip{ 10.0, 0.0, -5.0 };          // 刀尖**不在原点** ⇒ 平移解 ≠ 0
+
+    /* C2 的滚动 prev：逐点把上一刀的解接成 `prev`（镜像真实入口的逐点推进）。 */
+    double chained[6] = { 0, 0, 0, 0, 0, 0 };
+    /* F2 的定值 prev：旋转关节 {45, −30, 20}°、线性 0。 */
+    double fixed[6] = { 0, 0, 0, 0, 0, 0 };
+    const double kFix[3] = { 45.0, -30.0, 20.0 };
+    for (int32_t r = 0; r < nRot && r < 3; ++r) { fixed[ridx[r]] = kFix[r]; }
+
+    int32_t nChecked = 0;
+    for (int32_t ci = 0; ci < 20; ++ci) {
+        const Case& c = cases[ci];
+        const XnAxis ax = TiltAzAxis(c.tilt, c.az);
+        XnIkOpts opts = BaseIkOpts();
+        opts.nPrev = nJoints;
+        const double* src = (c.mode == 1) ? chained : fixed;
+        for (int32_t j = 0; j < 6; ++j) { opts.prev[j] = src[j]; }
+
+        XnIkSolveDetail res;
+        memset(&res, 0, sizeof(res));
+        res.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+        const XnStatus rc = XnIk_SolveDetail(mach, &tip, &ax, &opts, &res);
+
+        /* ★ ① 返回码仍是**成功**（奇异是可解的）——改前也是成功 ⇒ **无回归**。 */
+        XN_CHECK_STATUS(rc);
+        /* ★ ② `status` 字段：改前 `XN_IK_OK`（被 MIXED 回退掩盖）⇒ 改后
+         *   **`XN_IK_AXIS_LOCKED`**（如实上报「本候选确实锁死」）。 */
+        XN_CHECK_EQ(static_cast<long long>(res.status),
+                    static_cast<long long>(XN_IK_AXIS_LOCKED));
+        /* ★ ③ `lockedMask` 字段：改前 **0** ⇒ 改后 **2**（bit 1 = 链内第 1 根
+         *   旋转轴锁死）⇒ 上游据此沿用上一刀位的该轴值。 */
+        XN_CHECK_EQ(res.lockedMask, 2);
+        /* ★ ④ 解仍是**合法解**：FK 往返校核必须过（层内自检已过 ⇒ 再验一次）。 */
+        XnIkVerify vf;
+        memset(&vf, 0, sizeof(vf));
+        vf.structSize = static_cast<int32_t>(sizeof(XnIkVerify));
+        vf.nJoints = nJoints;
+        vf.tip = tip;
+        vf.axis = ax;
+        for (int32_t j = 0; j < 6; ++j) { vf.joints[j] = res.joints[j]; }
+        XN_CHECK_STATUS(XnIk_VerifyFk(mach, &vf));
+        XN_CHECK_TRUE(vf.posErr <= 1e-6);
+        XN_CHECK_TRUE(vf.axisErr <= 0.01);
+
+        if (c.mode == 1) {
+            for (int32_t j = 0; j < 6; ++j) { chained[j] = res.joints[j]; }
+        }
+        ++nChecked;
+    }
+    XN_CHECK_EQ(nChecked, 20);
+
+    TeardownPartition(&fx);
+}
+
+/* ── ③ **真实入口** ＋ `MIN_TURN` 分块 DP（W236 自曝缺口 ②）────────────────── */
+XN_TEST(Unit, IkPathRealEntryMinTurn)
+{
+    XnTestPartition fx;
+    XN_REQUIRE_TRUE(SetupPartition(&fx));
+
+    XnMachineOpts o = Mixed3MachineOpts(false, false);      // 立式 MIXED3
+    XnHandle mach = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &o, &mach));
+
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+    XN_REQUIRE_TRUE(arena != nullptr);
+
+    /* 刀路：56 个目标（tilt-major）⇒ **跨过 `MIN_TURN` 的块长 32** ⇒ 分块 DP
+     * 真被触发（不是只跑一块）。 */
+    const int32_t n = kW239NTilts * kW239NAzs;
+    XnToolpath* tp = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+    XN_REQUIRE_TRUE(tp != nullptr);
+    XN_CHECK_STATUS(XnToolpath_Reserve(tp, n));
+    for (int32_t ti = 0; ti < kW239NTilts; ++ti) {
+        for (int32_t pi = 0; pi < kW239NAzs; ++pi) {
+            const XnMove mv = MakeFeedMove(XnVec3{ 0.0, 0.0, 0.0 },
+                                           TiltAzAxis(kW239Tilts[ti], kW239Azs[pi]));
+            XN_CHECK_STATUS(XnToolpath_Push(tp, &mv));
+        }
+    }
+    XN_CHECK_EQ(XnToolpath_Count(tp), n);
+
+    XnIkMoveSolve* det = nullptr;
+    XN_CHECK_STATUS(XN_ARENA_NEW(arena, XnIkMoveSolve, n, &det));
+    XN_REQUIRE_TRUE(det != nullptr);
+    for (int32_t i = 0; i < n; ++i) {
+        det[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+    }
+    XnIkPathStat stat;
+    memset(&stat, 0, sizeof(stat));
+    stat.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+    XnIkPathReq req;
+    memset(&req, 0, sizeof(req));
+    req.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+    req.cap = n;
+    req.out = det;
+    req.stat = &stat;
+
+    XnIkOpts opts = BaseIkOpts();
+    opts.mode = XN_IK_MIN_TURN;
+
+    /* ★ 真实入口（`XnIkXf_SolvePath`）：改前整条刀路报 `XN_MACH_AXIS_LOCK`
+     *   （第 2 块里的 ±Y 目标触发致命计数 ⇒ **整轮枚举中止**）⇒ 改后 **56/56 全解**。 */
+    XN_CHECK_STATUS(XnIkXf_SolvePath(mach, tp, &opts, &req));
+    XN_CHECK_EQ(stat.nOk, 56);
+    XN_CHECK_EQ(stat.nBad, 0);
+    XN_CHECK_EQ(req.nOut, 56);
+    /* 每个刀位都被解出并回填（`jointValid = 1`）。 */
+    for (int32_t i = 0; i < n; ++i) {
+        const XnMove* view = nullptr;
+        XN_CHECK_STATUS(XnToolpath_At(tp, i, &view));
+        XN_CHECK_EQ(view->jointValid, 1);
+        XN_CHECK_EQ(static_cast<long long>(det[i].status),
+                    static_cast<long long>(XN_IK_AXIS_LOCKED));
+    }
+
+    /* ★ 另一条真实入口（`XnIk_SolvePathDetail`）：同一口径的统计必须一致。 */
+    XnIkPathStat stat2;
+    memset(&stat2, 0, sizeof(stat2));
+    stat2.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+    XN_CHECK_STATUS(XnIk_SolvePathDetail(mach, tp, &opts, &stat2));
+    XN_CHECK_EQ(stat2.nOk, 56);
+    XN_CHECK_EQ(stat2.nBad, 0);
+    XN_CHECK_EQ(stat2.turnTotal, stat.turnTotal);      // 两条入口逐位一致
+
+    XnArena_Destroy(arena);
+    TeardownPartition(&fx);
+}
+
 }  // namespace

@@ -161,6 +161,10 @@ typedef struct XnIkResult {
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
  * @retval XN_MACH_AXIS_LOCK 机床处于禁止运动的奇异构型（如双轴锁死）。
  * @retval XN_MACH_LIMIT    解超出全部行程（须由上层改策略，本层不裁剪）。
+ *       ⚠️ **语义边界（0.3.0 A18 修订）**：本码在公共面上**同时覆盖「不可达」
+ *       与「超限」**（见 `XN_MACH_LIMIT` 的定义处）⇒ **宿主侧分不开**这两种情形
+ *       ⇒ **只可断言「返回码由失败转成功」，不可断言「原本几何不可达」**
+ *       （A18 起，一批此前报本码的目标已变为可解；成因未定）。
  * @warning **不裁剪超限解**：把超限解裁剪到边界会让刀尖偏离目标位置，产生
  *          实际过切。正确处置是报错让上层改刀路——这也是 PowerMill/NX 的做法。
  * @note **非有限浮点入参一律拒**（D-94 结构体承载浮点审计）：`opts` 的
@@ -201,7 +205,9 @@ XnStatus XnIk_Forward(XnHandle mach, const double* joints, int32_t n,
  * @param[out] nBad 接收无解/超限的 Move 数（可空）。
  * @param[out] nLocked 接收**发生锁死**（AXIS_LOCKED）的 Move 数（可空）。
  *                      **rev2 追加（2026-10-13，负责人裁定 D-03）**。
- * @return XnStatus 成功返回 `XN_OK`；`nBad > 0` 时返回 `XN_MACH_LIMIT`。
+ * @return XnStatus 成功返回 `XN_OK`；`nBad > 0` 时返回 `XN_MACH_LIMIT`
+ *       （⚠️ 该码**同时覆盖「不可达」与「超限」** ⇒ 宿主侧**分不开** ⇒
+ *       **只可断言「由失败转成功」**，**不可断言「原本几何不可达」**）。
  * @note **就地回填而非另出数组**（ADR-5）：角度与刀位一一对应，内嵌可避免
  *       两者失步。`jointValid = 0` 的 Move 表示该刀位未解出，下游必须回退到
  *       固定姿态而**不得**沿用上一组角度（那会造成跳变）。

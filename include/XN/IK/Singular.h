@@ -86,12 +86,24 @@ typedef int32_t XnIkLockedMask;
 #define XN_IK_SINGULAR_DIST_NA     (-1.0)
 
 /// 奇异性成因分类 [STABLE]
+///
+/// @note **「≥2 根轴同时锁死 ⇒ 该构型禁止运动」的计数口径（0.3.0 A18 修订）**：
+///       **IK 求解路径**（`XnIk_SolveDetail` / `XnIk_SolvePathDetail`）的致命计数
+///       **剔除「结构性 no-op 轴」**——该旋转轴的零位轴向 ∥ 零位刀轴，**且**其后
+///       每根旋转轴的零位轴向也都 ∥ 零位刀轴 ⇒ 该轴的**有效轴恒 ∥ 刀轴** ⇒ 它对
+///       刀轴是**恒等 no-op**（只改刀尖、不改刀轴）⇒ 它**不占用**一个「用来满足
+///       刀轴约束」的自由度 ⇒ **不计入**该计数；但它**仍如实报进 `lockedMask`**
+///       （对刀轴确实不唯一 ⇒ 上游仍可沿用上一刀位的该轴值）。
+/// @note **诊断路径另走一路（口径不同，不可互相代入）**：`XnSingular_Detect` 用
+///       **零位轴**判据（不看位形），其计数**含全部锁死轴** ⇒ 与 IK 求解路径
+///       的计数**不是同一口径**；二者返回同一个 `XN_MACH_AXIS_LOCK` 码，但触发
+///       条件不同。
 typedef enum XnSingularCause {
     XN_SING_NONE           = 0,  ///< 无奇异（刀轴与所有旋转轴均不共线）
     XN_SING_AXIS_COLLINEAR = 1,  ///< 刀轴与某旋转轴共线 ⇒ 该轴角不唯一
     XN_SING_DETERMINANT    = 2,  ///< 闭式解的代数判据越零（cos A / sin E / cos B）
     XN_SING_BRANCH_MERGE   = 3,  ///< 分支退化：两个候选分支重合（判别式为零）
-    XN_SING_REDUNDANT      = 4   ///< ≥2 根轴同时锁死：该构型禁止运动（真失败）
+    XN_SING_REDUNDANT      = 4   ///< ≥2 根轴同时锁死：该构型禁止运动（真失败；结构性 no-op 轴不计入）
 } XnSingularCause;
 
 /// 奇异诊断报告（版本化）[STABLE]
@@ -112,6 +124,11 @@ typedef struct XnSingularReport {
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符。
  * @retval XN_STALE_HANDLE 机床句柄悬空。
  * @retval XN_MACH_AXIS_LOCK **≥2 根轴同时锁死**：该构型禁止运动，真失败。
+ *       ⚠️ **计数口径与 IK 求解路径不同**（0.3.0 A18）：本函数用**零位轴**判据
+ *       （不看位形），计数**含全部锁死轴**；而 `XnIk_SolveDetail` /
+ *       `XnIk_SolvePathDetail` 的致命计数**剔除「结构性 no-op 轴」**（见
+ *       `XnSingularCause` 的 @note）⇒ **同一返回码在两处的触发条件不同**，
+ *       调用方**不可**互相代入。
  * @note **单轴锁死不是失败**：此时返回 `XN_OK` 且 `rep->lockedMask` 非 0，
  *       由上游沿用上一刀位的该轴值保持连续（见 `XnSingular_Resolve`）。
  * @note 判据分三层：① 几何平行性（刀轴与关节零位轴共线）；② 各闭式解的

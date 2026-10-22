@@ -118,6 +118,12 @@ int main(int argc, char** argv)
         /* L8 运动学：批量 IK 的栈安全 / 逐位一致 / 统计自洽（W41，tests/Unit/TestIk.cpp） */
         {"Unit", "IkBatchPathLongToolpathStackSafety"},
         {"Unit", "IkBatchPathBadPointContract"},
+        /* L8 运动学：0.3.0 A18 —— 锁死判据的致命计数口径 ＋ 求解次序重排
+         * （tests/Unit/TestIk.cpp；W239）：致命计数剔除「结构性 no-op 轴」／
+         * 锁死状态如实上报（`status` ＋ `lockedMask` 双钉）／真实入口 `MIN_TURN` */
+        {"Unit", "IkAxisLockFatalCountConvention"},
+        {"Unit", "IkLockedMaskHonestReport"},
+        {"Unit", "IkPathRealEntryMinTurn"},
         /* L11 工艺模板：继承链与 D-43 累积区间约束（tests/Unit/TestTemplate.cpp） */
         {"Unit", "TemplateConstraintSemantics"},
         /* L4 几何准备：诚实桩降级 / 纯值判据 / 失败契约（tests/Unit/TestGeomPrep.cpp） */
