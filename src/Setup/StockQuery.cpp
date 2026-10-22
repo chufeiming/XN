@@ -205,6 +205,20 @@
  *          派生壁暂存区**线程局部**（分区间互不干扰）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev10 W223：**残料自由半径射线扫描的"界判外提"**（`freeRadius
+ *                    LowerBound`）——**算法工作量不变**（同 8 条射线、同 `kMaxRaySteps`
+ *                    步上限），变的是**每步做的事**：① **出界步 `sOut` 在进循环前
+ *                    一次算完**（它只取决于方向与起点，与列高无关）⇒ 循环内
+ *                    **不再每步重判界**；② **列下标按常量步长 `stride = dj·nx + di`
+ *                    推进** ⇒ 循环内**不再有乘法、不再逐步重算下标**。
+ *                    ⇒ 每步指令数与分支数都下降（实测：`build/wave/w223/`），
+ *                    且**结果与改前逐位相同**（四条收口表达式逐条对应，见该函数
+ *                    的 @note）。**零公共头改动**（零 ABI）、**零新增存储**
+ *                    （不引缓存/表 ⇒ 分配次数与字节数一字未动）、**既有错误码
+ *                    与判据一字未改**、**失败路径不改写调用方出参**。
+ *                    ⚠️ **不采用** P-c（按列缓存）/ P-d（建表）：P-05 用例对
+ *                    **每一列只探一次** ⇒ 缓存**命中率恒为 0**；P-d 的建表成本
+ *                    随模型面积线性增长 ⇒ 本用例下**反而更贵**（详见波次报告）。
  *      2026-10-21  rev9  W147：**残料列改为「双底列」**（`{T, F, B}`）——列单元
  *                    由 `{topZ, floorZ, machined}` 改为 `{topZ, floorZ, baseZ,
  *                    machined}`（**内部量**，24 B ⇒ 32 B）；**公共头的结构体与既有
@@ -634,40 +648,85 @@ XnStatus stockGlobalBox(const XnStock* stock, XnVec3* bbMin, XnVec3* bbMax)
 ///
 /// @note **这是估计，不是精确的最小内切圆半径**——后者属边界曲线那半边
 ///       表示（文件头缺口 ③）。误差量级为一个 `cellXY`。
+///
+/// @note **【rev10 / W223 · 射线扫描的"界判外提"】** 本函数的**算法工作量
+///       一个字节都没变**（同样的 8 条射线、同样的最多 `kMaxRaySteps` 步），
+///       变的是**每步要做几件事**：
+///       ① **出界判据提到循环外**：一条射线沿固定方向走，**第几步出界只取决于
+///          方向与起点**（`sOut`），**与列高无关** ⇒ 循环内**不必每步重判**
+///          "是否出界"；② **列下标按常量步长推进**：射线的列数组下标是
+///          `起点 + s·(dj·nx + di)` ⇒ **步长 `stride` 恒定** ⇒ 循环内**不再有
+///          乘法、也不再逐步重算下标**。
+///       ⇒ 每步的**指令数与分支数都下降**（实测见 `build/wave/w223/`），
+///       且**结果与旧实现逐位相同**（见下）——**不依赖编译器把界判编成什么
+///       形状**（这正是 P-b「把界判写回整数空间」方案的原罪：它赌编译器的
+///       代码形状）。
+///
+/// @note **数值逐位不变的逐条对应**（旧实现 → 新实现）：
+///       ① 旧实现每步**先**判出界、**再**判邻列更高 ⇒ 新实现的循环只查
+///          `s ∈ [1, min(sOut − 1, kMaxRaySteps)]`（在界内 ∧ 不超步长上限）；
+///       ② 命中（邻列更高）⇒ `(s − 0.5)·cellXY`（**同一表达式**）；
+///       ③ 未命中且 `sOut ≤ kMaxRaySteps` ⇒ `sOut·cellXY`（出界收口，
+///          **同一表达式**）；
+///       ④ 未命中且 `sOut > kMaxRaySteps` ⇒ `(kMaxRaySteps + 1)·cellXY`
+///          （步长上限收口，**同一表达式**）；
+///       ⑤ `best` 的初值与取小规则**一字未改** ⇒ 8 个方向的取小顺序也未改。
+///
+/// @note **指针纪律**：射线指针**在循环体内先推进再解引用** ⇒ 任何一次解引用
+///       都落在**界内**的列上（`s ≤ sOut − 1`）⇒ **不形成越界指针**
+///       （旧实现用整型下标判界后取值，纪律相同）。
 double freeRadiusLowerBound(const XnStockModelInternal* m, int32_t i, int32_t j)
 {
     static const int32_t kDi[8] = {1, -1, 0, 0, 1, 1, -1, -1};
     static const int32_t kDj[8] = {0, 0, 1, -1, 1, -1, 1, -1};
-    const double top = m->col[static_cast<int64_t>(j) *
-                              static_cast<int64_t>(m->nx) +
-                          static_cast<int64_t>(i)].topZ;
+    const int32_t nx = m->nx;
+    const int32_t ny = m->ny;
+    const XnStockColumn* col0 = m->col + static_cast<int64_t>(j) *
+                                            static_cast<int64_t>(nx) +
+                                            static_cast<int64_t>(i);
+    const double top = col0->topZ;
+    // 四个方向轴上的**出界步数**（该轴不参与的方向不赋值）
+    const int32_t sXPos = nx - i;          // +X：第 `nx − i` 步出界
+    const int32_t sXNeg = i + 1;           // −X：第 `i + 1` 步出界
+    const int32_t sYPos = ny - j;          // +Y：第 `ny − j` 步出界
+    const int32_t sYNeg = j + 1;           // −Y：第 `j + 1` 步出界
     double best = kMaxRaySteps * m->cellXY;
     for (int32_t d = 0; d < 8; ++d) {
-        int32_t steps = 1;
-        for (;;) {
-            const int32_t ii = i + kDi[d] * steps;
-            const int32_t jj = j + kDj[d] * steps;
-            if (ii < 0 || jj < 0 || ii >= m->nx || jj >= m->ny) {
-                // 出了模型：自由空间至少延伸到模型边界（取下界）
-                const double reach = static_cast<double>(steps) * m->cellXY;
-                if (reach < best) { best = reach; }
-                break;
-            }
-            const double neighbour = m->col[static_cast<int64_t>(jj) *
-                                            static_cast<int64_t>(m->nx) +
-                                        static_cast<int64_t>(ii)].topZ;
-            if (neighbour > top) {
-                const double reach = (static_cast<double>(steps) - 0.5) * m->cellXY;
-                if (reach < best) { best = reach; }
-                break;
-            }
-            ++steps;
-            if (steps > kMaxRaySteps) {
-                const double reach = static_cast<double>(steps) * m->cellXY;
-                if (reach < best) { best = reach; }
-                break;
-            }
+        const int32_t di = kDi[d];
+        const int32_t dj = kDj[d];
+        // 该方向的**出界步** `sOut`（0 = 该轴尚未参与）与**列数组步长**
+        // `stride`（以列为单位；对角方向 = 两个轴的步长之和）
+        int32_t sOut = 0;
+        int32_t stride = 0;
+        if (di > 0) {
+            sOut = sXPos; stride = 1;
+        } else if (di < 0) {
+            sOut = sXNeg; stride = -1;
         }
+        if (dj > 0) {
+            if (sOut == 0 || sYPos < sOut) { sOut = sYPos; }
+            stride += nx;
+        } else if (dj < 0) {
+            if (sOut == 0 || sYNeg < sOut) { sOut = sYNeg; }
+            stride -= nx;
+        }
+        // 循环内只需查**在界内**且**不超步长上限**的那些步
+        const int32_t sMax = (sOut - 1 < kMaxRaySteps) ? (sOut - 1) : kMaxRaySteps;
+        const XnStockColumn* p = col0;
+        int32_t hit = 0;
+        for (int32_t s = 1; s <= sMax; ++s) {
+            p += stride;                       // 先推进 ⇒ 解引用必在界内
+            if (p->topZ > top) { hit = s; break; }
+        }
+        double reach;
+        if (hit > 0) {
+            reach = (static_cast<double>(hit) - 0.5) * m->cellXY;
+        } else if (sOut <= kMaxRaySteps) {
+            reach = static_cast<double>(sOut) * m->cellXY;
+        } else {
+            reach = static_cast<double>(kMaxRaySteps + 1) * m->cellXY;
+        }
+        if (reach < best) { best = reach; }
     }
     return best;
 }

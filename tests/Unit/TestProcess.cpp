@@ -3025,6 +3025,119 @@ XN_TEST(Unit, ProcessStockModelRuntime)
             "不依赖 XK、零维护）⇒ 精度 **O(cellXY)**（0.25mm），**不是**精确曲面；"
             "⚠️ **零消费者**（仓内无生产调用方 ⇒ 为未来铺路，非已交付）。");
 
+    /* ── ⑰ 自由空间半径下界（`minPocketR`）：**逐位**钉死（W223）────────────────
+     *
+     * 背景（W223）：`src/Setup/StockQuery.cpp` 的 `freeRadiusLowerBound`（残料模型
+     * 的"最小口袋半径"下界）被重写——**"界判外提"**：① **出界步 `sOut`（射线第几步
+     * 出模型）在进循环前一次算完**（它只取决于方向与起点，与列高无关）⇒ 循环内
+     * **不再每步重判界**；② **列下标按常量步长推进** ⇒ 循环内**不再有乘法、不再
+     * 逐步重算下标**。**算法工作量不变**（同 8 条射线、同 `kMaxRaySteps` 步上限）、
+     * **对外数值必须逐位不变** ⇒ 本段把结果**钉成位型**。
+     *
+     * **为什么钉位型而不是容差**：`XN_CHECK_NEAR` 的容差会让"差一个 ULP"的语义
+     * 漂移**蒙混过关** ⇒ 这里用 `memcpy` 取 double 的**位型**逐条比对 ⇒ **任何
+     * 语义漂移都判红**。四条**语义不同**的收口路径各钉一条：
+     *   ① **平坦高度场**（无更高邻列）⇒ 答案**只由模型边界决定**（命中收口不触发）；
+     *   ② **模型边界列**（射线第 1 步即出界）⇒ 出界收口 `sOut·cellXY`；
+     *   ③ **命中在第 1 步**（邻列恰好更高）⇒ `(1 − 0.5)·cellXY`；
+     *   ④ **命中在第 2 步**（3×3 邻域被削平到与本列等高）⇒ `(2 − 0.5)·cellXY`。
+     *
+     * 数值推导（毛坯 10×20×30 ⇒ nx = 40、ny = 80、`cellXY` = 0.25、
+     * `bbMin` = (−5,−10,0)）：列 (i,j) 的 8 条射线的**出界步**分别是
+     * `nx−i` / `i+1` / `ny−j` / `j+1`（对角线取两轴较小者）：
+     *   ① 列 (20,40)：出界步 = 20 / 21 / 40 / 41 ⇒ 最小 20 ⇒ `20×0.25` = **5.0**；
+     *   ② 列 (20,0)：−Y 方向第 1 步即出界 ⇒ `1×0.25` = **0.25**；
+     *   ③ 列 (20,40) 推进到 20（邻列仍 30）⇒ 8 个方向**第 1 步命中** ⇒
+     *      `0.5×0.25` = **0.125**（位型 `0x3FC0000000000000` = 1.0×2⁻³）；
+     *   ④ 再把它的 8 个邻列也推进到 20 ⇒ 第 1 步不再命中、**第 2 步命中** ⇒
+     *      `1.5×0.25` = **0.375**。
+     *
+     * **分配足迹钉死（W223 的"零新增存储"是可回归判据）**：残料模型建出后的
+     * **Arena 分配次数**（每模型 **2 笔**：模型本体 + 列数组）与**每列字节数**
+     * 用**两个尺寸的模型之差**钉（机器无关、不依赖实现私有结构体的大小）⇒
+     * 若日后有人给自由半径加缓存/表（代价 ＝ 每列 +8 B ⇒ 约 +2.9 MB），本段
+     * **立即判红**。
+     */
+    {
+        /* 取 double 的**位型**（逐位比较用；不是数值近似）。 */
+        const auto bitsOf = [](double v) -> int64_t {
+            int64_t b = 0;
+            memcpy(&b, &v, sizeof(b));
+            return b;
+        };
+        /* 列 (i,j) 的**列心**坐标（`bbMin` = (−5,−10,0)、`cellXY` = 0.25）。 */
+        const auto colCenter = [](int32_t ci, int32_t cj, double* cx, double* cy) {
+            *cx = -5.0 + 0.25 * (static_cast<double>(ci) + 0.5);
+            *cy = -10.0 + 0.25 * (static_cast<double>(cj) + 0.5);
+        };
+        XnArena* arenaR = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&arenaR, nullptr));
+        const int64_t cnt0 = XnArena_Count(arenaR);
+        XnStockModel* modelR = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stock, arenaR, &modelR));
+        /* 分配次数：模型本体 1 笔 + 列数组 1 笔 ⇒ **2 笔**（W223 前后同款）。 */
+        XN_CHECK_EQ(XnArena_Count(arenaR) - cnt0, 2);
+        const int64_t bytesR = XnArena_Bytes(arenaR);
+
+        /* **每列字节数**：用**另一个尺寸的模型**做差（**机器无关**、不依赖实现
+         * 私有结构体的大小）——10×20 ⇒ 40×80 = 3200 列；20×40 ⇒ 80×160 = 12800 列；
+         * 差额 9600 列 ⇒ 9600 × 32 B = **307200 B**（**每列 32 字节**）。 */
+        XnStock stockBig = BaseStock();
+        stockBig.size = XnVec3{ 20.0, 40.0, 30.0 };
+        XnArena* arenaBig = nullptr;
+        XN_CHECK_STATUS(XnArena_Create(&arenaBig, nullptr));
+        XnStockModel* modelBig = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(fx.id, &stockBig, arenaBig, &modelBig));
+        XN_CHECK_EQ(XnArena_Count(arenaBig), 2);             // 两个模型 ⇒ 各 2 笔
+        XN_CHECK_EQ(XnArena_Bytes(arenaBig) - bytesR, 307200);
+        XnArena_Destroy(arenaBig);
+
+        XnStockProbe pr;
+        double px = 0.0;
+        double py = 0.0;
+        /* ① 平坦高度场 ⇒ 答案只由**模型边界**决定。 */
+        colCenter(20, 40, &px, &py);
+        memset(&pr, 0, sizeof(pr));
+        pr.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+        XN_CHECK_STATUS(XnStockQuery_Probe(modelR, px, py, &pr));
+        XN_CHECK_EQ(bitsOf(pr.minPocketR), 0x4014000000000000LL);   // 5.0
+        /* ② 模型边界列（−Y 方向第 1 步即出界）。 */
+        colCenter(20, 0, &px, &py);
+        memset(&pr, 0, sizeof(pr));
+        pr.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+        XN_CHECK_STATUS(XnStockQuery_Probe(modelR, px, py, &pr));
+        XN_CHECK_EQ(bitsOf(pr.minPocketR), 0x3FD0000000000000LL);   // 0.25
+        /* ③ 命中在**第 1 步**（邻列恰好更高）。 */
+        colCenter(20, 40, &px, &py);
+        XN_CHECK_STATUS(XnStockModel_TrimColumn(modelR, px, py, 20.0));
+        memset(&pr, 0, sizeof(pr));
+        pr.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+        XN_CHECK_STATUS(XnStockQuery_Probe(modelR, px, py, &pr));
+        XN_CHECK_EQ(bitsOf(pr.minPocketR), 0x3FC0000000000000LL);   // 0.125
+        /* ④ 命中在**第 2 步**（8 个邻列也被削平到 20 ⇒ 第 1 步不再命中）。 */
+        {
+            static const int32_t kNb[8][2] = {
+                { 19, 39 }, { 20, 39 }, { 21, 39 },
+                { 19, 40 }, { 21, 40 },
+                { 19, 41 }, { 20, 41 }, { 21, 41 }
+            };
+            for (int32_t k = 0; k < 8; ++k) {
+                double nx2 = 0.0;
+                double ny2 = 0.0;
+                colCenter(kNb[k][0], kNb[k][1], &nx2, &ny2);
+                XN_CHECK_STATUS(XnStockModel_TrimColumn(modelR, nx2, ny2, 20.0));
+            }
+        }
+        memset(&pr, 0, sizeof(pr));
+        pr.structSize = static_cast<int32_t>(sizeof(XnStockProbe));
+        XN_CHECK_STATUS(XnStockQuery_Probe(modelR, px, py, &pr));
+        XN_CHECK_EQ(bitsOf(pr.minPocketR), 0x3FD8000000000000LL);   // 0.375
+        XnArena_Destroy(arenaR);
+    }
+    XN_NOTE("自由半径下界（W223）：射线扫描的**界判外提**（出界步在循环外一次算完"
+            "＋ 列下标按常量步长推进）⇒ **算法工作量不变**、**对外数值逐位不变**"
+            "（位型已钉）；**零新增存储**（分配次数与每列字节数已钉）。");
+
     /* ── ⑨ D-94：**第三类浮点入参**（浮点字段藏在**结构体指针**里）──────────────
      *
      * 背景（D-88 的审计方法论补一条，D-94 记）：前两轮审计覆盖了"标量入参"与
