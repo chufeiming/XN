@@ -86,8 +86,10 @@
  *  导出:   用例 Unit.IkThreeAxisAnalytic / Unit.IkFkIkRoundTrip /
  *          Unit.IkFailureContract / Unit.IkBatchPathLongToolpathStackSafety /
  *          Unit.IkBatchPathBadPointContract
- *          （`RunNonFiniteInputRejected` 是**用例内部的断言体**，非用例 ⇒ 不
- *            登记于 `TestMain.cpp` 的用例声明清单——该清单是全仓共享文件）
+ *          （`RunNonFiniteInputRejected` / `RunIncrementalRotationStep` /
+ *            `RunIncrementalTravelLimit` / `RunPreRotationZeroToolAxis` 是**用例
+ *            内部的断言体**，非用例 ⇒ 不登记于 `TestMain.cpp` 的用例声明清单
+ *            ——该清单是全仓共享文件）
  *  不变量: FK(IK(FK(q))) 的刀尖与刀轴与 FK(q) 一致（在 1e-9 容差内）；
  *          批量解算的逐刀位结果与逐点解算**逐位相同**（`memcmp` 比位模式），
  *          且 `XnIkPathStat` 与逐点解算的聚合一致；非有限浮点入参 ⇒
@@ -97,6 +99,21 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev11 W215：并入 **D4（零位刀轴预旋转到 +Z）** 的断言体
+ *                     `RunPreRotationZeroToolAxis`（**未新增用例名**、**未新建
+ *                     测试文件**、**未改 `tests/Framework/TestMain.cpp`**）——
+ *                     闭式核的规范形式假定「零位刀轴 = +Z」⇒ **卧式机**（零位刀轴
+ *                     = +X）解出的姿态**恒偏 90°** ⇒ FK 往返校核（真链）把错姿态
+ *                     候选**全部剔除** ⇒ 「**全不可解**」。断言体**并入既有用例**
+ *                     `Unit.IkFkIkRoundTrip`（夹具归调用方）。钉住五条契约：
+ *                     ① **可达姿态必解出**（修前全不可解 ⇒ 变红）；② **往返自洽**
+ *                     （FK∘IK = 恒等）；③ **确定性**（同输入两次跑**逐位相同**，
+ *                     比位模式）；④ **真不可达仍报 `XN_MACH_LIMIT`**（**不静默
+ *                     降级**、**不裁剪**）；⑤ **分支等价性**（预旋转只是**换坐标**、
+ *                     不是换解 ⇒ 与「R 旋转等价机」的解**逐位相同** ⇒ 顺带钉住
+ *                     「R 必须是**最小旋转**」）。另钉「**立式机逐位不变**」：
+ *                     零位刀轴 = +Z 时 `R = I` ⇒ 库内**不碰任何数值** ⇒ 解恒为
+ *                     全零（位模式常量，取**修前库**实测基线）。
  *      2026-10-22  rev10 W210：并入 `XnSingular_Distance` 的**链侧关节类型枚举
  *                     值域守卫**断言（**未新增用例名**，并入既有用例）——`joints[j].type`
  *                     是**宿主可写**的公共枚举字段（链由**调用方**给出）⇒ 域外取值
@@ -362,6 +379,83 @@ XnMachineOpts TableTableOpts()
     return o;
 }
 
+/// 构造**卧式**（零位刀轴 = **+X**）的 T-T 五轴机：物理串联序 [旋1][旋2][X][Y][Z]。
+///
+/// @note 与 `TableTableOpts()` **同链**（同样的旋转轴 Y / X、同样的行程、同样的
+///       工件系与刀尖系原点）⇒ 两台机器**只差零位刀轴** ⇒ 结果差异**可归因**。
+/// @note 零位刀轴 = +X ⇒ 与 +Z 夹角 **90°** ⇒ 修前（D4）闭式核按「零位刀轴 = +Z」
+///       解 ⇒ 姿态**恒偏 90°** ⇒ ④ 的 FK 往返校核（**真链**）把错姿态候选**全部
+///       剔除** ⇒ 表现为「**全不可解**」（**假阴性**；错解进不了刀路 ⇒ 安全面无恙）。
+/// @note 刀尖系的 `x` / `y` 取与 `z` 正交的一组（FK 只读 `toolFrame.origin` 与
+///       `toolFrame.z`，但建机期校验帧的自洽 ⇒ 必须是正交单位组）。
+XnMachineOpts HorizontalTableTableOpts()
+{
+    XnMachineOpts o = TableTableOpts();
+    o.name = "W215_H_TT_5AXIS";
+    o.chain.toolFrame.z = XnVec3{ 1.0, 0.0, 0.0 };
+    o.chain.toolFrame.x = XnVec3{ 0.0, 1.0, 0.0 };
+    o.chain.toolFrame.y = XnVec3{ 0.0, 0.0, 1.0 };
+    return o;
+}
+
+/// 把**零位刀轴**转到 `+Z` 的**最小旋转**（与产品的 `PreRotationToZ` **同式同序**）。
+///
+/// @note 产品的构造（`src/IK/Inverse.cpp` 的 `PreRotationToZ`）：
+///       `cr = t × +Z` → `s = |cr|` → `axis = cr/s` → `angle = atan2(s, t·+Z)`
+///       → `MatRotAxis`。本函数**逐行照抄**（含 `cos`/`sin` 的调用次序）⇒ 两侧的
+///       旋转矩阵**逐位相同** ⇒ 「分支等价性」的比对不会被末位差异污染。
+/// @note `t` 须是**单位向量**（产品的 `t` 是归一化后的 `chain.toolFrame.z`）。
+void PreRotationMatrix(const XnVec3& t, double m[9])
+{
+    const XnVec3 z{ 0.0, 0.0, 1.0 };
+    const XnVec3 cr = Cross(t, z);
+    const double s = sqrt(cr.x * cr.x + cr.y * cr.y + cr.z * cr.z);
+    const double c = Dot(t, z);
+    const XnVec3 axis{ cr.x / s, cr.y / s, cr.z / s };
+    const double rad = atan2(s, c);
+    const double cc = cos(rad);
+    const double ss = sin(rad);
+    const double tt = 1.0 - cc;
+    const double x = axis.x;
+    const double y = axis.y;
+    const double zz = axis.z;
+    m[0] = tt * x * x + cc;  m[1] = tt * x * y - ss * zz; m[2] = tt * x * zz + ss * y;
+    m[3] = tt * x * y + ss * zz;  m[4] = tt * y * y + cc;  m[5] = tt * y * zz - ss * x;
+    m[6] = tt * x * zz - ss * y;  m[7] = tt * y * zz + ss * x; m[8] = tt * zz * zz + cc;
+}
+
+/// 3×3 行主序矩阵 × 向量。
+XnVec3 ApplyMat(const double m[9], const XnVec3& v)
+{
+    return XnVec3{ m[0] * v.x + m[1] * v.y + m[2] * v.z,
+                   m[3] * v.x + m[4] * v.y + m[5] * v.z,
+                   m[6] * v.x + m[7] * v.y + m[8] * v.z };
+}
+
+/// 把一份机床选项的**链**与**工件安装系**按 `m` 旋转（⇒ 整链刚体旋转的等价机）。
+///
+/// @note **工件系（`wcs.frame`）不转**：按 `Inverse.cpp` 的复合式
+///       `V_machine = R_part · R_wcs · V_work`，`wcs.frame` 是工件系在**工件安装系**
+///       里的表述（随工件走、**不随机床走**）⇒ 整链刚体旋转只该转 `partFrame`
+///       ⇒ 复合变换恰为 `R` ⇒ 两台机器对**同一个工件系目标**解的是**同一个问题**。
+XnMachineOpts RotatedMachineOpts(const XnMachineOpts& base, const double m[9])
+{
+    XnMachineOpts o = base;
+    for (int32_t j = 0; j < o.chain.nJoints; ++j) {
+        o.chain.joints[j].dir = ApplyMat(m, o.chain.joints[j].dir);
+        o.chain.joints[j].origin = ApplyMat(m, o.chain.joints[j].origin);
+    }
+    o.chain.toolFrame.origin = ApplyMat(m, o.chain.toolFrame.origin);
+    o.chain.toolFrame.z = ApplyMat(m, o.chain.toolFrame.z);
+    o.chain.toolFrame.x = ApplyMat(m, o.chain.toolFrame.x);
+    o.chain.toolFrame.y = ApplyMat(m, o.chain.toolFrame.y);
+    o.chain.partFrame.origin = ApplyMat(m, o.chain.partFrame.origin);
+    o.chain.partFrame.z = ApplyMat(m, o.chain.partFrame.z);
+    o.chain.partFrame.x = ApplyMat(m, o.chain.partFrame.x);
+    o.chain.partFrame.y = ApplyMat(m, o.chain.partFrame.y);
+    return o;
+}
+
 /// 构造 **STRADDLE** 布局的 T-H（台转 + 头摆）机：物理串联序 [旋Y][X][Y][Z][旋X]。
 ///
 /// @note 旋转轴**夹在平移块中间**（第一根在平移之前、第二根在平移之后）⇒ 每个
@@ -542,6 +636,13 @@ void RunIncrementalRotationStep(XnTestPartition& fx);
 /// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
 /// @note 独立成函数而非独立用例：理由同 `RunNonFiniteInputRejected`。
 void RunIncrementalTravelLimit(XnTestPartition& fx);
+
+/// W215（D-4）：**零位刀轴预旋转**的断言体（由 `Unit.IkFkIkRoundTrip` 调用）。
+///
+/// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
+/// @note 独立成函数而非独立用例：理由同 `RunNonFiniteInputRejected`（用例声明清单
+///       是全仓共享文件 ⇒ 本组**不新增用例名**、**不新建测试文件**）。
+void RunPreRotationZeroToolAxis(XnTestPartition& fx);
 
 /// 构造带**非零 β 与 G54 偏置**的 T-T 机床选项（与 `TableTableOpts()` **同链、
 /// 同姿态**：`wcs.frame` 留零 ⇒ 建机时归一为机床系 ⇒ 唯一变量是工件系的
@@ -1087,6 +1188,13 @@ XN_TEST(Unit, IkFkIkRoundTrip)
      * `RunIncrementalRotationStep`（独立成函数而非独立用例：`TestMain.cpp` 的
      * 用例声明清单是全仓共享文件，本组**不新增用例名**、**不新建测试文件**）。 */
     RunIncrementalRotationStep(fx);
+
+    /* **W215（D-4）**：**零位刀轴预旋转到 +Z** 的契约——卧式机（零位刀轴 = +X）
+     * 必须**可解**（修前全不可解）、解**逐位确定**、**真不可达仍报错**、且与
+     * 「R 旋转等价机」的解**逐位相同**（预旋转只是换坐标）。断言体见文件末尾的
+     * `RunPreRotationZeroToolAxis`（独立成函数而非独立用例：`TestMain.cpp` 的
+     * 用例声明清单是全仓共享文件，本组**不新增用例名**、**不新建测试文件**）。 */
+    RunPreRotationZeroToolAxis(fx);
 
     TeardownPartition(&fx);
 }
@@ -3460,6 +3568,129 @@ void RunIncrementalTravelLimit(XnTestPartition& fx)
         XN_CHECK_STATUS(XnIk_SolveIncremental(mach, &tipNear, &axHome, &opts, &inc));
         XN_CHECK_NEAR(inc.joints[2], 499.0, 1e-9,
                       "W205/D-w3：行程内的解不被裁剪到边界（仍报原值 499）");
+    }
+}
+
+/// W215（D-4）：**零位刀轴预旋转到 +Z** 的断言体（由 `Unit.IkFkIkRoundTrip` 调用）。
+///
+/// **钉住的是什么**：闭式核的规范形式是 `V = R_{d0}(q0)·R_{d1}(q1)·(+Z)` ⇒ 它**假定**
+/// 零位刀轴恰为 `+Z`；而 FK 用的是**真** `chain.toolFrame.z` ⇒ 零位刀轴 ≠ +Z 的
+/// 机床（**卧式机**）解出的姿态**恒偏** `angle(toolFrame.z, +Z)` ⇒ ④ 的 FK 往返
+/// 校核（**真链**）把错姿态候选**全部剔除** ⇒ 表现为「**全不可解**」（假阴性；
+/// 安全面无恙——错解进不了刀路）。
+///
+/// **修法**：把**目标刀轴**与**每根旋转轴的零位轴向**一起按**最小旋转** `R`
+/// （`R·toolFrame.z = +Z`）转到 `R` 系 ⇒ 核看到规范问题 ⇒ 解出的角度**仍是原链的
+/// 角度**（FK 复核与限位校核**仍在真链上**）。
+///
+/// @note 本断言体同时钉住四条契约：① **可达姿态必解出**（能力面）；
+///       ② **往返自洽**（FK∘IK = 恒等）；③ **确定性**（同输入两次跑**逐位相同**，
+///       P6）；④ **真不可达仍报 `XN_MACH_LIMIT`**（**不静默降级**、**不裁剪**）；
+///       ⑤ **分支等价性**（预旋转只是**换坐标**、不是换解 ⇒ 与「R 旋转等价机」的
+///       解**逐位相同** ⇒ 顺带钉住「R 必须是**最小旋转**」）。
+void RunPreRotationZeroToolAxis(XnTestPartition& fx)
+{
+    XnMachineOpts m = HorizontalTableTableOpts();
+    XnHandle mach = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &m, &mach));
+
+    XnIkOpts opts = BaseIkOpts();
+
+    /* ① **可达姿态 ⇒ 必须解得出**（D4 的**能力面**）。
+     *   修前：卧式机的解**恒偏 90°** ⇒ ④ 的 FK 往返校核（真链）把候选**全部剔除**
+     *   ⇒ 56 个目标**全部** `XN_MACH_LIMIT` ⇒ 本断言**变红**。 */
+    const double q[5] = { 20.0, -15.0, 40.0, 30.0, -25.0 };
+    XnVec3 tip;
+    XnAxis axis;
+    XN_CHECK_STATUS(XnIk_Forward(mach, q, 5, &tip, &axis));
+
+    XnIkSolveDetail res;
+    memset(&res, 0, sizeof(res));
+    res.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+    XN_CHECK_STATUS(XnIk_SolveDetail(mach, &tip, &axis, &opts, &res));
+    XN_CHECK_EQ(res.nJoints, 5);
+    /* ⚠️ 本机的**第二根旋转轴 = X** 与零位刀轴 **+X** 同轴 ⇒ 转它**不改**刀轴
+     *   ⇒ 该轴角**不唯一** ⇒ 恒有 **1 根轴锁死** ⇒ 状态是 `XN_IK_AXIS_LOCKED`
+     *   （公共头：「成功返回 `XN_OK`（**含 `AXIS_LOCKED`**：奇异是可解的）」）。
+     *   这是**机床的几何事实**，不是缺陷 ⇒ 这里断言它，免得有人把锁死当失败。 */
+    XN_CHECK_EQ(static_cast<long long>(res.status), static_cast<long long>(XN_IK_AXIS_LOCKED));
+    XN_CHECK_TRUE(res.axisErr <= 1e-9);
+
+    /* ② 往返：解出的角度代回 **FK** ⇒ 必须还原原刀位（位置与姿态都还原）。 */
+    XnVec3 tip2;
+    XnAxis axis2;
+    XN_CHECK_STATUS(XnIk_Forward(mach, res.joints, 5, &tip2, &axis2));
+    XN_CHECK_NEAR(Dist(tip, tip2), 0.0, kTipTolMm,
+                  "D4：卧式机 FK(IK(FK(q))) 的刀尖偏差为 0");
+    XN_CHECK_NEAR(AngleDeg(axis, axis2), 0.0, kAxisTolDeg,
+                  "D4：卧式机 FK(IK(FK(q))) 的刀轴偏差为 0");
+
+    /* ③ **确定性**（P6）：同一输入两次解 ⇒ **逐位相同**（比位模式，不比容差）。 */
+    XnIkSolveDetail res2;
+    memset(&res2, 0, sizeof(res2));
+    res2.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+    XN_CHECK_STATUS(XnIk_SolveDetail(mach, &tip, &axis, &opts, &res2));
+    XN_CHECK_TRUE(memcmp(res.joints, res2.joints, sizeof(res.joints)) == 0);
+    XN_CHECK_EQ(res.nCandidates, res2.nCandidates);
+    XN_CHECK_EQ(res.branchSel, res2.branchSel);
+
+    /* ④ **真不可达仍报错**：本机的第二根旋转轴 = **X** 与零位刀轴 **+X** 同轴 ⇒
+     *   转它**不改**刀轴 ⇒ 刀轴恒在 **XZ 平面**内 ⇒ 目标 (0,1,0) **真不可达**
+     *   ⇒ 必须报 `XN_MACH_LIMIT`（**不得**静默降级、**不得**裁剪超限解）。 */
+    const XnAxis unreachable = XnVec3{ 0.0, 1.0, 0.0 };
+    XnIkSolveDetail resBad;
+    memset(&resBad, 0, sizeof(resBad));
+    resBad.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+    XN_CHECK_STATUS_EQ(XnIk_SolveDetail(mach, &tip, &unreachable, &opts, &resBad),
+                       XN_MACH_LIMIT);
+
+    /* ⑤ **分支等价性**：预旋转只是**换坐标**、不是换解 ⇒ 卧式机（工件系目标 a）与
+     *   「R 旋转等价机」（**同一个**工件系目标 ⇒ 它的机床系目标 = R·a）的解**相同**
+     *   （旋转角在 1e-9 度内、平移量在 1e-9 mm 内）。
+     *   ⚠️ 这一条顺带钉住「R 必须把零位刀轴**转到 +Z**」：若 R 取错（哪怕只是
+     *   方向错），解会整体偏掉 ⇒ 变红。
+     *   ⚠️ **为什么用容差而不是 `memcmp`**：等价机的**工件系→机床系**复合变换走
+     *   `MatFromFrame(partFrame)`，与库的预旋转 `MatRotAxis(R)` **不是同一个构造**
+     *   ⇒ 机床系目标相差**末位** ⇒ 平移线性解的消元末位亦不同 ⇒ 位模式不可比。
+     *   **位模式级的等价性**由离屏探针 `build/wave/w215/probe_w215.cpp` 的 W3 段
+     *   实测（17/17 目标**逐位相同**，见 `w215_pre_rotation.md` ③）。 */
+    double rm[9];
+    PreRotationMatrix(XnVec3{ 1.0, 0.0, 0.0 }, rm);   // +X → +Z 的最小旋转（同式同序）
+    XnMachineOpts meq = RotatedMachineOpts(HorizontalTableTableOpts(), rm);
+    XnHandle eqMach = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &meq, &eqMach));
+    XnIkSolveDetail resEq;
+    memset(&resEq, 0, sizeof(resEq));
+    resEq.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+    XN_CHECK_STATUS(XnIk_SolveDetail(eqMach, &tip, &axis, &opts, &resEq));
+    for (int32_t j = 0; j < 5; ++j) {
+        XN_CHECK_NEAR(res.joints[j], resEq.joints[j], 1e-9,
+                      "D4：预旋转只是换坐标 —— 与 R 旋转等价机的解相同（旋转角 1e-9 度 / 平移 1e-9 mm）");
+    }
+
+    /* ⑥ **立式机（零位刀轴 = +Z）不受影响**：预旋转此时 `R = I` ⇒ 库内**不碰任何
+     *   数值** ⇒ 结果**逐位不变**。基线取**修前库**的实测值（位模式常量，见
+     *   `build/wave/w215/w215_pre_rotation.md` ③）⇒ 任何对竖立机路径的数值扰动
+     *   （哪怕只动末位）都会**变红**。
+     *   ① 零位姿态（目标 = 链零位刀轴 +Z、刀尖 = 原点）：解**恒为全零**
+     *      （`atan2(0,1) = 0` ⇒ **精确可表示** ⇒ 跨平台稳定）； */
+    {
+        XnMachineOpts mv = TableTableOpts();
+        XnHandle machV = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnMachine_Create(fx.id, &mv, &machV));
+        const XnVec3 tipZero{ 0.0, 0.0, 0.0 };
+        const XnAxis axisZero{ 0.0, 0.0, 1.0 };
+        XnIkSolveDetail resV;
+        memset(&resV, 0, sizeof(resV));
+        resV.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
+        XN_CHECK_STATUS(XnIk_SolveDetail(machV, &tipZero, &axisZero, &opts, &resV));
+        XN_CHECK_EQ(static_cast<long long>(resV.status), static_cast<long long>(XN_IK_OK));
+        XN_CHECK_EQ(resV.nCandidates, 2);          // 主支 + 补支（补支超行程 ⇒ 被剔）
+        XN_CHECK_EQ(resV.branchSel, 0);            // 选中主支（全零位）
+        for (int32_t j = 0; j < 5; ++j) {
+            XN_CHECK_NEAR(resV.joints[j], 0.0, 1e-12,
+                          "D4：立式机的零位姿态解逐位不变（修前基线 = 全零）");
+        }
     }
 }
 

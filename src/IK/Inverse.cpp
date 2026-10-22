@@ -207,6 +207,28 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev15 W215（D-4 主修法）：**零位刀轴预旋转到 +Z**——闭式核的
+ *                    **规范形式**假定「零位刀轴 = +Z」（`sSolveTwoAxes` /
+ *                    `SolveMixed` 的 `v0 = {0,0,1}`）⇒ 零位刀轴 ≠ +Z 的机床
+ *                    （卧式机）解出的姿态**恒偏** `angle(toolFrame.z, +Z)` ⇒ ④ 的
+ *                    FK 往返校核（**真链**）把错姿态候选**全部剔除** ⇒ 表现为
+ *                    「**全不可解**」（**假阴性**；安全面无恙——错解进不了刀路）。
+ *                    **处置**：`MakeSolveCtx` 构造旋转求解上下文时，把**目标刀轴**
+ *                    与**每根旋转轴的零位轴向**一起按**最小旋转** `R`
+ *                    （`R·toolFrame.z = +Z`）转到 `R` 系 ⇒ 核看到的就是规范问题；
+ *                    又因 `R_{R·d}(q) = R·R_d(q)·R⁻¹` 且 `R⁻¹(+Z) = toolFrame.z`
+ *                    ⇒ 两式**等价** ⇒ 解出的角度**仍是原链的角度**（FK 复核与
+ *                    限位校核**仍在真链上** ⇒ 安全面不变、能力面恢复）。
+ *                    **零 ABI**（未动任何公共头：`XnIkRotCtx` **无需**加字段 ⇒
+ *                    零位刀轴取自**链**（`chain.toolFrame.z`，公共可写字段），
+ *                    且闭式核这条路径**拿得到**——`MakeSolveCtx` 收链）。
+ *                    **R 的唯一性**：最短弧旋转在 `t ≠ −(+Z)` 时**唯一**（轴 =
+ *                    `normalize(t × +Z)`、角 = `angle(t, +Z)`）⇒ 同一输入两次跑
+ *                    **逐位相同**（P6）；`t = +Z` ⇒ `R = I` 且**不碰任何数值**
+ *                    ⇒ **立式机结果逐位不变**；`t = −(+Z)` ⇒ 最短弧的轴**不唯一**
+ *                    ⇒ 取**规范选取**（绕 +X 轴 180°；确定性 ⇒ 不破坏 P6）。
+ *                    **不裁剪**（超限仍报 `XN_MACH_LIMIT`）；**3AXIS 不受影响**
+ *                    （`nRot == 0` ⇒ 无轴可转 ⇒ 不预旋转）。
  *      2026-10-22  rev14 W210：清掉 `XnJoint.type` 的**残余直读**——`RotJointIdx`
  *                    （:504）、`SolvePathCore`（:1572）、`LinJointIdx`（:1052）原为
  *                    `chain.joints[j].type` **直读**枚举 ⇒ 宿主塞入域外值时
@@ -351,10 +373,11 @@ int32_t sEnumRaw(const E& e)
 namespace xn_ik {
 
 // ── 常量 ────────────────────────────────────────────────────────────────────
-// ⚠️ 原先此处有 `constexpr double kPi = 3.14159265358979323846;`，但**全文件无任何使用点**
-//    ⇒ 未接 XK 的构型下它是未使用常量 ⇒ clang 的 `-Wunused-const-variable` 判红
-//    （**gcc 默认不报 ⇒ 只有 clang 构型能发现**）⇒ **已删**（死常量，不是行为变更）。
-//    D-111 记录。
+// ⚠️ `kPi` 曾因**全文件无使用点**被删（未接 XK 的构型下它是未使用常量 ⇒ clang 的
+//    `-Wunused-const-variable` 判红 ⇒ **gcc 默认不报 ⇒ 只有 clang 构型能发现**；
+//    D-111）。**D4 预旋转**给了它**唯一**使用点（零位刀轴与 +Z **反向**时的
+//    180° 规范旋转）⇒ 故**恢复**（此时它**不是**死常量）。
+constexpr double kPi        = 3.14159265358979323846;  ///< π（**唯一使用点**：预旋转反向退化的 180°）
 constexpr double kRadToDegC = 57.29577951308232087680;  ///< 弧度 → 度
 constexpr double kDegToRadC = 0.01745329251994329577;  ///< 度 → 弧度
 constexpr double kTiny      = 1e-12;  ///< 数值零阈（长度 / 角度归一）
@@ -499,6 +522,53 @@ void MatFromFrame(double m[9], const XnFrame& f)
     m[0] = x.x; m[1] = y.x; m[2] = z.x;
     m[3] = x.y; m[4] = y.y; m[5] = z.y;
     m[6] = x.z; m[7] = y.z; m[8] = z.z;
+}
+
+// ── D4：零位刀轴的**预旋转**（零 ABI 的主修法）──────────────────────────────
+//
+// 闭式核的**规范形式**是 `V = R_{d0}(q0) · R_{d1}(q1) · (+Z)` ⇒ 它**假定**零位刀轴
+// 恰为 `+Z`。而 FK 用的是**真** `chain.toolFrame.z` ⇒ 零位刀轴 ≠ +Z 的机床（卧式机）
+// 解出的姿态**恒偏** `angle(toolFrame.z, +Z)` ⇒ ④ 的 FK 往返校核（真链）把错姿态
+// 候选**全部剔除** ⇒ 表现为「**全不可解**」（假阴性；安全面无恙）。
+//
+// **修法**：把**目标刀轴**与**每根旋转轴的零位轴向**一起按 `R`（`R·t = +Z`）转到
+// `R` 系 ⇒ 核看到的就是规范问题。因 `R_{R·d}(q) = R · R_d(q) · R⁻¹` 且
+// `R⁻¹(+Z) = t`，两式**等价** ⇒ 解出的角度**仍是原链的角度**。
+
+/// 把**零位刀轴**转到 `+Z` 的**最小旋转** `R`（`R · t = +Z`）。
+///
+/// **唯一性（P6 的前提）**：`t ≠ −(+Z)` 时最短弧旋转**唯一**（轴 =
+/// `normalize(t × +Z)`、角 = `angle(t, +Z)`）⇒ 同一输入两次跑**逐位相同** ⇒
+/// 同一目标不会给出多套候选。`t = +Z` ⇒ `R = I` ⇒ 调用方**不碰任何数值** ⇒
+/// **立式机的结果逐位不变**。
+/// `t = −(+Z)` ⇒ 最短弧的**轴不唯一**（任意 ⟂ Z 的轴皆可）⇒ 取**规范选取**：
+/// 绕 **+X** 轴 180°（**确定性** ⇒ 不破坏 P6；与《09 篇》MIXED 退化条「反向 ⇒
+/// 180° 翻转解」同族）。
+///
+/// @param[in]  toolAxis 零位刀轴（`chain.toolFrame.z`；**未必是单位向量**）。
+/// @param[out] m        3×3 行主序旋转矩阵（`R`）。
+/// @return true = `R` **非平凡**（调用方据此决定是否改写求解上下文）。
+bool PreRotationToZ(const XnVec3& toolAxis, double m[9])
+{
+    /* **与 `FkChain` 同源的口径**：零位刀轴长度不可判时（退化 / 非有限）FK 取
+     * `+Z` 兜底 ⇒ 预旋转也取 `+Z` ⇒ `R = I` ⇒ 与修前**逐位同行为**。 */
+    const double len = std::sqrt(LenSq(toolAxis));
+    const XnVec3 t = (len > kTiny) ? Scale(toolAxis, 1.0 / len) : XnVec3{ 0.0, 0.0, 1.0 };
+    const XnVec3 z{ 0.0, 0.0, 1.0 };
+    const XnVec3 cr = Cross(t, z);
+    const double s = std::sqrt(LenSq(cr));
+    if (s <= kTiny) {
+        if (Dot(t, z) > 0.0) {
+            MatIdentity(m);
+            return false;                     // 同向 ⇒ `R = I`（真·空操作：不改任何数值）
+        }
+        MatRotAxis(m, XnVec3{ 1.0, 0.0, 0.0 }, kPi);   // 反向 ⇒ 绕 +X 轴 180°（规范选取）
+        return true;
+    }
+    /* 最短弧：轴 = `normalize(t × +Z)`、角 = `angle(t, +Z)`（用 `atan2` 而非
+     * `acos`：夹角趋近 0 时 `acos` 丢精度）。 */
+    MatRotAxis(m, Scale(cr, 1.0 / s), std::atan2(s, Dot(t, z)));
+    return true;
 }
 
 // ── 运动链辅助 ──────────────────────────────────────────────────────────────
@@ -1127,6 +1197,26 @@ void MakeSolveCtx(XnHandle mach, const XnKinChain& chain, const XnAxis& targetAx
         if (i < sc->rot.nRot) {
             sc->rot.rot[i] = chain.joints[sc->ridx[i]];
             sc->rot.prev[i] = sc->hasPrev ? opts->prev[sc->ridx[i]] : 0.0;
+        }
+    }
+    /* ★ **D4 预旋转**（零 ABI）：闭式核的规范形式假定「零位刀轴 = +Z」⇒ 零位刀轴
+     *   ≠ +Z 的机床（卧式机）解出的姿态**恒偏** `angle(toolFrame.z, +Z)` ⇒ ④ 的
+     *   FK 往返校核（**真链**）把错姿态候选**全部剔除** ⇒ 表现为「**全不可解**」。
+     *   这里把**目标刀轴**与**每根旋转轴的零位轴向**一起转到「零位刀轴 = +Z」的
+     *   系 ⇒ 核看到规范问题 ⇒ 解出的角度**仍是原链的角度**（见 `PreRotationToZ`）。
+     *   **只改 ctx**（求解上下文）⇒ 求解的 ②③④ 步（线性解 / 限位 / FK 复核）
+     *   **仍在真链上** ⇒ 错的解仍会被剔掉（**安全面不变**），能力面恢复。
+     *   **只施加在候选枚举之前** ⇒ 候选集合在规范系枚举、逆变换后仍是**同一组**
+     *   物理解 ⇒ **分支序与输出长度不变**（输出向量的长度与物理串联序同直接解）。
+     *   **3AXIS 不受影响**（`nRot == 0` ⇒ 无旋转轴可转 ⇒ 不预旋转；且 3AXIS 的
+     *   刀轴一致性前置检查用的是**真链 FK**，`CollectCandidates` 里另有分支）。 */
+    if (sc->nRot >= 2) {
+        double m[9];
+        if (PreRotationToZ(chain.toolFrame.z, m)) {
+            sc->rot.target = MatApply(m, sc->rot.target);
+            for (int32_t i = 0; i < sc->nRot && i < 3; ++i) {
+                sc->rot.rot[i].dir = MatApply(m, sc->rot.rot[i].dir);
+            }
         }
     }
 }
