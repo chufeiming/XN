@@ -198,6 +198,18 @@
  *                    ③ **重解幂等**（同一刀路解两次 ⇒ 序列**逐位相同**）；
  *                    ④ **加字段不改变既有数值**（带标记与不带标记的**同一条**刀路
  *                    解出的 `tip`/`axis`/`joints`/状态/统计**逐位相同**）。
+ *      2026-10-23  rev9  W252：**`RunMinTurnDpMultiCandidate` 的期望值与 DP 缺陷修复
+ *                    同批更新**——`src/IK/Inverse.cpp` rev18 修好了 `XN_IK_MIN_TURN`
+ *                    分块 DP 的「累计转角从未被最小化」缺陷（`dp`/`bt` 从第 2 行起
+ *                    从不写入 ⇒ 恒选支 0）⇒ ⇒ 改前本组钉的 `turnTotal = 264` /
+ *                    「DP 恒选主支」是**缺陷行为**的快照 ⇒ 现改为钉**转角最优**：
+ *                    ① `turnTotal` = **228.00000000000031**（与独立 Viterbi 参考
+ *                       实现**逐位相同**；改前 264.00000000000028）；
+ *                    ② 逐位选支：**40/40 选补支**（改前 40/40 选主支）；
+ *                    ③ 解的数值：旋转关节 ＝ 补支（`B − 180°` / `180° − C`，**由
+ *                       FK 输入导出**），平移关节 ＝ 实测 (−10, −5, −3)；
+ *                    ④ 步长/块缝连续性断言**不变**（步长量级与选支无关）。
+ *                    **零新增用例名**、**未新建测试文件**、**未改 `TestMain.cpp`**。
  *      2026-10-23  rev8  W246：**MIN_TURN 分块 DP 的「多候选选优」**断言体
  *                    （`RunMinTurnDpMultiCandidate`，由
  *                    `Unit.IkBatchPathLongToolpathStackSafety` 调用）——
@@ -693,8 +705,10 @@ void RunPreRotationZeroToolAxis(XnTestPartition& fx);
 /// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
 /// @note 独立成函数而非独立用例：理由同 `RunNonFiniteInputRejected`（用例声明清单
 ///       是全仓共享文件 ⇒ 本组**不新增用例名**、**不新建测试文件**）。
-/// @note 钉的是**当前实测行为**（多候选下 DP **恒选主支**）；`src/` 侧的选优缺陷
-///       修好后，本组期望值必须同步更新（见 W246 报告「发现但未修」一节）。
+/// @note ★ **W252**：钉的是**转角最优**（DP 真正最小化累计转角后的行为）——修好
+///       `src/IK/Inverse.cpp` 的分块 DP 后，多候选下 DP **逐位选补支**（不再恒选
+///       主支）⇒ 本组期望值已与该修复**同批**更新（见 `src/IK/Inverse.cpp` rev18
+///       与本文件 rev9）。
 void RunMinTurnDpMultiCandidate(XnTestPartition& fx);
 
 /// 构造带**非零 β 与 G54 偏置**的 T-T 机床选项（与 `TableTableOpts()` **同链、
@@ -4007,9 +4021,14 @@ XnToolpath* BuildMcToolpath(XnArena* arena, XnHandle mach, int32_t nJoints)
 ///       哪一支** ＋ 解的数值 ＋ **块边界（31→32）处**的连续性；③ **确定性**
 ///       （同输入连跑 3 次 ⇒ 逐位相同）；④ **失败语义**（`XN_OVERFLOW` 的需求数
 ///       ＋ 失败不改写调用方出参）。
-/// @note ⚠️ 其中「DP 恒选主支」是**当前实测行为**（W246 探针 9），而**转角最优**
-///       应选补支（块 0：实测 264.00000 → 最优 228.00000）⇒ `src/` 侧的选优缺陷
-///       修好后，**本组期望值必须同步更新**（见 W246 报告「发现但未修」一节）。
+/// @note ★ **W252：本组期望值已与 DP 缺陷修复同批更新**。改前钉的是**缺陷行为**
+///       （多候选下 DP **恒选主支**、`turnTotal = 264.00000000000028`）⇒ 那是
+///       「契约违背」的实测快照，不是承诺。改后钉的是**转角最优**（DP 真正最小化
+///       累计转角）：逐位选**补支**、`turnTotal = 228.00000000000031`（与**独立
+///       Viterbi 参考实现**逐位相同）。依据：《09 篇》§6.2（`XN_IK_MIN_TURN` ＝
+///       `Σ_j |wrap180(Δq_j)|` **整段**最小；Pass 2 的 DP 递推 ＋ 回溯得全局最优
+///       分支序列；且明文**否决**「逐点取 MIN_TURN」）＋ `include/XN/IK/IK.h:102`
+///       ＋ `include/XN/IK/Inverse.h:205`（`turnTotal` ＝ MIN_TURN 的优化目标）。
 void RunMinTurnDpMultiCandidate(XnTestPartition& fx)
 {
     /* ── 构型：T-T 五轴（双摆台）────────────────────────────────────────── */
@@ -4058,9 +4077,11 @@ void RunMinTurnDpMultiCandidate(XnTestPartition& fx)
     XN_CHECK_EQ(stat.nSwapped, 0);
     XN_CHECK_EQ(static_cast<long long>(stat.lockedMask), 0LL);
     XN_CHECK_EQ(req.nOut, kMcPts);
-    /* 总转角 = 首刀位**入口代价**（|110| + |88| = 198）＋ 39 步 × 1.692307692
-     * = 264。实测 264.00000000000028（与 264 差 2.8e-13）⇒ 容差 1e-9 度。 */
-    XN_CHECK_NEAR(stat.turnTotal, 264.0, 1e-9, "实测 264.00000000000028 ⇒ 与 264 差 2.8e-13");
+    /* 总转角 = 首刀位**入口代价**（补支：|−70| + |92| = 162）＋ 39 步 × 1.692307692
+     * = 228。实测 228.00000000000031（与 228 差 3.1e-13）⇒ 容差 1e-9 度。
+     * ★ W252：改前钉的是 264（＝入口 198 ＋ 66，DP **恒选主支**）⇒ 那是**缺陷行为**
+     *   的快照；改后钉**真最优** 228（与独立 Viterbi 参考实现**逐位相同**）。 */
+    XN_CHECK_NEAR(stat.turnTotal, 228.0, 1e-9, "实测 228.00000000000031 ⇒ 与 228 差 3.1e-13");
 
     /* ── ③ 逐位：多候选 + DP 的选优结果 + 解的数值 ─────────────────────── */
     int32_t nTwoCand = 0;      // 枚举出 2 支候选的刀位数
@@ -4121,10 +4142,23 @@ void RunMinTurnDpMultiCandidate(XnTestPartition& fx)
         XN_CHECK_EQ(det[i].nJoints, nJoints);
         double q[5];
         McPathJoint(i, q);
-        for (int32_t j = 0; j < 5; ++j) {
-            XN_CHECK_NEAR(det[i].joints[j], q[j], 1e-9,
-                          "实测：解与 FK 输入角逐点同值（偏差 ≤ 5.7e-14 度）");
-        }
+        /* ★ W252：DP 修好后选中的是**补支**（转角最优）⇒ 解**不再**等于 FK 输入的
+         *   那一支（T‑T 的补支角 ＝ `B − 180°` / `180° − C`，见《09 篇》§4 的成对
+         *   分支）⇒ 旋转关节的期望值**由 `q` 导出**（不是抄来的实测数）：
+         *       joints[0] ＝ q[0] − 180；joints[1] ＝ 180 − q[1]
+         *   平移关节随「手腕姿态」变（补支的姿态与主支不同 ⇒ 台面须反向补偿）⇒
+         *   钉**实测值**（FK 输入为 (10, 5, −3) ⇒ 补支下为 (−10, −5, −3)）。
+         *   ★ 刀尖/刀轴的**精确性**由 ③e 的 FK 往返校核保证（与选中哪一支无关）。 */
+        XN_CHECK_NEAR(det[i].joints[0], q[0] - 180.0, 1e-9,
+                      "实测：旋转轴 1 ＝ 补支 B − 180（偏差 ≤ 1.6e-14 度）");
+        XN_CHECK_NEAR(det[i].joints[1], 180.0 - q[1], 1e-9,
+                      "实测：旋转轴 2 ＝ 补支 180 − C（偏差 ≤ 1.4e-14 度）");
+        XN_CHECK_NEAR(det[i].joints[2], -10.0, 1e-9,
+                      "实测：平移轴 1 ＝ −10.0（补支姿态的台面补偿；偏差 ≤ 4e-15 mm）");
+        XN_CHECK_NEAR(det[i].joints[3], -5.0, 1e-9,
+                      "实测：平移轴 2 ＝ −5.0（同上；偏差 ≤ 3e-15 mm）");
+        XN_CHECK_NEAR(det[i].joints[4], -3.0, 1e-9,
+                      "实测：平移轴 3 ＝ −3.0（同上；逐位同值）");
 
         /* ③c **选中哪一支**：把解的旋转角与分支表逐支比对。 */
         int32_t picked = -1;
@@ -4177,10 +4211,10 @@ void RunMinTurnDpMultiCandidate(XnTestPartition& fx)
         }
     }
 
-    /* ── ④ 汇总：**多候选确实存在** ＋ **DP 逐位选中主支**（当前实测行为）── */
+    /* ── ④ 汇总：**多候选确实存在** ＋ **DP 逐位选中补支**（转角最优）────── */
     XN_CHECK_EQ(nTwoCand, kMcPts);         // 40/40 刀位都有两个候选
-    XN_CHECK_EQ(nPickedMain, kMcPts);       // DP 逐位选中**主支**（下标 0）
-    XN_CHECK_EQ(nPickedOther, 0);           // 一支都没选补支
+    XN_CHECK_EQ(nPickedMain, 0);            // ★ W252：不再恒选主支（改前 40/40）
+    XN_CHECK_EQ(nPickedOther, kMcPts);      // ★ W252：逐位选中**补支**（下标 1）
     XN_CHECK_EQ(nNoMatch, 0);               // 每点都能对上某一支
     XN_CHECK_EQ(firstNoMatch, -1);
 
@@ -4191,7 +4225,7 @@ void RunMinTurnDpMultiCandidate(XnTestPartition& fx)
         XN_CHECK_NEAR(dB, 40.0 / 39.0, 1e-9,
                       "实测 dB ∈ [1.0256410256409936, 1.0256410256410504]");
         XN_CHECK_NEAR(dC, 26.0 / 39.0, 1e-9,
-                      "实测 dC ∈ [0.66666666666662877, 0.66666666666674246]");
+                      "实测 dC ∈ [0.66666666666661456, 0.66666666666674246]");
         const double s = dB + dC;
         if (s > maxStepSum) {
             maxStepSum = s;
@@ -4202,7 +4236,7 @@ void RunMinTurnDpMultiCandidate(XnTestPartition& fx)
     }
     /* 块缝（31→32）处的步长 == 全程最大步长 ⇒ 分块处**无跳变**。 */
     XN_CHECK_NEAR(seamStepSum, maxStepSum, 1e-9,
-                  "实测块缝步长 1.6923076923077076 == 全程最大 1.6923076923077645");
+                  "实测块缝步长 1.6923076923076792 == 全程最大 1.692307692307736");
 
     /* ── ⑥ 确定性（P6）：同输入连跑 3 次 ⇒ 明细与统计逐位相同 ─────────── */
     static XnIkMoveSolve firstDet[kMcPts];
@@ -4276,7 +4310,7 @@ void RunMinTurnDpMultiCandidate(XnTestPartition& fx)
         XN_CHECK_EQ(v3->jointValid, 0);                // 不就地回填
     }
 
-    XN_NOTE("W246 多候选 DP：每刀位 2 支候选 %d/%d｜DP 选支 主支 %d / 补支 %d"
+    XN_NOTE("W246/W252 多候选 DP（转角最优）：每刀位 2 支候选 %d/%d｜DP 选支 主支 %d / 补支 %d"
             "｜turnTotal=%.17g｜块缝步长=%.17g（全程最大 %.17g）"
             "｜FK 往返 posErr=%.3e axisErr=%.3e",
             nTwoCand, kMcPts, nPickedMain, nPickedOther, stat.turnTotal, seamStepSum,

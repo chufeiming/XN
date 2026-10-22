@@ -3126,6 +3126,354 @@ XN_TEST(Unit, IoFormatFailurePaths)
                 "失败路径调用方出参未改写、调用方 Arena 未分配，工程文件逐字节不变");
     }
 
+    /* ── ⑰ W253：等价性路径补上记录级校验（「after」次序＝先比对、后校验）──────
+     *   缺陷：`EquivalentBinary` / `EquivalentText` **从不调** `ValidateMove` ⇒ 冻结头
+     *   `XnCl_Equivalent` 的 `@retval XN_IO_MALFORMED 数据不可解析` 在等价性路径上
+     *   **未被兑现**（W245 之后：二进制路径只剩**枚举域 6 条**被记录读端兜住 ⇒ 仍有
+     *   **13/19** 条记录级判据**无人把守**；文本路径的读端已兜住 **17/19** 条 ⇒ 只剩
+     *   **2** 条：「刀轴非单位」与「圆弧 `radius <= 0`」）。
+     *   处置（负责人裁定）：**「after」次序**＝**先逐字段比对、后校验记录级不变量**
+     *   ——两条记录**逐字段相等** ⇒ 再校验 ⇒ 不满足 ⇒ `XN_IO_MALFORMED` ＋
+     *   `out->field`（**真值**＝首个违规字段）＋ `out->moveIndex`。
+     *   ⚠️ **刻意口径**（**不是漏判**）：两块**不等**时**照旧**报「不等价」（`XN_OK` ＋
+     *   `equal = 0` ＋ `field` = 首个不等字段）——等价性路径的职责是**逐字段比对**，
+     *   「坏 vs 好」的**差异信息**比「谁坏」更有用 ⇒ **不等时不报 MALFORMED**。
+     *   ⚠️ **判别力**：本段全部断言**只**依赖「等价性路径的记录级校验」⇒ 把该校验
+     *   删掉（**只回退实现、保留测试**）⇒ 下面每一条 MALFORMED 断言**必红**。 */
+    {
+        /* 二进制形态的记录布局（**定长** ⇒ 偏移可算）：头 16 字节；记录 168 字节
+         *   ＝ u[0..8]（9×4）＋ pad（4）＋ d[0..15]（16×8）；
+         *   u[0]=kind / u[1]=tool / u[2]=speedMode / u[3]=arcPlane / u[4]=arcSense /
+         *   u[5]=comp / u[6]=link / u[7]=jointValid / u[8]=arcFull；
+         *   d[0]=feed / d[1]=rpm / d[2]=rpmMax / d[3..5]=pt / d[6..8]=axis /
+         *   d[9..11]=center / d[12]=radius / d[13..15]=a,b,c。 */
+        const int32_t kHdr = 16;
+        const int32_t kRec = 168;
+        const int32_t kBufMax = 2048;
+
+        /* 基线刀路 ①：一条**合法**的 FEED（刀轴为单位向量、实数全有限、标志合法）。 */
+        XnToolpath* tpFeed = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tpFeed));
+        XnMove mv;
+        memset(&mv, 0, sizeof(mv));
+        mv.structSize = static_cast<int32_t>(sizeof(XnMove));
+        mv.kind = XN_MOVE_FEED;
+        mv.tool = 1;
+        mv.pt = XnVec3{ 0.0, 0.0, 10.0 };
+        mv.axis = XnVec3{ 0.0, 0.0, 1.0 };
+        mv.feed = 100.0;
+        mv.speedMode = XN_SPEED_RPM;
+        mv.rpm = 3000.0;
+        mv.rpmMax = 0.0;
+        mv.arcPlane = XN_ARC_NONE;
+        mv.arcSense = XN_ARC_CCW;
+        mv.arcFull = 0;
+        mv.center = XnVec3{ 0.0, 0.0, 0.0 };
+        mv.radius = 0.0;
+        mv.comp = XN_COMP_OFF;
+        mv.link = XN_LINK_NONE;
+        mv.jointValid = 0;
+        mv.a = 0.0;
+        mv.b = 0.0;
+        mv.c = 0.0;
+        XN_CHECK_STATUS(XnToolpath_Push(tpFeed, &mv));
+
+        /* 基线刀路 ②：一条**合法**的 ARC（圆心 (0,0,0) / 半径 5）＋ 它前面那条 FEED
+         *   的刀尖 (5,0,0) **落在圆上** ⇒ 满足 IR 写入门（D-56）的圆自洽判据。 */
+        XnToolpath* tpArc = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tpArc));
+        XnMove mvArcPrev;
+        memset(&mvArcPrev, 0, sizeof(mvArcPrev));
+        mvArcPrev.structSize = static_cast<int32_t>(sizeof(XnMove));
+        mvArcPrev.kind = XN_MOVE_FEED;
+        mvArcPrev.tool = 1;
+        mvArcPrev.pt = XnVec3{ 5.0, 0.0, 0.0 };
+        mvArcPrev.axis = XnVec3{ 0.0, 0.0, 1.0 };
+        mvArcPrev.feed = 100.0;
+        mvArcPrev.speedMode = XN_SPEED_RPM;
+        mvArcPrev.rpm = 3000.0;
+        mvArcPrev.arcPlane = XN_ARC_NONE;
+        mvArcPrev.arcSense = XN_ARC_CCW;
+        XN_CHECK_STATUS(XnToolpath_Push(tpArc, &mvArcPrev));
+        XnMove mvArc;
+        memset(&mvArc, 0, sizeof(mvArc));
+        mvArc.structSize = static_cast<int32_t>(sizeof(XnMove));
+        mvArc.kind = XN_MOVE_ARC;
+        mvArc.tool = 1;
+        mvArc.pt = XnVec3{ 0.0, 5.0, 0.0 };
+        mvArc.axis = XnVec3{ 0.0, 0.0, 1.0 };
+        mvArc.feed = 100.0;
+        mvArc.speedMode = XN_SPEED_RPM;
+        mvArc.rpm = 3000.0;
+        mvArc.arcPlane = XN_ARC_XY;
+        mvArc.arcSense = XN_ARC_CCW;
+        mvArc.center = XnVec3{ 0.0, 0.0, 0.0 };
+        mvArc.radius = 5.0;
+        mvArc.comp = XN_COMP_OFF;
+        mvArc.link = XN_LINK_NONE;
+        XN_CHECK_STATUS(XnToolpath_Push(tpArc, &mvArc));
+
+        XnClOpts binOpts;
+        memset(&binOpts, 0, sizeof(binOpts));
+        binOpts.structSize = static_cast<int32_t>(sizeof(XnClOpts));
+        binOpts.form = XN_CL_FORM_BINARY;
+        XnClResult feedRes;
+        memset(&feedRes, 0, sizeof(feedRes));
+        feedRes.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(tpFeed, &binOpts, arena, &feedRes));
+        XN_REQUIRE_TRUE(feedRes.data != nullptr);
+        XnClResult arcRes;
+        memset(&arcRes, 0, sizeof(arcRes));
+        arcRes.structSize = static_cast<int32_t>(sizeof(XnClResult));
+        XN_CHECK_STATUS(XnCl_Export(tpArc, &binOpts, arena, &arcRes));
+        XN_REQUIRE_TRUE(arcRes.data != nullptr);
+
+        /* 合法块**自比**仍是「等价」⇒ 新增的记录级校验**不误伤**合法路径。 */
+        {
+            XnClBlob bl;
+            memset(&bl, 0, sizeof(bl));
+            bl.structSize = static_cast<int32_t>(sizeof(XnClBlob));
+            bl.data = feedRes.data;
+            bl.bytes = feedRes.bytes;
+            XnClDiff d;
+            memset(&d, 0, sizeof(d));
+            d.structSize = static_cast<int32_t>(sizeof(XnClDiff));
+            XN_CHECK_STATUS(XnCl_Equivalent(&bl, &bl, &binOpts, &d));
+            XN_CHECK_EQ(d.equal, 1);
+            XN_CHECK_EQ(d.moveIndex, -1);
+            XN_CHECK_EQ(d.field, XN_CLFIELD_NONE);
+        }
+
+        /* 一条判据的**四项**断言（**自比** / **坏 vs 好** / **导入路径** / **确定性**）。 */
+        auto checkOne = [&](const uint8_t* bad, int64_t badBytes,
+                            const uint8_t* good, int64_t goodBytes,
+                            int32_t wantField, int32_t wantIndex, const char* name) {
+            XnClBlob bl;
+            memset(&bl, 0, sizeof(bl));
+            bl.structSize = static_cast<int32_t>(sizeof(XnClBlob));
+            bl.data = bad;
+            bl.bytes = badBytes;
+            XnClBlob bg = bl;
+            bg.data = good;
+            bg.bytes = goodBytes;
+
+            /* ① **反向对照**：两块**都坏但相同** ⇒ 逐字段相等 ⇒ 再校验 ⇒ 坏 ⇒
+             *    `XN_IO_MALFORMED` ＋ `out->field` 给**真值** ＋ `out->moveIndex`。
+             *    ⚠️ 与 ⑬-d-2 **不是同一情形**：⑬-d-2 改的是**枚举域**（kind = 99）
+             *    ⇒ 在**记录读端**就被拒（**比对之前**）⇒ 本条改的字节**能被解析**
+             *    ⇒ 拒它的是**本波新增的记录级校验** ⇒ 不是重复断言。 */
+            XnClDiff dSelf;
+            memset(&dSelf, 0, sizeof(dSelf));
+            dSelf.structSize = static_cast<int32_t>(sizeof(XnClDiff));
+            XN_CHECK_STATUS_EQ(XnCl_Equivalent(&bl, &bl, &binOpts, &dSelf), XN_IO_MALFORMED);
+            XN_CHECK_EQ(dSelf.equal, 0);
+            XN_CHECK_EQ(dSelf.field, wantField);
+            XN_CHECK_EQ(dSelf.moveIndex, wantIndex);
+
+            /* ② **刻意口径**：坏 vs 好 ⇒ **照旧**报「不等价」（`XN_OK` ＋ `equal = 0`
+             *    ＋ `field` = 首个不等字段）⇒ 给的是**差异信息**，不是「谁坏」。 */
+            XnClDiff dMix;
+            memset(&dMix, 0, sizeof(dMix));
+            dMix.structSize = static_cast<int32_t>(sizeof(XnClDiff));
+            XN_CHECK_STATUS(XnCl_Equivalent(&bl, &bg, &binOpts, &dMix));
+            XN_CHECK_EQ(dMix.equal, 0);
+            XN_CHECK_EQ(dMix.field, wantField);
+            XN_CHECK_EQ(dMix.moveIndex, wantIndex);
+
+            /* ③ **导入路径逐位不变**：同一块坏数据在导入路径上**仍被拒**
+             *    （导入路径本就 **19/19** 覆盖 ⇒ 本波**未**改它的校验逻辑）。 */
+            XnClResult res;
+            memset(&res, 0, sizeof(res));
+            res.structSize = static_cast<int32_t>(sizeof(XnClResult));
+            XN_CHECK_STATUS_EQ(XnCl_Import(bad, badBytes, &binOpts, arena, &res),
+                               XN_IO_MALFORMED);
+            XN_CHECK_EQ(res.moveIndex, wantIndex);
+            XN_CHECK_EQ(res.nMoves, 0);
+
+            /* ④ **确定性（P6）**：同一输入两次跑 ⇒ 出参**逐位相同**。 */
+            XnClDiff dAgain;
+            memset(&dAgain, 0, sizeof(dAgain));
+            dAgain.structSize = static_cast<int32_t>(sizeof(XnClDiff));
+            XN_CHECK_STATUS_EQ(XnCl_Equivalent(&bl, &bl, &binOpts, &dAgain), XN_IO_MALFORMED);
+            XN_CHECK_TRUE(memcmp(&dSelf, &dAgain, sizeof(dSelf)) == 0);
+            XN_NOTE("W253 二进制 %s：坏-vs-坏 ⇒ MALFORMED（field=%d, idx=%d）；"
+                    "坏-vs-好 ⇒ 仍报不等价", name, static_cast<int>(wantField),
+                    static_cast<int>(wantIndex));
+        };
+
+        /* ⑰-1 **二进制形态：六条判据逐一注入**（每条**只违反一条**记录级判据）。
+         *   **选这六条的理由**（**代表性**，不是穷举 13 条）：
+         *   ① `tool < 0`（TOOL）——**整型**类（负刀具号）；
+         *   ② `jointValid ∉ {0,1}`（JOINTVALID）——**标志**类（0/1 之外的取值）；
+         *   ③ `arcFull ∉ {0,1}`（ARCFULL）——**标志**类的另一条（两个标志都覆盖）；
+         *   ④ `pt` 非有限（PT）——**浮点**类（NaN；引擎不变量「坐标恒有限」）；
+         *   ⑤ 刀轴非单位（AXIS）——**几何不变量**类（且这条**文本路径也缺** ⇒
+         *      文本侧靠它拿覆盖）；
+         *   ⑥ 圆弧 `radius <= 0`（RADIUS）——**圆弧**类（且这条**文本路径也缺**）。
+         *   ⇒ 六条覆盖**四个判据族**；余下 7 条（二进制缺的 13 条里的另外 7 条）
+         *   与上述**同族**（8 条有限性同属浮点族、另 1 条是另一条有限性）⇒
+         *   **代表性**而非穷举 ⇒ 判别力由「删掉校验 ⇒ 全红」保证。 */
+        {   /* ① `tool < 0`（u32 tool = 0xFFFFFFFF ⇒ int32 −1）。 */
+            uint8_t bad[kBufMax];
+            XN_REQUIRE_TRUE(feedRes.bytes <= kBufMax);
+            memcpy(bad, feedRes.data, static_cast<size_t>(feedRes.bytes));
+            PutLe32(bad + kHdr + 4, 0xFFFFFFFFu);
+            checkOne(bad, feedRes.bytes, feedRes.data, feedRes.bytes,
+                     XN_CLFIELD_TOOL, 0, "tool<0");
+        }
+        {   /* ② `jointValid ∉ {0,1}`。 */
+            uint8_t bad[kBufMax];
+            XN_REQUIRE_TRUE(feedRes.bytes <= kBufMax);
+            memcpy(bad, feedRes.data, static_cast<size_t>(feedRes.bytes));
+            PutLe32(bad + kHdr + 28, 2u);
+            checkOne(bad, feedRes.bytes, feedRes.data, feedRes.bytes,
+                     XN_CLFIELD_JOINTVALID, 0, "jointValid∉{0,1}");
+        }
+        {   /* ③ `arcFull ∉ {0,1}`。 */
+            uint8_t bad[kBufMax];
+            XN_REQUIRE_TRUE(feedRes.bytes <= kBufMax);
+            memcpy(bad, feedRes.data, static_cast<size_t>(feedRes.bytes));
+            PutLe32(bad + kHdr + 32, 7u);
+            checkOne(bad, feedRes.bytes, feedRes.data, feedRes.bytes,
+                     XN_CLFIELD_ARCFULL, 0, "arcFull∉{0,1}");
+        }
+        {   /* ④ `pt` 非有限（NaN 位模式 ⇒ **改字节**，不写 NaN 字面量）。 */
+            uint8_t bad[kBufMax];
+            XN_REQUIRE_TRUE(feedRes.bytes <= kBufMax);
+            memcpy(bad, feedRes.data, static_cast<size_t>(feedRes.bytes));
+            PutLe64(bad + kHdr + 64, 0x7FF8000000000000ull);
+            checkOne(bad, feedRes.bytes, feedRes.data, feedRes.bytes,
+                     XN_CLFIELD_PT, 0, "pt 非有限");
+        }
+        {   /* ⑤ 刀轴非单位（axis.x = 0.5 ⇒ 长度 √1.25 ≠ 1）。 */
+            uint8_t bad[kBufMax];
+            XN_REQUIRE_TRUE(feedRes.bytes <= kBufMax);
+            memcpy(bad, feedRes.data, static_cast<size_t>(feedRes.bytes));
+            PutLeF64(bad + kHdr + 88, 0.5);
+            checkOne(bad, feedRes.bytes, feedRes.data, feedRes.bytes,
+                     XN_CLFIELD_AXIS, 0, "刀轴非单位");
+        }
+        {   /* ⑥ 圆弧 `radius <= 0`（**第 1 条**记录（ARC）的 radius 5 → 0）。 */
+            uint8_t bad[kBufMax];
+            XN_REQUIRE_TRUE(arcRes.bytes <= kBufMax);
+            memcpy(bad, arcRes.data, static_cast<size_t>(arcRes.bytes));
+            PutLeF64(bad + kHdr + kRec + 136, 0.0);
+            checkOne(bad, arcRes.bytes, arcRes.data, arcRes.bytes,
+                     XN_CLFIELD_RADIUS, 1, "圆弧 radius<=0");
+        }
+
+        /* ⑰-2 **文本形态**：文本读端已兜住 **17/19** 条 ⇒ 只剩**两条**没人把守 ⇒
+         *   这里逐一注入（「手写」文本：按 `CL.h` 的**键序**与 `%.17g` 规则逐字节写）。 */
+        {
+            static const char kGoodText[] =
+                "%XN-CL 1.0\n"
+                "%FORM TEXT\n"
+                "%UNIT MM\n"
+                "%MOVE 1\n"
+                "M kind=FEED tool=1 pt=(0,0,10) axis=(0,0,1) feed=100 spd=RPM rpm=3000 "
+                "rpmMax=0 arc=NONE sense=CCW full=0 center=(0,0,0) radius=0 comp=OFF "
+                "link=NONE jv=0 a=0 b=0 c=0\n"
+                "%END 1\n";
+            static const char kBadAxisText[] =          /* 刀轴非单位 */
+                "%XN-CL 1.0\n"
+                "%FORM TEXT\n"
+                "%UNIT MM\n"
+                "%MOVE 1\n"
+                "M kind=FEED tool=1 pt=(0,0,10) axis=(0.5,0,1) feed=100 spd=RPM rpm=3000 "
+                "rpmMax=0 arc=NONE sense=CCW full=0 center=(0,0,0) radius=0 comp=OFF "
+                "link=NONE jv=0 a=0 b=0 c=0\n"
+                "%END 1\n";
+            static const char kGoodArcText[] =          /* kind=ARC 且 radius = 5（合法） */
+                "%XN-CL 1.0\n"
+                "%FORM TEXT\n"
+                "%UNIT MM\n"
+                "%MOVE 1\n"
+                "M kind=ARC tool=1 pt=(0,0,10) axis=(0,0,1) feed=100 spd=RPM rpm=3000 "
+                "rpmMax=0 arc=XY sense=CCW full=0 center=(0,0,0) radius=5 comp=OFF "
+                "link=NONE jv=0 a=0 b=0 c=0\n"
+                "%END 1\n";
+            static const char kBadArcText[] =           /* kind=ARC 但 radius = 0 */
+                "%XN-CL 1.0\n"
+                "%FORM TEXT\n"
+                "%UNIT MM\n"
+                "%MOVE 1\n"
+                "M kind=ARC tool=1 pt=(0,0,10) axis=(0,0,1) feed=100 spd=RPM rpm=3000 "
+                "rpmMax=0 arc=XY sense=CCW full=0 center=(0,0,0) radius=0 comp=OFF "
+                "link=NONE jv=0 a=0 b=0 c=0\n"
+                "%END 1\n";
+
+            XnClOpts txtOpts;
+            memset(&txtOpts, 0, sizeof(txtOpts));
+            txtOpts.structSize = static_cast<int32_t>(sizeof(XnClOpts));
+            txtOpts.form = XN_CL_FORM_TEXT;
+
+            /* 合法文本块**自比**仍是「等价」⇒ 新校验**不误伤**合法路径。 */
+            {
+                XnClBlob bl;
+                memset(&bl, 0, sizeof(bl));
+                bl.structSize = static_cast<int32_t>(sizeof(XnClBlob));
+                bl.data = reinterpret_cast<const uint8_t*>(kGoodText);
+                bl.bytes = static_cast<int64_t>(strlen(kGoodText));
+                XnClDiff d;
+                memset(&d, 0, sizeof(d));
+                d.structSize = static_cast<int32_t>(sizeof(XnClDiff));
+                XN_CHECK_STATUS(XnCl_Equivalent(&bl, &bl, &txtOpts, &d));
+                XN_CHECK_EQ(d.equal, 1);
+                XN_CHECK_EQ(d.moveIndex, -1);
+                XN_CHECK_EQ(d.field, XN_CLFIELD_NONE);
+            }
+
+            auto checkText = [&](const char* badText, const char* goodText,
+                                 int32_t wantField, const char* name) {
+                const int64_t badBytes = static_cast<int64_t>(strlen(badText));
+                const int64_t goodBytes = static_cast<int64_t>(strlen(goodText));
+                XnClBlob bl;
+                memset(&bl, 0, sizeof(bl));
+                bl.structSize = static_cast<int32_t>(sizeof(XnClBlob));
+                bl.data = reinterpret_cast<const uint8_t*>(badText);
+                bl.bytes = badBytes;
+                XnClBlob bg = bl;
+                bg.data = reinterpret_cast<const uint8_t*>(goodText);
+                bg.bytes = goodBytes;
+
+                /* ① **反向对照**：两块**都坏但相同** ⇒ 逐字段相等 ⇒ 再校验 ⇒ 坏。 */
+                XnClDiff dSelf;
+                memset(&dSelf, 0, sizeof(dSelf));
+                dSelf.structSize = static_cast<int32_t>(sizeof(XnClDiff));
+                XN_CHECK_STATUS_EQ(XnCl_Equivalent(&bl, &bl, &txtOpts, &dSelf),
+                                   XN_IO_MALFORMED);
+                XN_CHECK_EQ(dSelf.equal, 0);
+                XN_CHECK_EQ(dSelf.field, wantField);
+                XN_CHECK_EQ(dSelf.moveIndex, 0);
+
+                /* ② **刻意口径**：坏 vs 好 ⇒ **照旧**报「不等价」。 */
+                XnClDiff dMix;
+                memset(&dMix, 0, sizeof(dMix));
+                dMix.structSize = static_cast<int32_t>(sizeof(XnClDiff));
+                XN_CHECK_STATUS(XnCl_Equivalent(&bl, &bg, &txtOpts, &dMix));
+                XN_CHECK_EQ(dMix.equal, 0);
+                XN_CHECK_EQ(dMix.field, wantField);
+
+                /* ③ **导入路径逐位不变**：文本读端本就兜住这 17 条 ⇒ 仍被拒。 */
+                XnClResult res;
+                memset(&res, 0, sizeof(res));
+                res.structSize = static_cast<int32_t>(sizeof(XnClResult));
+                XN_CHECK_STATUS_EQ(XnCl_Import(bl.data, bl.bytes, &txtOpts, arena, &res),
+                                   XN_IO_MALFORMED);
+                XN_CHECK_EQ(res.moveIndex, 0);
+                XN_CHECK_EQ(res.nMoves, 0);
+                XN_NOTE("W253 文本 %s：坏-vs-坏 ⇒ MALFORMED（field=%d）；"
+                        "坏-vs-好 ⇒ 仍报不等价", name, static_cast<int>(wantField));
+            };
+
+            checkText(kBadAxisText, kGoodText, XN_CLFIELD_AXIS, "刀轴非单位");
+            checkText(kBadArcText, kGoodArcText, XN_CLFIELD_RADIUS, "圆弧 radius<=0");
+        }
+        XN_NOTE("W253 实测：等价性路径补上记录级校验（「after」次序）⇒ 坏-vs-坏 ⇒ "
+                "XN_IO_MALFORMED 且 out->field 给真值；坏-vs-好 ⇒ 仍报「不等价」"
+                "（刻意口径）；导入路径对外行为逐位不变");
+    }
+
     XnArena_Destroy(arena);
 }
 

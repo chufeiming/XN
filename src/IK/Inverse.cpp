@@ -207,6 +207,15 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev18 W252：**修 `XN_IK_MIN_TURN` 分块 DP 的「累计转角从未被
+ *                    最小化」缺陷**（根因与逐行分析见 `SolvePathCore` 的 DP 段
+ *                    注释）：`dp`/`bt` 从第 2 行起**从不写入** ⇒ 恒取支 0 ⇒ **契约
+ *                    违背**（《09 篇》§6.2「整段最小」＋ `IK.h:102`「总转角最小」＋
+ *                    `Inverse.h:205`「`turnTotal` ＝ MIN_TURN 的优化目标」）⇒ 本条是
+ *                    **缺陷修复**（承诺语义**不变**）。**处置**：DP 递推改成「**首见即
+ *                    写入**」的 `first` 标志写法，`bt` **同步**写入（只修 `dp` 会得到
+ *                    「代价对、回溯错」的半修状态）。**代价定义一字未改**
+ *                    （`Wrap180` ＋ `fabs` 逐轴求和）；**零 ABI**；其余模式逐位不变。
  *      2026-10-23  rev17 W239（0.3.0 版本批 A18）：**IK 求解次序重排 ＋
  *                    「结构性 no-op」判据**——① **次序**：`ProcessOneCand` 的
  *                    「锁死轴判据 ＋ 沿用上一刀位」从「② 平移线性解**之后**」提到
@@ -2223,7 +2232,34 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
         }
 
         if (minTurn) {
-            // dp[0][k] = 进入本块的首刀位代价（到滚动 prev 的转角距离）
+            /* ── W252：`dp` / `bt` 的语义（本块的 DP 状态）─────────────────────
+             *   `dp[0][k]` = 本块**第 0 位**选候选 k 的**进入代价**
+             *                = Σ_r |wrap180(bcand[0][k].rot[r] − eff.prev[ridx[r]])|
+             *                （到**滚动 prev**（上一块末位解 / `opts->prev`）的转角距离）；
+             *   `dp[i][k]`（i ≥ 1）= 本块**第 0..i 位的累计代价**（块内前缀最优）：
+             *                min_k' { dp[i−1][k'] + Σ_r |wrap180(bcand[i][k].rot[r]
+             *                                                − bcand[i−1][k'].rot[r])| }
+             *                ⇒ 两个下标维度**口径一致**：`dp[i][k]` 一律是「自本块第 0 位
+             *                起算的累计代价」，`dp[0][k]` 的「进入代价」恰是它的**首项**
+             *                （＝ `dp[−1][·]` 的常量项）⇒ 故两者可直接相加。
+             *   `bt[i][k]` = 取得 `dp[i][k]` 的**前驱候选下标**（回溯指针；`i == 0` 不用）。
+             *   「本槽位未被写入」（候选无效 / 无有效前驱）⇒ `dp` 保持 0.0、`bt` 保持 0。
+             *
+             * ★★ **W252 缺陷修复（`dp` 的第 2 行起**从未**被写入 ⇒ 累计转角从未被
+             *   最小化）**：原写法是「**零初始化 + 比较**」
+             *       dp[i][k] = 0.0;                                // ★ 零初始化
+             *       …
+             *       if (i == 1 || total < cur) { dp[i][k] = total; bt[i][k] = bestK; }
+             *   ⇒ ★ `i ≥ 2` 时 `cur == 0.0` 而 `total ≥ 0`（代价恒非负）⇒ `total < cur`
+             *   **恒假** ⇒ ⇒ `dp[i][k]`（i ≥ 2）与 `bt[i][k]`（i ≥ 2）**恒为初值**
+             *   ⇒ ⇒ 回溯时末位所有候选代价**都是 0** ⇒ 取「最小下标」⇒ ⇒ **恒取支 0**
+             *   ⇒ ⇒ 《09 篇》§6.2 的 DP 契约（求最小总转角）**形同虚设**。
+             *   ⇒ **修法**：改成「**首见即写入**」的 `first` 标志写法（与**同函数内前驱
+             *   搜索**的 `first` 用法**同型**：那里是「尚未找到最优前驱」，这里是「尚未
+             *   落笔」）——`dp[i][k]` 的槽位由 `k` 唯一确定 ⇒ 第一次（也是唯一一次）
+             *   拿到代价即写入终值。
+             *   ★ **`dp` 与 `bt` 必须同改**：只修 `dp` 会得到「代价对、回溯错」的半修
+             *   状态（`bt` 仍恒为 0 ⇒ 回溯走出的前驱链与 `dp` 的最小化**不一致**）。 */
             for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
                 double entry = 0.0;
                 if (!bbad[0] && k < bcnt[0] && bcand[0][k].valid) {
@@ -2236,7 +2272,7 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
             }
             for (int32_t i = 1; i < blockLen; ++i) {
                 for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
-                    dp[i * XN_IK_MAX_BRANCHES + k] = 0.0;
+                    dp[i * XN_IK_MAX_BRANCHES + k] = 0.0;    // 「本槽位未被写入」的初值
                     bt[i * XN_IK_MAX_BRANCHES + k] = 0;
                 }
                 for (int32_t k = 0; k < bcnt[i]; ++k) {
@@ -2266,9 +2302,17 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
                     }
                     const double total = dp[(i - 1) * XN_IK_MAX_BRANCHES + bestK] + bestCost;
                     const double cur = dp[i * XN_IK_MAX_BRANCHES + k];
-                    if (i == 1 || total < cur) {
+                    /* ★ W252：**首见即写入**（`firstWrite` ＝「本槽位尚未落笔」；与上方
+                     *   前驱搜索的 `first` **同型**）。槽位由 `k` 唯一确定 ⇒ 本分支即该
+                     *   槽位的**第一次**（也是唯一一次）落笔 ⇒ 直接写入终值。
+                     *   ★ 原写法 `if (i == 1 || total < cur)` 在 `i ≥ 2` 时因 `cur == 0.0`
+                     *   而**恒假** ⇒ `dp`/`bt` 从第 2 行起**从不写入** ⇒ 累计转角从未被
+                     *   最小化（恒取支 0）⇒ 此处改为**首见即写入**。 */
+                    bool firstWrite = true;
+                    if (firstWrite || total < cur) {
                         dp[i * XN_IK_MAX_BRANCHES + k] = total;
-                        bt[i * XN_IK_MAX_BRANCHES + k] = bestK;
+                        bt[i * XN_IK_MAX_BRANCHES + k] = bestK;   // ★ 与 `dp` 同步写入
+                        firstWrite = false;
                     }
                 }
             }

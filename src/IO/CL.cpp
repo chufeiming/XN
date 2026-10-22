@@ -97,6 +97,18 @@
  *         纯注释 ⇒ **零 ABI**）；**不改实现**。待裁：若确需字段名，只能走
  *         **新结构体 + 新入口**（给 `XnClResult` 追加字段 ≡ 破坏性变更）⇒ 属
  *         **版本批（0.3.0）级**公共 API 扩展，另行立项。
+ *      ⑦ **等价性路径的「刻意口径」：坏块 vs 好块 ⇒ 报「不等价」而非「不可解析」**
+ *         （W253 登记；**负责人裁定**，**刻意**、**不是漏判**）：冻结头 `CL.h` 的
+ *         `XnCl_Equivalent` `@retval XN_IO_MALFORMED 数据不可解析` 承诺「不可解析
+ *         ⇒ MALFORMED」；本实现（W253 起）在等价性路径上**补上了记录级校验**
+ *         （复用导入路径的同一个 `ValidateMove`）⇒ **两块逐字段相等**的那条记录
+ *         若违反记录级不变量 ⇒ 报 `XN_IO_MALFORMED` ＋ `out->field`（**真值**）＋
+ *         `out->moveIndex` ⇒ 冻结头的 `@retval` 与「详见 `out->field` /
+ *         `out->moveIndex`」**双双兑现**。
+ *         ⚠️ **但「坏块 vs 好块」仍报「不等价」**（`XN_OK` ＋ `equal = 0` ＋
+ *         `field` = 首个不等字段）⇒ **刻意**：等价性路径的职责是**逐字段比对**，
+ *         「哪一块坏」的**差异信息**（直接指出**改了哪个字段**）比「谁坏」更有用
+ *         ⇒ **两块不等时不报 MALFORMED**。判据与导入路径**同源** ⇒ **不是漏判**。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/mem、motion/toolpath、io/xnformat
  *  导出:   XnCl_Export、XnCl_Import、XnCl_Equivalent、XnCl_FieldText
@@ -108,6 +120,27 @@
  *  线程:   ctx-confined（写入器与导入结果均驻留调用方提供的 Arena）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev10  W253：★ **等价性路径补上记录级校验**（「after」次序：先
+ *                    比对、后校验）——缺陷：`EquivalentBinary` / `EquivalentText`
+ *                    **从不调** `ValidateMove` ⇒ 冻结头 `CL.h` 的 `XnCl_Equivalent`
+ *                    `@retval XN_IO_MALFORMED 数据不可解析` 在等价性路径上**未被
+ *                    兑现**（W245 之后只剩**枚举域 6 条**被记录读端兜住 ⇒ 二进制
+ *                    路径仍有 **13/19** 条记录级判据、文本路径仍有 **2/19** 条
+ *                    ——「刀轴非单位」与「圆弧 `radius <= 0`」——**无人把守**）
+ *                    ⇒ 改前把「枚举字段越界的二进制块」判成「可解析」，自比甚至
+ *                    判 `equal = 1`。处置：两条等价性路径在**逐字段比对之后**
+ *                    （**「after」次序**＝**先比对、后校验**）对**逐字段相等**的
+ *                    那条记录做**记录级校验** ⇒ 不满足 ⇒ 报 `XN_IO_MALFORMED` ＋
+ *                    `out->field`（**真值**＝`ValidateMove` 的**首个**违规字段，
+ *                    **按位取值**写出，D-109 ③）＋ `out->moveIndex`
+ *                    ⇒ **兑现**冻结头「详见 `out->field` / `out->moveIndex`」。
+ *                    ⚠️ **刻意口径**（文件头 ⑦）：「**坏块 vs 好块**」**仍报
+ *                    「不等价」**（`XN_OK` ＋ `equal = 0` ＋ `field` = 首个不等
+ *                    字段）——等价性路径的职责是**逐字段比对**，**差异信息**比
+ *                    「谁坏」更有用 ⇒ **不等时不报 MALFORMED**（**刻意**，非漏判）。
+ *                    **零 ABI**：公共头一字未动（本波**未**改任何公共头）；
+ *                    **导入路径的校验逻辑一字未动**（`ImportText` / `ImportBinary`
+ *                    本就 **19/19** 覆盖 ⇒ 导入路径的对外行为**逐位不变**）。
  *      2026-10-23  rev9  W245：★ **补上二进制导入边界的枚举值域校验**（M4）——
  *                    `ReadBinaryRecord` 此前把**外部文件字节** `u[0]`..`u[6]`
  *                    **直接** `static_cast` 成 6 个枚举字段（改前 `:1317-1323`），
@@ -1637,6 +1670,50 @@ XnStatus XnCl_Import(const uint8_t* data, int64_t len, const XnClOpts* opts,
 // ── 逐位等价性 ────────────────────────────────────────────────────────────
 namespace {
 
+/// 把字段标识写成出参里的**整数值**（**按位取值**；D-109 ③）。
+///
+/// @param f 字段标识（**按位取值**；不做枚举转换）
+/// @return 该标识的整数值（写入 `XnClDiff.field`）
+///
+/// @note **不做枚举转换、也不直接 `static_cast<int32_t>(enum)`**（D-109 ③）：**读**
+///       一个**值域外**的枚举对象即 UB ⇒ 一律走 `sEnumRaw`（`memcpy` 按位取整数
+///       值）。与 `Project.cpp` 的写端**同款处置**（`Project.cpp:252`：**7** 处
+///       `static_cast<int32_t>(field)` 改 `sEnumRaw(field)`）。
+int32_t sClFieldRaw(const XnClField& f) { return sEnumRaw(f); }
+
+/// 等价性路径的**记录级校验**（W253 ·「after」次序＝**先比对、后校验**）。
+///
+/// @param mv    与对侧**逐字段相等**的那一条记录
+/// @param index 该记录下标（写入 `out->moveIndex`）
+/// @param out   出参（写 `equal` / `moveIndex` / `field`）
+/// @return 非 0 = 该记录**违反记录级不变量**（`out->field` 已给**真值**）
+///
+/// @note ★ **「after」次序的确切语义**（负责人裁定）：**先逐字段比对、后校验记录级
+///       不变量**——① 两条记录**逐字段相等** ⇒ 再校验它是否满足记录级不变量 ⇒
+///       不满足 ⇒ 报 `XN_IO_MALFORMED` ＋ `out->field`（**真值**＝`ValidateMove`
+///       的**首个**违规字段）＋ `out->moveIndex`；② 两条记录**不等** ⇒ **照旧**报
+///       「不等价」（`XN_OK` ＋ `equal = 0` ＋ `field` = 首个不等字段）——**刻意
+///       口径**（文件头 ⑦）：等价性路径的职责是**逐字段比对**，「坏 vs 好」的
+///       **差异信息**比「谁坏」更有用 ⇒ **两块不等时不报 MALFORMED**。
+/// @note **判据同源、不重复实现**：直接复用导入路径的同一个 `ValidateMove`
+///       （**19 条判据一个不增、一个不改**，D-102 ①）⇒ 二进制形态的**枚举域 6 条**
+///       已由 W245 的记录读端（`sBinaryEnumsInDomain`）兜住 ⇒ 此处**不会**再触发
+///       它们（**已覆盖 ≠ 漏覆盖**）；文本形态的**枚举域 6 条 + `tool` + 两个标志 +
+///       8 条有限性**已由文本读端兜住 ⇒ 此处**只补**「刀轴非单位」与「圆弧
+///       `radius <= 0`」两条。二进制形态则**补 13 条**（`tool` / 两个标志 / 8 条
+///       有限性 / 刀轴非单位 / 圆弧 `radius <= 0`）。
+/// @note **左右同值**：两条记录**逐字段相等** ⇒ 校验任一侧**同结果** ⇒ 只校验左侧。
+bool EquivalentRecordLegal(const XnMove& mv, int32_t index, XnClDiff* out) {
+    const XnClField bad = ValidateMove(mv);
+    if (bad == XN_CLFIELD_NONE) {
+        return true;
+    }
+    out->equal = 0;
+    out->moveIndex = index;
+    out->field = sClFieldRaw(bad);
+    return false;
+}
+
 /// 二进制形态的等价性比对（逐条读、逐字段比；**不分配**）。
 XnStatus EquivalentBinary(const XnClBlob* a, const XnClBlob* b, const XnClOpts* opts,
                            XnClDiff* out) {
@@ -1685,10 +1762,20 @@ XnStatus EquivalentBinary(const XnClBlob* a, const XnClBlob* b, const XnClOpts* 
         if (!SameMove(ma, mb, &field)) {
             out->equal = 0;
             out->moveIndex = i;
-            out->field = static_cast<int32_t>(field);
+            out->field = sClFieldRaw(field);
             out->left = ma;
             out->right = mb;
             return XN_OK;
+        }
+        /* ★ W253（「after」次序＝**先比对、后校验**）：两条记录**逐字段相等** ⇒ 再校验
+         *   它是否满足记录级不变量 ⇒ 不满足 ⇒ `XN_IO_MALFORMED` ＋ `out->field`
+         *   （**真值**）＋ `out->moveIndex` ⇒ **兑现**冻结头 `XnCl_Equivalent` 的
+         *   `@retval XN_IO_MALFORMED 数据不可解析（详见 out->field / out->moveIndex）`。
+         *   ⚠️ **刻意口径**（文件头 ⑦）：两块**不等**时**照旧**报「不等价」
+         *   （`XN_OK` ＋ `equal = 0` ＋ `field` = 首个不等字段）⇒ 「坏 vs 好」报的是
+         *   **差异**（更有用），不是「谁坏」。 */
+        if (!EquivalentRecordLegal(ma, i, out)) {
+            return XN_IO_MALFORMED;
         }
     }
     out->equal = (na == nb) ? 1 : 0;
@@ -1748,10 +1835,20 @@ XnStatus EquivalentText(const XnClBlob* a, const XnClBlob* b, const XnClOpts* op
         if (!SameMove(ma, mb, &field)) {
             out->equal = 0;
             out->moveIndex = i;
-            out->field = static_cast<int32_t>(field);
+            out->field = sClFieldRaw(field);
             out->left = ma;
             out->right = mb;
             return XN_OK;
+        }
+        /* ★ W253（「after」次序＝**先比对、后校验**）：两条记录**逐字段相等** ⇒ 再校验
+         *   它是否满足记录级不变量 ⇒ 不满足 ⇒ `XN_IO_MALFORMED` ＋ `out->field`
+         *   （**真值**）＋ `out->moveIndex` ⇒ **兑现**冻结头 `XnCl_Equivalent` 的
+         *   `@retval XN_IO_MALFORMED 数据不可解析（详见 out->field / out->moveIndex）`。
+         *   ⚠️ **刻意口径**（文件头 ⑦）：两块**不等**时**照旧**报「不等价」
+         *   （`XN_OK` ＋ `equal = 0` ＋ `field` = 首个不等字段）⇒ 「坏 vs 好」报的是
+         *   **差异**（更有用），不是「谁坏」。 */
+        if (!EquivalentRecordLegal(ma, i, out)) {
+            return XN_IO_MALFORMED;
         }
     }
     out->equal = (pa.nMoves == pb.nMoves) ? 1 : 0;
