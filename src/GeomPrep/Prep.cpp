@@ -35,6 +35,17 @@
  *      分支、布尔真共域检测恒未实现 ⇒ 复杂件可能失败，**这是 XK 侧的事实，XN
  *      如实传递**，不降级为"成功 + 零面"。
  *
+ *      ⚠️ **rev5 订正（2026-10-22，D-215；下段原句保留作考古线索）**：下段所述
+ *      「`XkRepair_Sew` 在 `migrateTol` / `tolerant` / `mergeCoplanar` 上仍有未实现
+ *      分支」对 `migrateTol` 与 `tolerant` **已过期**——XK 侧 `Repair.h:142-150`
+ *      与 `src/Repair/Clean/Sew.cpp:16-26`（R129a/R130a）明载二者**已生效**
+ *      （`migrateTol` 把宽缝容差固化到存活根顶点；`tolerant` 让容差实体按其容差
+ *      参与配对阈值）。**仍成立**的只有 `mergeCoplanar`：**非零时**返
+ *      `XK_NOT_IMPLEMENTED`（`Repair.h:151-152` 原文即「非零返回」），默认关，
+ *      且 XK R130 的**既定立场**是「引擎从不合并共面面」（`src/Algo/Edit.cpp:180-182`）
+ *      ⇒ 不是「分支没写完」，是「不做」。故本层对这三个选项显式置 0 属**取用策略**
+ *      （关掉后结果与开关无关），不再是「因未实现而被迫关」。
+ *
  *      **跨 TU 内部胶水（`XnGp*`）**：本层四个 TU（Prep / GeomSet / Stock /
  *      Defeature）共用同一套 XK 接入胶水（状态码映射、分区解析、引用解回、
  *      有效容差、网格档位、粗网格统计、面清单、会话/分区绑定）。胶水**定义在
@@ -70,6 +81,11 @@
  *           精度校验 → 分级提交"，但 XK 侧只提供 `XkSewOpts.mergeCoplanar`
  *           （其本身恒返 `XK_NOT_IMPLEMENTED`），**没有**独立的保形面合并算子。
  *           依据——`XK/include/XK/Repair/Repair.h:151-152`。
+ *           ⚠️ **rev5 订正（D-215）**：上段「恒返」应读作「**非零时**返」——同页
+ *           `Repair.h:151` 原文即「非零返回 XK_NOT_IMPLEMENTED」，**默认关**；且
+ *           XK R130 的既定立场是「引擎从不合并共面面」⇒ 缺口的性质是
+ *           **XK 不提供该算子（设计立场）**，不是「分支未写完」。本层显式置 0
+ *           仍然正确，性质由「因未实现而被迫关」改为「取用策略」。
  *           处置——本层如实记 `mergeLevel = 0`、`faceOut = faceIn`，阶段状态记
  *           `XN_NOT_IMPLEMENTED`（soft 级，不改流水线返回码）。
  *           待裁——是否向 XK 申请"保形面合并"算子，或接受"分组视图代替几何合并"。
@@ -113,6 +129,12 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev5  **订正 XK 侧能力缺口的过期表述**（D-215）：`migrateTol` /
+ *                    `tolerant` 早已在 XK 侧**生效**（R129a/R130a），原文「仍有
+ *                    未实现分支」已过期；`mergeCoplanar` 的准确形态是「**非零时**
+ *                    返未实现」（默认关，且 XK R130 的既定立场是不合并共面面）
+ *                    ⇒ 本层显式置 0 的性质由「因未实现而被迫关」改为「取用策略」。
+ *                    **零行为变化**（三个选项的值一个未动），只改注释与依据。
  *      2026-10-20  rev4  W85：L4 几何准备层的**第三类浮点入参**（D-94）逐条
  *                    审计与补齐——① `XnPrep_CheckStock` 拒非有限毛坯尺寸 /
  *                    坐标系 / `opts->chordTol`；② `XnPrep_AskTol` 拒非有限
@@ -1565,7 +1587,7 @@ XnStatus XnGeomPrep_Build(int32_t part, XnHandle partBody, const XnStock* stock,
         sewOpts.gapTol        = sewTol;
         sewOpts.tolerant      = 0;              // 逐顶点阈值全 0（结果与开关无关）
         sewOpts.migrateTol    = 0;              // 不固化宽缝容差（避免改写顶点容差）
-        sewOpts.mergeCoplanar = 0;              // XK 侧该分支恒返未实现 ⇒ 显式关
+        sewOpts.mergeCoplanar = 0;              // XK 不做共面合并（R130 既定立场；非零才报未实现）
         sewOpts.parallel      = 0;              // 拓扑写入须串行化（XK Thread.h）
         // 事务：Delta 事务包住修改型操作
         XkPartition xkPart = static_cast<XkPartition>(ref.xkPartition);
@@ -1634,8 +1656,9 @@ XnStatus XnGeomPrep_Build(int32_t part, XnHandle partBody, const XnStock* stock,
     // ── 阶段 3：MERGE（soft）────────────────────────────────────────────
     //
     // **本层唯一的自研保形逻辑当前无可执行算子**：XK 侧只提供
-    // `XkSewOpts.mergeCoplanar`，而该分支恒返 `XK_NOT_IMPLEMENTED`
-    // （`XK/include/XK/Repair/Repair.h:151-152`）⇒ 没有"保形面合并"算子可用。
+    // `XkSewOpts.mergeCoplanar`，而该分支**非零时**返 `XK_NOT_IMPLEMENTED`
+    // （`XK/include/XK/Repair/Repair.h:151-152`；XK R130 既定立场＝引擎从不
+    // 合并共面面，默认关）⇒ 没有"保形面合并"算子可用。
     // 处置：如实记 soft 状态（不改流水线返回码），`mergeLevel = 0`、
     // `faceOut = faceIn`。见文件头缺口 ①。
     {

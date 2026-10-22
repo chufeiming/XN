@@ -498,7 +498,7 @@ endif()
 |---|---|
 | **改动清单** | `src/GeomPrep/Prep.cpp:128,152`（`XnPrep_CheckStock`、`XnGeomPrep_Build`）+ `src/GeomPrep/Stock.cpp:215,261,290,320`（`XnStock_Build`/`AskAllowance`/`CheckBarFit`/`BuildClamp`）+ 三个内部辅助 `Prep.cpp:106`、`GeomSet.cpp:228`、`Defeature.cpp:237,255` |
 | **XK 依赖** | `XkRepair_Sew`/`XkRepair_Heal`（缝合）、`XkTol_Effective`（容差）、`XkBody_BBox`（`Topo/Body.h:226`）、`XkMesh_Tessellate`（`Mesh/Mesh.h:162`）+ `XkArena`（`Core/Mem.h:115`）、`XkBody_MakeFromFaces`（`Topo/Body.h:157`）、`XkOffset_Body`（`Algo/Offset.h:122`） |
-| **风险** | ⚠ **XK 侧仍有桩**：`XkRepair_Sew` 的 `migrateTol`/`tolerant`/`mergeCoplanar` 仍返 `XK_NOT_IMPLEMENTED`（`XK/txt/XK/19_审计迭代台账.md:538`）；布尔真共域检测恒未实现（`XK/include/XK/Algo/Bool/SameDomain.h:85`）⇒ **复杂件可能失败**。XN 必须**如实传递失败，不得降级**（AGENTS.md §3.3「不自动修正运动」） |
+| **风险** | ⚠ **XK 侧仍有桩**：`XkRepair_Sew` 的 `migrateTol`/`tolerant`/`mergeCoplanar` 仍返 `XK_NOT_IMPLEMENTED`（`XK/txt/XK/19_审计迭代台账.md:538`）；布尔真共域检测恒未实现（`XK/include/XK/Algo/Bool/SameDomain.h:85`）⇒ **复杂件可能失败**。XN 必须**如实传递失败，不得降级**（AGENTS.md §3.3「不自动修正运动」）。⚠ **2026-10-22 订正（D-215）**：本格所引 XK 台账那一行**已过期**——`migrateTol`/`tolerant` 已在 XK 侧**生效**（`include/XK/Repair/Repair.h:142-150`；`src/Repair/Clean/Sew.cpp:16-26`，R129a/R130a）；**仍成立**的是 `mergeCoplanar`：**非零时**返未实现（`Repair.h:151-152`，默认关，XK R130 的既定立场＝引擎从不合并共面面）⇒ 风险面收窄为「共面合并算子缺失」（详见 ⑨） |
 | **待裁点** | ① 缝合失败的容差策略：XN 是「失败即报 `XN_PREP_UNSEWN`」还是「放宽容差重试」？（建议前者，遵守诚实桩铁律）；② 粗网格体积用 `XkMesh_Tessellate` 的多细？须定死档位（否则体积值不可复现） |
 | **验收判据** | ① `XnGeomPrep_Build` 从 `XN_NOT_IMPLEMENTED` → `XN_OK`；② `XnGeomSet_Ask` 返回 `nFace > 0`、`nDomain ≥ 1`、`body` 句柄可解析回 XK 体；③ `XnStock_Build` → `XN_OK` 且产出可用毛坯体句柄；④ `XnPrep_CheckStock` → `XN_OK` 且包围盒与 `XkBody_BBox` **逐位相同**；⑤ **`GeomPrep` 的 10 个 `XN_NOT_IMPLEMENTED` 返回点全部消失** |
 | **可并行** | ✅ **#1（容差）可与 #3（主入口）分两组并行**（组 ≤ 5 头约束下可行）；毛坯四件套建议单组 |
@@ -601,7 +601,7 @@ endif()
 
 ```bash
 # ② 穷举 XN_NOT_IMPLEMENTED
-cd /mnt/e/MiniMax/XN
+cd /mnt/e/MiniMax/123/XN
 grep -rn 'XN_NOT_IMPLEMENTED' src include --include=*.cpp --include=*.h | wc -l        # 109
 grep -rn 'XN_NOT_IMPLEMENTED' src --include=*.cpp | grep 'return' | wc -l            # 38
 
@@ -622,8 +622,41 @@ cmake -S /mnt/e/MiniMax/XK -B /tmp/xk_probe_20261020 -G Ninja \
 cmake --build /tmp/xk_probe_20261020 -j 8      # [250/250] 退出码 0
 
 # ④ 门禁基线
-cd /mnt/e/MiniMax/XN
+cd /mnt/e/MiniMax/123/XN
 python3 tools/depscan.py ; python3 tools/plancheck.py
 python3 tools/lint.py ; python3 tools/abi.py --check --baseline docs/ABI/XN_0.2.0-abi.txt
 ```
+
+> ⚠️ **路径订正（2026-10-22，D-215；原路径保留作考古线索）**：本节原写
+> `cd /mnt/e/MiniMax/XN`，该路径在**本仓迁到 `123/` 之下后已不存在** ⇒ 「可复现」
+> 这句话**当时不成立**（命令一跑即 `No such file or directory`）⇒ 已改为现役路径
+> `/mnt/e/MiniMax/123/XN`。XK 仓路径 `/mnt/e/MiniMax/XK` **未变**（它是 `123/` 的
+> **上一层**，不是 XN 的同级）。
+
+---
+
+## ⑨ 订正（2026-10-22，D-215）
+
+本节登记**本报告正文里在写作时即已失准**的表述。**注意：这不是时间推移造成的陈旧**
+——所引 XK 侧依据早在 2026-10-02 的 **R130a** 就已改过，而本报告扫描时点是
+2026-10-20 ⇒ 是**写作当时就没核准**。**正文原句一律保留**（作考古线索）。
+
+| # | 位置 | 原表述（**保留**） | 订正 | 依据 |
+|---|---|---|---|---|
+| ① | 阶段 2「风险」格 | 「`XkRepair_Sew` 的 `migrateTol`/`tolerant`/`mergeCoplanar` 仍返 `XK_NOT_IMPLEMENTED`」 | `migrateTol` / `tolerant` **已生效**；**仍成立**的只有 `mergeCoplanar`，且是「**非零时**」才返 | `XK/include/XK/Repair/Repair.h:142-152`；`XK/src/Repair/Clean/Sew.cpp:16-26`（R129a/R130a） |
+| ② | §⑧「可复现」命令 | `cd /mnt/e/MiniMax/XN` | 现役路径 `/mnt/e/MiniMax/123/XN` | 迁仓后旧路径已不存在（命令直接报 `No such file or directory`） |
+| ③ | 摘要 2 | 「布尔分流图与真共域检测**恒报未实现**」 | ⚠ **本轮未复核** ⇒ 原文保留，不作结论 | 所引 `XK/include/XK/Algo/Bool/SameDomain.h:85` 本轮**未**逐行核实 |
+
+**另两条本轮新查实的事实**（登记以免后续波次继续按旧措辞行事）：
+
+1. **`mergeCoplanar` 的准确形态是「非零时才返未实现」**，不是「恒返」——
+   `Repair.h:151-152` 原文即「非零返回 XK_NOT_IMPLEMENTED」，**默认关**；且 XK 的
+   **R130 既定立场**是「**引擎从不合并共面面**」（`XK/src/Algo/Edit.cpp:180-182`）
+   ⇒ 缺口的性质是 **XK 不提供该算子（设计立场）**，**不是「分支没写完」**。
+2. **XK 侧有两个 `mergeCoplanar`**：`XkBooleanOpts.mergeCoplanar`（bool）与
+   `XkSewOpts.mergeCoplanar`（int）——**同名不同义** ⇒ 引用时须写全所属结构体，
+   否则会把两个不同的开关当成一个。
+
+**影响面**：XN 侧 `src/GeomPrep/Prep.cpp` 曾按「恒未实现」措辞描述这三项 ⇒
+已在 rev5 **原地标注订正**（**行为未变**：三个选项的值一个未动，只改注释与依据）。
 

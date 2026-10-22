@@ -750,12 +750,25 @@ void XnDemo_DefaultOpts(XnDemoOpts* opts)
 
 XnStatus XnDemo_Apply(const XnDemoOpts* opts, XnDemoOut* out)
 {
+    if (opts->structSize != 16) {
+        return XN_BAD_PARAM;
+    }
     if (opts->used > 0.0) {
         out->n = 1;
     }
     return XN_OK;
 }
 """
+# ⚠️ **夹具里 `structSize` 必须被读**（rev2，2026-10-22，D-215）：原夹具让
+#   `XnDemo_Apply` 从不读 `opts->structSize` ⇒ 按本工具自己的判据
+#   （只写不读 ＝ 死选项）它**就是**一条死选项 ⇒ 实得
+#   `['XnDemoOpts.structSize', 'XnDemoOpts.unused']` ≠ 期望的 `['XnDemoOpts.unused']`
+#   ⇒ **自测长期红着**（而本仓的门禁复验只跑工具本体、**不跑自测** ⇒ 没人看见）。
+#   ⇒ 处置：**改夹具，不改判据**。真实世界里版本化结构的 `structSize` 必被消费者
+#   读取与校验，**原夹具不真实**；若改为"把 `structSize` 写进期望列表"，等于给
+#   `structSize` 开豁免 ⇒ 会**削弱**本工具在真实仓里的判据（`structSize` 真没人读时
+#   就该判红）。⇒ 现在的夹具：三个字段各司其职 —— `used` 读、`unused` 只写
+#   （**唯一的期望违规**）、`structSize` 读、`pad0` 由命名约定豁免（RSV）。
 
 
 def selftest() -> int:

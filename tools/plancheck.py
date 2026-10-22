@@ -38,7 +38,7 @@ r"""============================================================================
  *      `import depscan` 取用而非自抄一份——两份层表一旦分叉，include 顺序
  *      门禁就会用过期层号判红，而"判红原因与真实层号无关"是最难排查的故障。
  *------------------------------------------------------------------------------
- *  依赖:   Python 3.8+（仅标准库 argparse/os/re/sys）+ 本目录 depscan.py 的层号表
+ *  依赖:   Python 3.8+（仅标准库 argparse/os/re/sys/tempfile）+ 本目录 depscan.py 的层号表
  *  导出:   CLI：plancheck.py --root <源码根> [--strict] [--selftest]
  *  不变量: 每个源文件必含 11 字段盒式头与"职责:"行（L007）；每个 .h 恰有一种
  *          守卫形态、守卫名由完整路径派生且跨头唯一、末尾 `#endif /* GUARD */`
@@ -46,6 +46,19 @@ r"""============================================================================
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev5  **构建目录按**内容**排除，不按名字**（D-215）：原实现
+ *                   只跳过名为 `build` 的目录 ⇒ 换个构建目录名（`build-rel/`、
+ *                   `out/`、`cmake-build-debug/`…）时，CMake 生成的头文件（本仓
+ *                   生成物落在构建树的 `gen/` 下）就会被当成源码参与**扇出统计**
+ *                   ⇒ **假红**。实测：同一份源码，`build-rel/gen` 以「同类文件
+ *                   64 个 > 硬阈 12」判红，树外构建的同一棵树 0 违规 ⇒ **判红与
+ *                   源码结构无关，只与构建目录名有关**。修法：**含
+ *                   `CMakeCache.txt` 即是构建目录**，一律跳过 ⇒ 任何目录名都覆盖，
+ *                   且**不误伤**真叫 `gen` 的源码目录。判据本身未放宽（源码目录
+ *                   的扇出照旧判）。
+ *                   ⇒ 配套新增 2 组 selftest（**阳性**：带后缀的构建目录必须被
+ *                   跳过；**阴性对照**：无 `CMakeCache.txt` 的同名目录仍参与统计）
+ *                   —— 判别力用例放在 `check_dirs` **真正扫描的路径**下。
  *      2026-10-21  rev4  **L011 的判红语分两档**（D-202 ①）：盒式头**格式完好**却
  *                   **超出 400 行扫描窗口**时，旧措辞「未以 `*====...*/` 收尾」
  *                   **误导**（读起来像「文件坏了」，实则是「写得太长」）⇒ **连续四波**
@@ -101,6 +114,7 @@ import argparse
 import os
 import re
 import sys
+import tempfile
 from typing import Optional
 
 try:
@@ -425,6 +439,40 @@ def source_files(files: list[str]) -> list[str]:
     return [f for f in files if f.endswith((".h", ".cpp", ".py"))]
 
 
+#: **名字**上就该跳过的目录（与历史口径一致）。
+SKIP_DIR_NAMES = (".git", "__pycache__", "docs", "build")
+
+
+def is_cmake_binary_dir(path: str) -> bool:
+    """判定该目录是不是 **CMake 二进制目录**（含 `CMakeCache.txt` 即是）。
+
+    **为什么按内容判定而不按目录名**（rev5，2026-10-22，D-215）：构建目录的名字
+    随工具链而变（`build/`、`build-rel/`、`out/`、`cmake-build-debug/`…），
+    按名字排除只能覆盖一种 ⇒ 其余名字下，CMake 生成的成百上千个头文件
+    （本仓生成物落在构建树的 `gen/` 下）会被当成源码参与**扇出统计** ⇒ **假红**。
+
+    实测（2026-10-22）：同一份源码，树内构建目录叫 `build-rel/` 时，
+    `build-rel/gen` 以「同类文件 64 个 > 硬阈 12」判红；而同一份源码在
+    树外构建的同一棵树里是 0 违规 ⇒ **判红与源码结构无关**，只与构建目录名有关。
+
+    按内容判定 ⇒ 任何构建目录名都覆盖，且**不会误伤**真叫 `gen` 的源码目录
+    （本仓的 `gen` 一律在构建树内，必然伴随 `CMakeCache.txt`）。
+    """
+    return os.path.isfile(os.path.join(path, "CMakeCache.txt"))
+
+
+def prune_dirs(dirs: list[str], dirpath: str) -> list[str]:
+    """筛掉不参与扫描的子目录（CMake 二进制目录 + 名字级排除项）。"""
+    keep = []
+    for d in dirs:
+        if d in SKIP_DIR_NAMES:
+            continue
+        if is_cmake_binary_dir(os.path.join(dirpath, d)):
+            continue
+        keep.append(d)
+    return sorted(keep)
+
+
 def fanout_thresholds(rel: str) -> tuple[int, int]:
     """按目录选（软阈, 硬阈）。"""
     if rel.startswith("include/XN"):
@@ -439,8 +487,7 @@ def check_dirs(root: str) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warns: list[str] = []
     for dirpath, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs
-                         if d not in ("build", ".git", "__pycache__", "docs"))
+        dirs[:] = prune_dirs(dirs, dirpath)
         rel = os.path.relpath(dirpath, root).replace(os.sep, "/")
         if rel == ".":
             continue
@@ -490,7 +537,7 @@ def collect_sources(root: str) -> list[str]:
     for sub in ("include", "src", "tests"):
         base = os.path.join(root, sub)
         for dirpath, dirs, files in os.walk(base):
-            dirs[:] = sorted(d for d in dirs if d != "build")
+            dirs[:] = prune_dirs(dirs, dirpath)
             for name in sorted(files):
                 if name.endswith((".h", ".cpp")):
                     out.append(os.path.join(dirpath, name))
@@ -599,11 +646,43 @@ def selftest() -> int:
         print("selftest FAILED 超出扫描窗口的盒式头：判红语应说明「超出扫描窗口」，"
               f"实得 {probs_over}")
         bad += 1
+    # rev5（D-215）：**CMake 二进制目录不得参与扇出统计**（按**内容**判定，不按名字）。
+    #   判别力用例必须放在被测工具**真正扫描的路径**下（`check_dirs`），否则是假绿。
+    #   ① 阳性：构建目录名带后缀（`build-rel/`，**不是** `build/`）且含大量生成头
+    #      ⇒ 必须被跳过（构建目录名随工具链而变，按名字排除覆盖不到）。
+    #   ② 阴性对照：同名但**不含** `CMakeCache.txt` 的目录**仍要参与**统计
+    #      （不得过度排除 ⇒ 不得把真源码目录误伤）。
+    with tempfile.TemporaryDirectory() as td:
+        bin_dir = os.path.join(td, "build-rel")
+        gen_dir = os.path.join(bin_dir, "gen")
+        os.makedirs(gen_dir)
+        with open(os.path.join(bin_dir, "CMakeCache.txt"), "w", encoding="utf-8") as f:
+            f.write("# fake cmake cache\n")
+        for i in range(DIR_HARD + 30):
+            with open(os.path.join(gen_dir, f"g{i}.h"), "w", encoding="utf-8") as f:
+                f.write("/* generated */\n")
+        errs_bin, _ = check_dirs(td)
+        if any("build-rel" in e for e in errs_bin):
+            print("selftest FAILED CMake 二进制目录参与了扇出统计："
+                  "build-rel（含 CMakeCache.txt）应被跳过")
+            bad += 1
+    with tempfile.TemporaryDirectory() as td:
+        gen_dir = os.path.join(td, "gen")
+        os.makedirs(gen_dir)
+        for i in range(DIR_HARD + 30):
+            with open(os.path.join(gen_dir, f"g{i}.h"), "w", encoding="utf-8") as f:
+                f.write("/* real source */\n")
+        errs_real, _ = check_dirs(td)
+        if not any("gen" in e for e in errs_real):
+            print("selftest FAILED 非构建目录被误排除："
+                  "gen（无 CMakeCache.txt）应参与扇出统计")
+            bad += 1
+
     if bad:
         print(f"selftest FAILED: {bad} 项失败")
         return 1
     print(f"selftest OK: 盒式头 字段齐全性/空字段/同义归一/`==*` 畸形/"
-          f"超窗措辞/守卫名路径派生 共 {len(cases) + len(guard_cases) + 1} 条判据全部命中预期")
+          f"超窗措辞/守卫名路径派生/构建目录排除 共 {len(cases) + len(guard_cases) + 3} 条判据全部命中预期")
     return 0
 
 
