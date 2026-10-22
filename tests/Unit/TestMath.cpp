@@ -33,6 +33,11 @@
  *      `XN_MATH_DEGENERATE`（既有守卫的判据与错误码原样保留），且两种失败都
  *      **不改写调用方出参**（哨兵实测）。
  *
+ *      **有限但极端 ≠ 非法**（W218 补的「假阳性」护栏）：守卫只拒「**非有限**」
+ *      ⇒ `DBL_MAX` / 最小正规数 / 次正规数 / `±0` 这些**有限**的值必须**仍被接受**
+ *      （不得被误拒成 `XN_BAD_PARAM`）。判据收紧错一边（把有限当非有限）在这里
+ *      判红；既有守卫对非正值的判决（`XN_MATH_DEGENERATE`）**照旧**。
+ *
  *      **W80 补齐 `XnStepOpts` 与 `XnVec3`（刀轴）两条结构体承载**：前者的
  *      `rho` / `rEff` / `chordTol`、后者的三分量，逐字段喂非有限值 ⇒ 既有守卫
  *      仍返回 `XN_MATH_DEGENERATE` 且出参哨兵未改写。**0 值路径合法**
@@ -50,6 +55,11 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev4  W218：并入**有限但极端的值不得被守卫误拒**的断言
+ *                    （`DBL_MAX` / `-DBL_MAX` / 最小正规数 / 次正规数 / `±0`
+ *                    × 螺旋 12 字段 ⇒ 新增守卫**不得**返回 `XN_BAD_PARAM`）——
+ *                    有限性判据的「假阳性」护栏：判据收紧错一边（把有限当非有限）
+ *                    在这里判红
  *      2026-10-20  rev3  W80：并入 `XnStepOpts` / `XnVec3`（刀轴）的第三类浮点
  *                    入参非有限值矩阵（逐字段 `NaN` / `±Inf` ⇒ `XN_MATH_DEGENERATE`
  *                    + 出参哨兵未改写）+ **0 值路径合法**与**位模式硬判据**断言
@@ -713,6 +723,50 @@ XN_TEST(Unit, MathSpeedResolve)
                 XN_CHECK_NEAR(pt.x, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
                 XN_CHECK_NEAR(pt.y, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
                 XN_CHECK_NEAR(pt.z, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+            }
+        }
+
+        /* **有限但极端的值必须仍被接受**（W218：有限性判据的「假阳性」护栏）。
+         * 新增守卫只拒「**非有限**」；`DBL_MAX` / 最小正规数 / 次正规数 / `±0`
+         * 都是**有限**的 ⇒ 守卫不得把它们误拒成 `XN_BAD_PARAM`。判据收紧或放宽
+         * 错了一边都会在这里露出来：例如「把 12 个字段求和再看是否有限」的写法
+         * 会被 `DBL_MAX` 的求和溢出误伤。既有守卫（半径/螺距/圈数/有效半径/
+         * 单齿进给）对这些值的判决**照旧**（非正 ⇒ `XN_MATH_DEGENERATE`）⇒ 此处
+         * 只断言「**不是** `XN_BAD_PARAM`」＝新增守卫没有误伤。 */
+        {
+            const double kExtremeFinite[6] = {
+                std::numeric_limits<double>::max(),
+                -std::numeric_limits<double>::max(),
+                std::numeric_limits<double>::min(),
+                std::numeric_limits<double>::denorm_min(),
+                0.0,
+                -0.0,
+            };
+            for (int f = 0; f < 12; ++f) {
+                for (int e = 0; e < 6; ++e) {
+                    XnHelixOpts x = h;
+                    x.*(kHelixFields[f]) = kExtremeFinite[e];
+
+                    int32_t mask = 0x5A5A5A5A;
+                    const XnStatus stCheck = XnEntry_HelixCheck(&x, &mask);
+                    XN_CHECK_TRUE(stCheck != XN_BAD_PARAM);
+
+                    double deg = kSentinel;
+                    const XnStatus stAngle = XnEntry_HelixAngle(&x, &deg);
+                    XN_CHECK_TRUE(stAngle != XN_BAD_PARAM);
+                    if (stAngle != XN_OK) {
+                        XN_CHECK_NEAR(deg, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                    }
+
+                    XnVec3 pt = Vec(kSentinel, kSentinel, kSentinel);
+                    const XnStatus stPoint = XnEntry_HelixPoint(&x, 0.0, &pt);
+                    XN_CHECK_TRUE(stPoint != XN_BAD_PARAM);
+                    if (stPoint != XN_OK) {
+                        XN_CHECK_NEAR(pt.x, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                        XN_CHECK_NEAR(pt.y, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                        XN_CHECK_NEAR(pt.z, kSentinel, 0.0, "失败不改写出参 ⇒ 哨兵原样保留");
+                    }
+                }
             }
         }
 

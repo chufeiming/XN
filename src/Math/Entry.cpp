@@ -27,7 +27,8 @@
  *      工艺判据不通过，不是"参数非法"）；`radialPitch` 非有限时
  *      `radialPitch > 0.0` 恒为 false ⇒ **该项检查被静默跳过**（判据直接消失）；
  *      `cx` / `cy` / `z0` 非有限 ⇒ 螺旋点带 NaN 进 IR。依据——D-94（枚举口径不
- *      完整）、D-88（探针优先于读码）。处置——逐字段 `isfinite` 校验，置于**任何
+ *      完整）、D-88（探针优先于读码）。处置——逐字段有限性校验（**位模式判据**，
+ *      见文件内的有限性判据宏 XN_FINITE），置于**任何
  *      落笔之前**（失败时出参逐字节未改写）；**既有守卫的判据与错误码原样保留**。
  *      待裁——全树同类入口由门禁 `tools/structfloat.py` 驱动清零。
  *------------------------------------------------------------------------------
@@ -40,6 +41,19 @@
  *  线程:   immutable（纯函数，无共享可变状态）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-22  rev4  W218：浮点有限性判据改**位模式判据**（零契约变更）——
+ *                    两笔账一起消：① **Dev(`-O0`) 构型**下本 TU 的 `isfinite`
+ *                    解析到 libstdc++ 的**外部函数** `std::isfinite(double)`
+ *                    （实测：目标文件里 `R_X86_64_PLT32 std::isfinite(double)`
+ *                    重定位 43 条）⇒ 「逐字段判有限」＝「逐字段跨 TU 调用」；
+ *                    ② **Release(`-O3`) 构型**下守卫 `helixOptsFinite` 是**未内联的
+ *                    独立符号**（函数体 53 条指令）且把入口既有守卫**已判过的 5 个
+ *                    字段**又查了一遍 ⇒ 一次守卫 ≈ 63 条指令。改用与 `isfinite`
+ *                    **逐条等价**的位模式判据（IEEE-754 binary64：非有限 ⟺ 阶码字段
+ *                    全 1；**宏** ⇒ 任何优化级别下都就地展开，`-O0` 下也不退化成
+ *                    函数调用）并让守卫**可内联** ⇒ ① 跨 TU 调用归零；② 内联后
+ *                    编译器把那 5 个重复检查**公共子表达式消除**掉。
+ *                    **字段集合、判据、错误码、失败路径一字未改**。
  *      2026-10-20  rev3  W64：`XnTrochoidOpts` 改名 `XnEntryTrochoidOpts`
  *                    （**布局零变化**；消除与 L6 同名类型的 ODR 违规，D-109）
  *      2026-10-20  rev2  W56：结构体入参的浮点字段拒非有限值（D-94 第三类漏项）
@@ -48,7 +62,9 @@
 
 #include "XN/Math/Entry.h"
 
+#include <bit>
 #include <math.h>
+#include <stdint.h>
 
 namespace {
 
@@ -68,6 +84,29 @@ XnVec3 AddVec(XnVec3 a, XnVec3 b)
     return MakeVec(a.x + b.x, a.y + b.y, a.z + b.z);
 }
 
+/// IEEE-754 binary64 的**阶码掩码**（11 位阶码全 1 ⇒ 该 double 是 Inf 或 NaN）。
+constexpr uint64_t kExpMask = 0x7FF0000000000000ull;
+
+/// 判定一个 double 是否**有限**（位模式判据；**宏** ⇒ 任何优化级别下都无函数调用）。
+///
+/// @note **为什么不用 `isfinite`**：在 `Dev` 构型（`-O0`）下本 TU 的 `isfinite`
+///       解析到 libstdc++ 的 `std::isfinite(double)`——**外部函数**（实测：目标
+///       文件里 `R_X86_64_PLT32 std::isfinite(double)` 重定位 43 条）⇒ 每判一次
+///       「是否有限」都付一次**跨 TU 调用**；D-94 的守卫一次要判 12 个字段
+///       ⇒ 一次守卫 = 12 次跨 TU 调用。
+/// @note **为什么是宏而不是内联函数**：`-O0`（`Dev` 构型）下编译器**不做任何
+///       内联** ⇒ 内联函数退化成一次**本地函数调用**（带栈帧开销）⇒ 比 libm
+///       的外部调用**更贵**（实测：T-09 指令数 +20.8%）。宏在**任何**优化级别
+///       下都**就地展开**为纯表达式 ⇒ 两种构型同一条代码路径、同一份语义。
+/// @note **语义逐条等价**：`isfinite(x)` 为真 ⟺ x 既非 Inf 也非 NaN ⟺ x 的
+///       **阶码字段不是全 1**（IEEE-754 binary64）⇒ 位模式判据与 `isfinite`
+///       对**每一个** double 给出相同答案（含 NaN、±Inf、次正规数、±0、
+///       ±DBL_MAX）⇒ **错误码与失败路径一字不改**。
+/// @note 判据是**整数**运算、且**实参只读一次** ⇒ 编译器可把它当纯表达式做
+///       **公共子表达式消除**（同一字段在同一路径上被查两次时只算一次）。
+#define XN_FINITE(v) \
+    ((std::bit_cast<uint64_t>(v) & kExpMask) != kExpMask)
+
 /// 判定螺旋选项的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）
 ///
 /// @note 入参本身是结构体指针 ⇒ 浮点字段藏在签名之外 ⇒ 只按入口签名枚举
@@ -75,12 +114,17 @@ XnVec3 AddVec(XnVec3 a, XnVec3 b)
 ///       **恒为 false** ⇒ 判据静默失效；`±Inf` 让判据退化为无意义的界。
 /// @note 本判据置于**既有守卫之后**：半径/螺距/圈数/有效半径/单齿进给五项的
 ///       既有守卫（判据与错误码 `XN_MATH_DEGENERATE`）**原样保留**，不被改写。
-bool helixOptsFinite(const XnHelixOpts* o)
+/// @note **实现换法（W218，零契约变更）**：判据的**字段集合与顺序一字未改**，
+///       只把「逐字段判有限」的实现从跨 TU 调用换成**位模式判据**
+///       （有限性判据宏 XN_FINITE），并让本函数**可内联** ⇒ ① 消掉 12 次跨 TU
+///       调用；② 内联后编译器能把「入口既有守卫已判过的字段」（半径/螺距/圆心
+///       X/Y/起点 Z）**公共子表达式消除**掉 ⇒ 同一字段不再查两遍。
+inline bool helixOptsFinite(const XnHelixOpts* o)
 {
-    return isfinite(o->cx) && isfinite(o->cy) && isfinite(o->z0) &&
-           isfinite(o->radius) && isfinite(o->pitch) && isfinite(o->turns) &&
-           isfinite(o->rEff) && isfinite(o->wallRadius) && isfinite(o->clearance) &&
-           isfinite(o->fz) && isfinite(o->fluteLen) && isfinite(o->radialPitch);
+    return XN_FINITE(o->cx) && XN_FINITE(o->cy) && XN_FINITE(o->z0) &&
+           XN_FINITE(o->radius) && XN_FINITE(o->pitch) && XN_FINITE(o->turns) &&
+           XN_FINITE(o->rEff) && XN_FINITE(o->wallRadius) && XN_FINITE(o->clearance) &&
+           XN_FINITE(o->fz) && XN_FINITE(o->fluteLen) && XN_FINITE(o->radialPitch);
 }
 
 /// 判定摆线/HSM 选项的**全部浮点字段**是否有限（**第三类浮点入参**，D-94）
@@ -88,10 +132,10 @@ bool helixOptsFinite(const XnHelixOpts* o)
 /// @note 同 `helixOptsFinite`：**逐字段**审计该结构体携带的全部浮点字段——
 ///       未被本入口公式用到的字段同样不得携带非有限值（调用方会把同一份选项
 ///       结构体复用于多个入口，字段里的 NaN 会在别的入口静默失效）。
-bool trochoidOptsFinite(const XnEntryTrochoidOpts* o)
+inline bool trochoidOptsFinite(const XnEntryTrochoidOpts* o)
 {
-    return isfinite(o->rcOsc) && isfinite(o->rBall) && isfinite(o->ae) &&
-           isfinite(o->v) && isfinite(o->omega);
+    return XN_FINITE(o->rcOsc) && XN_FINITE(o->rBall) && XN_FINITE(o->ae) &&
+           XN_FINITE(o->v) && XN_FINITE(o->omega);
 }
 
 }  // namespace
@@ -107,22 +151,22 @@ extern "C" XnStatus XnEntry_HelixCheck(const XnHelixOpts* opts, int32_t* failMas
     }
 
     /* 数值退化先行：这些是输入非法，与"哪条工艺判据不过"无关。 */
-    if (!(opts->radius > 0.0) || !isfinite(opts->radius)) {
+    if (!(opts->radius > 0.0) || !XN_FINITE(opts->radius)) {
         return XN_MATH_DEGENERATE;      // H5：半径非退化
     }
-    if (!(opts->pitch > 0.0) || !isfinite(opts->pitch)) {
+    if (!(opts->pitch > 0.0) || !XN_FINITE(opts->pitch)) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(opts->turns > 0.0) || !isfinite(opts->turns)) {
+    if (!(opts->turns > 0.0) || !XN_FINITE(opts->turns)) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(opts->rEff >= 0.0) || !isfinite(opts->rEff)) {
+    if (!(opts->rEff >= 0.0) || !XN_FINITE(opts->rEff)) {
         return XN_MATH_DEGENERATE;
     }
     if (opts->teeth <= 0) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(opts->fz > 0.0) || !isfinite(opts->fz)) {
+    if (!(opts->fz > 0.0) || !XN_FINITE(opts->fz)) {
         return XN_MATH_DEGENERATE;
     }
     /* **第三类浮点入参（D-94）**：`wallRadius` / `clearance` / `fluteLen` /
@@ -170,10 +214,10 @@ extern "C" XnStatus XnEntry_HelixAngle(const XnHelixOpts* opts, double* angleDeg
     if (opts->structSize != static_cast<int32_t>(sizeof(XnHelixOpts))) {
         return XN_BAD_PARAM;
     }
-    if (!(opts->radius > 0.0) || !isfinite(opts->radius)) {
+    if (!(opts->radius > 0.0) || !XN_FINITE(opts->radius)) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(opts->pitch > 0.0) || !isfinite(opts->pitch)) {
+    if (!(opts->pitch > 0.0) || !XN_FINITE(opts->pitch)) {
         return XN_MATH_DEGENERATE;
     }
     /* **第三类浮点入参（D-94）**：本入口只用到 `radius` / `pitch`，但入参结构体
@@ -196,17 +240,17 @@ extern "C" XnStatus XnEntry_HelixPoint(const XnHelixOpts* opts, double theta,
     if (opts->structSize != static_cast<int32_t>(sizeof(XnHelixOpts))) {
         return XN_BAD_PARAM;
     }
-    if (!(opts->radius > 0.0) || !isfinite(opts->radius)) {
+    if (!(opts->radius > 0.0) || !XN_FINITE(opts->radius)) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(opts->pitch > 0.0) || !isfinite(opts->pitch)) {
+    if (!(opts->pitch > 0.0) || !XN_FINITE(opts->pitch)) {
         return XN_MATH_DEGENERATE;
     }
     if (opts->sense != 1 && opts->sense != -1) {
         return XN_BAD_PARAM;
     }
-    if (!isfinite(theta) || !isfinite(opts->cx) || !isfinite(opts->cy) ||
-        !isfinite(opts->z0)) {
+    if (!XN_FINITE(theta) || !XN_FINITE(opts->cx) || !XN_FINITE(opts->cy) ||
+        !XN_FINITE(opts->z0)) {
         return XN_MATH_DEGENERATE;
     }
     /* **第三类浮点入参（D-94）**：其余浮点字段（`turns` / `rEff` / `wallRadius` /
@@ -237,10 +281,10 @@ extern "C" XnStatus XnEntry_TrochoidEngage(const XnEntryTrochoidOpts* opts,
     }
     const double rc = opts->rcOsc;
     const double ae = opts->ae;
-    if (!(rc > 0.0) || !isfinite(rc)) {
+    if (!(rc > 0.0) || !XN_FINITE(rc)) {
         return XN_MATH_DEGENERATE;      // 摆动圆半径非正
     }
-    if (!(ae >= 0.0) || !isfinite(ae)) {
+    if (!(ae >= 0.0) || !XN_FINITE(ae)) {
         return XN_MATH_DEGENERATE;      // 径向步距为负
     }
     /* **第三类浮点入参（D-94）**：`rBall` / `v` / `omega` 虽不参与本公式，仍须
@@ -272,10 +316,10 @@ extern "C" XnStatus XnEntry_HsmEngageAngle(const XnEntryTrochoidOpts* opts,
     }
     const double rBall = opts->rBall;
     const double ae = opts->ae;
-    if (!(rBall > 0.0) || !isfinite(rBall)) {
+    if (!(rBall > 0.0) || !XN_FINITE(rBall)) {
         return XN_MATH_DEGENERATE;      // 刀球半径非正
     }
-    if (!(ae >= 0.0) || !isfinite(ae)) {
+    if (!(ae >= 0.0) || !XN_FINITE(ae)) {
         return XN_MATH_DEGENERATE;
     }
     /* **第三类浮点入参（D-94）**：`rcOsc` / `v` / `omega` 虽不参与本公式，仍须
@@ -301,13 +345,13 @@ extern "C" XnStatus XnEntry_TrochoidArcAngles(const XnEntryTrochoidOpts* opts,
     const double rc = opts->rcOsc;
     const double omega = opts->omega;
     const double v = opts->v;
-    if (!(rc > 0.0) || !isfinite(rc)) {
+    if (!(rc > 0.0) || !XN_FINITE(rc)) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(omega > 0.0) || !isfinite(omega)) {
+    if (!(omega > 0.0) || !XN_FINITE(omega)) {
         return XN_MATH_DEGENERATE;      // 摆动频率非正
     }
-    if (!(v >= 0.0) || !isfinite(v)) {
+    if (!(v >= 0.0) || !XN_FINITE(v)) {
         return XN_MATH_DEGENERATE;
     }
     /* **第三类浮点入参（D-94）**：`rBall` / `ae` 虽不参与本公式，仍须有限。 */
@@ -336,10 +380,10 @@ extern "C" XnStatus XnEntry_TrochoidStepFromApRad(const XnEntryTrochoidOpts* opt
         return XN_BAD_PARAM;
     }
     const double rc = opts->rcOsc;
-    if (!(rc > 0.0) || !isfinite(rc)) {
+    if (!(rc > 0.0) || !XN_FINITE(rc)) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(apRad >= 0.0) || !isfinite(apRad)) {
+    if (!(apRad >= 0.0) || !XN_FINITE(apRad)) {
         return XN_MATH_DEGENERATE;
     }
     /* **第三类浮点入参（D-94）**：`rBall` / `ae` / `v` / `omega` 虽不参与本
@@ -375,13 +419,13 @@ extern "C" XnStatus XnEntry_TrochoidPoint(const XnEntryTrochoidOpts* opts, doubl
     const double rc = opts->rcOsc;
     const double omega = opts->omega;
     const double v = opts->v;
-    if (!(rc > 0.0) || !isfinite(rc)) {
+    if (!(rc > 0.0) || !XN_FINITE(rc)) {
         return XN_MATH_DEGENERATE;
     }
-    if (!(omega > 0.0) || !isfinite(omega)) {
+    if (!(omega > 0.0) || !XN_FINITE(omega)) {
         return XN_MATH_DEGENERATE;
     }
-    if (!isfinite(v) || !isfinite(t)) {
+    if (!XN_FINITE(v) || !XN_FINITE(t)) {
         return XN_MATH_DEGENERATE;
     }
     /* **第三类浮点入参（D-94）**：`rBall` / `ae` 虽不参与本公式，仍须有限。 */
@@ -397,3 +441,6 @@ extern "C" XnStatus XnEntry_TrochoidPoint(const XnEntryTrochoidOpts* opts, doubl
     *ptOut = AddVec(center, offset);
     return XN_OK;
 }
+
+/// 有限性判据是**文件内私有**的：宏在文件末尾收回 ⇒ 不会漏到本 TU 之外。
+#undef XN_FINITE
