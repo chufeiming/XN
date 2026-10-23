@@ -64,6 +64,7 @@
  *           motion/toolpath、strategy/common、strategy/strategy、
  *           strategy/multiaxis
  *  导出:   XnMultiAxis_DefaultOpts、XnMultiAxis_AskParams
+ *           （族登记锚点 XnStratFamily_MultiAxis 属 L6 内部接口，不进公共头）
  *  不变量: 选项结构体首字段为 structSize 且等于 sizeof(XnMultiAxisOpts)；
  *          参数表与结构体字段一一对应且 offset 落在结构体内；
  *          产出 Move 仅限 XN_MOVE_RAPID / XN_MOVE_FEED / XN_MOVE_ARC /
@@ -72,6 +73,12 @@
  *  线程:   ctx-confined（纯数据 + 纯函数；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev4  W260：接入**族登记锚点**（"新增族不改核心"的接线
+ *                    点）——本族把"实现 + 描述符 + 前置条件核对 + 登记顺序号"
+ *                    **自报**给注册表核心；锚点函数名按**文件名字母序**约定 ⇒
+ *                    构建期的族清单扫描器据文件名生成锚点表 ⇒ **新增一个族只加
+ *                    一个 .cpp**（既不改核心，也不改构建脚本）。登记顺序号 = 9
+ *                    （历史登记顺序 ⇒ 槽位与登记顺序逐位不变）。
  *      2026-10-20  rev3  W73：清掉"读枚举判越界"这一类 UB（D-109 ③）——`strategy` /
  *                      `secondary` / `probe` 先**按位**取整数值再判范围（`memcpy` 只拷
  *                      对象表示、不做枚举转换 ⇒ 越界值不触发 UB）。判据与错误码**一律
@@ -681,4 +688,31 @@ extern "C" XnStatus XnMultiAxis_Generate(const void* opts, const XnStratCommon* 
        级别 2 采样预判与级别 3 全量 IK 均不在本族实现范围内。
     */
     return XN_NOT_IMPLEMENTED;
+}
+
+// ── 族登记锚点（**新增族不改核心**的接线点） ───────────────────────────────────
+//
+// @note 本族把"实现 + 描述符 + 前置条件核对 + 登记顺序号"**自报**给注册表核心。
+//       锚点函数名按**文件名字母序**约定（XnStratFamily_<文件名>）⇒ 构建期的族
+//       清单扫描器据文件名生成锚点表 ⇒ **新增一个族只加一个 .cpp**：既不改核心
+//       （src/Strategy/Strategy.cpp），也不改构建脚本。
+// @note 登记顺序号（ordinal）决定本族在注册表里的**登记次序**（同号则按键名
+//       升序）⇒ 既存族的槽位与登记顺序逐位不变；**新增族请取大于既有最大值**
+//       的值（当前最大 10），以免既有族槽位位移。
+extern "C" XnStatus XnStrategyInternal_RegisterFamily(
+    int32_t ordinal,
+    XnStatus (*gen)(const void* opts, const XnStratCommon* common, XnHandle op,
+                    XnArena* arena, XnToolpath** out),
+    const XnStrategyDesc* (*desc)(void),
+    XnStatus (*check)(const void* opts, int32_t hasStock));
+
+/// 本族在注册表中的**登记顺序号**（0 起；同号则按键名升序）。
+constexpr int32_t kStratRegOrdinal = 9;
+
+extern "C" XnStatus XnStratFamily_MultiAxis(void)
+{
+    return XnStrategyInternal_RegisterFamily(kStratRegOrdinal,
+                                              &XnMultiAxis_Generate,
+                                              &XnMultiAxis_StrategyDesc,
+                                              nullptr);
 }

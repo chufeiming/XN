@@ -51,6 +51,15 @@
  *      Rest / Spiral / MultiAxis）的**导出 C 符号**——它们**不在公共头里**
  *      （公共头只给族特有侧的数据与缺省）⇒ 本文件的声明是**测试专用**的外部
  *      声明，**不构成公共 API 承诺**，也不改变公共头的 ABI 契约。
+ *
+ *      **族锚点表的容量契约**（W279 / W275 复现的栈缓冲区越界写）：族锚点表是
+ *      **构建期生成**的内部符号（核心与族实现之间的接线），**不在公共头里**
+ *      ⇒ 本文件以**测试专用**的外部声明直接调用它。W275 实测（ASan）：族数
+ *      ≥ 65 时，W260 的旧写法（表函数**无条件写全部项** ＋ 调用方**先写后判
+ *      容量**）会把 65 项写进核心那 64 项的栈数组 ⇒ **栈缓冲区越界写**。
+ *      本文件把两条契约变成**可执行判据**（见用例内的 W279 段）：① 写入量
+ *      **≤ 容量**（容量外的槽逐槽未改写）；② 返回值是**真实项数**（**不是**
+ *      被截断后的数）⇒ 调用方才能在**使用前**判超容量并**显式失败**。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/Handle.h、
  *           XN/Core/Mem.h、XN/Core/Status.h、XN/Core/Store.h、XN/Core/Thread.h、
@@ -59,10 +68,16 @@
  *          Unit.StrategyDuplicateRegister / Unit.StrategyRunLayoutGuard
  *  不变量: 11 个内建策略键全部可查；同名键不覆盖；失败路径不改写 `*out`；
  *          非有限浮点入参一律 XN_BAD_PARAM；**注册表持有族自己的键对象**
- *          （键串单源，无第二份真相）
+ *          （键串单源，无第二份真相）；**族锚点表只写 min(项数, 容量) 项**
+ *          且返回**真实项数**（写入量恒 ≤ 缓冲容量 ⇒ 越界写不可能）
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev8  W279：**族锚点表的容量契约**（**并入既有用例**，不新增
+ *                    `XN_TEST` 名）：以**小容量**直调族锚点表（内部符号，测试专用
+ *                    声明）⇒ ① 容量外的槽**逐槽未改写**（写入量 ≤ 容量）、
+ *                    ② 返回值仍是**真实项数**（不截断）⇒ W275 复现的**栈缓冲区
+ *                    越界写**被钉成可执行判据（回退即红，且**不靠崩溃暴露**）。
  *      2026-10-22  rev7  W200（D-210 ④ / D005×11）：**并入既有用例**（零新增
  *                    `XN_TEST` 名）三条新判据——
  *                    ① **键串单源**（指针同一）：注册表持有的键/参数表/族/选项
@@ -170,6 +185,18 @@ extern "C" const XnStrategyDesc* XnRest_StrategyDesc(void);
 extern "C" const XnStrategyDesc* XnMultiAxis_StrategyDesc(void);
 extern "C" const XnStrategyDesc* XnHsm_StrategyDesc(void);
 
+// ── 族锚点表（**构建期生成**的内部符号；**未列入公共头**）────────────────────
+// @note **为何在测试里直接声明它**：族锚点表是核心与族实现之间的**内部接线**
+//       （构建期生成的族清单），**不在公共头里** ⇒ 本文件的声明是**测试专用**的
+//       外部声明，**不构成公共 API 承诺**，也不改变公共头的 ABI 契约
+//       （同本文件对 `*_Generate` / `*_StrategyDesc` 的既有做法，见上）。
+// @note **为什么要直接测它**：W275 实测（ASan）——族数 ≥ 65 时，族锚点表会把
+//       65 项写进核心那 64 项的栈数组 ⇒ **栈缓冲区越界写**。根因是"表函数**没有
+//       容量形参** ＋ 调用方**先写后判容量**"。本文件以**小容量**直接调用表
+//       函数，把"写入量 ≤ 容量"与"返回真实项数"两条契约变成**可执行判据**。
+typedef XnStatus (*XnStratFamilyAnchor)(void);
+extern "C" int32_t XnStratFamilyTable(XnStratFamilyAnchor* out, int32_t cap);
+
 namespace {
 
 /// 一条内建策略的登记事实：键 / 族 / 族描述符提供者 / 默认选项填充器 /
@@ -243,6 +270,13 @@ constexpr long long kBuiltinCount =
 
 /// 哨兵句柄：用于证明失败路径**不改写**调用方出参。
 constexpr XnHandle kHandleSentinel = static_cast<XnHandle>(-1);
+
+/// 哨兵锚点（**不是族**）：只作"容量外的槽是否被改写"的比对基准。
+///
+/// @note 用它的**地址**给槽位做初值 ⇒ 表函数一旦越界写入，槽里就不再是它 ⇒
+///       "容量外逐槽未改写"这条断言即可判红（**不靠崩溃暴露** ⇒ 回退时的失败
+///       是**确定性**的红，且失败信息直接指出被改写的槽号）。
+XnStatus FamilyTableCanary(void) { return XN_STRAT_FAULT; }
 
 /// 宿主选项块（`opts`）的**容量下界**（字节）。
 ///
@@ -734,6 +768,76 @@ XN_TEST(Unit, StrategyRegistryAllFamilies)
         XnThread_Unbind();
         XnStore_DestroyPartition(part);
         XnContext_Destroy(ctx);
+    }
+
+    /* ── W260：**引擎级槽位**的登记顺序（族自报登记顺序号 ⇒ 槽位逐位不变） ───────
+     *
+     * @why 单独钉这一条：上面的分区块钉的是**分区实体**的枚举序（物化顺序），而
+     *      宿主存档里的策略句柄用的是**引擎级槽位号** ⇒ 登记顺序一变，存档里的
+     *      句柄就会**错位** ⇒ 这是"既有 11 族对外行为逐位不变"判据里最容易被
+     *      漏掉的一环。
+     * @note 引擎级槽位的**基址不公开**（保留基址，见 Strategy.cpp）⇒ 只断言
+     *      **相对首个族的偏移 == 族索引**：既钉住"连续"，也钉住"次序"（任何重排
+     *      或插队都会让偏移与索引不等）。
+     * @note 登记顺序自 W260 起由**族自报的登记顺序号**承担（同号按键名升序）⇒
+     *      本条是那个机制的**回归锁**：族表的来源变了，但对外的槽位必须不变。 */
+    {
+        XnThread_Unbind();                 // 强制走"引擎级句柄"分支（幂等）
+        XnHandle first = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnStrategy_Find(kBuiltins[0].key, &first));
+        const long long baseSlot = static_cast<long long>(XN_HANDLE_SLOT(first));
+        for (long long i = 0; i < kBuiltinCount; ++i) {
+            XnHandle h = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnStrategy_Find(kBuiltins[i].key, &h));
+            XN_CHECK_EQ(static_cast<long long>(XN_HANDLE_SLOT(h)) - baseSlot, i);
+        }
+    }
+
+    /* ── W279：族锚点表的**容量契约**（W275 栈缓冲区越界写的回归锁） ─────────────
+     *
+     * @why 族数 ≥ 65 时，W260 的旧写法（表函数**无条件写全部项** ＋ 调用方
+     *      **先写后判容量**）会把 65 项写进 64 项的栈数组 ⇒ **栈缓冲区越界写**
+     *      （ASan 实测：`stack-buffer-overflow WRITE of size 8`）。
+     * @note 本条**直接钉住表函数的容量语义**（不依赖族数、不依赖 ASan 构型）：
+     *      ① 允许写入的项数**≤ 容量**（容量外的槽**逐槽未改写**）；
+     *      ② 返回值仍是**真实项数**（**不是**被截断后的数）⇒ 调用方才能在
+     *         **使用前**判出"族数超容量"并**显式失败**（XN_OVERFLOW），而不是
+     *         **静默截断**（静默截断 = 悄悄丢族 ⇒ 上层会拿到"策略已登记却查不到
+     *         实现"的自相矛盾状态）。
+     * @note 缓冲区开得**比族数大** ⇒ 即便表函数被回退成旧写法（无视容量），
+     *      本用例也**不会**越界，而是被"容量外逐槽未改写"**当场判红** ⇒
+     *      回退 ＝ 确定性红（不是靠崩溃暴露，也不是"跑通即算"）。 */
+    {
+        XnStratFamilyAnchor full[64];
+        for (int32_t i = 0; i < 64; ++i) {
+            full[i] = &FamilyTableCanary;
+        }
+        const int32_t nTrue = XnStratFamilyTable(full, 64);
+        XN_CHECK_EQ(nTrue, kBuiltinCount);   // 族表项数 == 已登记内建族数（11）
+        XN_CHECK_TRUE(full[0] != nullptr);    // 第 0 项确实被写入
+
+        XnStratFamilyAnchor capped[64];
+        for (int32_t i = 0; i < 64; ++i) {
+            capped[i] = &FamilyTableCanary;
+        }
+        const int32_t nCapped = XnStratFamilyTable(capped, 1);
+        XN_CHECK_EQ(nCapped, nTrue);          // 容量 1 仍返回**真实项数**（不截断）
+        XN_CHECK_TRUE(capped[0] != nullptr);  // 允许写的那 1 项已写
+        XN_CHECK_TRUE(capped[0] == full[0]);  // 且写的是**第一个族**的锚点
+        int32_t firstDirty = -1;              // 首个被越界改写的槽号（-1 = 无）
+        for (int32_t i = 1; i < 64; ++i) {
+            if (capped[i] != &FamilyTableCanary && firstDirty < 0) {
+                firstDirty = i;
+            }
+        }
+        XN_CHECK_EQ(firstDirty, -1);          // 容量外**逐槽未改写**
+
+        XnStratFamilyAnchor none[2];
+        none[0] = &FamilyTableCanary;
+        none[1] = &FamilyTableCanary;
+        const int32_t nZero = XnStratFamilyTable(none, 0);
+        XN_CHECK_EQ(nZero, nTrue);            // 容量 0 仍返回**真实项数**
+        XN_CHECK_TRUE(none[0] == &FamilyTableCanary);   // 容量 0 ⇒ **零写入**
     }
 }
 

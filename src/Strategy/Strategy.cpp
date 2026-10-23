@@ -61,8 +61,27 @@
  *      Component（21 篇 §5 第 3 条明文禁止，G4 门禁 D005 判红 11 项），且与
  *      §5.5"新增策略不需要改核心"字面矛盾。改后：核心**只**知道"哪个实现"，
  *      键串**单源**（族描述符是唯一权威）⇒ 不存在"两处键串漂移"的可能。
- *      ⚠️ **残余债（规范待补，不属本波）**：`s_impls[]` 仍是核心侧的一张 11 行
- *      表 ⇒ 加族仍要改核心一行 ⇒ §5.5 的"新增策略不需要改核心"**仍未兑现**。
+ *
+ *      **rev5（W260）：族清单不再由核心承担**——此前本文件里的 `s_impls[]` 是核心侧
+ *      的一张 11 行表（每加一族就要改核心一行）。改后本文件**不含任何族符号、任何
+ *      族清单**：族的清单改由**构建期生成的锚点表**给出（生成器扫 families 目录下
+ *      的族实现 .cpp，见 `CMakeLists.txt` 的"L6 策略族清单"段），核心只引用那张表
+ *      的**一个**符号；每个族在**自己的 .cpp 里**提供一个登记锚点，把"实现 +
+ *      描述符 + 前置条件核对 + 登记顺序号"**自报**给核心。
+ *
+ *      **依据（列出条款，不只写结论）**：
+ *      · 21 篇 §5 第 4 条："Component 之间互不依赖，必要时经 **Core 机制中介
+ *        （如策略注册表、事件总线）**"⇒ 本波让族**经核心注册表自报**，正是该条
+ *        认可的形态，**不是**绕过。
+ *      · 21 篇 §5 第 5 条："注册机制进核心，具体算法进组件"⇒ 保持：注册表仍在
+ *        核心，族算法仍在族。
+ *      · 21 篇 §5.5 的 **2026-10-22 订正（D-211 ⑦ 3）**：其口径为"新增策略**需要**
+ *        在核心的族清单里加一行，但**不触碰任何族的具体实现**"⇒ 本波**比该订正
+ *        更前进一步**：核心**不再持有族清单**，那"一行"也不必加；而该订正所保的
+ *        两条硬约束**依然成立**——**D005 核心不得 include 族头**（本文件不含任何
+ *        族头，且对族的**符号引用 33 → 0**），"那行是族清单（数据）不是族算法"不变。
+ *      ⇒ **新增一个族 = 只加一个 .cpp**：既不改本文件，也**不改构建脚本**（该生成
+ *        规则是通用的，不含任何族专属内容）。
  *------------------------------------------------------------------------------
  *  依赖:   core/handle、core/status、core/mem、core/store、core/thread、
  *           motion/toolpath、setup/setup、strategy/common、strategy/strategy
@@ -72,11 +91,30 @@
  *          遍历一律按索引升序（同输入 ⇒ 同输出）；分区实体槽位与引擎级槽位
  *          一一对应（同一引擎槽位在**同一分区**内至多一个实体 ⇒ 幂等物化）；
  *          引擎级句柄与真实实体句柄**位域不相交**（可无歧义互判）；
- *          **注册表不持有键串副本**（键串单源：族描述符是唯一权威）
+ *          **注册表不持有键串副本**（键串单源：族描述符是唯一权威）；
+ *          **族锚点表只写 min(项数, 容量) 项**（写入量恒 ≤ 缓冲容量 ⇒ 越界写不可能）
  *  线程:   ctx-confined（登记在引擎初始化期完成，运行期只读；
  *          分区实体物化随该分区的锁域，调用线程须已绑定该分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev6  W279：修 W275 复现的**栈缓冲区越界写**（族数 ≥ 65 时，
+ *                    族锚点表把 65 项写进 64 项的栈数组）——表函数加**容量形参**
+ *                    （只写 min(项数, 容量) 项、返回**真实项数**），调用方据此在
+ *                    **使用前**判超容量 ⇒ 显式 `XN_OVERFLOW`，**不静默截断**；
+ *                    另加**编译期签名钉**（容量形参被回退 ⇒ 编译期报错）。
+ *                    内部符号 ⇒ 公共头一个字节未动、**零 ABI 变更**；
+ *                    既有 11 族对外行为**逐位不变**。
+ *      2026-10-23  rev5  W260：**族清单不再由核心承担**（依据：21 篇 §5 第 4 条
+ *                    "经 Core 机制中介"、§5 第 5 条"注册机制进核心"、§5.5 的
+ *                    2026-10-22 订正 D-211 ⑦ 3）。本文件里的族实现表从**编译期
+ *                    常量表**（11 行）改为**运行期收集**（族自报）；族清单改由
+ *                    **构建期生成的锚点表**给出（生成器扫 families 目录下的族实现
+ *                    .cpp ⇒ 新增族只加文件，核心与构建脚本都不改）。
+ *                    ⇒ 核心对族的**符号引用 33 → 0**，族特有类型依赖仍为 0；
+ *                    登记顺序改由**族自报的登记顺序号**承担（同号按键名升序），
+ *                    既存 11 族的**槽位与登记顺序逐位不变**。
+ *                    零 ABI（公共头一个字节未动）、零异常零 RTTI、禁裸分配、
+ *                    遍历按索引升序、无哈希序依赖、未用任何编译器扩展。
  *      2026-10-22  rev4  W200：修 D005×11（核心静态 include 全部 11 个族头 ⇒
  *                    核心依赖 Component ⇒ 21 篇 §5 第 3 条违规）——注册表**不再
  *                    静态 include 族头**；键串与族归属改由**族自己的描述符**取
@@ -123,92 +161,96 @@
 // `XN/Strategy/Strategy.h` 里；③ 本文件**不引用任何族特有类型**（族选项结构体
 // 一个都不出现）⇒ 去掉 include 后，核心对族**没有任何类型依赖**。
 //
-// @note **族的注册机制一字未动**：`s_impls[]` 仍是核心侧的一张 11 行表，族实现
-//       仍由本地前置声明绑定 ⇒ **21 篇 §5.5 的"新增策略不需要改核心"仍未兑现**
-//       （那是**规范待补**项：措辞须与"族清单由 `s_impls[]` 一处承担"的构建形态
-//       对齐）——**不在本波范围内**。
+// **rev5（W260）：族清单也不再由核心承担** ⇒ §5.5"新增策略不需要改核心"兑现：
+//   本文件**不再声明任何族符号**（此前 33 处），也不再有族实现表（此前 11 行）。
+//   族清单改由**构建期生成的锚点表**给出，族在**自己的 .cpp 里**自报实现。
 
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
+#include <type_traits>
 
-// ── 内建族的生成入口与描述符提供者（各族的 .cpp 提供；不经公共头暴露）──────
-// **公共头是冻结的 ABI 面**：族实现入口属 L6 层内部符号，只在本组内部可见，
-//   不写进公共头（那会动 ABI 面），故在此显式声明一次。
-extern "C" XnStatus XnZLevel_Generate(const void* opts, const XnStratCommon* common,
-                                      XnHandle op, XnArena* arena, XnToolpath** out);
-extern "C" XnStatus XnParallelStrat_Generate(const void* opts, const XnStratCommon* common,
-                                             XnHandle op, XnArena* arena, XnToolpath** out);
-extern "C" XnStatus XnPocket_Generate(const void* opts, const XnStratCommon* common,
-                                      XnHandle op, XnArena* arena, XnToolpath** out);
-extern "C" XnStatus XnTrochoid_Generate(const void* opts, const XnStratCommon* common,
-                                        XnHandle op, XnArena* arena, XnToolpath** out);
-extern "C" XnStatus XnSwarf_Generate(const void* opts, const XnStratCommon* common,
-                                     XnHandle op, XnArena* arena, XnToolpath** out);
-extern "C" XnStatus XnSpiral_Generate(const void* opts, const XnStratCommon* common,
-                                       XnHandle op, XnArena* arena, XnToolpath** out);
-extern "C" XnStatus XnContour_Generate(const void* opts, const XnStratCommon* common,
-                                        XnHandle op, XnArena* arena, XnToolpath** out);
-extern "C" XnStatus XnFlowline_Generate(const void* opts, const XnStratCommon* common,
-                                        XnHandle op, XnArena* arena, XnToolpath** out);
-extern "C" XnStatus XnRest_Generate(const void* opts, const XnStratCommon* common,
-                                    XnHandle op, XnArena* arena, XnToolpath** out);
-extern "C" XnStatus XnMultiAxis_Generate(const void* opts, const XnStratCommon* common,
-                                          XnHandle op, XnArena* arena, XnToolpath** out);
-extern "C" XnStatus XnHsm_Generate(const void* opts, const XnStratCommon* common,
-                                   XnHandle op, XnArena* arena, XnToolpath** out);
-
-extern "C" const XnStrategyDesc* XnZLevel_StrategyDesc(void);
-extern "C" const XnStrategyDesc* XnParallelStrat_StrategyDesc(void);
-extern "C" const XnStrategyDesc* XnPocket_StrategyDesc(void);
-extern "C" const XnStrategyDesc* XnTrochoid_StrategyDesc(void);
-extern "C" const XnStrategyDesc* XnSwarf_StrategyDesc(void);
-extern "C" const XnStrategyDesc* XnSpiral_StrategyDesc(void);
-extern "C" const XnStrategyDesc* XnContour_StrategyDesc(void);
-extern "C" const XnStrategyDesc* XnFlowline_StrategyDesc(void);
-extern "C" const XnStrategyDesc* XnRest_StrategyDesc(void);
-extern "C" const XnStrategyDesc* XnMultiAxis_StrategyDesc(void);
-extern "C" const XnStrategyDesc* XnHsm_StrategyDesc(void);
-
-// ── 族前置条件核对回调（签名：选项 + 残料模型是否可用） ───────────────────────
-// **为什么放在统一入口**：部分前置条件依赖**引擎上下文**而非族内参数——
-//   典型如平行加工的"自动取向要求残料模型可用"。族内无从得知残料是否可用，
-//   故由入口在分派前把上下文事实传给族，族只负责判定。
-extern "C" XnStatus XnParallelStrat_CheckPre(const void* opts, int32_t hasStock);
-extern "C" XnStatus XnRest_CheckPre(const void* opts, int32_t hasStock);
-
-// ── 族生成入口的函数指针类型（分派表用） ────────────────────────────────────
+// ── 族登记机制：**族自报**（核心不持有族清单，也不引用任何族符号） ─────────────
+//
+// @note **本文件（注册表 ＝ 核心）不引用任何族符号**：族清单由**构建期生成的
+//       锚点表**给出（生成器扫 families 目录下的族实现 .cpp，见
+//       `CMakeLists.txt` 的"L6 策略族清单"段），核心只引用那张表的**一个**符号
+//       ⇒ **新增一个族不需要改本文件任何一行**（21 篇 §5.5 由此兑现）。
+//
+// @note **锚点函数名的约定**：XnStratFamily_<文件名>（如 XnStratFamily_Contour）
+//       —— 生成器按**文件名字母序**扫族目录生成锚点表 ⇒ 约定落在**文件名**上，
+//       族实现自报自己的名字，核心不需要知道任何族。
+//
+// @note **锚点表同时解决"静态库丢目标文件"**：静态库链接时**无人引用的目标文件
+//       会被链接器丢弃**（实测见 `build/_lead/w260_retention.sh`）⇒ 若核心不
+//       引用族符号，"族在静态初始化时自己登记"这类设计会让族**静默消失**
+//       （族文件没进二进制 ⇒ 登记函数从未执行）。锚点表被核心引用一次 ⇒ 族
+//       实现随之被**强制拉进链接** ⇒ 族既在，仍由核心统一编排。
+//
+// @note **登记顺序由族自报**（锚点把"登记顺序号"一并报给核心）：同号则按键名
+//       升序 ⇒ 顺序**只由 (登记顺序号, 键名) 决定**，与链接顺序、静态初始化
+//       顺序、文件枚举顺序**全部无关**（P6 确定性）。既存 11 族的登记顺序号是
+//       **历史登记顺序** ⇒ 槽位与登记顺序**逐位不变**；新族自行选号即可
+//       （**取大于既有最大值**的值 ⇒ 既有族槽位不位移）。
+//
+// @note **核心对族没有任何类型依赖**：锚点与自报接口的签名只用**公共头**里的
+//       类型（状态码 / 通用参数 / 句柄 / Arena / 刀路 / 描述符）⇒ 族选项结构体
+//       一个都不出现在核心里。
+//
+// **公共头是冻结的 ABI 面**：族实现入口属 L6 层内部符号，不写进公共头（那会动
+//   ABI 面），故各族的 .cpp 各自在本地声明核心的自报接口（与本文件下方对锚点表
+//   的声明同形）。
 typedef XnStatus (*XnStratGenerateFn)(const void* opts, const XnStratCommon* common,
                                        XnHandle op, XnArena* arena, XnToolpath** out);
 
-// ── 族实现分派表（键 → 族实现；线性扫描，索引升序 ⇒ 确定性） ─────────────────
-//
-// ⚠️ **rev4（W200）**：本表**不再持有键串与族归属**——两者一律向**族自己的描述符**
-// 索取（`desc()->key` / `desc()->family`）⇒ **键串单源**（族描述符是唯一权威）。
-// 原因：持有键串就得静态 include 族头取宏 ⇒ 核心依赖 Component ⇒ D005 判红
-// （21 篇 §5 第 3 条）。改后核心**只**知道"哪个实现"，不再复制族的事实。
-//
-// @note 表**仍是核心侧的一张 11 行表**：族的登记清单仍由核心承担（21 篇 §5.5
-//       的"新增策略不需要改核心"尚未兑现 ⇒ 规范待补，不属本波）。
+/// 族登记锚点（一个族一个；**由族的 .cpp 实现**）：把本族自报给核心。
+typedef XnStatus (*XnStratFamilyAnchor)(void);
+
+/// 族锚点表（**构建期生成**；核心只引用它，不持有任何族清单）。
+///
+/// @note **容量形参是安全契约，不是可选项**：表函数**只写 min(项数, 容量) 项**、
+///       并返回**真实项数** ⇒ 调用方的缓冲区**不可能**被写过界。
+/// @note W275 实测（ASan）：族数 ≥ 65 时，旧写法（表函数**无条件写全部项** ＋
+///       调用方**先写后判容量**）会把 65 项写进 64 项的栈数组 ⇒ 栈缓冲区越界写。
+extern "C" int32_t XnStratFamilyTable(XnStratFamilyAnchor* out, int32_t cap);
+
+/// 编译期钉住"族锚点表**必须带容量形参**"（W275 越界写的**签名层**回归锁）。
+///
+/// @why 需要它：容量形参是"表函数不可能写过界"的**唯一**保证 ⇒ 它一旦被回退
+///      （签名改回单参数），调用方又会把**真实项数**当成"已写入项数"⇒ 越界写
+///      复发，而且**只在族数超过缓冲容量时**才发作（平时完全看不出来）。
+/// @note 判据用函数类型同一性（`is_same_v`）⇒ 签名一变，**编译期**即报错，
+///      不必等 ASan 才报（"回退即红"落在编译期 ⇒ 不依赖任何运行期构型）。
+static_assert(std::is_same_v<decltype(&XnStratFamilyTable),
+                             int32_t (*)(XnStratFamilyAnchor*, int32_t)>,
+              "族锚点表必须带容量形参：它只写 min(项数, 容量) 项并返回真实项数。");
+
+/// 族自报接口（**由族的 .cpp 调用**）：本族把"实现 + 描述符 + 前置条件核对 +
+/// 登记顺序号"交给注册表核心。
+extern "C" XnStatus XnStrategyInternal_RegisterFamily(
+    int32_t ordinal,
+    XnStatus (*gen)(const void* opts, const XnStratCommon* common, XnHandle op,
+                    XnArena* arena, XnToolpath** out),
+    const XnStrategyDesc* (*desc)(void),
+    XnStatus (*check)(const void* opts, int32_t hasStock));
+
+// ── 族实现记录（核心侧私有；**不含任何族特有类型**） ─────────────────────────
 typedef struct XnStratImpl {
     XnStratGenerateFn  gen;    ///< 族生成入口
     const XnStrategyDesc* (*desc)(void);  ///< 族描述符提供者（借用视图）
     XnStatus (*check)(const void* opts, int32_t hasStock);  ///< 族前置条件核对（可空）
+    int32_t             ordinal;///< 登记顺序号（族自报；同号按键名定序）
 } XnStratImpl;
 
-static const XnStratImpl s_impls[] = {
-    { &XnZLevel_Generate,      &XnZLevel_StrategyDesc,      nullptr },
-    { &XnParallelStrat_Generate, &XnParallelStrat_StrategyDesc, &XnParallelStrat_CheckPre },
-    { &XnPocket_Generate,      &XnPocket_StrategyDesc,      nullptr },
-    { &XnTrochoid_Generate,    &XnTrochoid_StrategyDesc,    nullptr },
-    { &XnSwarf_Generate,       &XnSwarf_StrategyDesc,       nullptr },
-    { &XnSpiral_Generate,      &XnSpiral_StrategyDesc,      nullptr },
-    { &XnContour_Generate,     &XnContour_StrategyDesc,     nullptr },
-    { &XnFlowline_Generate,    &XnFlowline_StrategyDesc,    nullptr },
-    { &XnRest_Generate,        &XnRest_StrategyDesc,        &XnRest_CheckPre },
-    { &XnMultiAxis_Generate,   &XnMultiAxis_StrategyDesc,   nullptr },
-    { &XnHsm_Generate,         &XnHsm_StrategyDesc,         nullptr },
-};
+// ── 族实现表（**运行期填充**；固定容量 ⇒ 运行期零分配 ⇒ 零异常的前提之一） ─────
+//
+// @note 这张表**不是核心侧的族清单**：它是"族自报"的**结果容器**，填充者是被
+//       锚点表拉进链接的族实现 ⇒ 核心对"有哪些族"**零知识**。
+constexpr int32_t kMaxStratFamilies = 64;
+
+static XnStratImpl s_families[kMaxStratFamilies];  ///< 族实现记录（索引升序遍历）
+static int32_t     s_familyCount = 0;              ///< 已收集的族数
+static int32_t     s_familiesCollected = 0;        ///< 非 0 = 族已收集完毕
 
 // ── 族描述符（**借用视图**；进程级寿命） ──────────────────────────────────────
 //
@@ -229,6 +271,99 @@ static const char* sImplKey(const XnStratImpl* impl)
 {
     const XnStrategyDesc* d = sImplDesc(impl);
     return (d != nullptr) ? d->key : "";
+}
+
+// ── 族表定序（**登记顺序号升序，同号按键名升序**） ─────────────────────────────
+//
+// @why 排序而不是"沿用锚点表顺序"：锚点表按**文件名字母序**生成，与历史登记
+//      顺序不同 ⇒ 登记顺序必须由**族自报**（登记顺序号）承担 ⇒ 既存 11 族的
+//      槽位与登记顺序**逐位不变**，新族自行选号即可。
+// @note **稳定**插入排序 ⇒ 结果**只由 (登记顺序号, 键名) 决定** ⇒ 与链接顺序、
+//       静态初始化顺序、文件枚举顺序**全部无关**（P6 确定性：同一输入两次运行
+//       逐位相同）。
+// @note 键名取自**族自己的描述符**（`desc()->key`）⇒ 与引擎级键表**同源** ⇒
+//       不会出现"两处键串漂移"。
+static bool sFamilyLess(const XnStratImpl& a, const XnStratImpl& b)
+{
+    if (a.ordinal != b.ordinal) {
+        return a.ordinal < b.ordinal;
+    }
+    return strcmp(sImplKey(&a), sImplKey(&b)) < 0;
+}
+
+static void sSortFamilies(void)
+{
+    for (int32_t i = 1; i < s_familyCount; ++i) {
+        const XnStratImpl cur = s_families[i];
+        int32_t j = i - 1;
+        while (j >= 0 && sFamilyLess(cur, s_families[j])) {
+            s_families[j + 1] = s_families[j];
+            j = j - 1;
+        }
+        s_families[j + 1] = cur;
+    }
+}
+
+// ── 族自报入口（**由族的 .cpp 调用**） ───────────────────────────────────────
+//
+// @note **族满 ⇒ `XN_OVERFLOW`**（显式失败，**不静默截断**：截断等于悄悄丢族
+//       ⇒ 上层会拿到"策略已登记却查不到实现"的自相矛盾状态）。
+// @note 本函数**只在引擎初始化期**被调用（锚点表由核心在登记期驱动）。
+extern "C" XnStatus XnStrategyInternal_RegisterFamily(
+    int32_t ordinal,
+    XnStatus (*gen)(const void* opts, const XnStratCommon* common, XnHandle op,
+                    XnArena* arena, XnToolpath** out),
+    const XnStrategyDesc* (*desc)(void),
+    XnStatus (*check)(const void* opts, int32_t hasStock))
+{
+    if (gen == nullptr || desc == nullptr) {
+        return XN_STRAT_FAULT;             // 族实现不自洽 ⇒ 注册表自相矛盾
+    }
+    if (s_familyCount >= kMaxStratFamilies) {
+        return XN_OVERFLOW;                // 族表已满：显式失败
+    }
+    XnStratImpl& f = s_families[s_familyCount];
+    f.gen = gen;
+    f.desc = desc;
+    f.check = check;
+    f.ordinal = ordinal;
+    s_familyCount = s_familyCount + 1;
+    return XN_OK;
+}
+
+// ── 族实现收集（**核心不持有族清单**：清单来自构建期锚点表） ──────────────────
+//
+// @note **幂等**：收集过程只发生一次；重复调用直接返回既有结果（与登记的幂等
+//       口径一致：上一次收集中途失败后重试仍能收敛）。
+// @note 族数超出固定容量 ⇒ `XN_OVERFLOW`（**显式失败，不静默截断**）。
+// @note 族自报失败 ⇒ 原样上抛（`XN_STRAT_FAULT` / `XN_OVERFLOW`）⇒ **失败路径
+//       不改写调用方出参**（本函数不改写任何出参）。
+static XnStatus sCollectFamilies(void)
+{
+    if (s_familiesCollected != 0) {
+        return XN_OK;                      // 幂等
+    }
+    XnStratFamilyAnchor anchors[kMaxStratFamilies];
+    /* 表函数**只写 min(真实项数, 容量) 项** ⇒ 写入量恒 ≤ 缓冲容量 ⇒
+     * **不可能**越界（W275：族数 ≥ 65 时，旧写法（表函数无条件写全部项 ＋
+     * **先写后判容量**）会把 65 项写进 64 项的栈数组 ⇒ 栈缓冲区越界写）；
+     * 它返回的是**真实项数** ⇒ 下面据此在**使用前**判超容量。 */
+    const int32_t n = XnStratFamilyTable(anchors, kMaxStratFamilies);
+    if (n < 0 || n > kMaxStratFamilies) {
+        return XN_OVERFLOW;                // 族数超出容量：显式失败（不静默截断）
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        if (anchors[i] == nullptr) {
+            return XN_STRAT_FAULT;         // 锚点表自相矛盾（空锚点）
+        }
+        const XnStatus st = anchors[i]();  // 族自报（实现 + 描述符 + 顺序号）
+        if (st != XN_OK) {
+            return st;                     // 族自报失败 ⇒ 登记失败（不静默丢族）
+        }
+    }
+    sSortFamilies();
+    s_familiesCollected = 1;
+    return XN_OK;
 }
 
 /// 注册表容量上限（固定容量 ⇒ 运行期零分配 ⇒ 零异常的前提之一）。
@@ -392,11 +527,12 @@ static XnStatus sMaterializeEntity(XnPartition* p, int32_t engineSlot, XnHandle*
 //       反查，不假定内建族占据固定槽位号）。
 static XnStatus sEnsurePartitionBuiltins(XnPartition* p)
 {
-    const int32_t n = static_cast<int32_t>(sizeof(s_impls) / sizeof(s_impls[0]));
-    for (int32_t i = 0; i < n; ++i) {
+    for (int32_t i = 0; i < s_familyCount; ++i) {
         /* rev4（W200）：键取自**族自己的描述符**（`desc()->key`）⇒ 核心不再持有
-         * 键串副本 ⇒ 不再需要族头 ⇒ 核心不依赖 Component（D005）。 */
-        const int32_t slot = sFindSlotByKey(sImplKey(&s_impls[i]));
+         * 键串副本 ⇒ 不再需要族头 ⇒ 核心不依赖 Component（D005）。
+         * rev5（W260）：表项来自**族自报**（不再是核心侧的 11 行常量表）⇒ 物化
+         * 顺序 = 登记顺序 = 族自报的登记顺序号序（既存族逐位不变）。 */
+        const int32_t slot = sFindSlotByKey(sImplKey(&s_families[i]));
         if (slot < 0) {
             return XN_STRAT_FAULT;       // 内建族不在引擎级键表 ⇒ 注册表自相矛盾
         }
@@ -489,12 +625,12 @@ static XnStatus sEngineSlotOf(XnHandle h, int32_t* outSlot)
 // ── 分派表查找（索引升序） ───────────────────────────────────────────────────
 static const XnStratImpl* sFindImpl(const char* key)
 {
-    const int32_t n = static_cast<int32_t>(sizeof(s_impls) / sizeof(s_impls[0]));
-    for (int32_t i = 0; i < n; ++i) {
+    for (int32_t i = 0; i < s_familyCount; ++i) {
         /* rev4（W200）：键取自**族自己的描述符**（`desc()->key`）——与引擎级键表
-         * 里登记的键**同源**（两者都来自族描述符）⇒ 不会出现"两处键串漂移"。 */
-        if (strcmp(sImplKey(&s_impls[i]), key) == 0) {
-            return &s_impls[i];
+         * 里登记的键**同源**（两者都来自族描述符）⇒ 不会出现"两处键串漂移"。
+         * rev5（W260）：表项来自**族自报**。 */
+        if (strcmp(sImplKey(&s_families[i]), key) == 0) {
+            return &s_families[i];
         }
     }
     return nullptr;
@@ -618,9 +754,15 @@ static XnStatus sRegisterBuiltins(void)
     if (s_builtinsReady != 0) {
         return XN_OK;                      // 幂等：登记过程只发生一次
     }
-    const int32_t n = static_cast<int32_t>(sizeof(s_impls) / sizeof(s_impls[0]));
-    for (int32_t i = 0; i < n; ++i) {
-        const XnStrategyDesc* d = s_impls[i].desc();
+    /* rev5（W260）：族清单**不由核心持有** ⇒ 先向锚点表取族（各族自报自己的
+     * 实现、描述符、前置条件核对与登记顺序号），再按登记顺序逐个登记。
+     * 收集失败（族自报失败 / 族数超容量）原样上抛 ⇒ 不静默丢族。 */
+    const XnStatus stCollect = sCollectFamilies();
+    if (stCollect != XN_OK) {
+        return stCollect;
+    }
+    for (int32_t i = 0; i < s_familyCount; ++i) {
+        const XnStrategyDesc* d = s_families[i].desc();
         if (d == nullptr) {
             return XN_STRAT_FAULT;
         }

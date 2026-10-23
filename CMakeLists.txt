@@ -302,8 +302,81 @@ xn_add_layer(xn_motion DIR Motion DEPENDS xn_geomprep)
 # L5 工艺建模 —— 依赖 L4 + IR 契约面
 xn_add_layer(xn_setup DIR Setup DEPENDS xn_motion)
 
+# ── L6 策略族清单（构建期生成；**新增族只加一个 .cpp**） ─────────────────────
+#
+# **为什么必须有它（不是"图方便的便利"）**：静态库链接时，**无人引用的目标文件
+# 会被链接器丢弃**（实测见 build/_lead/w260_retention.sh：未被引用的目标文件
+# 根本不进二进制，其静态初始化器从不执行）。若核心不再逐个引用族的符号，族实现
+# 就会**静默消失** ⇒ "族自己在静态初始化时登记"这类设计在本仓的构建形态下
+# **不可用**（族文件没进二进制 ⇒ 登记函数从未执行）。
+# ⇒ 由构建期扫描 src/Strategy/families/*.cpp 生成一张"族锚点表"，核心只引用
+#    这张表的**一个**符号 ⇒ 族实现被**强制拉进链接**，且核心**不持有族清单**
+#    ⇒ 21 篇 §5.5"新增策略不需要改核心"兑现。
+#
+# **本段是通用规则，不含任何族专属内容**：新增一个族 = 在 families/ 下加一个
+# .cpp（src/ 已被自动 GLOB 收集）⇒ 既不改核心，也**不改本文件**。
+#
+# **表函数带容量形参（W279）**：锚点表函数**只写 min(项数, 容量) 项**、返回**真实
+# 项数** ⇒ 调用方的缓冲区**不可能**被写过界；族数超容量时由调用方**显式失败**
+# （XN_OVERFLOW），**不静默截断**（W275 实测：族数 ≥ 65 时旧写法会把 65 项写进
+# 64 项的栈数组 ⇒ 栈缓冲区越界写）。
+set(_xn_fam_glob "${CMAKE_CURRENT_SOURCE_DIR}/src/Strategy/families/*.cpp")
+file(GLOB_RECURSE _xn_fam_src CONFIGURE_DEPENDS "${_xn_fam_glob}")
+list(SORT _xn_fam_src)                   # 文件名字母序 ⇒ 生成物稳定（可复现构建）
+set(_xn_fam_tu "${XN_GEN_DIR}/strategy_families.cpp")
+set(_xn_fam_txt
+"/*==============================================================================
+ *  XN — 工业级 CAM 加工引擎
+ *------------------------------------------------------------------------------
+ *  文件:   strategy_families.cpp   （**构建期自动生成，请勿编辑/提交**）
+ *  模块:   strategy（L6 刀路策略） / registry（策略注册表的族清单）
+ *  职责:   列出全部策略族的登记锚点 ⇒ 核心据此把族实现拉进链接并逐个登记
+ *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
+ *------------------------------------------------------------------------------
+ *  说明:
+ *      本文件由 CMake 扫描 families 目录下的族实现 .cpp 生成（见 CMakeLists.txt
+ *      的\"L6 策略族清单\"段）⇒ **新增一个族只需加一个 .cpp**：既不改核心
+ *      （src/Strategy/Strategy.cpp），也不改构建脚本。
+ *      锚点表存在的**构建学理由**：静态库链接时无人引用的目标文件会被链接器
+ *      丢弃 ⇒ 核心必须引用**每个**族一次，族实现才不会静默消失。
+ *      表函数**带容量形参**：只写 min(项数, 容量) 项、返回**真实项数**
+ *      ⇒ 调用方的缓冲区**不可能**被写过界（族数超容量时由调用方显式失败）。
+ *------------------------------------------------------------------------------
+ *  依赖:   core/status
+ *  导出:   XnStratFamilyTable
+ *  不变量: 锚点表项数 = families/ 下的族文件数；每项对应一个族的登记锚点；
+ *          写入项数 ≤ 容量（返回的项数是**真实项数**，可大于容量）
+ *  线程:   immutable（只读表）
+ *------------------------------------------------------------------------------
+ *  变更:
+ *      （自动生成，无变更记录）
+ *============================================================================*/
+#include \"XN/Core/Status.h\"
+
+typedef XnStatus (*XnStratFamilyAnchor)(void);
+
+")
+foreach(_f IN LISTS _xn_fam_src)
+  get_filename_component(_stem "${_f}" NAME_WE)
+  string(APPEND _xn_fam_txt "extern \"C\" XnStatus XnStratFamily_${_stem}(void);\n")
+endforeach()
+string(APPEND _xn_fam_txt "\nstatic const XnStratFamilyAnchor s_xn_family_anchors[] = {\n")
+if(_xn_fam_src)
+  foreach(_f IN LISTS _xn_fam_src)
+    get_filename_component(_stem "${_f}" NAME_WE)
+    string(APPEND _xn_fam_txt "    &XnStratFamily_${_stem},\n")
+  endforeach()
+else()
+  string(APPEND _xn_fam_txt "    nullptr,   /* 族目录为空：占位（核心会判 XN_STRAT_FAULT） */\n")
+endif()
+string(APPEND _xn_fam_txt
+"};\n\nextern \"C\" int32_t XnStratFamilyTable(XnStratFamilyAnchor* out, int32_t cap)\n{\n    const int32_t n = static_cast<int32_t>(sizeof(s_xn_family_anchors) / sizeof(s_xn_family_anchors[0]));\n    const int32_t m = (cap < n) ? cap : n;   /* written items <= cap: never overruns */\n    if (out != nullptr && m > 0) {\n        for (int32_t i = 0; i < m; ++i) {\n            out[i] = s_xn_family_anchors[i];\n        }\n    }\n    return n;   /* real item count (may exceed cap) */\n}\n")
+file(WRITE "${_xn_fam_tu}" "${_xn_fam_txt}")
+
 # L6 刀路策略 —— 依赖 L5 + L7 算法面
 xn_add_layer(xn_strategy DIR Strategy DEPENDS xn_setup xn_motion)
+# 族锚点表（构建期生成）并入 L6 静态库 ⇒ 核心引用它一次，族实现即被拉进链接。
+target_sources(xn_strategy PRIVATE "${_xn_fam_tu}")
 
 # L8 机床运动学 —— 依赖 L7 + L3
 xn_add_layer(xn_ik DIR IK DEPENDS xn_motion xn_machine)
