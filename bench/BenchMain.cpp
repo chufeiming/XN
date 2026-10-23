@@ -89,10 +89,19 @@
  *  导出:   main
  *  不变量: ① 套件 id 全局唯一（与 13 篇 §2 编号一一对应）；
  *          ② 套件的输入是**确定性**的（同一档位两次运行输入逐位相同）；
- *          ③ 失败路径不改写调用方出参（遵守引擎两段式失败契约）
+ *          ③ 失败路径不改写调用方出参（遵守引擎两段式失败契约）；
+ *          ④ **缓冲区容量必须与档位规模同源**（按 nOps 精确分配）——固定容量
+ *             小于规模 ⇒ 越栈（见 N-05：kMaxOps=1200 < large 档 2000 ⇒ abort）
  *  线程:   单线程（各套件内部并行度固定；K-06 的正交性用例外显式对比）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  W268：修 N-05 的**栈缓冲区溢出**——固定容量栈数组
+ *                          `kMaxOps=1200` < large 档 `nOps=2000` ⇒ 越栈 ⇒
+ *                          `*** buffer overflow detected ***` ⇒ abort（rc=134）
+ *                          ⇒ **large 档整体不可用**；**基线 commit d32d249 同样崩**
+ *                          ⇒ 长期夹具缺陷、**不是回归** ⇒ 改为**按 nOps 精确分配**
+ *                          （`std::vector`；容量与规模同源 ⇒ 结构上不可越界；
+ *                          bench 框架允许 `std::vector`，`src/` 的零分配铁律不适用）
  *      2026-10-20  rev1  W35：26 个黄金基准套件的真实实现（骨架期全为 nullptr）
  *============================================================================*/
 #include <cmath>
@@ -100,6 +109,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
@@ -1473,12 +1483,23 @@ int SuiteN05(void* vctx)
     clOpts.maxBytes   = 1024LL * 1024LL * 1024LL;   // 1 GiB（见 N-04 的说明：须显式给足）
     clOpts.maxMoves   = 100000000;                   // 1e8
 
-    /* 1000 条刀路：每条 10 个 Move（CL 二进制形态）。 */
-    const int32_t kMaxOps = 1200;
-    XnProjectPath paths[kMaxOps];
-    XnProjectOperation ops[kMaxOps];
-    XnProjectParam params[kMaxOps];
+    /* 工序 / 刀路 / 参数三张表：**按实际档位规模精确分配**（每条刀路 10 个 Move，
+     * CL 二进制形态）。
+     * ⚠️ **旧缺陷（长期存在，不是回归）**：此前是**固定容量栈数组**
+     *     `kMaxOps = 1200`，而 large 档 `nOps = 2000` ⇒ 写越栈 ⇒ glibc 栈保护
+     *     触发 `*** buffer overflow detected ***` ⇒ **abort（rc=134）** ⇒
+     *     **large 档整体不可用**（基线 commit `d32d249` 同样崩 ⇒ 长期夹具缺陷）。
+     *     现改为**按 nOps 精确分配**（容量与规模同源）⇒ 结构上不可能再越界，
+     *     且不再把 ~0.4 MB 的表压在栈上（bench 框架允许 `std::vector`，
+     *     与 `bench/Bench.cpp` 既有风格一致；`src/` 的零分配铁律不适用于 bench）。 */
+    const std::size_t nSlots = static_cast<std::size_t>(nOps);
+    std::vector<XnProjectPath>      paths(nSlots);
+    std::vector<XnProjectOperation> ops(nSlots);
+    std::vector<XnProjectParam>     params(nSlots);
     for (int32_t i = 0; i < nOps; ++i) {
+        /* 索引用 `size_t`：`vector::operator[]` 的下标是 `size_type`，
+         * 用有符号 `int32_t` 直接下标会触发 `-Werror=sign-conversion`。 */
+        const std::size_t k = static_cast<std::size_t>(i);
         XnToolpath* tp = nullptr;
         if (BuildStair(arena, 10, &tp) != XN_OK) {
             XnArena_Destroy(arena);
@@ -1491,35 +1512,35 @@ int SuiteN05(void* vctx)
             XnArena_Destroy(arena);
             return XNB_FAIL;
         }
-        std::memset(&paths[i], 0, sizeof(paths[i]));
-        paths[i].structSize  = static_cast<int32_t>(sizeof(XnProjectPath));
-        paths[i].nMoves      = 10;
-        paths[i].operationId = i + 1;
-        paths[i].cl          = cl.data;
-        paths[i].bytes       = cl.bytes;
-        paths[i].crc         = XnFormat_Crc32(cl.data, cl.bytes);
+        std::memset(&paths[k], 0, sizeof(paths[k]));
+        paths[k].structSize  = static_cast<int32_t>(sizeof(XnProjectPath));
+        paths[k].nMoves      = 10;
+        paths[k].operationId = i + 1;
+        paths[k].cl          = cl.data;
+        paths[k].bytes       = cl.bytes;
+        paths[k].crc         = XnFormat_Crc32(cl.data, cl.bytes);
 
-        std::memset(&params[i], 0, sizeof(params[i]));
-        params[i].structSize = static_cast<int32_t>(sizeof(XnProjectParam));
-        params[i].type       = 1;
-        params[i].key        = "zlevel_stepdown";
-        params[i].num        = 2.0;
+        std::memset(&params[k], 0, sizeof(params[k]));
+        params[k].structSize = static_cast<int32_t>(sizeof(XnProjectParam));
+        params[k].type       = 1;
+        params[k].key        = "zlevel_stepdown";
+        params[k].num        = 2.0;
 
-        std::memset(&ops[i], 0, sizeof(ops[i]));
-        ops[i].structSize = static_cast<int32_t>(sizeof(XnProjectOperation));
-        ops[i].id         = i + 1;
-        ops[i].groupId    = 1;
-        ops[i].toolId     = 1;
-        ops[i].number     = i + 1;
-        ops[i].seq        = i;
-        ops[i].enabled    = 1;
-        ops[i].simulated  = 0;
-        ops[i].stockAllow = 0.0;
-        ops[i].strategyVersion = 1;
-        ops[i].strategy   = XN_STRAT_KEY_ZLEVEL;
-        ops[i].comment    = "XN_BENCH_OP";
-        ops[i].nParams    = 1;
-        ops[i].params     = &params[i];
+        std::memset(&ops[k], 0, sizeof(ops[k]));
+        ops[k].structSize = static_cast<int32_t>(sizeof(XnProjectOperation));
+        ops[k].id         = i + 1;
+        ops[k].groupId    = 1;
+        ops[k].toolId     = 1;
+        ops[k].number     = i + 1;
+        ops[k].seq        = i;
+        ops[k].enabled    = 1;
+        ops[k].simulated  = 0;
+        ops[k].stockAllow = 0.0;
+        ops[k].strategyVersion = 1;
+        ops[k].strategy   = XN_STRAT_KEY_ZLEVEL;
+        ops[k].comment    = "XN_BENCH_OP";
+        ops[k].nParams    = 1;
+        ops[k].params     = &params[k];
     }
 
     XnProjectMeta meta;
@@ -1612,9 +1633,9 @@ int SuiteN05(void* vctx)
     proj.nGroups = 1;
     proj.groups = &pgroup;
     proj.nOperations = nOps;
-    proj.operations = ops;
+    proj.operations = ops.data();
     proj.nPaths = nOps;
-    proj.paths = paths;
+    proj.paths = paths.data();
 
     XnFormatLimits limits;
     std::memset(&limits, 0, sizeof(limits));

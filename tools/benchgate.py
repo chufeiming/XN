@@ -45,9 +45,81 @@
  *         再跑基线"，两段窗口采到的是**不同的负载条件** ⇒ 差值里混进序差
  *         ⇒ **假红**（实测：同一二进制当候选 ⇒ 13 个用例全 +15%~+29%）。
  *
+ *      **rev4（W268）——口径收口：构建旗一致 ＋ 确定性计数器主判据**：
+ *
+ *      ④ **两侧构建旗必须逐字相同（前置校验 ⇒ rc=4）**：
+ *         此前**门禁重建的基线**（`DEFAULT_BASELINE_CMAKE_ARGS`）**没有 IPO/LTO**，
+ *         而 `release` 预设的候选**开 LTO** ⇒ 两侧**不是同一构型** ⇒ 实测 LTO 对
+ *         指令数的影响是 **−3.8%（N-02）~ −72.1%（N-04）** ⇒ ⇒ 门禁会把"带 LTO 的
+ *         候选"看成"快 4%~72%" ⇒ **可掩盖 N-04 上高达 72% 的真回退**。这正是
+ *         "G6 在 HEAD 上红/不红"反复翻转的深层原因：**各波次候选的构建旗不一致**。
+ *         现在：① **基线也开 IPO**（`DEFAULT_BASELINE_CMAKE_ARGS` 加
+ *         `-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`）⇒ 两侧旗标逐字相同；
+ *         ② **再加一道前置校验**：比较两侧 `build.ninja` 的 `FLAGS =` 里
+ *         **与代码生成相关的旗**（`-O*` / `-flto*` / `-DNDEBUG` / `-ffp-contract` /
+ *         `-march` / `-m*`；**不含 `-I` 等机器相关路径**）⇒ **不一致 ⇒ rc=4
+ *         拒绝判定**（不许默默判绿）。这道校验是**防止下次再跑偏**的关键。
+ *
+ *      ⑤ **确定性计数器为主判据（D-222 ③ 的落地）**：
+ *         计时幅度只作**区间**（共享机上同一棵树的 min 在不同机器态下可差 20% 以上）
+ *         ⇒ ⇒ **主判据改为 `perf stat -e instructions:u,branches:u` 数出的指令数**
+ *         （候选 vs **同场**基线；负载无关、可重复；实测同一二进制三轮相对波动
+ *         **~1e-6 ~ 1e-5** ⇒ 比 15% 阈值低 4~5 个数量级 ⇒ 可作硬判据）。
+ *         计时判据**保留为辅判据**（不被推翻）。
+ *         ⚠️ **判据用净值**（= 进程总量 − **夹具固定开销**）：计时判据只计**套件
+ *            函数本身**（`bench/Bench.cpp` 的 `TimeOnce`）⇒ 计数器若用进程总量，
+ *            两条判据**口径就不一样**；且进程总量会把**夹具（引擎建机/建刀路
+ *            路径）的变化记到用例头上**（实测候选 vs 同场基线的夹具开销
+ *            11,347,877 vs 6,485,097 条指令＝**＋74.9%** ⇒ K-06 的进程总量差
+ *            ＋41.2%，而**用例自身只差 ＋1.84%**）⇒ ⇒ 净值口径**更灵敏**。
+ *         ⚠️ **perf 不可用 ⇒ 明确「不可判定」（rc=3）**，**不静默跳过、不假绿**：
+ *         计数器是主判据 ⇒ 算不出来就**不许**给出"通过"结论。
+ *      **rev5（W278）——「共享路径成本差」判据：把净值口径看不见的那部分成本显性化**：
+ *
+ *      ⑥ **盲区（rev4 ⑤ 自曝）**：净值口径对「套件变慢」灵敏，对「**夹具自己
+ *         变重**」**完全失明**——夹具开销是**两侧各自减掉的常量**，它怎么变都
+ *         **不落到任何套件头上** ⇒ ⇒ 若两侧夹具**不对称地变重**，这个差会被净值
+ *         整个吃掉 ⇒ ⇒ **必须单独判它**。
+ *         ⚠️ **负责人裁决（D-266）**：净值口径的前提**不是**「两侧共享路径同构」，
+ *         而是「**每侧各减各的夹具**」⇒ ⇒ **夹具不对称不会使净值判据失效**（净值
+ *         对夹具差异是**无偏**的）⇒ ⇒ **不得**再宣称「判据失效」「不得宣称绿 =
+ *         无回退」。⇒ 本判据揭示的是一条**有信息量的产品事实**：夹具走的是**产品
+ *         代码路径**（引擎建机/建刀路/写入门）⇒ 两侧该路径的成本差 ＝ **共享
+ *         路径成本差** ⇒ 它是**真实的产品成本变化**，只是**其中落在夹具侧的那
+ *         一部分**不被任何被测套件覆盖 ⇒ ⇒ 不单独记账，它就永远不被任何门禁看见。
+ *
+ *      ⑦ **判据形态（方向很重要）**：共享路径**也是产品代码** ⇒ 这条差**不是**
+ *         量具噪声，而是**产品成本变化** ⇒ ⇒ 判据判的是「**共享路径成本差超出
+ *         阈值 ⇒ 有一条未被任何被测套件覆盖的产品成本变化，必须归因并记账**」。
+ *         ⇒ 退出码取 **1（判红）**：该差是**仓库侧可复现的确定性事实**
+ *         （不是环境抖动、也不是「数据不足」）⇒ 若用 rc=3「不可判定」，CI 容易
+ *         当作环境问题放行 ⇒ 漏记重开；⇒ 判红强制「归因该差（写入台账）or 刷新
+ *         基线使两侧共享路径同构」。
+ *         ⚠️ 判红文案**必须写明**：本条**不是**「产品变慢」的结论，也**不是**
+ *         「净值判据失效」的结论——**净值判据仍然成立且有效**。
+ *
+ *      ⑧ **采集（两侧成对交错、逐轮取 min）**：① **夹具开销** = 「只跑夹具、
+ *         不跑套件」那一趟的进程总量（`--filter` 匹配不到任何套件 ⇒ 套件全不跑、
+ *         **夹具照跑**）；② **进程启动开销** = `--list` 早退那一趟（`main()` 在
+ *         `SetupFixture` **之前**返回 ⇒ 只含进程启动、**不含夹具**）⇒ 两者相减
+ *         即**纯夹具开销**（诊断用）；③ **套件开销** = 净值口径的分子（逐用例净
+ *         指令数）。⇒ **夹具开销与基线比对**（同场基线二进制；基线 JSON 若记了
+ *         `fixture_overhead` 字段则**再交叉核对**一次）。
+ *
+ *      ⑨ **阈值 0.15 ＝ 与主判据同口径**（`FIXTURE_ASYMMETRY_RATIO`）：共享路径
+ *         **也是产品代码**（引擎的建机/写入门路径）⇒ 门禁对「产品代码」的**实质性
+ *         门槛**就是 15% ⇒ 对它用**更宽**的门槛＝凭空开出一个比主判据还宽的盲区
+ *         ⇒ ⇒ 取**同一个 0.15**（不更宽、也不更严）。
+ *
+ *      ⑩ **基线格式向后兼容**：判据要用的夹具开销**记在基线 JSON 的可选字段**
+ *         `fixture_overhead`（`{"instructions":N,"branches":M,"size_tier":"medium"}`）
+ *         ⇒ **旧基线没有这个字段 ⇒ 该项 SKIP 并说明原因**（**不按 0 判定**）。
+ *
  *      **降级路径**：无 git / 无该提交 / 构建失败 / 非 WSL ⇒ **响亮告警**
  *         （明说「机器态不可比，本次判定基于历史 JSON」）并继续用历史 JSON 判定，
  *         **不得崩**。降级路径有自测覆盖（合成故障注入）。
+ *         ⚠️ 降级路径下**计数器判据不可得**（没有同场基线二进制）⇒ **rc=3**
+ *         （不可判定）——历史 JSON 的计时数字**不足以**给出通过结论（D-220）。
  *
  *      **采样下限（负责人裁决 D-68）**：基线与判定**各自至少 11 次取 min**。
  *      min 是极值统计量：样本太少时它随机器状态漂移（实测 5 样本时同一用例
@@ -86,9 +158,14 @@
  *
  *      **退出码**：
  *          0 = PASS（回退均未超阈值）
- *          1 = FAIL（有回退违规，或同源性检查不过）
+ *          1 = FAIL（有回退违规，或同源性检查不过，**或共享路径成本差超阈值**）
+ *              —— 共享路径成本差这一条**不是**「产品变慢」的结论，也**不是**
+ *              「净值判据失效」的结论（净值口径**每侧各减各的夹具**、对夹具差异
+ *              **无偏** ⇒ 仍然有效）；它说的是「**有一条未被任何被测套件覆盖的
+ *              产品成本变化，必须归因并记账**」（见 rev5 ⑦）
  *          2 = 用法/参数错误
- *          3 = **不可判定**（采样不足、缺 CPU 时间数据等）——**不是**判绿
+ *          3 = **不可判定**（采样不足、缺 CPU 时间数据、**计数器判据不可得**等）
+ *              ——**不是**判绿
  *          4 = **口径不符，拒绝判定**（产物口径与基线口径不可比）——**不是**判绿
  *------------------------------------------------------------------------------
  *  依赖:   Python 3.8+（仅标准库 argparse/datetime/json/os/re/subprocess/sys/
@@ -102,10 +179,26 @@
  *          （`samples` × `rounds`），绝不用 `args.repeat` 虚报；
  *          产物口径与基线口径不可比 ⇒ 拒绝判定（rc=4），不硬比；
  *          历史 JSON 不得单独判红（只作漂移告警）；
- *          采样数 < 11 ⇒ 不判定（退出码 3）
+ *          采样数 < 11 ⇒ 不判定（退出码 3）；
+ *          两侧**代码生成相关**构建旗必须逐字相同，否则**拒绝判定**（rc=4）；
+ *          **主判据是确定性计数器**（指令数）；计数器不可得 ⇒ **不判定**（rc=3）
+ *          **夹具开销相对基线上涨 >15% ⇒ 判据失效 ⇒ 判红**（rc=1）：夹具是**量具**
+ *          不是产品 ⇒ 该差**不是**产品变慢的结论，但**不许**据此宣称「性能无回退」；
+ *          **旧基线缺 `fixture_overhead` 字段 ⇒ 该项 SKIP（并说明原因，不按 0 判定）**
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev5  W278：★ 新增「**夹具对称性**」判据（夹具开销 vs 基线；
+ *                          上涨 >15% ⇒ 净值判据失效 ⇒ **rc=1 判红**，**不是**
+ *                          「产品变慢」的结论）＋ 夹具/进程启动开销**成对交错**
+ *                          采集（`--filter` 命中不到套件 / `--list` 早退）＋
+ *                          基线 JSON **可选**字段 `fixture_overhead`（旧基线缺 ⇒
+ *                          **SKIP 并说明原因**，不按 0 判定）＋ 阈值 0.15
+ *                          （与主判据同口径，不更宽也不更严）
+ *      2026-10-23  rev4  W268：★ 两侧构建旗逐字相同（基线开 IPO ＋ build.ninja
+ *                          `FLAGS =` 前置校验，不一致 ⇒ rc=4）＋ ★ 主判据升级为
+ *                          `perf stat` 确定性计数器（指令数），perf 不可用 ⇒ rc=3
+ *                          （不可判定，不假绿）＋ 阈值 0.15 与退出码语义不变
  *      2026-10-22  rev3  W217：★ 口径记账按产物自带元数据（`samples` × `rounds`）＋
  *                          新增 rc=4「口径不符，拒绝判定」＋ ★ 同场基线二进制对照
  *                          （`git archive` + cmake，按 commit 缓存于
@@ -136,7 +229,7 @@ import tarfile
 import tempfile
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "bench"
@@ -160,7 +253,57 @@ EXIT_PROTOCOL = 4      # **口径不符，拒绝判定**——不是判绿（rev
 
 # 同场基线缓存根（按 commit 缓存；不与主树 build/ 抢目录）
 DEFAULT_CACHE_ROOT = ROOT / "build" / "wave" / "g6cache"
-DEFAULT_BASELINE_CMAKE_ARGS = ("-DXN_WITH_XK=OFF", "-DXN_BUILD_TESTS=OFF")
+# ⚠️ **IPO/LTO 必须两侧一致**（W268）：候选走 `release` 预设（IPO=ON），基线此前
+#    **没开** ⇒ 两侧不是同一构型 ⇒ 实测 LTO 对**指令数**的影响是 −3.8%（N-02）~
+#    −72.1%（N-04）⇒ ⇒ 门禁会把"带 LTO 的候选"看成"快 4%~72%" ⇒ **可掩盖 N-04 上
+#    高达 72% 的真回退**。⇒ 基线**也开 IPO** ⇒ 两侧旗标逐字相同（并由
+#    `compare_build_flags` 做前置校验 ⇒ 不一致 ⇒ rc=4 拒绝判定）。
+DEFAULT_BASELINE_CMAKE_ARGS = ("-DXN_WITH_XK=OFF", "-DXN_BUILD_TESTS=OFF",
+                                "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON")
+
+# ── 构建旗一致性（W268）──────────────────────────────────────────────────────
+# **只取与代码生成相关的旗**：`-O*` / `-flto*` / `-DNDEBUG` / `-ffp-contract` /
+# `-march` / `-m*`（含 LTO 配套旗 `-f(no-)fat-lto-objects`）。
+# ⚠️ **不含 `-I` / `-L` 等路径旗**（机器相关 ⇒ 两侧天然不同 ⇒ 比了就是假红）。
+RE_CODEGEN_FLAG = re.compile(
+    r"^-O[0-3sgz]$"                       # 优化级别
+    r"|^-O$"
+    r"|^-Ofast$"
+    r"|^-flto(=.*)?$"                      # LTO 开关
+    r"|^-flto-partition(=.*)?$"
+    r"|^-f(no-)?fat-lto-objects$"          # LTO 配套旗（同一 cmake 选项产出）
+    r"|^-fuse-linker-plugin$"
+    r"|^-DNDEBUG$"
+    r"|^-ffp-contract(=.*)?$"
+    r"|^-m[a-z0-9_=.,+-]*$"                # 架构旗（-march/-mtune/-mavx…）
+)
+# `build.ninja` 里的编译旗行（`  FLAGS = …`）。
+RE_NINJA_FLAGS = re.compile(r"^\s*FLAGS\s*=\s*(?P<flags>.*)$")
+
+# ── 确定性计数器判据（W268；D-222 ③ 的落地）─────────────────────────────────
+COUNTER_EVENTS = ("instructions:u", "branches:u")
+COUNTER_ROUNDS = 3            # 计数器判据的重复轮数（实测三轮逐位稳定）
+# 过滤串：**匹配不到任何套件**（id 与 name 都不含它）⇒ 这次 perf 只量到
+# **进程级夹具固定开销**（建上下文/建机/建刀路），⇒ 用来把进程总量扣成净值。
+NO_SUITE_FILTER = "@@xn-no-such-suite@@"
+
+# ── 共享路径成本差判据（W278 / rev5）──────────────────────────────────────────
+# ⚠️ **方向（负责人裁决 D-266）**：净值口径的前提是「**每侧各减各的夹具**」⇒
+#    **夹具不对称不会使净值判据失效**（净值对夹具差异**无偏**）⇒ ⇒ 本判据
+#    **不**判「量具失效」，**不**判「产品变慢」；它判的是「**共享路径成本差超出
+#    阈值 ⇒ 有一条未被任何被测套件覆盖的产品成本变化，必须归因并记账**」——
+#    因为夹具走的是**产品代码路径**（引擎建机/建刀路/写入门），两侧该路径的成本
+#    差是**真实的产品成本**，只是其中落在夹具侧的那部分不被任何套件覆盖。
+#    阈值 **0.15 ＝ 与主判据同口径**：共享路径**也是产品代码**，门禁对产品代码的
+#    **实质性门槛**就是 15% ⇒ 对它用**更宽**的门槛
+#    ＝凭空开出一个比主判据还宽的盲区 ⇒ ⇒ 取**同一个 0.15**（不更宽、也不更严；
+#    **冻结，不暴露为命令行参数** —— 能改阈值就不叫门禁）。
+FIXTURE_ASYMMETRY_RATIO = 0.15
+# 夹具单跑那一趟的**规模档**（`--size` 缺省＝medium＝5 万条 Move）：记进基线的
+# `fixture_overhead.size_tier` ⇒ 两侧档位不一致 ⇒ 夹具开销**不可比**。
+FIXTURE_SIZE_TIER = "medium"
+# `perf stat -x,` 的 CSV 行：value,unit,event,run_time,pct,…（事件名在第 3 列）
+RE_PERF_CSV = re.compile(r"^(?P<val>[^,]*),(?P<unit>[^,]*),(?P<event>[^,]*),")
 
 # 报告数据行（12 列，rev2）：id|name|metric|target|wall_min|wall_median|wall_max
 #                        |cpu_min|cpu_median|cpu_max|samples|status
@@ -413,7 +556,9 @@ def load_baseline(path: Path) -> Dict[str, object]:
 
 
 def baseline_payload(rep: BenchReport, created: str, repeat: int,
-                     commit: Optional[str] = None) -> Dict[str, object]:
+                     commit: Optional[str] = None,
+                     fixture_overhead: Optional[Dict[str, object]] = None
+                     ) -> Dict[str, object]:
     """由一份 bench 报告构造基线字典（`--write-baseline` 与同场基线共用）。
 
     @param repeat 该产物合并了几轮（**有效样本数 = samples × repeat**）。
@@ -451,16 +596,21 @@ def baseline_payload(rep: BenchReport, created: str, repeat: int,
     }
     if commit:
         data["commit"] = commit
+    if fixture_overhead:
+        # ⚠️ **可选字段**（向后兼容）：旧基线没有它 ⇒ 「夹具对称性」判据对旧基线
+        #    **SKIP 并说明原因**（**不按 0 判定**）⇒ 既有基线文件的字段语义**不动**。
+        data["fixture_overhead"] = fixture_overhead
     return data
 
 
 def write_baseline(path: Path, rep: BenchReport, created: str,
                    samples: Optional[int] = None, repeat: int = 1,
-                   commit: Optional[str] = None) -> None:
+                   commit: Optional[str] = None,
+                   fixture_overhead: Optional[Dict[str, object]] = None) -> None:
     """把一次 bench 报告写成基线（机器生成，不手写）。"""
     if samples is not None:
         rep.meta["samples"] = str(samples)
-    data = baseline_payload(rep, created, repeat, commit)
+    data = baseline_payload(rep, created, repeat, commit, fixture_overhead)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2,
                                sort_keys=True) + "\n", encoding="utf-8")
@@ -885,7 +1035,7 @@ def paired_ratios(cand_rounds: Sequence[BenchReport],
 
 
 
-# ── 同场基线（rev3 / L1）──────────────────────────────────────────────────────
+# ── 通用命令执行（降级路径要活 ⇒ 不抛异常）─────────────────────────────────
 def _run_cmd(cmd: Sequence[str], timeout: Optional[int] = None,
              cwd: Optional[Path] = None) -> Tuple[int, str, str]:
     """跑一条命令，返回 (返回码, stdout, stderr)。**不抛异常**（降级路径要活）。"""
@@ -900,6 +1050,570 @@ def _run_cmd(cmd: Sequence[str], timeout: Optional[int] = None,
     return proc.returncode, proc.stdout, proc.stderr
 
 
+# ── 构建旗一致性（W268 / rev4）──────────────────────────────────────────────
+def find_build_ninja(exe: Path, max_up: int = 4) -> Optional[Path]:
+    """从可执行文件往上找 `build.ninja`（构建树根）。
+
+    候选可执行文件在 `<build>/bin/xn_bench` ⇒ 上溯两级即命中 `<build>/build.ninja`。
+
+    @return 命中的路径；找不到 ⇒ None（⇒ 无法核对构建旗 ⇒ 拒绝判定）。
+    """
+    d = exe.parent
+    for _ in range(max_up):
+        ninja = d / "build.ninja"
+        if ninja.is_file():
+            return ninja
+        if d.parent == d:
+            break
+        d = d.parent
+    return None
+
+
+def extract_codegen_flags(ninja: Path, target_hint: str = "xn_bench"
+                          ) -> Tuple[Optional[Set[str]], str]:
+    """抽出 `build.ninja` 里**与代码生成相关**的编译旗（去重集合）。
+
+    ⚠️ **只取代码生成旗**：`-I` / `-L` / 路径类宏**机器相关** ⇒ 两侧天然不同
+       ⇒ 比了就是假红 ⇒ 一律不取。
+    ⚠️ **优先取 bench 目标自身的编译块**（`.../xn_bench.dir/...`）：基线树关掉
+       了 `XN_BUILD_TESTS` ⇒ 两边的目标集合不同 ⇒ 拿"全部目标的旗并集"去比会
+       把无关目标的旗差混进来。取不到 bench 目标时退回"全部旗并集"。
+
+    @return (旗集合 或 None, 取法说明)
+    """
+    try:
+        text = ninja.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None, "读不到"
+    picked: Set[str] = set()
+    fallback: Set[str] = set()
+    hit = False
+    for block in re.split(r"\n\s*\n", text):
+        out_line = None
+        flags_line = None
+        for line in block.splitlines():
+            if out_line is None and line.startswith("build "):
+                out_line = line
+            m = RE_NINJA_FLAGS.match(line)
+            if m:
+                flags_line = m
+        if flags_line is None:
+            continue
+        toks = {t for t in flags_line.group("flags").split()
+                if RE_CODEGEN_FLAG.match(t)}
+        if not toks:
+            continue
+        fallback |= toks
+        if out_line is not None and target_hint in out_line:
+            picked |= toks
+            hit = True
+    if hit:
+        return picked, f"{target_hint} 目标的编译块"
+    return fallback, "全部目标旗并集（取不到 bench 目标）"
+
+
+def compare_build_flags(cand_ninja: Path, base_ninja: Path
+                        ) -> Tuple[List[str], List[str]]:
+    """**两侧构建旗逐字相同**的前置校验（W268）。
+
+    ⇒ 不一致 ⇒ **rc=4 拒绝判定**（口径不符 ⇒ 既不是判绿也不是判红）。
+    ⇒ 这是**防止下次再跑偏**的关键闸门：两侧旗标不一致时，计时差里混着
+      "构建旗差"（实测 LTO 单独就能造成 −3.8%~−72.1% 的指令数差）。
+
+    @return (不一致项, 提示项)
+    """
+    bad: List[str] = []
+    notes: List[str] = []
+    cand, cand_mode = extract_codegen_flags(cand_ninja)
+    base, base_mode = extract_codegen_flags(base_ninja)
+    if cand is None or base is None:
+        bad.append(f"读不到构建旗（候选 `{cand_ninja}` / 基线 `{base_ninja}`）"
+                   "⇒ **无法核对两侧是否同一构型 ⇒ 拒绝判定**")
+        return bad, notes
+    only_cand = sorted(cand - base)
+    only_base = sorted(base - cand)
+    if only_cand or only_base:
+        bad.append(
+            "两侧**构建旗不一致**（代码生成相关）⇒ 差值里混进了『构建旗差』"
+            "（实测 LTO 单独就值 −3.8%~−72.1% 的指令数）⇒ **拒绝判定**；"
+            f"候选独有：{only_cand or '（无）'}；基线独有：{only_base or '（无）'}"
+            f"（候选取法：{cand_mode}；基线取法：{base_mode}）")
+    else:
+        notes.append("两侧构建旗（代码生成相关）**逐字相同**："
+                     + (" ".join(sorted(cand)) or "（无）")
+                     + f"（候选取法：{cand_mode}；基线取法：{base_mode}）")
+    return bad, notes
+
+
+# ── 确定性计数器判据（W268 / rev4；D-222 ③ 的落地）──────────────────────────
+def _min_counts(series: Sequence[Dict[str, int]]) -> Optional[Dict[str, int]]:
+    """一组计数里**逐事件取 min**（与全局"取 min"纪律一致）。
+
+    @return 合并后的计数；空输入 ⇒ None（⇒ 上层判「不可判定」）。
+    """
+    out: Dict[str, int] = {}
+    for one in series:
+        for ev, val in one.items():
+            if ev not in out or val < out[ev]:
+                out[ev] = val
+    return out or None
+
+
+def parse_perf_counts(text: str) -> Dict[str, int]:
+    """解析 `perf stat -x,` 的 CSV 输出 → {事件名: 计数}。
+
+    ⚠️ 值形如 `<not counted>` / `<not supported>` ⇒ **该事件数不到** ⇒ 不入表
+       （⇒ 上层判为「不可判定」，**不静默当成 0**）。
+    """
+    counts: Dict[str, int] = {}
+    for raw in text.splitlines():
+        m = RE_PERF_CSV.match(raw.strip())
+        if not m:
+            continue
+        event = m.group("event").strip()
+        if event not in COUNTER_EVENTS:
+            continue
+        val = m.group("val").strip().replace(" ", "")
+        if not val or val.startswith("<"):
+            continue
+        try:
+            counts[event] = int(float(val))
+        except ValueError:
+            continue
+    return counts
+
+
+def probe_perf(which_fn=shutil.which, run_fn=_run_cmd) -> Tuple[Optional[str], str]:
+    """探测 `perf` 是否**真的能数到事件**（不是"perf 在"就当可用）。
+
+    ⚠️ 审计组实测：某些 WSL 上 perf **无法符号化**（缺 libdw/libunwind）⇒
+       perf 在但数不出来 ⇒ 计数器判据**不可用** ⇒ 必须报「不可判定」（rc=3），
+       **不许**静默跳过、更不许假绿。
+
+    @return (perf 可执行文件路径 或 None, 说明)
+    """
+    perf = which_fn("perf")
+    if not perf:
+        return None, "找不到 `perf` 可执行文件"
+    rc, out, err = run_fn([perf, "stat", "-x,", "-e", ",".join(COUNTER_EVENTS),
+                           "--", "/bin/true"], timeout=120)
+    if rc != 0:
+        return None, (f"`perf stat` 执行失败（rc={rc}）："
+                      f"{(err or out).strip()[:200]}")
+    counts = parse_perf_counts(out + "\n" + err)
+    if "instructions:u" not in counts:
+        return None, ("`perf stat` 的输出里没有可用的 `instructions:u` 计数"
+                      "（事件不被支持 / 无法计数）")
+    return perf, (f"perf 可用（能数 {', '.join(COUNTER_EVENTS)}；"
+                  f"自检计数 instructions={counts.get('instructions:u')})")
+
+
+def parse_bench_case_status(text: str, case_id: str) -> Optional[str]:
+    """从 bench 的文本报告里取指定用例的**状态**（12 列报告的第 12 列）。
+
+    @return 状态字符串（如 "OK"）；找不到 ⇒ None。
+    """
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not line or line.lstrip().startswith("#"):
+            continue
+        parts = line.split("|")
+        if len(parts) >= 12 and parts[0].strip() == case_id:
+            return parts[11].strip()
+    return None
+
+
+def bench_run_complete(text: str, marker: str = "# suites=") -> bool:
+    """bench 是否**跑完**（打印了 `marker` 汇总行）。
+
+    ⇒ 汇总行在 ⇒ 报告完整 ⇒ perf 记到的指令数覆盖了整轮运行。
+
+    @param marker 收尾标记：套件跑完是 `# suites=`；`--list` 早退是 `# listed=`
+                （`bench/Bench.cpp` 的 `RunBench` 在 `listOnly` 分支打印后者）。
+    """
+    return any(line.lstrip().startswith(marker) for line in text.splitlines())
+
+
+def run_counter_once(perf: str, exe: Path, case_id: Optional[str] = None,
+                     run_fn=_run_cmd) -> Optional[Dict[str, int]]:
+    """跑一次 `perf stat` 包住 `xn_bench`（可带 `--filter <case>`）。
+
+    ⚠️ `--samples 1 --warmup 0`：计数器要的是**单次确定性执行**的指令数；
+       bench 自身的预热/多次采样会把指令数放大成"采样数倍"⇒ 不再是可比的量。
+    ⚠️ **不以进程返回码为准**：`--filter <id>` 是**子串匹配**（`bench/Bench.cpp`
+       对 id **与** name 同时匹配）⇒ 别的套件名里含该 id 时也会被匹配
+       （实测：T-10 的名字 `参数扫描(100组xT-01)[待XK]` 含 "T-01"）⇒ 严格模式
+       因**那个**套件未测成功而返回 1，**但目标用例本身测成功了** ⇒ 计数有效。
+       ⇒ 判据改为：**目标用例的状态行是 `OK`** 且 **bench 跑完了**（有 `# suites=`
+       汇总行）⇒ 既不误丢有效计数，也不把"崩在中途"的残缺计数当数。
+
+    @return {事件: 计数}；**跑不完整 / 目标用例非 OK / 数不到 ⇒ None**
+        （⇒ 上层判「不可判定」，**不**拿残缺的计数去比）。
+    """
+    cmd = [perf, "stat", "-x,", "-e", ",".join(COUNTER_EVENTS), "--",
+           str(exe), "--samples", "1", "--warmup", "0"]
+    if case_id:
+        cmd += ["--filter", case_id]
+    _rc, out, err = run_fn(cmd, timeout=900)
+    if not bench_run_complete(out):
+        return None
+    if case_id is not None and case_id != NO_SUITE_FILTER:
+        if parse_bench_case_status(out, case_id) != "OK":
+            return None
+    counts = parse_perf_counts(err)              # perf 的 CSV 走 stderr
+    if "instructions:u" not in counts:
+        counts = parse_perf_counts(out)          # 兜底（部分 perf 版本走 stdout）
+    if "instructions:u" not in counts:
+        return None
+    return counts
+
+
+def run_startup_once(perf: str, exe: Path, run_fn=_run_cmd
+                     ) -> Optional[Dict[str, int]]:
+    """跑一次 `perf stat` 包住 `xn_bench --list`（**进程启动**那一趟）。
+
+    ⚠️ **为什么要有这一趟**：`bench/BenchMain.cpp` 的 `main()` 在 `listOnly`
+       分支里**先于 `SetupFixture` 返回** ⇒ 这一趟**只含进程启动**（动态链接
+       ＋ 参数解析 ＋ 清单打印），**不含夹具** ⇒ ⇒
+       **纯夹具开销 = 「只跑夹具那一趟」 − 「这一趟」**。
+       （W277 的三段分解用的就是这两趟；此处把它固化成门禁的一部分。）
+    ⚠️ **不作为判据量**：判据量是**夹具单跑那一趟的进程总量**（负责人口径：
+       「进程总量 − 套件总量」）；进程启动的差只是**诊断**（两侧二进制不同 ⇒
+       启动开销本就可能不同，那不是「夹具不对称」）。
+
+    @return {事件: 计数}；跑不完整 / 数不到 ⇒ None。
+    """
+    cmd = [perf, "stat", "-x,", "-e", ",".join(COUNTER_EVENTS), "--",
+           str(exe), "--list"]
+    _rc, out, err = run_fn(cmd, timeout=900)
+    if not bench_run_complete(out, marker="# listed="):
+        return None
+    counts = parse_perf_counts(err)
+    if "instructions:u" not in counts:
+        counts = parse_perf_counts(out)
+    if "instructions:u" not in counts:
+        return None
+    return counts
+
+
+def run_counter_criterion(exe_cand: Path, exe_base: Path,
+                           case_ids: Sequence[str],
+                           rounds: int = COUNTER_ROUNDS,
+                           which_fn=shutil.which, run_fn=_run_cmd
+                           ) -> Dict[str, object]:
+    """**确定性计数器判据**（W268）：候选 vs 同场基线的指令数。
+
+    ⇒ 每个用例**逐轮**（`rounds` 轮）各测一次 ⇒ 两侧各自取 min
+      （与全局"取 min"纪律一致）；实测同一二进制三轮相对波动 **~1e-6**
+      （最坏 ~1e-5，见报告）⇒ 比 15% 阈值低 4~5 个数量级。
+    ⇒ 另测**夹具固定开销**（进程级建机/建刀路；两侧**成对交错**、逐轮取 min）
+      ⇒ 供**净值**口径（扣减）与**夹具对称性**判据（比对）。
+    ⇒ 再测**进程启动开销**（`--list` 早退那一趟）⇒ 诊断「纯夹具开销」。
+
+    @return 计数器判据的结果字典（见 `compare_counters`）。
+    """
+    msgs: List[str] = []
+    perf, why = probe_perf(which_fn=which_fn, run_fn=run_fn)
+    if perf is None:
+        return {"available": False,
+                "msgs": [f"计数器判据**不可用**：{why}"]}
+    msgs.append(f"计数器判据：{why}；事件 {', '.join(COUNTER_EVENTS)}；"
+                f"每个用例各跑 {max(1, rounds)} 轮（逐轮取 min）")
+    # ── 夹具固定开销（两侧**成对交错**测，逐轮取 min）────────────────────────
+    # ⚠️ **为什么成对交错**：机器上常有多组并发构建 ⇒ 指令计数会带**系统性负载
+    #    偏移**（W277 实测约 +2,270，两侧同量）⇒ 两侧必须**同一批次**测，
+    #    且轮内次序交替 ⇒ 序差被抵消 ⇒ 剩下的差只含代码差。
+    ov_c_series: List[Dict[str, int]] = []
+    ov_b_series: List[Dict[str, int]] = []
+    st_c_series: List[Dict[str, int]] = []
+    st_b_series: List[Dict[str, int]] = []
+    for i in range(max(1, rounds)):
+        order = [(exe_cand, ov_c_series, st_c_series),
+                 (exe_base, ov_b_series, st_b_series)]
+        if i % 2 == 1:
+            order.reverse()                    # 轮内次序交替 ⇒ 抵消批内序差
+        for exe, ov_bucket, st_bucket in order:
+            r = run_counter_once(perf, exe, NO_SUITE_FILTER, run_fn=run_fn)
+            if r is not None:
+                ov_bucket.append(r)
+            s = run_startup_once(perf, exe, run_fn=run_fn)
+            if s is not None:
+                st_bucket.append(s)
+    ov_cand = _min_counts(ov_c_series)
+    ov_base = _min_counts(ov_b_series)
+    if ov_cand is None or ov_base is None:
+        return {"available": False,
+                "msgs": msgs + ["计数器判据**不可用**：夹具固定开销测不到"
+                                "（bench 未跑完 / 数不到事件）"]}
+    st_cand = _min_counts(st_c_series)
+    st_base = _min_counts(st_b_series)
+    o_c = ov_cand.get("instructions:u", 0)
+    o_b = ov_base.get("instructions:u", 0)
+    msgs.append(f"计数器判据：**夹具固定开销**（只跑夹具、不跑套件那一趟的"
+                f"进程总量；两侧成对交错 {max(1, rounds)} 轮，逐轮取 min）"
+                f"基线 {o_b} → 候选 {o_c} 条指令"
+                f"（{(o_c - o_b) / o_b * 100:+.1f}%）"
+                f"—— **判据量**（见「夹具对称性」判据）")
+    cand: Dict[str, List[Dict[str, int]]] = {}
+    base: Dict[str, List[Dict[str, int]]] = {}
+    for cid in case_ids:
+        c_list: List[Dict[str, int]] = []
+        b_list: List[Dict[str, int]] = []
+        for _ in range(max(1, rounds)):
+            c = run_counter_once(perf, exe_cand, cid, run_fn=run_fn)
+            b = run_counter_once(perf, exe_base, cid, run_fn=run_fn)
+            if c is not None:
+                c_list.append(c)
+            if b is not None:
+                b_list.append(b)
+        if c_list:
+            cand[cid] = c_list
+        if b_list:
+            base[cid] = b_list
+    return {"available": True, "cand": cand, "base": base,
+            "overhead": {"cand": ov_cand, "base": ov_base},
+            "startup": {"cand": st_cand, "base": st_base},
+            "msgs": msgs}
+
+
+def compare_counters(res: Dict[str, object]
+                     ) -> Tuple[List[str], List[str], List[str]]:
+    """比对**指令数**（主判据；确定性、负载无关）。
+
+    ⚠️ **判据用净值**（= 进程总量 − 夹具固定开销）：
+       ① **计时判据只计套件函数本身**（`bench/Bench.cpp` 的 `TimeOnce` 只包住
+          `s.fn`）⇒ 计数器若用进程总量，两条判据的**口径就不一样**；
+       ② 台账（23 篇 D-236）的逐用例指令数也是这个口径（K-06：指令 −2.76%／
+          分支 ＋7.72%；实测净口径给出 ＋1.84%／＋0.005%，同量级）；
+       ③ 进程总量会把**夹具（引擎建机/建刀路路径）的变化记到用例头上**：
+          实测候选 vs 同场基线的夹具开销 11,347,877 vs 6,485,097 条指令
+          （**＋74.9%**）⇒ K-06 的进程总量差 ＋41.2%，而**用例自身只差 ＋1.84%**
+          ⇒ ⇒ 用净值 ⇒ **更灵敏**（不是放宽判据）。
+    ⚠️ 判红只看**指令数**；**分支数只作诊断**（分支变多不等于变慢）。
+
+    @return (违规表, 提示表, 不可判定表)
+    """
+    viols: List[str] = []
+    notes: List[str] = []
+    undet: List[str] = []
+    cand = res.get("cand") or {}
+    base = res.get("base") or {}
+    ov = res.get("overhead") or {}
+    ov_c = ov.get("cand") or {}
+    ov_b = ov.get("base") or {}
+    # ⚠️ 用净值的前提是**两侧的夹具开销都测到了**（"键在表里"，不是"值非零"：
+    #    基线侧的夹具开销理论上可以为 0）。
+    use_net = ("instructions:u" in ov_c) and ("instructions:u" in ov_b)
+    for cid in sorted(set(cand) | set(base)):
+        cl = cand.get(cid) or []
+        bl = base.get(cid) or []
+        if not cl or not bl:
+            undet.append(f"用例 `{cid}` 的指令计数缺失（候选 {len(cl)} 轮 / "
+                         f"基线 {len(bl)} 轮）⇒ **不可判定**")
+            continue
+        c_raw = min(x.get("instructions:u", 0) for x in cl)
+        b_raw = min(x.get("instructions:u", 0) for x in bl)
+        c_br_raw = min((x.get("branches:u", 0) for x in cl), default=0)
+        b_br_raw = min((x.get("branches:u", 0) for x in bl), default=0)
+        if use_net:
+            c_instr = c_raw - ov_c.get("instructions:u", 0)
+            b_instr = b_raw - ov_b.get("instructions:u", 0)
+            c_br = c_br_raw - ov_c.get("branches:u", 0)
+            b_br = b_br_raw - ov_b.get("branches:u", 0)
+        else:
+            c_instr, b_instr = c_raw, b_raw
+            c_br, b_br = c_br_raw, b_br_raw
+        if c_instr <= 0 or b_instr <= 0:
+            undet.append(f"用例 `{cid}` 的净指令数非法（候选 {c_instr} / "
+                         f"基线 {b_instr}）⇒ **不可判定**")
+            continue
+        ratio = (c_instr - b_instr) / b_instr
+        raw_ratio = ((c_raw - b_raw) / b_raw) if b_raw > 0 else 0.0
+        br = ""
+        if c_br > 0 and b_br > 0:
+            br = f"；分支 {(c_br - b_br) / b_br * 100:+.1f}%（诊断，不判红）"
+        extra = f"；进程总量 {raw_ratio * 100:+.1f}%（含夹具，仅诊断）" if use_net else ""
+        if ratio > REGRESSION_RATIO:
+            viols.append(
+                f"用例 `{cid}` **指令数回退** {ratio * 100:.1f}%"
+                f"（基线 {b_instr} → 候选 {c_instr} 条指令，**已扣夹具开销**），超过 "
+                f"{REGRESSION_RATIO * 100:.0f}% 阈值"
+                f"（确定性计数器判据：负载无关、可重复）{br}{extra}")
+        else:
+            notes.append(f"用例 `{cid}` 指令数 {ratio * 100:+.2f}%"
+                         f"（基线 {b_instr} → 候选 {c_instr}，已扣夹具开销）{br}{extra}")
+    return viols, notes, undet
+
+
+def compare_fixture_symmetry(res: Dict[str, object],
+                             baseline: Optional[Dict[str, object]] = None,
+                             cand_tier: str = FIXTURE_SIZE_TIER
+                             ) -> Tuple[List[str], List[str], List[str]]:
+    """**共享路径成本差**判据（W278 / rev5）：夹具开销相对基线上涨 ⇒ **必须归因记账**。
+
+    ⚠️ **判据的形态与方向（负责人裁决 D-266，这一条最要紧）**：
+       **净值口径的前提是「每侧各减各的夹具」** ⇒ **夹具不对称不会使净值判据
+       失效**（净值对夹具差异是**无偏**的）⇒ ⇒ 本判据**不是**「量具失效」，
+       也**不是**「不得宣称绿 ＝ 无回退」。
+       ⇒ 它揭示的是一条**有信息量的产品事实**：夹具走的是**产品代码路径**
+       （引擎建机/建刀路/写入门）⇒ 两侧该路径的成本差 ＝ **共享路径成本差**
+       ⇒ 那是**真实的产品成本变化**，只是**其中落在夹具侧的那一部分**不被任何
+       被测套件覆盖 ⇒ ⇒ 不单独判它，它就永远不被任何门禁看见。
+       ⇒ 违规文案**必须**写明「本条不是产品变慢、净值判据仍然有效」。
+    ⚠️ **只判「上涨」**：盲区是「**被净值藏起来的产品成本增加**」⇒ 夹具**变轻**
+       不构成盲区 ⇒ 只作提示，不判红。
+    ⚠️ **阈值 0.15 ＝ 与主判据同口径**（`FIXTURE_ASYMMETRY_RATIO`）：共享路径
+       **也是产品代码** ⇒ 对它用**更宽**的门槛＝凭空开出一个比主判据还宽的盲区。
+    ⚠️ **旧基线兼容**：基线 JSON 的 `fixture_overhead` 是**可选**字段 ⇒ 缺失时
+       **该项 SKIP 并说明原因**（**绝不**按 0 判定、也**绝不**静默）。
+
+    @param res 计数器判据的结果字典（`overhead` / `startup` 段）。
+    @param baseline 基线 JSON（可选字段 `fixture_overhead` ⇒ 交叉核对）。
+    @param cand_tier 本次夹具单跑那一趟的规模档（默认 medium）。
+    @return (违规表, 提示表, 不可判定表)
+    """
+    viols: List[str] = []
+    notes: List[str] = []
+    undet: List[str] = []
+    ov = res.get("overhead") or {}
+    ov_c = ov.get("cand") or {}
+    ov_b = ov.get("base") or {}
+    if "instructions:u" not in ov_c or "instructions:u" not in ov_b:
+        undet.append("夹具对称性判据**不可判定**：夹具开销（只跑夹具、不跑套件"
+                     "那一趟的进程总量）没测到 ⇒ 无法核对两侧量具是否同构")
+        return viols, notes, undet
+    f_c = int(ov_c.get("instructions:u", 0))
+    f_b = int(ov_b.get("instructions:u", 0))
+    if f_c <= 0 or f_b <= 0:
+        undet.append(f"夹具对称性判据**不可判定**：夹具开销非法"
+                     f"（候选 {f_c} / 基线 {f_b} 条指令）")
+        return viols, notes, undet
+
+    # ── 诊断：把「进程启动」从「夹具单跑总量」里剥出来（不改判据量）────────
+    st = res.get("startup") or {}
+    st_c = (st.get("cand") or {}).get("instructions:u")
+    st_b = (st.get("base") or {}).get("instructions:u")
+    if st_c is not None and st_b is not None:
+        pure_c = f_c - int(st_c)
+        pure_b = f_b - int(st_b)
+        notes.append(f"诊断：进程启动开销（`--list` 早退那一趟）"
+                     f"基线 {int(st_b)} → 候选 {int(st_c)} 条指令；"
+                     f"纯夹具开销（夹具单跑总量 − 进程启动）"
+                     f"基线 {pure_b} → 候选 {pure_c} 条指令")
+
+    ratio = (f_c - f_b) / f_b
+    if ratio > FIXTURE_ASYMMETRY_RATIO:
+        viols.append(
+            f"**共享路径成本差超阈值**（这是**产品代码**的成本变化，**不是**"
+            f"「产品变慢」的结论，也**不是**「净值判据失效」的结论——净值口径"
+            f"**每侧各减各的夹具**、对夹具差异**无偏** ⇒ **仍然有效**）：夹具开销"
+            f"（只跑夹具、不跑套件那一趟的进程总量）相对基线 {ratio * 100:+.1f}%"
+            f"（基线 {f_b} → 候选 {f_c} 条指令），超过 "
+            f"{FIXTURE_ASYMMETRY_RATIO * 100:.0f}% 阈值 ⇒ ⇒ 夹具走的是**产品路径**"
+            f"（引擎建机/建刀路/写入门）⇒ ⇒ **有一条产品成本变化，其中落在夹具侧"
+            f"的那一部分不被任何被测套件覆盖** ⇒ ⇒ 它会被净值口径整个吃掉、"
+            f"**不落到任何套件头上** ⇒ ⇒ **必须归因并记账**"
+            f"（处置：归因该差并写入台账；或刷新基线使两侧共享路径同构）")
+    else:
+        notes.append(f"共享路径成本差相对基线 {ratio * 100:+.2f}%"
+                     f"（基线 {f_b} → 候选 {f_c} 条指令），未超 "
+                     f"{FIXTURE_ASYMMETRY_RATIO * 100:.0f}% 阈值 ⇒ "
+                     f"两侧共享路径同构 ⇒ 无未被套件覆盖的产品成本变化")
+
+    # ── 与基线 JSON 记录的夹具开销**交叉核对**（旧基线缺该字段 ⇒ SKIP）─────
+    fx = (baseline or {}).get("fixture_overhead")
+    if not isinstance(fx, dict) or not isinstance(fx.get("instructions"), (int, float)):
+        notes.append("基线记录值交叉核对：基线 JSON **没有**"
+                     "`fixture_overhead` 字段（旧格式基线）⇒ **该项 SKIP**"
+                     "（**不按 0 判定**；同场基线二进制那一路的比对仍然有效）")
+        return viols, notes, undet
+    b_instr = float(fx.get("instructions"))
+    tier = str(fx.get("size_tier", ""))
+    if tier and cand_tier and tier != cand_tier:
+        notes.append(f"基线记录值交叉核对：基线记录的规模档 `{tier}` "
+                     f"≠ 本次 `{cand_tier}` ⇒ **不可比 ⇒ 该项 SKIP**")
+    elif b_instr <= 0:
+        notes.append(f"基线记录值交叉核对：基线记录的夹具开销非法"
+                     f"（{b_instr}）⇒ **该项 SKIP**")
+    else:
+        r2 = (f_c - b_instr) / b_instr
+        if r2 > FIXTURE_ASYMMETRY_RATIO:
+            viols.append(
+                f"**共享路径成本差超阈值**（对基线 JSON 记录的夹具开销；这是"
+                f"**产品代码**的成本变化，**不是**「产品变慢」或「净值判据失效」"
+                f"的结论）：候选夹具开销 {f_c} 条指令 vs "
+                f"基线记录 {int(b_instr)} 条指令（{r2 * 100:+.1f}%），超过 "
+                f"{FIXTURE_ASYMMETRY_RATIO * 100:.0f}% 阈值 ⇒ ⇒ "
+                f"**有一条产品成本变化未被任何被测套件覆盖，必须归因并记账**"
+                f"（处置：归因该差并写入台账；或刷新基线）")
+        else:
+            notes.append(f"基线记录值交叉核对：候选夹具开销 {f_c} vs "
+                         f"基线记录 {int(b_instr)} 条指令（{r2 * 100:+.2f}%），"
+                         f"未超 {FIXTURE_ASYMMETRY_RATIO * 100:.0f}% 阈值")
+    return viols, notes, undet
+
+
+def suite_overhead_totals(res: Dict[str, object]
+                           ) -> Tuple[Optional[int], Optional[int]]:
+    """**套件开销**合计（净值口径的分子逐用例求和）：(候选, 基线)。
+
+    逐用例净指令数 ＝ 该用例的进程总量 − **该侧自己的**夹具开销
+    ⇒ 两侧各自减各自的 ⇒ 合计即两侧的「套件开销」总量。
+    ⚠️ 这是**诊断量**（逐用例判据仍以 `compare_counters` 为准）。
+
+    @return (候选合计, 基线合计)；夹具开销缺 ⇒ (None, None)。
+    """
+    cand = res.get("cand") or {}
+    base = res.get("base") or {}
+    ov = res.get("overhead") or {}
+    ov_c = (ov.get("cand") or {}).get("instructions:u")
+    ov_b = (ov.get("base") or {}).get("instructions:u")
+    if ov_c is None or ov_b is None:
+        return None, None
+    tot_c = 0
+    tot_b = 0
+    for cid in sorted(set(cand) | set(base)):
+        cl = cand.get(cid) or []
+        bl = base.get(cid) or []
+        if not cl or not bl:
+            continue
+        c_raw = min(x.get("instructions:u", 0) for x in cl)
+        b_raw = min(x.get("instructions:u", 0) for x in bl)
+        tot_c += c_raw - ov_c
+        tot_b += b_raw - ov_b
+    return tot_c, tot_b
+
+
+def measure_fixture_overhead(exe: Path, which_fn=shutil.which, run_fn=_run_cmd
+                             ) -> Tuple[Optional[Dict[str, object]], List[str]]:
+    """量一次**夹具开销**（写基线用）：只跑夹具、不跑套件那一趟的进程总量。
+
+    ⚠️ perf 不可用 ⇒ 返回 None（⇒ 基线**不写** `fixture_overhead` 字段 ⇒
+       基线仍是合法旧格式 ⇒ 门禁对该项 **SKIP**，**不按 0 判定**）。
+
+    @return (夹具开销字典 或 None, 过程消息)
+    """
+    perf, why = probe_perf(which_fn=which_fn, run_fn=run_fn)
+    if perf is None:
+        return None, [f"夹具开销**不可测**（{why}）⇒ 基线不记 `fixture_overhead` "
+                      f"字段（该判据对新基线 SKIP）"]
+    counts = run_counter_once(perf, exe, NO_SUITE_FILTER, run_fn=run_fn)
+    if counts is None:
+        return None, ["夹具开销**不可测**（bench 未跑完 / 数不到事件）⇒ "
+                      "基线不记 `fixture_overhead` 字段"]
+    out: Dict[str, object] = {
+        "instructions": int(counts.get("instructions:u", 0)),
+        "branches": int(counts.get("branches:u", 0)),
+        "size_tier": FIXTURE_SIZE_TIER,
+    }
+    st = run_startup_once(perf, exe, run_fn=run_fn)
+    if st is not None:
+        out["startup_instructions"] = int(st.get("instructions:u", 0))
+    return out, [f"基线已记夹具开销：{out['instructions']} 条指令"
+                 f"（规模档 {FIXTURE_SIZE_TIER}）"]
+
+
+# ── 同场基线（rev3 / L1）──────────────────────────────────────────────────────
 def _extract_tar(tar_path: Path, dest: Path) -> None:
     """解包 `git archive` 产出的 tar（拒绝绝对路径与越界路径）。"""
     dest.mkdir(parents=True, exist_ok=True)
@@ -1092,7 +1806,20 @@ def _write_fake_bench(path: Path, report_text: str) -> Path:
 
 def selftest(verbose: bool = True) -> int:
     """用自造 bench 输出做端到端自测（**非真实 xn_bench**）。"""
+    import builtins
     failed = 0
+    total = 0
+    _real_print = builtins.print
+
+    def _counting_print(*args: object, **kwargs: object) -> None:
+        """局部遮蔽 `print`：**自动统计检查项数**（加/减检查项都不会漏数）。"""
+        nonlocal total
+        text = " ".join(str(a) for a in args)
+        if text.startswith("[selftest] ok   ") or text.startswith("[selftest] FAIL "):
+            total += 1
+        _real_print(*args, **kwargs)
+
+    print = _counting_print                    # noqa: A001 - 局部遮蔽（统计用）
     base_path = FIXTURES / "baseline.json"
     if not base_path.is_file():
         print(f"[selftest] FAIL 缺少自造基线 {base_path}")
@@ -1443,16 +2170,316 @@ def selftest(verbose: bool = True) -> int:
             print(f"[selftest] ok   端到端降级（故障注入 ⇒ 响亮告警 + 继续，"
                   f"rc={rc4}）")
 
+    # ── rev4（W268）：构建旗一致性 ────────────────────────────────────────────
+    with tempfile.TemporaryDirectory(prefix="benchgate-flags-") as tmpdir:
+        tmp = Path(tmpdir)
+        ninja_plain = tmp / "plain.ninja"
+        ninja_plain.write_text(
+            "build CMakeFiles/xn_bench.dir/bench/BenchMain.cpp.o: CXX_COMPILER__xn_bench\n"
+            "  DEFINES = \n"
+            "  FLAGS = -O3 -DNDEBUG -std=c++20 -ffp-contract=off -fno-exceptions "
+            "-I/mnt/e/MiniMax/123/XN/include\n"
+            "  INCLUDES = -I/mnt/e/MiniMax/123/XN/include\n",
+            encoding="utf-8")
+        ninja_lto = tmp / "lto.ninja"
+        ninja_lto.write_text(
+            "build CMakeFiles/xn_bench.dir/bench/BenchMain.cpp.o: CXX_COMPILER__xn_bench\n"
+            "  DEFINES = \n"
+            "  FLAGS = -O3 -DNDEBUG -std=c++20 -ffp-contract=off -fno-exceptions "
+            "-flto=auto -fno-fat-lto-objects -I/mnt/e/MiniMax/123/XN/include\n"
+            "  INCLUDES = -I/mnt/e/MiniMax/123/XN/include\n",
+            encoding="utf-8")
+        fbad, _fnote = compare_build_flags(ninja_plain, ninja_plain)
+        if fbad:
+            failed += 1
+            print(f"[selftest] FAIL 构建旗：两侧旗标相同应判一致，实得 {fbad[:1]}")
+        elif verbose:
+            print("[selftest] ok   构建旗（两侧逐字相同 ⇒ 一致；`-I` 路径不参与比较）")
+        fbad2, _fn2 = compare_build_flags(ninja_lto, ninja_plain)
+        if not fbad2:
+            failed += 1
+            print("[selftest] FAIL 构建旗：候选带 `-flto` 而基线不带 ⇒ 应判不一致")
+        elif verbose:
+            print("[selftest] ok   构建旗（候选带 `-flto`、基线不带 ⇒ 判不一致 ⇒ rc=4）")
+
+    # ── rev4（W268）：确定性计数器 ────────────────────────────────────────────
+    counts = parse_perf_counts("1234,,instructions:u,791413,100.00,,\n"
+                                "567,,branches:u,791413,100.00,,\n"
+                                "<not counted>,,instructions:u,0,0.00,,\n")
+    if counts.get("instructions:u") != 1234 or counts.get("branches:u") != 567:
+        failed += 1
+        print(f"[selftest] FAIL perf CSV 解析：实得 {counts}")
+    elif verbose:
+        print("[selftest] ok   perf CSV 解析（能取到计数；`<not counted>` 不入表）")
+
+    cviol, _cnote, cundet = compare_counters(
+        {"cand": {"T-01": [{"instructions:u": 1000, "branches:u": 100}]},
+         "base": {"T-01": [{"instructions:u": 1000, "branches:u": 100}]}})
+    if cviol or cundet:
+        failed += 1
+        print(f"[selftest] FAIL 计数器：候选==基线应无违规，实得 {cviol[:1]}")
+    elif verbose:
+        print("[selftest] ok   计数器（候选==基线 ⇒ 无违规）")
+    cviol2, _cn2, _cu2 = compare_counters(
+        {"cand": {"T-01": [{"instructions:u": 1200, "branches:u": 100}]},
+         "base": {"T-01": [{"instructions:u": 1000, "branches:u": 100}]}})
+    if not cviol2:
+        failed += 1
+        print("[selftest] FAIL 计数器：指令数 +20% 应判红")
+    elif verbose:
+        print("[selftest] ok   计数器（指令数 +20% ⇒ 判红）")
+    # **净值口径**：进程总量 +20%，但夹具开销同步 +20% ⇒ 用例自身没变 ⇒ 不判红
+    cviol3, _cn3, _cu3 = compare_counters(
+        {"cand": {"T-01": [{"instructions:u": 1200, "branches:u": 120}]},
+         "base": {"T-01": [{"instructions:u": 1000, "branches:u": 100}]},
+         "overhead": {"cand": {"instructions:u": 200, "branches:u": 20},
+                      "base": {"instructions:u": 0, "branches:u": 0}}})
+    if cviol3:
+        failed += 1
+        print(f"[selftest] FAIL 计数器净值口径：夹具开销吃掉的增量不应算用例回退，"
+              f"实得 {cviol3[:1]}")
+    elif verbose:
+        print("[selftest] ok   计数器（净值口径：扣掉夹具开销后 +0% ⇒ 不判红）")
+
+    perf_none, why_none = probe_perf(which_fn=lambda p: None)
+    if perf_none is not None:
+        failed += 1
+        print("[selftest] FAIL perf 探测：本机没有 perf 时应返回 None")
+    elif verbose:
+        print(f"[selftest] ok   perf 探测（没有 perf ⇒ 不可用：{why_none[:40]}…）")
+
+    # ── 端到端（rev4）：计数器不可用 ⇒ rc=3；计数器回退 ⇒ rc=1 ─────────────────
+    with tempfile.TemporaryDirectory(prefix="benchgate-counter-") as tmpdir:
+        tmp = Path(tmpdir)
+        fake_build_dir = tmp / "fakebuild"
+        (fake_build_dir / "bin").mkdir(parents=True, exist_ok=True)
+        (fake_build_dir / "build.ninja").write_text(
+            "build CMakeFiles/xn_bench.dir/bench/BenchMain.cpp.o: CXX_COMPILER__xn_bench\n"
+            "  FLAGS = -O3 -DNDEBUG -ffp-contract=off\n",
+            encoding="utf-8")
+        rep_text = (FIXTURES / "report-ok-cpu.txt").read_text(encoding="utf-8")
+        fake_pair_exe = _write_fake_bench(fake_build_dir / "bin" / "fake_xn_bench",
+                                          rep_text)
+        bl = tmp / "baseline-counter.json"
+        bl.write_text(json.dumps({"schema": SCHEMA, "created": "2026-10-23",
+                                   "created_at": "2026-10-23T00:00:00",
+                                   "build_type": "Release", "aggregate": "min",
+                                   "samples": "11", "repeat": "3",
+                                   "samples_total": "33",
+                                   "cases": {cid: {"name": c.name, "metric": c.metric,
+                                                   "target": c.target,
+                                                   "min_ms": c.wall_min_ms,
+                                                   "cpu_min_ms": c.cpu_min_ms}
+                                             for cid, c in
+                                             parse_bench_output_text(rep_text).cases.items()
+                                             if c.status == "OK"}},
+                                  ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                     encoding="utf-8")
+
+        def _fake_acquirer(*_a: object, **_kw: object
+                           ) -> Tuple[Optional[Dict[str, object]], List[str]]:
+            return ({"exe": fake_pair_exe, "commit": "d32d249"},
+                    ["（自测：注入同场基线）"])
+
+        def _counter_unavailable(*_a: object, **_kw: object
+                                 ) -> Dict[str, object]:
+            return {"available": False,
+                    "msgs": ["计数器判据**不可用**：（自测注入）本机没有 perf"]}
+
+        def _counter_regress(*_a: object, **_kw: object
+                             ) -> Dict[str, object]:
+            return {"available": True,
+                    "cand": {"T-01": [{"instructions:u": 1300, "branches:u": 100}]},
+                    "base": {"T-01": [{"instructions:u": 1000, "branches:u": 100}]},
+                    "overhead": {"cand": {"instructions:u": 0, "branches:u": 0},
+                                 "base": {"instructions:u": 0, "branches:u": 0}},
+                    "msgs": ["（自测：注入计数器回退）"]}
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc_c1 = main(["--baseline", str(bl), "--bench", str(fake_pair_exe),
+                          "--repeat", "3", "--samples", "11"],
+                         same_session_acquirer=_fake_acquirer,
+                         counter_runner=_counter_unavailable)
+        out_c1 = buf.getvalue()
+        if rc_c1 != EXIT_INDETERMINATE:
+            failed += 1
+            print(f"[selftest] FAIL 端到端计数器不可用：应 rc=3（不可判定），"
+                  f"实得 rc={rc_c1}")
+        elif "计数器判据" not in out_c1:
+            failed += 1
+            print(f"[selftest] FAIL 端到端计数器不可用：输出须说明计数器不可用；"
+                  f"实得：{out_c1[-300:]}")
+        elif verbose:
+            print(f"[selftest] ok   端到端计数器不可用（rc={rc_c1}，**不假绿**）")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc_c2 = main(["--baseline", str(bl), "--bench", str(fake_pair_exe),
+                          "--repeat", "3", "--samples", "11"],
+                         same_session_acquirer=_fake_acquirer,
+                         counter_runner=_counter_regress)
+        out_c2 = buf.getvalue()
+        if rc_c2 != EXIT_REGRESSION:
+            failed += 1
+            print(f"[selftest] FAIL 端到端计数器回退：应 rc=1（判红），"
+                  f"实得 rc={rc_c2}")
+        elif "指令数回退" not in out_c2:
+            failed += 1
+            print(f"[selftest] FAIL 端到端计数器回退：输出须含『指令数回退』；"
+                  f"实得：{out_c2[-300:]}")
+        elif verbose:
+            print(f"[selftest] ok   端到端计数器回退（rc={rc_c2}，判红）")
+
+    # ── rev5（W278）：夹具对称性判据 ───────────────────────────────────────────
+    def _fx_res(cand_ov: int, base_ov: int) -> Dict[str, object]:
+        return {"available": True,
+                "cand": {"T-01": [{"instructions:u": cand_ov + 1000,
+                                   "branches:u": 100}]},
+                "base": {"T-01": [{"instructions:u": base_ov + 1000,
+                                   "branches:u": 100}]},
+                "overhead": {"cand": {"instructions:u": cand_ov, "branches:u": 10},
+                             "base": {"instructions:u": base_ov, "branches:u": 10}},
+                "startup": {"cand": {"instructions:u": 1000},
+                            "base": {"instructions:u": 1000}},
+                "msgs": ["（自测：注入夹具开销）"]}
+
+    # 阳性：夹具开销相对基线 +20% ⇒ 判红（共享路径成本差超阈值）
+    fv, fn, fu = compare_fixture_symmetry(_fx_res(1200, 1000), None)
+    if not fv:
+        failed += 1
+        print(f"[selftest] FAIL 共享路径成本差：夹具开销 +20% 应判红，实得无违规")
+    elif "共享路径成本差" not in fv[0] or "必须归因并记账" not in fv[0]:
+        failed += 1
+        print(f"[selftest] FAIL 共享路径成本差：违规文案须写明『共享路径成本差』与"
+              f"『必须归因并记账』；实得：{fv[0][:120]}")
+    elif "量具失效" in fv[0] or "不得宣称" in fv[0]:
+        # ★ D-266：净值口径的前提是「每侧各减各的夹具」⇒ 夹具不对称**不**使净值
+        #   判据失效 ⇒ 文案**不得**再出现「量具失效」/「不得宣称绿＝无回退」。
+        failed += 1
+        print(f"[selftest] FAIL 共享路径成本差：违规文案**不得**出现『量具失效』"
+              f"或『不得宣称』（D-266：净值对夹具差异无偏）；实得：{fv[0][:160]}")
+    elif verbose:
+        print(f"[selftest] ok   共享路径成本差（夹具开销 +20% ⇒ 判红：{fv[0][:40]}…）")
+
+    # 阴性：夹具开销对称 ⇒ 不判红
+    fv2, fn2, fu2 = compare_fixture_symmetry(_fx_res(1000, 1000), None)
+    if fv2 or fu2:
+        failed += 1
+        print(f"[selftest] FAIL 夹具对称性：夹具开销对称时不应有违规/不可判定，"
+              f"实得 {fv2[:1]} / {fu2[:1]}")
+    elif verbose:
+        print("[selftest] ok   夹具对称性（夹具开销对称 ⇒ 不判红）")
+
+    # 方向：夹具**变轻**不构成盲区 ⇒ 只作提示，不判红
+    fv3, fn3, _fu3 = compare_fixture_symmetry(_fx_res(800, 1000), None)
+    if fv3:
+        failed += 1
+        print(f"[selftest] FAIL 夹具对称性：夹具变轻不应判红，实得 {fv3[:1]}")
+    elif verbose:
+        print("[selftest] ok   夹具对称性（夹具**变轻**只作提示，不判红）")
+
+    # 旧基线（缺 `fixture_overhead` 字段）⇒ 该项 SKIP 且**说明原因**（不按 0 判定）
+    fv4, fn4, _fu4 = compare_fixture_symmetry(_fx_res(1000, 1000),
+                                               {"schema": SCHEMA, "cases": {}})
+    if fv4:
+        failed += 1
+        print(f"[selftest] FAIL 夹具对称性：旧基线缺 `fixture_overhead` 不该判红，"
+              f"实得 {fv4[:1]}")
+    elif not any("SKIP" in n for n in fn4):
+        failed += 1
+        print(f"[selftest] FAIL 夹具对称性：旧基线缺字段须**明确说明原因**（SKIP），"
+              f"实得提示：{fn4}")
+    elif verbose:
+        print("[selftest] ok   夹具对称性（旧基线缺 `fixture_overhead` ⇒ SKIP 并"
+              "说明原因，**不按 0 判定**）")
+
+    # 新基线（记了 `fixture_overhead`）且候选超出 ⇒ 判红
+    bl_fx = {"schema": SCHEMA, "cases": {},
+             "fixture_overhead": {"instructions": 1000, "branches": 10,
+                                  "size_tier": "medium"}}
+    fv5, _fn5, _fu5 = compare_fixture_symmetry(_fx_res(1300, 1000), bl_fx)
+    if not fv5:
+        failed += 1
+        print("[selftest] FAIL 夹具对称性：基线记录的夹具开销被超出 30% 应判红")
+    elif verbose:
+        print(f"[selftest] ok   夹具对称性（对基线记录值超出 30% ⇒ 判红："
+              f"{fv5[0][:40]}…）")
+
+    # 端到端：注入夹具不对称 ⇒ rc=1（判红），且**不是**「指令数回退」
+    with tempfile.TemporaryDirectory(prefix="benchgate-fx-") as tmpdir:
+        tmp = Path(tmpdir)
+        fake_build_dir = tmp / "fakebuild"
+        (fake_build_dir / "bin").mkdir(parents=True, exist_ok=True)
+        (fake_build_dir / "build.ninja").write_text(
+            "build CMakeFiles/xn_bench.dir/bench/BenchMain.cpp.o: CXX_COMPILER__xn_bench\n"
+            "  FLAGS = -O3 -DNDEBUG -ffp-contract=off\n",
+            encoding="utf-8")
+        rep_text = (FIXTURES / "report-ok-cpu.txt").read_text(encoding="utf-8")
+        fake_pair_exe = _write_fake_bench(fake_build_dir / "bin" / "fake_xn_bench",
+                                          rep_text)
+        bl_fx2 = tmp / "baseline-fx.json"
+        bl_fx2.write_text(json.dumps({"schema": SCHEMA, "created": "2026-10-23",
+                                      "created_at": "2026-10-23T00:00:00",
+                                      "build_type": "Release", "aggregate": "min",
+                                      "samples": "11", "repeat": "3",
+                                      "samples_total": "33",
+                                      "cases": {cid: {"name": c.name,
+                                                      "metric": c.metric,
+                                                      "target": c.target,
+                                                      "min_ms": c.wall_min_ms,
+                                                      "cpu_min_ms": c.cpu_min_ms}
+                                                for cid, c in
+                                                parse_bench_output_text(rep_text).cases.items()
+                                                if c.status == "OK"}},
+                                     ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                       encoding="utf-8")
+
+        def _fake_acq_fx(*_a: object, **_kw: object
+                         ) -> Tuple[Optional[Dict[str, object]], List[str]]:
+            return ({"exe": fake_pair_exe, "commit": "d32d249"},
+                    ["（自测：注入同场基线）"])
+
+        def _counter_fx_asym(*_a: object, **_kw: object) -> Dict[str, object]:
+            return _fx_res(1200, 1000)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc_fx = main(["--baseline", str(bl_fx2), "--bench", str(fake_pair_exe),
+                          "--repeat", "3", "--samples", "11"],
+                         same_session_acquirer=_fake_acq_fx,
+                         counter_runner=_counter_fx_asym)
+        out_fx = buf.getvalue()
+        if rc_fx != EXIT_REGRESSION:
+            failed += 1
+            print(f"[selftest] FAIL 端到端共享路径成本差：应 rc=1（判红），实得 rc={rc_fx}")
+        elif "共享路径成本差" not in out_fx:
+            failed += 1
+            print(f"[selftest] FAIL 端到端共享路径成本差：输出须含『共享路径成本差』；"
+                  f"实得：{out_fx[-300:]}")
+        elif "量具失效" in out_fx or "不得宣称" in out_fx:
+            # ★ D-266：净值对夹具差异无偏 ⇒ 输出**不得**再出现「量具失效」/
+            #   「不得宣称绿＝无回退」这类被推翻的定性。
+            failed += 1
+            print(f"[selftest] FAIL 端到端共享路径成本差：输出**不得**出现"
+                  f"『量具失效』或『不得宣称』（D-266）；实得：{out_fx[-300:]}")
+        elif "PASS" in out_fx:
+            failed += 1
+            print(f"[selftest] FAIL 端到端共享路径成本差：**不许**输出『PASS』；"
+                  f"实得：{out_fx[-300:]}")
+        elif verbose:
+            print(f"[selftest] ok   端到端夹具不对称（rc={rc_fx}，判红，**未**假绿）")
+
     if failed:
-        print(f"[selftest] FAIL：{failed} 项不通过")
+        print(f"[selftest] FAIL：{failed} 项不通过（共 {total} 项）")
         return 1
-    print("[selftest] PASS：全部 25 项通过（自造数据驱动，非真实 xn_bench）")
+    print(f"[selftest] PASS：全部 {total} 项通过（自造数据驱动，非真实 xn_bench）")
     return 0
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
 def main(argv: Optional[Sequence[str]] = None,
-         same_session_acquirer=None) -> int:
+         same_session_acquirer=None, counter_runner=None) -> int:
     ap = argparse.ArgumentParser(
         description="G6 性能门禁：release 预设下比对基线，回退 >15% 判红")
     ap.add_argument("--baseline", default=None, help="基线 JSON 路径")
@@ -1511,8 +2538,14 @@ def main(argv: Optional[Sequence[str]] = None,
             for e in errs:
                 print(f"[benchgate] 提示：{e}")
             rounds = artifact_rounds(rep)
+            # **夹具开销**（可选字段）：写进基线 ⇒ 日后判「夹具对称性」时可交叉
+            # 核对；perf 不可用 ⇒ 不写该字段（基线仍是合法旧格式 ⇒ 该项 SKIP）。
+            fx_overhead, fx_msgs = measure_fixture_overhead(exe)
+            for m in fx_msgs:
+                print(f"[benchgate] 提示：{m}")
             write_baseline(out, rep, datetime.date.today().isoformat(),
-                           samples=args.samples, repeat=rounds, commit=commit)
+                           samples=args.samples, repeat=rounds, commit=commit,
+                           fixture_overhead=fx_overhead)
         elif args.json:
             src_path = Path(args.json)
             if not src_path.is_file():
@@ -1604,6 +2637,28 @@ def main(argv: Optional[Sequence[str]] = None,
         else:
             print("[benchgate] ⚠ 同场基线不可用"
                   "⇒ **机器态不可比，本次判定基于历史 JSON**")
+
+    # ── 构建旗一致性前置校验（W268）：两侧旗标必须逐字相同，否则 rc=4 ──────────
+    # ⚠️ **必须先于任何测量**：旗标不一致时，计时差里混着"构建旗差"
+    #    （实测 LTO 单独就值 −3.8%~−72.1% 的指令数）⇒ 量出来的数没有意义。
+    if base_exe is not None and args.bench:
+        cand_ninja = find_build_ninja(Path(args.bench))
+        base_ninja = find_build_ninja(base_exe)
+        if cand_ninja is None or base_ninja is None:
+            flag_bad = [f"找不到构建树（候选 `{cand_ninja}` / 基线 `{base_ninja}`）"
+                        "⇒ **无法核对两侧是否同一构型 ⇒ 拒绝判定**"]
+            flag_notes: List[str] = []
+        else:
+            flag_bad, flag_notes = compare_build_flags(cand_ninja, base_ninja)
+        for n in flag_notes:
+            print(f"[benchgate] 提示：{n}")
+        if flag_bad:
+            for b in flag_bad:
+                print(f"[benchgate] 拒绝判定：{b}")
+            print(f"[benchgate] INDETERMINATE（构建旗不符）：两侧不是同一构型 "
+                  f"⇒ **拒绝判定**（退出码 {EXIT_PROTOCOL}；既不是通过也不是判红）"
+                  f"；**未输出任何幅度数字**")
+            return EXIT_PROTOCOL
     elif args.json and not args.no_same_session:
         print("[benchgate] 提示：`--json` 模式下的产物轮数不可控"
               "（口径由产物自带 `rounds` 决定）⇒ 本次判定基于历史 JSON；"
@@ -1691,6 +2746,63 @@ def main(argv: Optional[Sequence[str]] = None,
               f"；**未输出任何幅度数字**")
         return EXIT_PROTOCOL
 
+    # ── 主判据：确定性计数器（W268；D-222 ③ 的落地）──────────────────────────
+    # ⚠️ **计数器不可用 ⇒ 不可判定（rc=3）**，**不静默跳过、不假绿**：
+    #    计数器是主判据 ⇒ 算不出来就不许给出"通过"结论。
+    counter_viols: List[str] = []
+    counter_notes: List[str] = []
+    counter_undet: List[str] = []
+    counter_available = False
+    cnt_res: Dict[str, object] = {}
+    if args.bench and base_exe is not None:
+        base_cases = primary.get("cases") or {}
+        case_ids = sorted(cid for cid in current.cases
+                          if current.cases[cid].status == "OK"
+                          and cid in base_cases)
+        if not case_ids:
+            counter_undet.append("候选与基线的 OK 用例交集为空 ⇒ 没有可比对的用例"
+                                 "⇒ **不可判定**")
+        else:
+            runner = counter_runner or run_counter_criterion
+            cnt_res = runner(Path(args.bench), base_exe, case_ids)
+            for m in (cnt_res.get("msgs") or []):
+                print(f"[benchgate] {m}")
+            counter_available = bool(cnt_res.get("available"))
+            if not counter_available:
+                counter_undet.append(
+                    "确定性计数器判据**不可用**（perf 不可用 / 数不到事件）"
+                    "⇒ 主判据缺失 ⇒ **不判定**（**不假绿**）")
+            else:
+                counter_viols, counter_notes, counter_undet = compare_counters(
+                    cnt_res)
+                for n in counter_notes:
+                    print(f"[benchgate] 计数器：{n}")
+    else:
+        counter_undet.append(
+            "确定性计数器判据**不可用**（"
+            + ("本次是 `--json` 模式（只有产物、没有可执行文件）"
+               if not args.bench else "同场基线二进制不可用（无同场对照）")
+            + "）⇒ 主判据缺失 ⇒ **不判定**（**不假绿**）")
+
+    # ── 共享路径成本差判据（W278 / rev5）：夹具开销相对基线上涨 ⇒ **须归因记账** ──
+    # ⚠️ **追加判据，不改任何既有判据**：主判据（计数器）、计时判据、旗标一致性
+    #    （rc=4）、perf 不可用（rc=3）的语义**一个字都不动**。
+    # ⚠️ **方向（D-266）**：判红表示「**有一条未被任何被测套件覆盖的产品成本变化
+    #    ⇒ 必须归因并记账**」，**不是**「产品变慢」，也**不是**「净值判据失效」
+    #    （净值口径每侧各减各的夹具 ⇒ 对夹具差异无偏 ⇒ 仍然有效）。
+    fixture_viols: List[str] = []
+    fixture_notes: List[str] = []
+    fixture_undet: List[str] = []
+    if counter_available:
+        fixture_viols, fixture_notes, fixture_undet = compare_fixture_symmetry(
+            cnt_res, baseline, cand_tier=str(current.meta.get("size",
+                                                              FIXTURE_SIZE_TIER)))
+        for n in fixture_notes:
+            print(f"[benchgate] 共享路径成本差：{n}")
+    else:
+        fixture_undet.append("共享路径成本差判据**不可用**（计数器判据不可用 ⇒ "
+                             "夹具开销测不到 ⇒ 无法核对两侧共享路径的成本差）")
+
     viols, notes, undet = compare(primary, current, args.criterion, guard)
     for e in errs:
         notes.append(f"运行告警：{e}")
@@ -1700,6 +2812,34 @@ def main(argv: Optional[Sequence[str]] = None,
     # ── 两个数都打印：vs 主判据基线 + vs 历史 JSON（漂移告警）───────────────
     print(f"[benchgate] ===== 判定摘要 =====")
     print(f"[benchgate] 主判据基线：{primary_label}")
+    print(f"[benchgate] 主判据：**确定性计数器**（perf {', '.join(COUNTER_EVENTS)}，"
+          f"负载无关）——"
+          + (f"{len(counter_viols)} 条违规 / {len(counter_notes)} 条正常"
+             if counter_available else "**不可用**（⇒ 不可判定）"))
+    # ── 读数分列：**夹具开销**（量具）与**套件开销**（被测物）────────────────
+    if counter_available:
+        ov = cnt_res.get("overhead") or {}
+        st = cnt_res.get("startup") or {}
+        o_c = (ov.get("cand") or {}).get("instructions:u")
+        o_b = (ov.get("base") or {}).get("instructions:u")
+        s_c = (st.get("cand") or {}).get("instructions:u")
+        s_b = (st.get("base") or {}).get("instructions:u")
+        if o_c is not None and o_b is not None:
+            pct = ((o_c - o_b) / o_b * 100.0) if o_b else 0.0
+            print(f"[benchgate] **夹具开销**（只跑夹具、不跑套件那一趟的进程总量）："
+                  f"基线 {o_b} → 候选 {o_c} 条指令（{pct:+.1f}%）"
+                  + (f"；其中进程启动（`--list` 早退）基线 {s_b} → 候选 {s_c}"
+                     if s_c is not None and s_b is not None else ""))
+        tot_c, tot_b = suite_overhead_totals(cnt_res)
+        if tot_c is not None and tot_b:
+            print(f"[benchgate] **套件开销**（净值口径的分子逐用例合计）："
+                  f"基线 {tot_b} → 候选 {tot_c} 条指令"
+                  f"（{(tot_c - tot_b) / tot_b * 100.0:+.2f}%）")
+        print(f"[benchgate] 共享路径成本差判据：阈值 "
+              f"{FIXTURE_ASYMMETRY_RATIO * 100:.0f}%（与主判据同口径）——"
+              + (f"{len(fixture_viols)} 条违规（**未被任何套件覆盖的产品成本"
+                 f"变化 ⇒ 必须归因并记账**；净值判据仍然有效）" if fixture_viols
+                 else "通过（两侧共享路径同构）"))
     for line in format_ratios(case_ratios(primary, current)):
         print(f"[benchgate]   {line}")
     if guard:
@@ -1727,25 +2867,39 @@ def main(argv: Optional[Sequence[str]] = None,
               f"同场基线与候选同机同时段同构型 ⇒ 两数之差只含代码差。")
 
     # ── 退出码裁决（违规 > 不可判定 > 通过）──────────────────────────────────
-    all_viols = origin_viols + viols
+    # ⚠️ **共享路径成本差的违规并入"违规"类**（rc=1）：它是**仓库侧可复现的确定性
+    #    事实**（共享路径两侧成本不同），不是环境抖动、也不是"数据不足" ⇒ 若归入
+    #    rc=3「不可判定」，CI 容易当环境问题放行 ⇒ 漏记重开。
+    all_viols = origin_viols + viols + counter_viols + fixture_viols
     if all_viols:
         for v in all_viols:
             print(f"[benchgate] 违规：{v}")
-        print(f"[benchgate] FAIL：{len(all_viols)} 条违规")
+        print(f"[benchgate] FAIL：{len(all_viols)} 条违规"
+              + (f"（其中共享路径成本差 {len(fixture_viols)} 条："
+                 f"**未被任何被测套件覆盖的产品成本变化 ⇒ 必须归因并记账**；"
+                 f"**净值判据仍然有效**）"
+                 if fixture_viols else ""))
         return EXIT_REGRESSION
 
-    if floor_bad or undet:
+    if floor_bad or undet or counter_undet or fixture_undet:
         for b in floor_bad:
             print(f"[benchgate] 不判定：{b}")
         for u in undet:
             print(f"[benchgate] 不判定：{u}")
-        print(f"[benchgate] INDETERMINATE：采样不足或缺 CPU 时间数据 ⇒ **不判定**"
+        for u in counter_undet:
+            print(f"[benchgate] 不判定：{u}")
+        for u in fixture_undet:
+            print(f"[benchgate] 不判定：{u}")
+        print(f"[benchgate] INDETERMINATE：采样不足 / 缺 CPU 时间数据 / "
+              f"计数器判据不可得 ⇒ **不判定**"
               f"（退出码 {EXIT_INDETERMINATE}；既不是通过也不是判红）")
         return EXIT_INDETERMINATE
 
     print(f"[benchgate] PASS：{len(current.cases)} 个用例，"
           f"回退均未超 {REGRESSION_RATIO * 100:.0f}% 阈值"
-          f"（判据={args.criterion}；基线={primary_label}）")
+          f"（判据={args.criterion}；基线={primary_label}；"
+          f"计数器判据已核（{len(counter_notes)} 个用例）；"
+          f"共享路径成本差已核（阈值 {FIXTURE_ASYMMETRY_RATIO * 100:.0f}%））")
     return EXIT_OK
 
 
