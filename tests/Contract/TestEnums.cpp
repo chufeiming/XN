@@ -71,6 +71,13 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev5  **W300 单①**：**追加** `XnPostWcsVerdict`（6 项：0..5
+ *                    稠密）⇒ 规模锚 104/625 → **105/631**；锚表**表尾追加**一行
+ *                    （`{"XnPostWcsVerdict", "XN_POST_WCS_MULTI_SLOT_SHIFT_PROGRAM_LEVEL",
+ *                    5, 6}`）以保持既有下标锚 `kSpans[0..24]` **不漂移**。
+ *                    其**穷尽 switch**（`Ordinal_postWcsVerdict`）由
+ *                    `XN_ENUM_REGISTRY` 自动展开 ⇒ 头里给它追加枚举项即
+ *                    `-Wswitch` + `-Werror` ⇒ **构建失败**。
  *      2026-10-21  rev4  **W113' / D-149**：两族各**追加一项**（既有项的值与顺序
  *                    一个未动）：`XnPostEvent` 追加 `XN_EV_STATION = 12`、
  *                    `XnNcBlockFlag` 追加 `XN_NC_BLOCK_STATION = 512` ⇒ 规模锚
@@ -251,8 +258,8 @@ bool StrEq(const char* a, const char* b)
 /// 变成一次必做的、能在代码评审里被看见的动作。
 /// 口径：枚举个数 = 公共头中 `typedef enum` 的**类型**数；
 ///       枚举项数 = 这些类型的**枚举项**总数（位标志型的每一位各计 1）。
-constexpr long long kExpectedEnumCount       = 104;
-constexpr long long kExpectedEnumValueCount  = 625;
+constexpr long long kExpectedEnumCount       = 105;
+constexpr long long kExpectedEnumValueCount  = 631;
 
 } // namespace
 
@@ -477,6 +484,7 @@ XN_TEST(Enums, Completeness)
     {"XnNcOpKind", "XN_NC_OP_PROG_END", 8, 9},
     {"XnProjectClass", "XN_PROJ_CLASS_TOOLPATH", 7, 8},
     {"XnProjectParamType", "XN_PROJPARAM_GEOMREF", 6, 7},
+    {"XnPostWcsVerdict", "XN_POST_WCS_MULTI_SLOT_SHIFT_PROGRAM_LEVEL", 5, 6},
     };
 
     /// 总登记的运行期视图（由同一份值清单展开，故与 kSpans 是**两份独立转写**：

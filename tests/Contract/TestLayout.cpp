@@ -52,6 +52,31 @@
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev6  **W300 单③**：`XnWfDispatchReq`（Plan/Workflow.h）——
+ *                    工序分派入口的请求体，**实测**其 x64 快照（sizeof /
+ *                    每个成员的 offsetof / alignof 全部由编译实测得出，非推算）：
+ *                    size 64 / align 8；structSize@0、part@4、strategy@8、op@16
+ *                    （`XnHandle` 宽 8 字节 ⇒ 占 16..23）、opts@24、common@32、
+ *                    arena@40、stock@48、out@56 ⇒ **无保留空洞、无尾洞**。
+ *                    同步补 `XN_CHECK_STRUCT_SIZE_HEAD` ＋ 逐对
+ *                    `XN_CHECK_FIELD_ORDER`（跨 ABI 恒成立）断言。
+ *      2026-10-23  rev5  **W300 单①/单②**：纳入 0.4.0 批新引入的 4 个带布局
+ *                    结构体并**实测**其 x64 快照（sizeof / 每个成员的 offsetof /
+ *                    alignof 全部由编译实测得出，非推算）：
+ *                    ① `XnPostWcsRow`（Post/Post.h）—— 逐档 WCS 对账表的一行：
+ *                       size 88 / align 8；structSize@0、slot@4、station@8、
+ *                       declared@12、literal@16、verdict@24、xnShiftKnown@28、
+ *                       xnShift@32、ctrlShiftKnown@56、ctrlShift@64；
+ *                    ② `XnMultiAxisProbeSample`（Strategy/MultiAxis.h）——
+ *                       size 48 / align 8；tip@0、axis@24；
+ *                    ③ `XnMultiAxisProbeRequest` —— size 40 / align 8；
+ *                       structSize@0、stride@4、nSamples@8、pad0@12、probe@16、
+ *                       user@24、samples@32；
+ *                    ④ `XnMultiAxisProbeResult` —— size 16 / align 4；
+ *                       structSize@0、nProbed@4、firstBadIndex@8、
+ *                       firstBadStatus@12。
+ *                    同步补 `XN_CHECK_STRUCT_SIZE_HEAD`（三个版本化结构体）与
+ *                    逐对 `XN_CHECK_FIELD_ORDER`（跨 ABI 恒成立）断言。
  *      2026-10-20  rev4  W111 / D-149（0.2.0 清单第 8 项后半）：`XnIkMoveSolve`
  *                    **末尾追加** `station`（逐刀位工位号；偏移 112、sizeof
  *                    112→120、对齐仍 8）⇒ 布局锚点同步（新增 `station` @112
@@ -308,6 +333,8 @@ XN_TEST(Layout, AbiPortable)
     XN_CHECK_STRUCT_SIZE_HEAD(XnModalState);
     XN_CHECK_STRUCT_SIZE_HEAD(XnMove);
     XN_CHECK_STRUCT_SIZE_HEAD(XnMultiAxisOpts);
+    XN_CHECK_STRUCT_SIZE_HEAD(XnMultiAxisProbeRequest);
+    XN_CHECK_STRUCT_SIZE_HEAD(XnMultiAxisProbeResult);
     XN_CHECK_STRUCT_SIZE_HEAD(XnNcBlock);
     XN_CHECK_STRUCT_SIZE_HEAD(XnNcCheckReport);
     XN_CHECK_STRUCT_SIZE_HEAD(XnNcCompareResult);
@@ -323,6 +350,7 @@ XN_TEST(Layout, AbiPortable)
     XN_CHECK_STRUCT_SIZE_HEAD(XnPocketOpts);
     XN_CHECK_STRUCT_SIZE_HEAD(XnPostOpts);
     XN_CHECK_STRUCT_SIZE_HEAD(XnPostResult);
+    XN_CHECK_STRUCT_SIZE_HEAD(XnPostWcsRow);
     XN_CHECK_STRUCT_SIZE_HEAD(XnPrepOpts);
     XN_CHECK_STRUCT_SIZE_HEAD(XnPrepReport);
     XN_CHECK_STRUCT_SIZE_HEAD(XnPrepStockCheck);
@@ -389,6 +417,7 @@ XN_TEST(Layout, AbiPortable)
     XN_CHECK_STRUCT_SIZE_HEAD(XnToolOpts);
     XN_CHECK_STRUCT_SIZE_HEAD(XnToolpathStats);
     XN_CHECK_STRUCT_SIZE_HEAD(XnTrochoidOpts);
+    XN_CHECK_STRUCT_SIZE_HEAD(XnWfDispatchReq);
     XN_CHECK_STRUCT_SIZE_HEAD(XnWfReport);
     XN_CHECK_STRUCT_SIZE_HEAD(XnZLevelOpts);
 
@@ -420,6 +449,38 @@ XN_TEST(Layout, AbiPortable)
     XN_CHECK_FIELD_ORDER(XnPostResult, text, bytes);
     XN_CHECK_FIELD_ORDER(XnDiagRecord, status, file);
     XN_CHECK_FIELD_ORDER(XnDiagRecord, msg, seq);
+
+    /* W300 单①：`XnPostWcsRow`（Post/Post.h）——逐档 WCS 对账表的一行。 */
+    XN_CHECK_FIELD_ORDER(XnPostWcsRow, structSize, slot);
+    XN_CHECK_FIELD_ORDER(XnPostWcsRow, slot, station);
+    XN_CHECK_FIELD_ORDER(XnPostWcsRow, station, declared);
+    XN_CHECK_FIELD_ORDER(XnPostWcsRow, declared, literal);
+    XN_CHECK_FIELD_ORDER(XnPostWcsRow, literal, verdict);
+    XN_CHECK_FIELD_ORDER(XnPostWcsRow, verdict, xnShiftKnown);
+    XN_CHECK_FIELD_ORDER(XnPostWcsRow, xnShiftKnown, xnShift);
+    XN_CHECK_FIELD_ORDER(XnPostWcsRow, xnShift, ctrlShiftKnown);
+    XN_CHECK_FIELD_ORDER(XnPostWcsRow, ctrlShiftKnown, ctrlShift);
+
+    /* W300 单②：级别 2 采样探测的三个结构体（Strategy/MultiAxis.h）。 */
+    XN_CHECK_FIELD_ORDER(XnMultiAxisProbeSample, tip, axis);
+    XN_CHECK_FIELD_ORDER(XnMultiAxisProbeRequest, structSize, stride);
+    XN_CHECK_FIELD_ORDER(XnMultiAxisProbeRequest, stride, nSamples);
+    XN_CHECK_FIELD_ORDER(XnMultiAxisProbeRequest, nSamples, pad0);
+    XN_CHECK_FIELD_ORDER(XnMultiAxisProbeRequest, pad0, probe);
+    XN_CHECK_FIELD_ORDER(XnMultiAxisProbeRequest, probe, user);
+    XN_CHECK_FIELD_ORDER(XnMultiAxisProbeRequest, user, samples);
+    XN_CHECK_FIELD_ORDER(XnMultiAxisProbeResult, structSize, nProbed);
+    XN_CHECK_FIELD_ORDER(XnMultiAxisProbeResult, nProbed, firstBadIndex);
+    XN_CHECK_FIELD_ORDER(XnMultiAxisProbeResult, firstBadIndex, firstBadStatus);
+    /* W300 单③：`XnWfDispatchReq`（Plan/Workflow.h）——工序分派入口的请求体。 */
+    XN_CHECK_FIELD_ORDER(XnWfDispatchReq, structSize, part);
+    XN_CHECK_FIELD_ORDER(XnWfDispatchReq, part, strategy);
+    XN_CHECK_FIELD_ORDER(XnWfDispatchReq, strategy, op);
+    XN_CHECK_FIELD_ORDER(XnWfDispatchReq, op, opts);
+    XN_CHECK_FIELD_ORDER(XnWfDispatchReq, opts, common);
+    XN_CHECK_FIELD_ORDER(XnWfDispatchReq, common, arena);
+    XN_CHECK_FIELD_ORDER(XnWfDispatchReq, arena, stock);
+    XN_CHECK_FIELD_ORDER(XnWfDispatchReq, stock, out);
 }
 
 // ── Core：底座层的结构体 ───────────────────────────────────────────────────
@@ -1379,6 +1440,35 @@ XN_TEST(Layout, Strategy)
     XN_CHECK_ALIGN(XnMultiAxisOpts, 8);
     XN_CHECK_NO_RESERVED_HOLE(XnMultiAxisOpts, pad0, fixedAxis);
 
+    /* XnMultiAxisProbeRequest（Strategy/MultiAxis.h） */
+    XN_CHECK_SIZE(XnMultiAxisProbeRequest, 40);
+    XN_CHECK_OFFSET(XnMultiAxisProbeRequest, structSize, 0);
+    XN_CHECK_OFFSET(XnMultiAxisProbeRequest, stride, 4);
+    XN_CHECK_OFFSET(XnMultiAxisProbeRequest, nSamples, 8);
+    XN_CHECK_OFFSET(XnMultiAxisProbeRequest, pad0, 12);
+    XN_CHECK_OFFSET(XnMultiAxisProbeRequest, probe, 16);
+    XN_CHECK_OFFSET(XnMultiAxisProbeRequest, user, 24);
+    XN_CHECK_OFFSET(XnMultiAxisProbeRequest, samples, 32);
+    XN_CHECK_ALIGN(XnMultiAxisProbeRequest, 8);
+    XN_CHECK_NO_RESERVED_HOLE(XnMultiAxisProbeRequest, pad0, probe);
+    XN_CHECK_NO_TAIL_HOLE(XnMultiAxisProbeRequest, samples);
+
+    /* XnMultiAxisProbeResult（Strategy/MultiAxis.h） */
+    XN_CHECK_SIZE(XnMultiAxisProbeResult, 16);
+    XN_CHECK_OFFSET(XnMultiAxisProbeResult, structSize, 0);
+    XN_CHECK_OFFSET(XnMultiAxisProbeResult, nProbed, 4);
+    XN_CHECK_OFFSET(XnMultiAxisProbeResult, firstBadIndex, 8);
+    XN_CHECK_OFFSET(XnMultiAxisProbeResult, firstBadStatus, 12);
+    XN_CHECK_ALIGN(XnMultiAxisProbeResult, 4);
+    XN_CHECK_NO_TAIL_HOLE(XnMultiAxisProbeResult, firstBadStatus);
+
+    /* XnMultiAxisProbeSample（Strategy/MultiAxis.h） */
+    XN_CHECK_SIZE(XnMultiAxisProbeSample, 48);
+    XN_CHECK_OFFSET(XnMultiAxisProbeSample, tip, 0);
+    XN_CHECK_OFFSET(XnMultiAxisProbeSample, axis, 24);
+    XN_CHECK_ALIGN(XnMultiAxisProbeSample, 8);
+    XN_CHECK_NO_TAIL_HOLE(XnMultiAxisProbeSample, axis);
+
     /* XnOpCondition（Plan/Workflow.h） */
     XN_CHECK_SIZE(XnOpCondition, 32);
     XN_CHECK_OFFSET(XnOpCondition, op, 0);
@@ -1712,6 +1802,20 @@ XN_TEST(Layout, Strategy)
     XN_CHECK_ALIGN(XnTrochoidOpts, 8);
 
     /* XnWfReport（Plan/Workflow.h） */
+    /* XnWfDispatchReq（Plan/Workflow.h） */
+    XN_CHECK_SIZE(XnWfDispatchReq, 64);
+    XN_CHECK_OFFSET(XnWfDispatchReq, structSize, 0);
+    XN_CHECK_OFFSET(XnWfDispatchReq, part, 4);
+    XN_CHECK_OFFSET(XnWfDispatchReq, strategy, 8);
+    XN_CHECK_OFFSET(XnWfDispatchReq, op, 16);
+    XN_CHECK_OFFSET(XnWfDispatchReq, opts, 24);
+    XN_CHECK_OFFSET(XnWfDispatchReq, common, 32);
+    XN_CHECK_OFFSET(XnWfDispatchReq, arena, 40);
+    XN_CHECK_OFFSET(XnWfDispatchReq, stock, 48);
+    XN_CHECK_OFFSET(XnWfDispatchReq, out, 56);
+    XN_CHECK_ALIGN(XnWfDispatchReq, 8);
+    XN_CHECK_NO_TAIL_HOLE(XnWfDispatchReq, out);
+
     XN_CHECK_SIZE(XnWfReport, 24);
     XN_CHECK_OFFSET(XnWfReport, structSize, 0);
     XN_CHECK_OFFSET(XnWfReport, nViolations, 4);
@@ -2817,6 +2921,22 @@ XN_TEST(Layout, Post)
     XN_CHECK_OFFSET(XnPostResult, bytes, 32);
     XN_CHECK_ALIGN(XnPostResult, 8);
     XN_CHECK_NO_RESERVED_HOLE(XnPostResult, nModalSaved, text);
+
+    /* XnPostWcsRow（Post/Post.h） */
+    XN_CHECK_SIZE(XnPostWcsRow, 88);
+    XN_CHECK_OFFSET(XnPostWcsRow, structSize, 0);
+    XN_CHECK_OFFSET(XnPostWcsRow, slot, 4);
+    XN_CHECK_OFFSET(XnPostWcsRow, station, 8);
+    XN_CHECK_OFFSET(XnPostWcsRow, declared, 12);
+    XN_CHECK_OFFSET(XnPostWcsRow, literal, 16);
+    XN_CHECK_OFFSET(XnPostWcsRow, verdict, 24);
+    XN_CHECK_OFFSET(XnPostWcsRow, xnShiftKnown, 28);
+    XN_CHECK_OFFSET(XnPostWcsRow, xnShift, 32);
+    XN_CHECK_OFFSET(XnPostWcsRow, ctrlShiftKnown, 56);
+    XN_CHECK_OFFSET(XnPostWcsRow, ctrlShift, 64);
+    XN_CHECK_ALIGN(XnPostWcsRow, 8);
+    XN_CHECK_NO_RESERVED_HOLE(XnPostWcsRow, ctrlShiftKnown, ctrlShift);
+    XN_CHECK_NO_TAIL_HOLE(XnPostWcsRow, ctrlShift);
 
     /* XnProject（IO/Project.h） */
     XN_CHECK_SIZE(XnProject, 192);

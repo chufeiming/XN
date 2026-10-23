@@ -41,6 +41,12 @@
  *  线程:   单线程（编译期常量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev3  **W300 单①**：**追加** `XN_EV_POST_WCS_VERDICT` 族
+ *                   （`XnPostWcsVerdict`，6 项，取值 0..5 稠密）⇒ **全量值清单
+ *                   = 105 个枚举 / 631 项**（rev2 的 104/625 已被本条追加过时）。
+ *                   **只追加**：既有族的值与顺序**一个未动** ⇒ 零布局变化。
+ *                   域分组与总登记同步**表尾追加** `postWcsVerdict`
+ *                   （POST 域；既有下标锚不漂移）。
  *      2026-10-21  rev2  **W113' / D-149**：两族各**追加一项**（既有项的值与顺序
  *                   一个未动 ⇒ 零布局变化）：`XN_EV_POST_EVENT` 族追加
  *                   `XN_EV_STATION = 12`；`XN_EV_NC_BLOCK_FLAG` 族追加
@@ -784,6 +790,15 @@
     X(XN_PROJPARAM_TEXT, 4) \
     X(XN_PROJPARAM_VEC3, 5) \
     X(XN_PROJPARAM_GEOMREF, 6)
+/* W300 单①（G54 逐工位 WCS 对账表）：头 `XN/Post/Post.h` rev6 的
+ * `XnPostWcsVerdict`（**表尾追加**，既有族一个未动）。 */
+#define XN_EV_POST_WCS_VERDICT(X) \
+    X(XN_POST_WCS_HOST_CHECK_REQUIRED, 0) \
+    X(XN_POST_WCS_CTRL_OFFSET_MUST_BE_ZERO, 1) \
+    X(XN_POST_WCS_CTRL_OFFSET_UNKNOWN, 2) \
+    X(XN_POST_WCS_NOT_DECLARED, 3) \
+    X(XN_POST_WCS_MULTI_SLOT_SHIFT_BAKED, 4) \
+    X(XN_POST_WCS_MULTI_SLOT_SHIFT_PROGRAM_LEVEL, 5)
 
 /* ── ② 域分组（用例归属；三个域并入既有用例，理由见 TestEnums.cpp 文件头）── */
 #define XN_ENUMS_CORE(X) \
@@ -899,7 +914,8 @@
     X(ncDiffKind, XnNcDiffKind, XN_EV_NC_DIFF_KIND) \
     X(ncOpKind, XnNcOpKind, XN_EV_NC_OP_KIND) \
     X(projectClass, XnProjectClass, XN_EV_PROJECT_CLASS) \
-    X(projectParamType, XnProjectParamType, XN_EV_PROJECT_PARAM_TYPE)
+    X(projectParamType, XnProjectParamType, XN_EV_PROJECT_PARAM_TYPE) \
+    X(postWcsVerdict, XnPostWcsVerdict, XN_EV_POST_WCS_VERDICT)
 
 /* ── ③ 总登记（锚表下标序：既有 25 个保持原下标，新枚举表尾追加）────────── */
 #define XN_ENUM_REGISTRY(X) \
@@ -1006,6 +1022,7 @@
     X(ncDiffKind, XnNcDiffKind, XN_EV_NC_DIFF_KIND) \
     X(ncOpKind, XnNcOpKind, XN_EV_NC_OP_KIND) \
     X(projectClass, XnProjectClass, XN_EV_PROJECT_CLASS) \
-    X(projectParamType, XnProjectParamType, XN_EV_PROJECT_PARAM_TYPE)
+    X(projectParamType, XnProjectParamType, XN_EV_PROJECT_PARAM_TYPE) \
+    X(postWcsVerdict, XnPostWcsVerdict, XN_EV_POST_WCS_VERDICT)
 
 #endif /* XN_TESTS_CONTRACT_ENUMREGISTRY_H */
