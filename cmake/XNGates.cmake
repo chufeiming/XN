@@ -117,6 +117,32 @@
 #      ★ **自测项**：与 `contract_check` / `structfloat` 同理 ⇒ 只注册主判据的话，
 #        判据一旦退化成「什么都不报」，主判据恒绿 ⇒ 门禁**假绿** ⇒ 二者缺一不可。
 #
+# 2026-10-23  rev6  （W300）**新增「GK 契约枚举/结构体覆盖门禁」两项门禁**
+#      ＋ **SCRIPT 解析放宽（仓库根相对路径）**。
+#      背景：`tests/Contract/scan_enums.py` 扫描公共头 `include/XN` 的全部枚举与
+#      带布局结构体，与契约测试登记表 `tests/Contract/EnumRegistry.h` 机械求差
+#      （**枚举即 ABI，漏一个即未冻结**）⇒ 但它此前**不在 CTest 里**（有判据、无门禁）
+#      ⇒ 且它的默认档是**信息性**的（列明细、不判红）⇒ 「**永远红的审计器＝没有牙齿**」
+#      与「**永远绿的审计器＝没有牙齿**」同型 ⇒ 组员已给它补了门禁档
+#      （`--gate --gate-baseline`：只对**新增**漏登记判红；rc=1 缺陷 / rc=3 环境），
+#      本波把它**接成 ctest 门禁** ⇒ 从此「新增枚举/结构体漏登记 ⇒ 门禁红」。
+#      ★ **为什么 SCRIPT 解析要放宽**：本文件的注册辅助函数此前把脚本路径钉死在
+#        `tools/` 下 ⇒ 而本工具住在 `tests/Contract/`（它的**主题**就是契约测试层）
+#        ⇒ 两条路：① 把它搬进 `tools/`；② 让注册函数支持**仓库根相对路径**。
+#        ★ 选 ②，理由是**搬家的代价被低估**：① 会把 `tests/` 下的 `.py` 拉进
+#          lint 的 `.py` 面（该面**只在 `tools/` 子树**）⇒ **立刻引爆存量违规**；
+#          ② 会让 `tools/gates/uncovered-files.txt` 类别⑪ 的登记**过期**
+#          （该文件一旦被覆盖 ⇒ 差集判据判红「登记条目已过期」）；③ 会动 `tools/`
+#          直属 `.py` 的扇出（plancheck L016 硬阈）⇒ ⇒ **三处联动** ⇒
+#          改注册面（一处）比搬家（三处）更省事、副作用更小。
+#        ⇒ 解析顺序**先 `tools/` 后仓库根** ⇒ 既有 29 个门禁块的路径语义**逐字不变**。
+#      ★ **无条件注册**（同 `ledger_refs`）：基线缺失时门禁**仍注册**，以 rc=3 显式
+#        SKIPPED 暴露，而不是静默消失；另有 `tools/gates/gatereg.py` 判据⑤核对基线
+#        文件**存在** ⇒ 同一缺失在注册表自检那里是**硬红** ⇒ 两层互补。
+#      ★ **自测项**：与 `contract_check` / `structfloat` / `ledger_refs` 同理 ⇒
+#        只注册主判据的话，判据一旦退化成「什么都不报」，主判据恒绿 ⇒ 门禁**假绿**
+#        ⇒ 二者缺一不可。
+#
 set(XN_TOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tools")
 
 # ── 门禁辅助函数 ────────────────────────────────────────────────────────────
@@ -126,7 +152,16 @@ function(xn_add_gate)
     if(NOT A_SCRIPT OR NOT A_NAME)
         message(FATAL_ERROR "xn_add_gate 缺少 NAME 或 SCRIPT")
     endif()
-    if(NOT EXISTS "${XN_TOOLS_DIR}/${A_SCRIPT}")
+    # ★ SCRIPT 解析顺序（rev6）：**先 `tools/` 下**（历史惯例：绝大多数门禁脚本
+    #   都在那里）**再仓库根下**（测试层脚本，如 `tests/Contract/scan_enums.py`）。
+    #   ⇒ 门禁脚本**可以住在自己的主题旁边**，不必先搬家到 `tools/`。
+    #   ⇒ 既有门禁块的路径语义**逐字不变**（它们的脚本都在 `tools/` 下 ⇒ 命中第一顺位）。
+    set(_script_path "${XN_TOOLS_DIR}/${A_SCRIPT}")
+    if(NOT EXISTS "${_script_path}"
+       AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${A_SCRIPT}")
+        set(_script_path "${CMAKE_CURRENT_SOURCE_DIR}/${A_SCRIPT}")
+    endif()
+    if(NOT EXISTS "${_script_path}")
         # 工具尚未落地时如实登记为"待实现"，而不是注册一个必然失败的 ctest 项
         # ——后者会让 `ctest` 永远红，反而掩盖真实回归。
         message(STATUS "XN 门禁 ${A_NAME}：工具 ${A_SCRIPT} 尚未落地，暂不注册 ctest 项")
@@ -140,7 +175,7 @@ function(xn_add_gate)
     endif()
 
     add_test(NAME ${_test_name}
-             COMMAND ${Python3_EXECUTABLE} "${XN_TOOLS_DIR}/${A_SCRIPT}" ${A_ARGS}
+             COMMAND ${Python3_EXECUTABLE} "${_script_path}" ${A_ARGS}
              WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
     set_tests_properties(${_test_name} PROPERTIES
@@ -503,6 +538,39 @@ xn_add_gate(
 #   configure 失败 ⇒ 反而掩盖真实原因）⇒ 这里必须先问 TEST 存不存在。
 if(TEST xn_gate_ledger_refs)
     set_tests_properties(xn_gate_ledger_refs PROPERTIES SKIP_RETURN_CODE 3)
+endif()
+
+# ── GK 契约枚举/结构体覆盖门禁（存量基线 ＋ strict；W300）────────────────────
+# ★ 语义见 `tests/Contract/scan_enums.py` 文件头：**只对新增漏登记判红**；
+#   基线内的存量漏登记只打印 ⇒ 门禁**不会**因为存量未清而恒红。
+#   采集面＝公共头 `include/XN` 里**已声明、而契约测试未登记**的枚举与带布局结构体
+#   ⇒ 「枚举即 ABI，漏一个即未冻结」这条纪律从此**有牙齿**。
+# ★ **两档退出码**：rc=1 ＝ 产品缺陷（新增漏登记 / 基线过期 / 基线格式问题 /
+#   **不可入基线的契约破损**：值不符 / 快照多出 / ODR / 解析缺口）；
+#   rc=3 ＝ 环境或前置未就绪（**基线缺失**）⇒ 本块配 `SKIP_RETURN_CODE 3`
+#   ⇒ ctest 侧显示为 **SKIPPED（非零）** ⇒ **绝不静默假绿**（纪律③）。
+# ★ **无条件注册**（同 `ledger_refs`）：门禁「不见了」比「门禁红了」更危险
+#   （台账 6520 / D-161 ②）⇒ 基线缺失时门禁**仍注册**，以 rc=3 显式暴露。
+# ★ **SCRIPT 住在 `tests/Contract/`**（rev6 的 SCRIPT 解析放宽）⇒ 本工具的**主题**
+#   就是契约测试层 ⇒ 住在主题旁边，不必搬进 `tools/`（理由见 rev6 记录）。
+xn_add_gate(
+    NAME    scan_enums
+    SCRIPT  tests/Contract/scan_enums.py
+    TEST    xn_gate_scan_enums
+    ARGS    --gate --root "${CMAKE_CURRENT_SOURCE_DIR}"
+            --gate-baseline "${CMAKE_CURRENT_SOURCE_DIR}/tests/Contract/enum-coverage-baseline.txt")
+
+# ★ **自测项**：与 `contract_check` / `structfloat` / `ledger_refs` 同理 ⇒
+#   只注册主判据的话，判据一旦退化成「什么都不报」，主判据恒绿 ⇒ 门禁**假绿**
+#   ⇒ 二者缺一不可。
+xn_add_gate(
+    NAME    scan_enums_selftest
+    SCRIPT  tests/Contract/scan_enums.py
+    TEST    xn_gate_scan_enums_selftest
+    ARGS    --selftest)
+
+if(TEST xn_gate_scan_enums)
+    set_tests_properties(xn_gate_scan_enums PROPERTIES SKIP_RETURN_CODE 3)
 endif()
 
 # ── 汇总未落地门禁 ──────────────────────────────────────────────────────────

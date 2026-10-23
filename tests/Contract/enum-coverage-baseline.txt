@@ -1,0 +1,50 @@
+# XN 契约枚举覆盖 · 门禁存量基线
+#
+# ★ **本文件由工具自举生成**（tests/Contract/scan_enums.py --write-gate-baseline）
+#   ⇒ **不得手写**（手写豁免会掩盖真问题）。
+#   采集范围：公共头 `include/XN` 里**已声明、而契约测试未登记**的枚举与
+#   **带布局结构体**（即「枚举即 ABI、漏一个即未冻结」的**未冻结债务**）。
+#   ★ 本基线是**存量债务快照**，**不是允许清单** ⇒ 每一行都须能在
+#   **pristine HEAD 上复现** ⇒ **新增漏登记不得洗进基线**。
+#
+# ── 格式（六段，缺一即判红）────────────────────────────────────────
+#   ENUMCOV | <类别> | <类型名> | <理由> | <登记轮次> | <负责人>
+#   **一行一条，不得折行**。理由 / 轮次 / 负责人三项缺一即判红。
+#   类别只接受 MISSING_ENUM（漏登记的枚举）/ MISSING_STRUCT（漏登记的
+#   带布局结构体）；其余类别（值不符 / ODR / 解析缺口 …）属**契约破损**
+#   ⇒ **恒判红**，不可入基线。
+#
+# ── 纪律 ────────────────────────────────────────────────────────────
+#   ① **新增即红**：不在本文件里的漏登记 ⇒ 门禁判红（rc=1）并**点名**；
+#   ② **存量只减不增**：本文件中**已不再命中**的条目 ⇒ 门禁判红（rc=1）
+#      并提示重采（**不自动清掉**：判定模式改仓库违反只读不变量，且
+#      静默清掉会掩盖「基线已过期」这一事实）；
+#   ③ **基线缺失 ⇒ rc=3**（环境档；ctest 显式 SKIPPED，绝不静默假绿）。
+
+ENUMCOV | MISSING_ENUM | XnDefeatVerdict | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_ENUM | XnGeomOpsClass | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_ENUM | XnGeomOpsContourMode | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_ENUM | XnGeomOpsPolyOp | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_ENUM | XnHelixFail | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_ENUM | XnXRefKind | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnDefeatLogEntry | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnGeomOpsContour | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnGeomOpsContourReq | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnGeomOpsCut | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnGeomOpsFaceMetric | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnGeomOpsFrame | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnGeomOpsNear | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnGeomOpsPoly | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnGougeStation | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnGougeStationResult | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnMachineOverride | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnNcBlockInfo | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnOpPathPair | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnSimStationTime | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnSimStationsReq | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnSpeedIn | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnSpeedOut | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnStationGap | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnStationPlanEntry | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnStepOpts | 存量基线（工具自举生成） | W300 | 契约组
+ENUMCOV | MISSING_STRUCT | XnXRef | 存量基线（工具自举生成） | W300 | 契约组

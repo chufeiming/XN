@@ -24,7 +24,9 @@
  *        ② `xn_add_gate(` 块数 == 期望清单 `GATE` 条数；
  *        ③ 逐项比对（按 **TEST 名**）：期望有而实际无 ⇒ 红（门禁不见了）；
  *           实际有而期望无 ⇒ 红（未登记的门禁）；同名但 SCRIPT/NAME 不同 ⇒ 红；
- *        ④ 每个门禁的 `SCRIPT` 文件**真的存在**（`<root>/tools/<SCRIPT>`）；
+ *        ④ 每个门禁的 `SCRIPT` 文件**真的存在**（**先**查 `<root>/tools/<SCRIPT>`、
+ *           **再**查 `<root>/<SCRIPT>` —— 与 `cmake/XNGates.cmake` 的
+ *           `xn_add_gate` **逐字同序**：门禁脚本可住在自己的主题旁边）；
  *        ⑤ 每个期望基线文件**真的存在**（`<root>/<路径>`）；
  *        ⑥ **基线变量解析一致**：从 `CMakeLists.txt` 解析 `XN_ABI_BASELINE` /
  *           `XN_BENCH_BASELINE`，展开后必须指向期望清单登记的那个文件。
@@ -59,6 +61,15 @@
  *                   ⇒ 00 篇/工具自述的**规定处置**就是「须建聚合子目录」
  *                   ⇒ 本工具与同批新工具一并置于 `tools/gates/`（**不动他人文件、
  *                   不放宽任何判据**；`tools/` 直属 .py 仍为 11 个）。
+ *      2026-10-23  rev2  （W300）**判据④ 支持「仓库根相对路径」的门禁脚本**
+ *                   ＋ **新增自测 ⑪⑫**。
+ *                   背景：`cmake/XNGates.cmake` 的注册辅助函数本波起支持**先
+ *                   `tools/`、再仓库根**的两顺位解析（理由见该文件 rev6 记录）⇒
+ *                   本工具的判据④ **必须同序**，否则会出现「门禁实际注册了、
+ *                   注册表自检却判它脚本缺失」的**假红**（两处口径不一致）。
+ *                   ⇒ ⑪ 正例（脚本住仓库根下 ⇒ 绿）＋ ⑫ 反例（两处都没有 ⇒ 红）
+ *                   ⇒ ⑪⑫ 是**严格对照组**（同一份 cmake、同一份期望清单，
+ *                   唯一差别＝那个脚本文件在不在）⇒ 差异只能归因于该文件。
  *==============================================================================
 """
 
@@ -421,15 +432,22 @@ def check(root: Path, gates_path: Path, expect_path: Path) -> Dict[str, object]:
                          f"不同名（仅提示）")
 
     # ④ SCRIPT 文件存在
+    #   ★ 解析顺序与 `cmake/XNGates.cmake` 的 `xn_add_gate` **逐字一致**：
+    #   **先 `<root>/tools/<SCRIPT>`，再 `<root>/<SCRIPT>`** ⇒ 门禁脚本可以住在
+    #   自己的主题旁边（如 `tests/Contract/scan_enums.py`）而不必搬进 `tools/`。
+    #   ⇒ 两处都找不到 ⇒ 判红（与 `xn_add_gate` 的 NOT EXISTS 分支同一条洞）。
     for gate in gates:
         if not gate.script:
             continue
-        script_path = root / "tools" / gate.script
-        if not script_path.is_file():
-            violations.append(f"**门禁脚本缺失**：`{gate.test}` 的 SCRIPT "
-                              f"`{gate.script}` 在 {script_path.as_posix()} 不存在"
-                              f" ⇒ 该门禁会被 `xn_add_gate` 的 NOT EXISTS 分支"
-                              f"**静默摘除**")
+        p_tools = root / "tools" / gate.script
+        p_root = root / gate.script
+        if p_tools.is_file() or p_root.is_file():
+            continue
+        violations.append(f"**门禁脚本缺失**：`{gate.test}` 的 SCRIPT "
+                          f"`{gate.script}` 在 {p_tools.as_posix()} 与 "
+                          f"{p_root.as_posix()} **都不存在**"
+                          f" ⇒ 该门禁会被 `xn_add_gate` 的 NOT EXISTS 分支"
+                          f"**静默摘除**")
 
     # ⑤ 基线文件存在
     for entry in exp_bases:
@@ -570,14 +588,52 @@ COUNT | 2 | 2 | 2
 """
 
 
+# ★ W300：门禁脚本**住在仓库根下**（住在自己的主题旁边，如
+#   `tests/Contract/scan_enums.py`）⇒ 判据④ 的**两顺位解析**
+#   （先 `tools/`、再仓库根）必须认它 ⇒ 下面这对夹具是 ⑪⑫ 的**对照组**。
+_ST_ROOT_SCRIPT = "tests/Contract/scan_enums.py"
+
+SELFTEST_GATES_CMAKE_ROOT_SCRIPT = """\
+set(XN_TOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tools")
+
+xn_add_gate(
+    NAME    depscan
+    SCRIPT  depscan.py
+    TEST    xn_gate_depscan
+    ARGS    --root "${CMAKE_CURRENT_SOURCE_DIR}")
+
+xn_add_gate(
+    NAME    scan_enums
+    SCRIPT  tests/Contract/scan_enums.py
+    TEST    xn_gate_scan_enums
+    ARGS    --gate --root "${CMAKE_CURRENT_SOURCE_DIR}")
+"""
+
+# ★ 基线路径**由夹具常量派生**（`_ST_ABI_BASELINE` / `_ST_BENCH_BASELINE`）⇒
+#   **不写死任何版本字面量** ⇒ 版本演进后本夹具恒成立。
+SELFTEST_EXPECT_ROOT_SCRIPT = f"""\
+# XN 门禁注册表冻结清单（自测夹具：含住在仓库根下的门禁脚本）
+GATE | xn_gate_depscan | depscan.py | G4 依赖只向下 | W240 | 测试
+GATE | xn_gate_scan_enums | tests/Contract/scan_enums.py | GK 契约枚举覆盖门禁 | W300 | 测试
+BASELINE | {_ST_ABI_BASELINE} | G5 的 ABI 基线 | W240 | 测试
+BASELINE | {_ST_BENCH_BASELINE} | G6 的性能基线 | W240 | 测试
+COUNT | 2 | 2 | 2
+"""
+
+
 def _make_fixture(root: Path, *, gates_cmake: str = SELFTEST_GATES_CMAKE,
                   expect: str = SELFTEST_EXPECT,
                   cmake_lists: str = SELFTEST_CMAKE_LISTS,
                   scripts: Sequence[str] = ("depscan.py", "abi.py"),
+                  root_scripts: Sequence[str] = (),
                   baselines: Sequence[str] = (_ST_ABI_BASELINE,
                                               _ST_BENCH_BASELINE)
                   ) -> Tuple[Path, Path]:
-    """造一棵合成树（临时目录用）⇒ (gates 路径, expect 路径)。"""
+    """造一棵合成树（临时目录用）⇒ (gates 路径, expect 路径)。
+
+    ★ `root_scripts`：造**住在仓库根下**的门禁脚本（如 `tests/Contract/xxx.py`）
+      —— 用于钉住判据④ 的**两顺位解析**（先 `tools/`、再仓库根）。
+    """
     (root / "cmake").mkdir(parents=True, exist_ok=True)
     (root / "tools").mkdir(parents=True, exist_ok=True)
     gates = root / "cmake" / "XNGates.cmake"
@@ -587,6 +643,10 @@ def _make_fixture(root: Path, *, gates_cmake: str = SELFTEST_GATES_CMAKE,
     (root / "CMakeLists.txt").write_text(cmake_lists, encoding="utf-8")
     for s in scripts:
         (root / "tools" / s).write_text("# selftest fixture\n", encoding="utf-8")
+    for s in root_scripts:
+        p = root / s
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("# selftest fixture\n", encoding="utf-8")
     for b in baselines:
         p = root / b
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -601,7 +661,11 @@ def selftest() -> int:
     ③ 期望清单多一条 ⇒ 红；④ 门禁脚本文件缺失 ⇒ 红；⑤ 基线文件缺失 ⇒ 红；
     ⑥ 从 cmake 文件里删掉一个注册块 ⇒ 红；⑦ 基线文件改名（变量指向新名）
     ⇒ 红（这正是「G5 静默消失」那条洞）；⑧ 期望清单格式坏 ⇒ 红；
-    ⑨ COUNT 行过期 ⇒ 红；⑩ COUNT 行缺失 ⇒ 红。
+    ⑨ COUNT 行过期 ⇒ 红；⑩ COUNT 行缺失 ⇒ 红；
+    ⑪ **门禁脚本住在仓库根下**（如 `tests/Contract/scan_enums.py`）⇒ 绿
+    （判据④ 的**两顺位解析**：先 `tools/`、再仓库根 —— 与 `cmake/XNGates.cmake`
+    的 `xn_add_gate` **逐字同序**）；⑫ 该脚本**两处都不存在** ⇒ 红
+    （⑪ 与 ⑫ 是**严格对照组**：同一份 cmake、同一份期望清单，唯一差别＝文件在不在）。
 
     ★ W300：**每个「把夹具改坏」的变异都要过 `mut()` 这道关** ——
     变异若退化成恒等（改坏之后与改坏之前逐字相同），那条反例其实**还是正例**
@@ -759,11 +823,43 @@ def selftest() -> int:
             and any("COUNT" in v for v in res10["violation_list"]),
             f"实得 {res10['violations']} 条违规：{res10['violation_list']}")
 
+        # ⑪ ★ W300：门禁脚本**住在仓库根下**（如 `tests/Contract/scan_enums.py`）
+        #    ⇒ 判据④ 的**两顺位解析**（先 `tools/`、再仓库根）必须认它 ⇒ 绿。
+        #    ★ 与 ⑫ 是**严格对照组**：两块用**同一份** cmake 与**同一份**期望清单，
+        #      **唯一差别**＝那个脚本文件在不在 ⇒ ⇒ 两者的差异只能归因于该文件。
+        r11 = base / "root_script"
+        g11, e11 = _make_fixture(r11,
+                                 gates_cmake=SELFTEST_GATES_CMAKE_ROOT_SCRIPT,
+                                 expect=SELFTEST_EXPECT_ROOT_SCRIPT,
+                                 scripts=("depscan.py",),
+                                 root_scripts=(_ST_ROOT_SCRIPT,))
+        res11 = check(r11, g11, e11)
+        chk("⑪ 门禁脚本住在仓库根下 ⇒ 绿（正例）",
+            res11["violations"] == 0,
+            f"实得 {res11['violations']} 条违规：{res11['violation_list']}")
+
+        # ⑫ ★ W300：同一个脚本**两处都不存在** ⇒ 红（点名「门禁脚本缺失」）
+        r12 = base / "root_script_missing"
+        g12, e12 = _make_fixture(r12,
+                                 gates_cmake=SELFTEST_GATES_CMAKE_ROOT_SCRIPT,
+                                 expect=SELFTEST_EXPECT_ROOT_SCRIPT,
+                                 scripts=("depscan.py",))
+        # 变异有效性断言：**文件确实不在**（否则 ⑫ 与 ⑪ 同形 ⇒ ⑫ 退化成正例 ⇒ 假绿）
+        chk("变异有效性：⑫ 的门禁脚本文件**确实不在**",
+            not (r12 / _ST_ROOT_SCRIPT).exists()
+            and (r11 / _ST_ROOT_SCRIPT).is_file(),
+            "⑪ 与 ⑫ 的唯一差别必须是该脚本文件的存在性")
+        res12 = check(r12, g12, e12)
+        chk("⑫ 门禁脚本两处都不存在 ⇒ 红（反例）",
+            res12["violations"] > 0
+            and any("门禁脚本缺失" in v for v in res12["violation_list"]),
+            f"实得 {res12['violations']} 条违规：{res12['violation_list']}")
+
     if bad:
         print(f"selftest FAILED: {bad} 项失败")
         return 1
-    print("selftest OK: 门禁注册表判据 10 组正反例全部命中预期"
-          "（正例 1 + 反例 9）")
+    print(f"selftest OK: 门禁注册表判据 12 组正反例全部命中预期"
+          "（正例 2 + 反例 10）")
     return 0
 
 

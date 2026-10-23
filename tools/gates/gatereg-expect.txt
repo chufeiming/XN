@@ -68,6 +68,8 @@ GATE | xn_gate_coverage | gates/coverage.py | GI 静态门禁覆盖面核对（�
 GATE | xn_gate_coverage_selftest | gates/coverage.py | GI 覆盖面核对判据的鉴别力护栏（含阳性对照） | W272 | 工具组
 GATE | xn_gate_ledger_refs | ledger_refs.py | GJ 台账引用体检（存量基线 ＋ strict；新增失效判红并点名） | W285 | 工具组
 GATE | xn_gate_ledger_refs_selftest | ledger_refs.py | GJ 台账引用体检门禁判据的鉴别力护栏（含阳性对照） | W285 | 工具组
+GATE | xn_gate_scan_enums | tests/Contract/scan_enums.py | GK 契约枚举/结构体覆盖（存量基线 ＋ strict；新增漏登记判红并点名） | W300 | 工具组
+GATE | xn_gate_scan_enums_selftest | tests/Contract/scan_enums.py | GK 契约枚举覆盖门禁判据的鉴别力护栏（含阳性对照） | W300 | 工具组
 #
 # ── 增量登记（W256）────────────────────────────────────────────────────────────
 #   2026-10-23（W256）：新增 **1** 条 GATE（`xn_gate_output_baseline_selftest`）
@@ -105,11 +107,34 @@ GATE | xn_gate_ledger_refs_selftest | ledger_refs.py | GJ 台账引用体检门�
 #   ⚠️ **本波的门禁是「无条件注册」** ⇒ **不**进 `tools/gates/gateitems-expect.txt`
 #      的条件登记（那是对**条件注册**块的要求）⇒ **`gateitems-expect.txt` 无需改动**。
 #
-# ── 基线文件清单（3 条；被门禁当作「不注册」条件的文件必须在此登记）──────────
+# ── 增量登记（W300）────────────────────────────────────────────────────────────
+#   2026-10-23（W300）：新增 **2** 条 GATE ＋ **1** 条 BASELINE ⇒ 门禁块清单由
+#   **29** 条增至 **31** 条，BASELINE 清单由 **3** 条增至 **4** 条。
+#   ① `xn_gate_scan_enums`：契约枚举/结构体覆盖门禁（**存量基线 ＋ strict**）——
+#      采集面＝公共头 `include/XN` 里**已声明、而契约测试未登记**的枚举与带布局
+#      结构体（**枚举即 ABI，漏一个即未冻结**）⇒ 基线内的存量漏登记**不判红但要
+#      打印**，**新增**漏登记 ⇒ rc=1 且**点名**；基线缺失 ⇒ rc=3（ctest 侧
+#      `SKIP_RETURN_CODE 3` ⇒ 显式 SKIPPED）。
+#   ② `xn_gate_scan_enums_selftest`：上一项的**鉴别力护栏**（含阳性对照）。
+#   ③ BASELINE `tests/Contract/enum-coverage-baseline.txt`：该门禁**依赖**的存量
+#      基线（**工具自举生成**，不得手写）⇒ 改名 / 缺失 ⇒ 本清单判据⑤**判红**。
+#   ★ **SCRIPT 路径变了**：本波起 `cmake/XNGates.cmake` 的注册辅助函数支持
+#     **仓库根相对路径**（先 `tools/`、再仓库根）⇒ GK 的 SCRIPT 住在
+#     `tests/Contract/`（**它自己的主题旁边**）⇒ ⇒ 判据④ 与注册函数**同序**
+#     （`tools/gates/gatereg.py` rev2 同步放宽，并新增自测 ⑪⑫ 钉住）。
+#   ⚠️ **本波的门禁仍是「无条件注册」** ⇒ **不**进 `tools/gates/gateitems-expect.txt`
+#      的条件登记 ⇒ **`gateitems-expect.txt` 无需改动**。
+#
+# ── 基线文件清单（4 条；被门禁当作「不注册」条件的文件必须在此登记）──────────
+#   ★ W300 补登：GK 的存量基线 `tests/Contract/enum-coverage-baseline.txt`
+#     （**工具自举生成**，不得手写）—— 与 GK 门禁**无条件注册**并存：
+#     门禁**仍注册**，基线缺失时以 rc=3 显式 SKIPPED；而本清单判据⑤核对文件
+#     **存在** ⇒ 同一缺失在注册表自检那里是**硬红** ⇒ 两层互补，不会只靠 SKIP 放行。
 BASELINE | docs/ABI/XN_0.3.0-abi.txt | G5 的 ABI 快照基线（改名即判红） | W240 | 工具组
 BASELINE | docs/BENCH/baseline-medium.json | G6 的性能基线（改名即判红） | W240 | 工具组
 BASELINE | docs/LEDGER/ledger-refs-baseline.txt | GJ 台账引用体检门禁的存量基线（改名即判红；缺失即 rc=3 显式 SKIPPED） | W285 | 工具组
+BASELINE | tests/Contract/enum-coverage-baseline.txt | GK 契约枚举覆盖门禁的存量基线（改名即判红；缺失即 rc=3 显式 SKIPPED） | W300 | 工具组
 #
 # ── 表头数字（机器可核；`gatereg.py` 逐次比对 ⇒ 对不上即判红）────────────────
 #   格式：COUNT | <门禁块数> | <GATE 条数> | <BASELINE 条数>
-COUNT | 29 | 29 | 3
+COUNT | 31 | 31 | 4
