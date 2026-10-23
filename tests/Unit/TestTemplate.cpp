@@ -42,16 +42,40 @@
  *           XN/Machine/Machine.h、XN/Motion/Toolpath.h、XN/Plan/Batch.h、
  *           XN/Plan/Probe.h、XN/Plan/Template.h、XN/Plan/Workflow.h、
  *           XN/Setup/Setup.h、XN/Setup/StockQuery.h、XN/Strategy/Strategy.h、
- *           XN/Strategy/ZLevel.h、XN/Tool/Tool.h
+ *           XN/Strategy/Rest.h、XN/Strategy/ZLevel.h、XN/Tool/Tool.h
  *  导出:   用例 Unit.TemplateConstraintSemantics
  *  不变量: 值覆盖不产生约束；区间覆盖逐层取交集；越界报错不钳位；
  *          声明层不携带约束；结构体入参的浮点字段非有限 ⇒ 拒绝；
  *          参数表的 `defVal` / `minVal` / `maxVal` 非有限 ⇒ 拒绝（读点自守）；
  *          **工位缺口对账**：报出的 `station` 是**计划工位号**（**不是**标记出现序）；
- *          **缺口为零是合法结果**；失败路径不改写调用方出参（`XN_OVERFLOW` 除外）
+ *          **缺口为零是合法结果**；失败路径不改写调用方出参（`XN_OVERFLOW` 除外）；
+ *          **零差异的 diff 不触碰差异数组**（`items` 为空 ⇒ 不得解引用 —— D-272）；
+ *          **diff 的键序按参数键名字典序**；**序列化的键序固定 / 定点 6 位 /
+ *          负零归一**
  *  线程:   单线程（测试工具；模板注册表为引擎级共享，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev9  W3：**栈帧收敛波（`src/Plan/Template.cpp` rev8）的回归**
+ *                    ＋ **D-272 内存安全缺陷的锁死**（**并入既有用例**
+ *                    `Unit.TemplateConstraintSemantics`，**未新增用例名**——用例
+ *                    清单在 `tests/Framework/TestMain.cpp`（不在本组路权））：
+ *                    ① **无差异回归**（**D-272**）：`XnTemplate_Diff(child, child,
+ *                    &ctx, arena, &diff)`（**ctx 合法** ⇒ 不再被 `XN_BAD_PARAM`
+ *                    提前挡掉）⇒ 必须**不崩溃**、`XN_OK`、`nItems == 0`、
+ *                    `nSame == 解析出的项数`、`items` 为**空**。★ **突变体自证
+ *                    （实测）**：在**独立副本**里撤掉该修复（把落笔挪回「未变化」
+ *                    判定之前）⇒ 本用例**进程崩溃** ⇒ 缺陷确实被本用例锁住。
+ *                    ② **多键 diff**：**同一策略** ⇒ `XN_DIFF_CHANGED`（改值 /
+ *                    新增声明 / 未声明 三类来源标识逐条核对 + 键序字典序）；
+ *                    **两侧绑定不同策略**（`zl_*` vs `rs_*`，键集合互斥）⇒
+ *                    `XN_DIFF_ADDED` / `XN_DIFF_REMOVED` **可达**（**同一策略
+ *                    下不可达**：解析结果覆盖参数表**每一个**参数 ⇒ 键集合相同）
+ *                    ⇒ 逐条核对 `kind` / `oldV` / `newV` / `paramKey` 顺序。
+ *                    ③ **`XN_SERMODE_RESOLVED` 成功例**（此前全仓零覆盖）：抬头
+ *                    五行、每参数一行、**键序严格递增**、**确定性**（两次逐字节
+ *                    相同）、`OWN` 与 `RESOLVED` **可分**（`src=` / `origin=`）、
+ *                    **负零归一为 `0.000000`**。
+ *                    **既有断言一条未改**。
  *      2026-10-21  rev8  W152：并入**只读对账入口** `XnWorkflow_ReportStationGaps`
  *                    的断言（**并入既有用例**，不新增用例名 —— L016 硬阈 12 已满）：
  *                    **口径与门面同源**（缺口记录的工位号 / 第一道参与工序下标与
@@ -125,6 +149,7 @@
 #include "XN/Setup/Setup.h"
 #include "XN/Setup/StockQuery.h"
 #include "XN/Strategy/Strategy.h"
+#include "XN/Strategy/Rest.h"
 #include "XN/Strategy/ZLevel.h"
 #include "XN/Tool/Tool.h"
 
@@ -1673,6 +1698,375 @@ XN_TEST(Unit, TemplateConstraintSemantics)
             XN_CHECK_STATUS_EQ(XnWorkflow_ReportStationGaps(fx.id, reqOne, 3, buf, 4, &nStale),
                                XN_STALE_HANDLE);
             XN_CHECK_EQ(nStale, -1);
+        }
+    }
+
+    /* ── W3 ⑴：`XnTemplate_Diff` 的**无差异回归**（锁死 D-272 的空指针写） ──────
+     *
+     * **缺陷史**（`src/Plan/Template.cpp` rev5 的缺陷修复 / D-272）：两个模板
+     *   **完全相同** ⇒ `nDiff == 0` ⇒ `items` **未分配（NULL）**；而旧写法
+     *   **先取 `items[w]` 的引用再判「未变化」** ⇒ **经空指针写** ⇒ **段错误**。
+     *   ⇒ 修复：「未变化」的判定**前移到任何 `items` 解引用之前**（两侧都在且
+     *   值相同 ⇒ 不进差异数组 ⇒ **不碰 `items`**）。
+     * **为什么既有断言没抓到**：既有那段 `XnTemplate_Diff(child, child,
+     *   &badCtx, arena, &diff)` **只因 `badCtx` 的 `stockDim` 非法而提前返回
+     *   `XN_BAD_PARAM`** ⇒ **压根没走到差异数组那一段** ⇒ **ctx 合法时同一
+     *   调用必崩**。
+     * **本段的判据**：`ctx` **合法** + **同一模板对自身** ⇒ 必须**不崩溃**
+     *   （崩溃 ⇒ 进程死 ⇒ ctest 判红 ⇒ 缺陷不可回归），且 `XN_OK` /
+     *   `nItems == 0` / `nSame == 解析出的项数` / `items` 为**空**。
+     * **契约依据**：公共头 `include/XN/Plan/Template.h` 的 `XnDiff`（`nItems` =
+     *   差异条数；`nSame` = 未变化项数；`items` = 差异数组（借用视图，随 Arena））。
+     */
+    {
+        XnDiff* diff = nullptr;
+        XN_CHECK_STATUS(XnTemplate_Diff(child, child, &ctx, arena, &diff));
+        XN_REQUIRE_TRUE(diff != nullptr);
+        XN_CHECK_EQ(diff->structSize, static_cast<long long>(sizeof(XnDiff)));
+        /* **零差异**（同一模板对自身 ⇒ 解析结果逐项相同）。 */
+        XN_CHECK_EQ(diff->nItems, 0);
+        /* **未变化项数 == 解析出的项数**：解析结果覆盖策略的**每一个**参数、
+         *   恰好一条记录 ⇒ 项数 = 策略参数表长度（`nParams`）。 */
+        XN_CHECK_EQ(diff->nSame, nParams);
+        /* **零差异 ⇒ 差异数组未被分配（空指针）⇒ 不得被解引用**。
+         *   ★ 本条是缺陷的**直接观测面**：修复前此处是**经空指针写** ⇒ 段错误。
+         *   （公共头只把 `items` 描述为"差异数组（借用视图）"，未规定零差异时
+         *   的形态；本断言锁住实现当前给出的"**零差异 ⇒ 不分配**"形态。）*/
+        XN_CHECK_TRUE(diff->items == nullptr);
+    }
+
+    /* ── W3 ⑵：`XnTemplate_Diff` 的**多键例**（改值 / 新增 / 删除 / 键序） ──────
+     *
+     * **契约依据**（公共头 `include/XN/Plan/Template.h` 的 `XnTemplate_Diff`
+     *   与 `XnDiffItem`）：
+     *   · "比较的是**解析后的有效值**（含继承），不是两边的声明列表"；
+     *   · `XnDiffKind`：`XN_DIFF_ADDED`（**右侧有、左侧无**）/
+     *     `XN_DIFF_REMOVED`（**左侧有、右侧无**）/ `XN_DIFF_CHANGED`
+     *     （**两侧都有但值不同**）；
+     *   · `XnDiffItem`：`oldV`（`ADDED` 时无意义）/ `newV`（`REMOVED` 时无意义）
+     *     / `oldOrigin` / `newOrigin`（来源标识；借用视图；可空）。
+     *   · 键序：规范化契约"**键序固定（按参数键名字典序）**"。
+     * ★ **可观测性前提**：解析结果覆盖策略参数表的**每一个**参数 ⇒ 同一策略
+     *   绑定的两个模板**键集合相同** ⇒ **`ADDED` / `REMOVED` 不可达** ⇒
+     *   要覆盖"新增 / 删除"必须让两侧**绑定不同策略**（本段用 ZLevel `zl_*`
+     *   与 Rest `rs_*`——两族键名前缀不同 ⇒ 键集合**互斥**）。
+     */
+    {
+        /* ── ⑵-a **同一策略**（ZLevel）：改值 + 未变化 ⇒ `XN_DIFF_CHANGED` ──── */
+        XnTemplateOpts leftOpts = BaseTemplateOpts("w3_diff_left", nullptr);
+        XnHandle tplL = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnTemplate_Create(fx.id, &leftOpts, &tplL));
+        XnOverride ovStepdown = BaseOverride(XN_OVR_VALUE, "zl_stepdown", 1.0, 0.0);
+        XN_CHECK_STATUS(XnTemplate_SetOverride(tplL, &ovStepdown));
+        XnOverride ovStepover = BaseOverride(XN_OVR_VALUE, "zl_stepover", 2.0, 0.0);
+        XN_CHECK_STATUS(XnTemplate_SetOverride(tplL, &ovStepover));
+        XnOverride ovCutangle = BaseOverride(XN_OVR_VALUE, "zl_cutangle", 3.0, 0.0);
+        XN_CHECK_STATUS(XnTemplate_SetOverride(tplL, &ovCutangle));
+
+        XnTemplateOpts rightOpts = BaseTemplateOpts("w3_diff_right", nullptr);
+        XnHandle tplR = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnTemplate_Create(fx.id, &rightOpts, &tplR));
+        XnOverride ovStepdown2 = BaseOverride(XN_OVR_VALUE, "zl_stepdown", 1.5, 0.0);
+        XN_CHECK_STATUS(XnTemplate_SetOverride(tplR, &ovStepdown2));
+        XnOverride ovCutangle2 = BaseOverride(XN_OVR_VALUE, "zl_cutangle", 3.0, 0.0);
+        XN_CHECK_STATUS(XnTemplate_SetOverride(tplR, &ovCutangle2));
+        XnOverride ovRampangle = BaseOverride(XN_OVR_VALUE, "zl_rampangle", 4.0, 0.0);
+        XN_CHECK_STATUS(XnTemplate_SetOverride(tplR, &ovRampangle));
+
+        XnDiff* diffSame = nullptr;
+        XN_CHECK_STATUS(XnTemplate_Diff(tplL, tplR, &ctx, arena, &diffSame));
+        XN_REQUIRE_TRUE(diffSame != nullptr);
+        /* **三条变更**（zl_stepdown / zl_rampangle / zl_stepover）、其余未变。 */
+        XN_CHECK_EQ(diffSame->nItems, 3);
+        XN_CHECK_EQ(diffSame->nSame, nParams - 3);
+        XN_REQUIRE_TRUE(diffSame->items != nullptr);
+        /* **键序**：差异数组按参数键名**字典序**。 */
+        XN_CHECK_TRUE(strcmp(diffSame->items[0].paramKey, "zl_rampangle") == 0);
+        XN_CHECK_TRUE(strcmp(diffSame->items[1].paramKey, "zl_stepdown") == 0);
+        XN_CHECK_TRUE(strcmp(diffSame->items[2].paramKey, "zl_stepover") == 0);
+        /* 逐条：**种类 / 旧值 / 新值 / 来源标识**。 */
+        XN_CHECK_EQ(static_cast<long long>(diffSame->items[0].kind),
+                    static_cast<long long>(XN_DIFF_CHANGED));
+        XN_CHECK_NEAR(diffSame->items[0].oldV, 5.0, 0.0,
+                       "左侧未声明 ⇒ 旧值取引擎默认值（zl_rampangle 的 defVal）");
+        XN_CHECK_NEAR(diffSame->items[0].newV, 4.0, 0.0, "新值取新模板的声明值");
+        XN_CHECK_TRUE(diffSame->items[0].oldOrigin == nullptr);
+        XN_CHECK_TRUE(diffSame->items[0].newOrigin != nullptr &&
+                      strcmp(diffSame->items[0].newOrigin, "w3_diff_right") == 0);
+        XN_CHECK_EQ(static_cast<long long>(diffSame->items[1].kind),
+                    static_cast<long long>(XN_DIFF_CHANGED));
+        XN_CHECK_NEAR(diffSame->items[1].oldV, 1.0, 0.0, "旧值取旧模板的声明值");
+        XN_CHECK_NEAR(diffSame->items[1].newV, 1.5, 0.0, "新值取新模板的声明值");
+        XN_CHECK_TRUE(diffSame->items[1].oldOrigin != nullptr &&
+                      strcmp(diffSame->items[1].oldOrigin, "w3_diff_left") == 0);
+        XN_CHECK_TRUE(diffSame->items[1].newOrigin != nullptr &&
+                      strcmp(diffSame->items[1].newOrigin, "w3_diff_right") == 0);
+        XN_CHECK_EQ(static_cast<long long>(diffSame->items[2].kind),
+                    static_cast<long long>(XN_DIFF_CHANGED));
+        XN_CHECK_NEAR(diffSame->items[2].oldV, 2.0, 0.0, "旧值取旧模板的声明值");
+        XN_CHECK_NEAR(diffSame->items[2].newV, 0.0, 0.0,
+                      "右侧未声明 ⇒ 新值取引擎默认值（zl_stepover 的 defVal）");
+        XN_CHECK_TRUE(diffSame->items[2].oldOrigin != nullptr &&
+                      strcmp(diffSame->items[2].oldOrigin, "w3_diff_left") == 0);
+        XN_CHECK_TRUE(diffSame->items[2].newOrigin == nullptr);
+
+        /* ── ⑵-b **两侧绑定不同策略**（键集合互斥）⇒ 新增 / 删除 可达 ────── */
+        XnHandle stratRest = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_REST, &stratRest));
+        const XnParamDesc* restParams = nullptr;
+        int32_t nRestParams = 0;
+        int32_t restOptsSize = 0;
+        XN_CHECK_STATUS(XnStrategy_AskParams(stratRest, &restParams, &nRestParams,
+                                             &restOptsSize));
+        XN_CHECK_TRUE(nRestParams > 0);
+
+        XnTemplateOpts restTplOpts = BaseTemplateOpts("w3_diff_rest", nullptr);
+        restTplOpts.stratKey = XN_STRAT_KEY_REST;
+        XnHandle tplRest = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnTemplate_Create(fx.id, &restTplOpts, &tplRest));
+
+        /* 两侧策略参数表的**键名互斥**（`zl_*` vs `rs_*`）⇒ 断言的前提。 */
+        {
+            int32_t overlap = 0;
+            for (int32_t i = 0; i < nParams; ++i) {
+                for (int32_t j = 0; j < nRestParams; ++j) {
+                    if (params[i].name != nullptr && restParams[j].name != nullptr &&
+                        strcmp(params[i].name, restParams[j].name) == 0) {
+                        ++overlap;
+                    }
+                }
+            }
+            XN_CHECK_EQ(overlap, 0);
+        }
+
+        /* **期望键序**：两侧**全部**键名合并后按**字典序**排序
+         *   （公共头规范化契约："键序固定（按参数键名字典序）"）。*/
+        const char* expectKeys[64];
+        int32_t nExpect = 0;
+        for (int32_t i = 0; i < nParams; ++i) {
+            expectKeys[nExpect] = params[i].name;
+            ++nExpect;
+        }
+        for (int32_t i = 0; i < nRestParams; ++i) {
+            expectKeys[nExpect] = restParams[i].name;
+            ++nExpect;
+        }
+        for (int32_t i = 1; i < nExpect; ++i) {
+            const char* cur = expectKeys[i];
+            int32_t j = i - 1;
+            while (j >= 0 && strcmp(expectKeys[j], cur) > 0) {
+                expectKeys[j + 1] = expectKeys[j];
+                --j;
+            }
+            expectKeys[j + 1] = cur;
+        }
+
+        /* 模板的**生效值**（声明优先；否则取策略参数表的引擎默认值）。 */
+        auto resolvedValue = [&](XnHandle tpl, const char* paramKey,
+                                 const XnParamDesc* table, int32_t nTable) -> double {
+            XnTemplate view;
+            memset(&view, 0, sizeof(view));
+            view.structSize = static_cast<int32_t>(sizeof(XnTemplate));
+            if (XnTemplate_Ask(tpl, &view) != XN_OK) {
+                return 0.0;
+            }
+            for (int32_t i = 0; i < view.nOverrides; ++i) {
+                if (view.overrides[i].paramKey != nullptr &&
+                    strcmp(view.overrides[i].paramKey, paramKey) == 0) {
+                    return view.overrides[i].v;
+                }
+            }
+            for (int32_t i = 0; i < nTable; ++i) {
+                if (table[i].name != nullptr && strcmp(table[i].name, paramKey) == 0) {
+                    return table[i].defVal;
+                }
+            }
+            return 0.0;
+        };
+
+        XnDiff* diffCross = nullptr;
+        XN_CHECK_STATUS(XnTemplate_Diff(tplL, tplRest, &ctx, arena, &diffCross));
+        XN_REQUIRE_TRUE(diffCross != nullptr);
+        XN_CHECK_EQ(diffCross->nItems, nExpect);
+        XN_CHECK_EQ(diffCross->nSame, 0);      // 键集合互斥 ⇒ **没有未变化项**
+        XN_REQUIRE_TRUE(diffCross->items != nullptr);
+        for (int32_t i = 0; i < nExpect; ++i) {
+            const char* keyI = diffCross->items[i].paramKey;
+            XN_REQUIRE_TRUE(keyI != nullptr);
+            /* **键序**：与"全部键名按字典序排序"的期望**逐位一致**。 */
+            XN_CHECK_TRUE(strcmp(keyI, expectKeys[i]) == 0);
+            /* **种类**：键在左侧 ⇒ `REMOVED`；键在右侧 ⇒ `ADDED`（互斥 ⇒ 必居其一）。 */
+            bool inLeft = false;
+            bool inRight = false;
+            for (int32_t j = 0; j < nParams; ++j) {
+                if (params[j].name != nullptr && strcmp(params[j].name, keyI) == 0) {
+                    inLeft = true;
+                }
+            }
+            for (int32_t j = 0; j < nRestParams; ++j) {
+                if (restParams[j].name != nullptr &&
+                    strcmp(restParams[j].name, keyI) == 0) {
+                    inRight = true;
+                }
+            }
+            if (inLeft) {
+                XN_CHECK_EQ(static_cast<long long>(diffCross->items[i].kind),
+                            static_cast<long long>(XN_DIFF_REMOVED));
+                /* `REMOVED` ⇒ **旧值有意义**（左侧生效值）、**新值无意义**（0）。 */
+                XN_CHECK_NEAR(diffCross->items[i].oldV,
+                              resolvedValue(tplL, keyI, params, nParams), 0.0,
+                              "REMOVED 项的旧值 = 左侧的生效值");
+                XN_CHECK_NEAR(diffCross->items[i].newV, 0.0, 0.0,
+                              "REMOVED 项的新值无意义（公共头原文）");
+            } else if (inRight) {
+                XN_CHECK_EQ(static_cast<long long>(diffCross->items[i].kind),
+                            static_cast<long long>(XN_DIFF_ADDED));
+                /* `ADDED` ⇒ **新值有意义**（右侧生效值）、**旧值无意义**（0）。 */
+                XN_CHECK_NEAR(diffCross->items[i].newV,
+                              resolvedValue(tplRest, keyI, restParams, nRestParams), 0.0,
+                              "ADDED 项的新值 = 右侧的生效值");
+                XN_CHECK_NEAR(diffCross->items[i].oldV, 0.0, 0.0,
+                              "ADDED 项的旧值无意义（公共头原文）");
+            }
+        }
+        /* **来源标识**：被删项的旧来源 = 左侧模板键；新增项的新来源 = 右侧模板键
+         *   （右侧模板未声明任何键 ⇒ 新来源为空 ⇒ 与"未声明"可区分）。 */
+        {
+            int32_t nRemoved = 0;
+            int32_t nAdded = 0;
+            for (int32_t i = 0; i < diffCross->nItems; ++i) {
+                if (diffCross->items[i].kind == XN_DIFF_REMOVED) {
+                    ++nRemoved;
+                    if (diffCross->items[i].oldOrigin != nullptr) {
+                        XN_CHECK_TRUE(strcmp(diffCross->items[i].oldOrigin,
+                                             "w3_diff_left") == 0);
+                    }
+                } else if (diffCross->items[i].kind == XN_DIFF_ADDED) {
+                    ++nAdded;
+                    XN_CHECK_TRUE(diffCross->items[i].newOrigin == nullptr);
+                }
+            }
+            XN_CHECK_EQ(nRemoved, nParams);
+            XN_CHECK_EQ(nAdded, nRestParams);
+        }
+    }
+
+    /* ── W3 ⑶：`XnTemplate_Serialize` 的 **`XN_SERMODE_RESOLVED` 成功例** ──────
+     *
+     * **为什么补**：既有断言只覆盖 `XN_SERMODE_OWN` 的成功路径（与 `OWN` 的失败
+     *   路径）⇒ **解析模式（`RESOLVED`）的成功路径全仓零覆盖**——而它恰好是
+     *   **栈帧收敛波**改过的那条路径（`XnTemplate_Serialize` 删掉了键名副本表
+     *   `keys[512]`，改为**现取** `recs[idx].paramKey`）⇒ **键序 / 落字顺序
+     *   必须逐位不变**。
+     * **契约依据**（公共头 `include/XN/Plan/Template.h` 的 `XnTemplate_Serialize`）：
+     *   · "**规范化是契约的一部分**：键序固定（按参数键名字典序）、浮点定点 6 位
+     *     小数、负零归一为 `0.000000`、**无时间戳**、无绝对路径、无机器标识"；
+     *   · "文本形如 `xn-template/1` 抬头 + 键/版本/父键/策略行 + 每参数一行；
+     *     行尾一律 `\n`，文本以 `\0` 结尾但 `len` 不含它"；
+     *   · `mode` 为 `XN_SERMODE_RESOLVED` ⇒ 序列化**解析后的有效值**
+     *     （**含继承与来源标识**）。
+     */
+    {
+        /* 父模板声明一个键、子模板声明另一个键 ⇒ 解析结果**含继承**且
+         *   **来源标识可分**（父键 / 子键）。 */
+        XnTemplateOpts serParentOpts = BaseTemplateOpts("w3_ser_parent", nullptr);
+        XnHandle serParent = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnTemplate_Create(fx.id, &serParentOpts, &serParent));
+        XnOverride serParentOv = BaseOverride(XN_OVR_VALUE, "zl_cutangle", 3.0, 0.0);
+        XN_CHECK_STATUS(XnTemplate_SetOverride(serParent, &serParentOv));
+
+        XnTemplateOpts serChildOpts = BaseTemplateOpts("w3_ser_child", "w3_ser_parent");
+        XnHandle serChild = XN_HANDLE_NULL;
+        XN_CHECK_STATUS(XnTemplate_Create(fx.id, &serChildOpts, &serChild));
+        XnOverride serChildOv = BaseOverride(XN_OVR_VALUE, "zl_stepdown", 1.5, 0.0);
+        XN_CHECK_STATUS(XnTemplate_SetOverride(serChild, &serChildOv));
+
+        char* text = nullptr;
+        int32_t len = 0;
+        XN_CHECK_STATUS(XnTemplate_Serialize(serChild, XN_SERMODE_RESOLVED, &ctx, arena,
+                                             &text, &len));
+        XN_REQUIRE_TRUE(text != nullptr);
+        XN_CHECK_TRUE(len > 0);
+        /* 文本以 `\0` 结尾，但 `len` **不含**它（公共头 `@note` 原文）。 */
+        XN_CHECK_EQ(text[len], '\0');
+        /* **抬头**：版本行 / 键行 / 父键行 / 策略行 / 模式行。 */
+        XN_CHECK_TRUE(strstr(text, "xn-template/1\n") != nullptr);
+        XN_CHECK_TRUE(strstr(text, "key: w3_ser_child\n") != nullptr);
+        XN_CHECK_TRUE(strstr(text, "version: 1.0.0\n") != nullptr);
+        XN_CHECK_TRUE(strstr(text, "parent: w3_ser_parent\n") != nullptr);
+        XN_CHECK_TRUE(strstr(text, "strategy: rough_zlevel@1\n") != nullptr);
+        XN_CHECK_TRUE(strstr(text, "mode: resolved\n") != nullptr);
+        /* **每参数一行**：`param: <键> = <定点 6 位>[ <单位>][ src=…][ origin=…]`。 */
+        XN_CHECK_TRUE(strstr(text, "param: zl_cutangle = 3.000000 deg src=template "
+                                   "origin=w3_ser_parent\n") != nullptr);
+        XN_CHECK_TRUE(strstr(text, "param: zl_stepdown = 1.500000 mm src=template "
+                                   "origin=w3_ser_child\n") != nullptr);
+        /* **未声明的参数** ⇒ `src=default`、**无** `origin=`（"未声明"与
+         *   "显式声明了默认值"**可区分** ⇒ 公共头不变量的直接观测面）。 */
+        XN_CHECK_TRUE(strstr(text, "param: zl_stepover = 0.000000 mm src=default\n")
+                      != nullptr);
+        /* **键序固定**（按参数键名字典序）⇒ 逐条 `param:` 行的键名**严格递增**。 */
+        {
+            char prevKey[64];
+            memset(prevKey, 0, sizeof(prevKey));
+            bool havePrev = false;
+            int32_t nLines = 0;
+            const char* p = text;
+            while ((p = strstr(p, "param: ")) != nullptr) {
+                const char* k0 = p + 7;
+                const char* k1 = strchr(k0, ' ');
+                XN_REQUIRE_TRUE(k1 != nullptr);
+                const size_t klen = static_cast<size_t>(k1 - k0);
+                XN_REQUIRE_TRUE(klen < sizeof(prevKey));
+                char curKey[64];
+                memset(curKey, 0, sizeof(curKey));
+                memcpy(curKey, k0, klen);
+                if (havePrev) {
+                    XN_CHECK_TRUE(strcmp(prevKey, curKey) < 0);   // **严格递增**
+                }
+                memcpy(prevKey, curKey, sizeof(prevKey));
+                havePrev = true;
+                ++nLines;
+                p = k1;
+            }
+            XN_CHECK_EQ(nLines, nParams);       // **每个参数恰好一行**
+        }
+        /* **确定性**（P6）：同一语义两次序列化 ⇒ 文本**逐字节相同**。 */
+        {
+            char* text2 = nullptr;
+            int32_t len2 = 0;
+            XN_CHECK_STATUS(XnTemplate_Serialize(serChild, XN_SERMODE_RESOLVED, &ctx,
+                                                 arena, &text2, &len2));
+            XN_REQUIRE_TRUE(text2 != nullptr);
+            XN_CHECK_EQ(len2, len);
+            XN_CHECK_EQ(memcmp(text, text2, static_cast<size_t>(len)), 0);
+        }
+        /* **模式可分**：`OWN` 只写本层声明（**不带** `src=` / `origin=`）。 */
+        {
+            char* ownText = nullptr;
+            int32_t ownLen = 0;
+            XN_CHECK_STATUS(XnTemplate_Serialize(serChild, XN_SERMODE_OWN, &ctx, arena,
+                                                 &ownText, &ownLen));
+            XN_REQUIRE_TRUE(ownText != nullptr);
+            XN_CHECK_TRUE(strstr(ownText, "mode: own\n") != nullptr);
+            XN_CHECK_TRUE(strstr(ownText, " src=") == nullptr);
+            XN_CHECK_TRUE(strstr(ownText, " origin=") == nullptr);
+        }
+        /* **负零归一为 `0.000000`**（规范化契约明列的一条）。 */
+        {
+            XnTemplateOpts negOpts = BaseTemplateOpts("w3_ser_negzero", nullptr);
+            XnHandle negTpl = XN_HANDLE_NULL;
+            XN_CHECK_STATUS(XnTemplate_Create(fx.id, &negOpts, &negTpl));
+            XnOverride negOv = BaseOverride(XN_OVR_VALUE, "zl_cutangle", -0.0, 0.0);
+            XN_CHECK_STATUS(XnTemplate_SetOverride(negTpl, &negOv));
+            char* negText = nullptr;
+            int32_t negLen = 0;
+            XN_CHECK_STATUS(XnTemplate_Serialize(negTpl, XN_SERMODE_RESOLVED, &ctx,
+                                                 arena, &negText, &negLen));
+            XN_REQUIRE_TRUE(negText != nullptr);
+            XN_CHECK_TRUE(strstr(negText, "-0.000000") == nullptr);
+            XN_CHECK_TRUE(strstr(negText, "param: zl_cutangle = 0.000000 deg src=template "
+                                         "origin=w3_ser_negzero\n") != nullptr);
         }
     }
 

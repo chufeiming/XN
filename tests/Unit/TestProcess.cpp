@@ -42,10 +42,34 @@
  *          Unit.ProcessStockValidate / Unit.ProcessSkipReason
  *  不变量: 工序树建-读往返逐字段一致；失败路径不改写调用方出参；残料模型的
  *          "无残料"是正常结果；残料推进单调（回填被拒）；**残料"还有没有料"
- *          与体量账同口径**（列顶相对毛坯底面）；策略引用的两种病因可区分
+ *          与体量账同口径**（列顶相对毛坯底面）；策略引用的两种病因可区分；
+ *          **装夹序 → 组序 → 工序序**是工序编排的**唯一**排序口径（调用方不得
+ *          自定）；**工位标记的出现序 == 工位号**（工位 0 也必须带标记）
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev18 W3：**栈帧收敛波（`src/Plan/Workflow.cpp` rev17）的回归**
+ *                    （**并入既有用例** `Unit.ProcessTreeRoundTrip`，**未新增用例
+ *                    名**——本仓的用例声明清单在 `tests/Framework/TestMain.cpp`
+ *                    （不在本组路权）⇒ 不得新增 `XN_TEST` 名）：
+ *                    ① `XnWorkflow_AssembleStations` 的**「栈上 32 项 + 超限借
+ *                    Arena」**工作区（rev17 ②）：**40 件**（> 32 ⇒ 必走新分支）
+ *                    ⇒ 产出与既有 ≤32 小例的**前 6 条 Move 逐字节相同**
+ *                    （`memcmp` 硬判据，**含 `link`** ⇒ 标记落点也一致）、
+ *                    **Move 条数 43**、**工位标记数 2**；**`arena == nullptr`**
+ *                    ⇒ 局部 Arena 兜底 ⇒ 仍 `XN_OK` 且产出**逐字节相同**；
+ *                    **对外上限仍是 256**（257 件且未提供 `arena` ⇒
+ *                    `XN_BAD_PARAM` 且 `out` 零写入）。
+ *                    ② `XnWorkflow_Order`（**本波之前全仓零测试**）：**33 组**
+ *                    （组句柄表从 Arena 取）与**单组 33 道工序**（工序句柄表从
+ *                    Arena 取）⇒ 逐条按公共头写明的**三级排序键**（`Setup.seq`
+ *                    → `Group.seq` → `Operation.seq`）核对；**组序**用
+ *                    `XnGroup_Ask` **读回**（**不靠"创建顺序 = 组序"的假设**）；
+ *                    **每组工序数**与小组（3 组）**同构**（大组 = 小组形状 × 11）；
+ *                    **被抑制的工序仍出现在结果里**（`enabled = 0`）；
+ *                    `@retval`：`XN_BAD_PARAM`（空指针）/ `XN_STALE_HANDLE`
+ *                    （句柄悬空）且**失败不改写出参**。
+ *                    **既有断言一条未改**。
  *      2026-10-23  rev17 W300 单③：并入 **L11 工序分派入口**（`XnWorkflow_Dispatch`）
  *                    的断言（**并入既有用例** `Unit.ProcessStrategyReference`，
  *                    **未新增用例名**——本仓的用例声明清单在
@@ -1561,7 +1585,406 @@ XN_TEST(Unit, ProcessTreeRoundTrip)
             }
         }
 
+        /* ── W3：栈帧收敛波（rev17 ②）的回归 —— `XnWorkflow_AssembleStations`
+         *   的「栈上 32 项 + 超限借 Arena」工作区 ─────────────────────────────
+         *
+         * **被测变化**（`src/Plan/Workflow.cpp` rev17 ②）：装配工作区由「栈上
+         * 256 项」（三张表 ≈ 13 KiB）改为「**栈上 32 项 + 超限借 Arena**」
+         * ⇒ **对外行为必须逐位不变**（公共头**零改动**）。
+         *
+         * **本段钉死的契约**（逐条对应公共头 `include/XN/Plan/Workflow.h` 的
+         * `XnWorkflow_AssembleStations` 注释与 `@retval`）：
+         *   ① **拼接顺序由本层定**（装夹序 → 组序 → 工序序 → 工序号 → 调用方下标）
+         *      ⇒ 调用方**不能**自己决定工序先后 ⇒ 工位编号不会被打反；
+         *   ② **每个产出的工位恰好一个** `XN_LINK_STATION` 标记（标记的出现序 ==
+         *      工位号，0 起）——**含工位 0**（工位 0 也必须带标记，否则写出器不会
+         *      切坐标系 ⇒ 过切侧）；
+         *   ③ **只改 `link` 与（必要时）`tool`**，其余 Move 字段**逐位原样搬运**；
+         *   ④ **给了 `arena` 就用它**（零 malloc）；**没给** ⇒ 建**局部 Arena**
+         *      （用完即释放）⇒ 仍 `XN_OK` 且产出**逐位相同**；
+         *   ⑤ **对外上限仍是 256**：超上限且**未提供 `arena`** ⇒ `XN_BAD_PARAM`
+         *      （公共头 `@retval` 原文："工序数超本层固定上限且未提供 `arena`"）。
+         */
+        {
+            /* 40 件（> 32 ⇒ 必走"超限借 Arena"分支）。**前 3 件与既有 ≤32
+             *   小例逐件相同**（ophA / ophA2 / ophB ＋ 各自刀路）⇒ 40 件装配
+             *   产出的**前 6 条 Move 必与既有小例逐字节相同**（**含 `link`** ⇒
+             *   标记落点也一致）⇒ "与小组情形同构"有了**位型硬判据**。
+             *   追加的 37 件挂在**装夹 B 的同一个组**里 ⇒ 组序不变、工序序递增
+             *   ⇒ 排在 ophB **之后** ⇒ 不打乱前 6 条。*/
+            constexpr int32_t kW3Extra = 37;
+            XnHandle extraOps[kW3Extra];
+            XnToolpath* extraPaths[kW3Extra];
+            XnMove extraMoves[kW3Extra];
+            for (int32_t i = 0; i < kW3Extra; ++i) {
+                XnOperation opX = BaseOperation(strat, chain.tool);
+                XN_REQUIRE_TRUE(XnOperation_Create(fx.id, groupB, &opX, &extraOps[i]) == XN_OK);
+                XN_REQUIRE_TRUE(XnToolpath_Create(arena, &extraPaths[i]) == XN_OK);
+                extraMoves[i] = BaseMove(200.0 + static_cast<double>(i), 1.0, 2.0, 300.0);
+                XN_CHECK_STATUS(XnToolpath_Push(extraPaths[i], &extraMoves[i]));
+            }
+
+            XnOpPathPair itemsW3[40];
+            memset(itemsW3, 0, sizeof(itemsW3));
+            for (int32_t i = 0; i < 40; ++i) {
+                itemsW3[i].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+            }
+            itemsW3[0].op = ophA;   itemsW3[0].path = pathA;
+            itemsW3[1].op = ophA2;  itemsW3[1].path = pathA2;
+            itemsW3[2].op = ophB;   itemsW3[2].path = pathB;
+            for (int32_t i = 0; i < kW3Extra; ++i) {
+                itemsW3[3 + i].op = extraOps[i];
+                itemsW3[3 + i].path = extraPaths[i];
+            }
+
+            /* ① **给了 `arena`**（用调用方的 Arena ⇒ 零 malloc）⇒ `XN_OK`。*/
+            XnToolpath* outW3 = nullptr;
+            XN_REQUIRE_TRUE(XnToolpath_Create(arena, &outW3) == XN_OK);
+            XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, itemsW3, 40, outW3, arena));
+            /* ② **Move 条数**：2（ophA）+ 1（ophA2）+ 3（ophB）+ 37（追加件）= 43。*/
+            XN_CHECK_EQ(XnToolpath_Count(outW3), 43);
+            /* ③ **工位标记数**：两装夹 ⇒ **恰好 2 个** `XN_LINK_STATION`。*/
+            XN_CHECK_EQ(CountStationMarks(outW3), 2);
+            /* ④ **逐字段同构**：前 6 条 Move 与既有 ≤32 小例（`out`）**逐字节
+             *   相同**（`memcmp` 硬判据，**含 `link`** ⇒ 标记落点也一致）。*/
+            {
+                bool same = true;
+                for (int32_t i = 0; i < 6; ++i) {
+                    const XnMove* a = MoveAt(out, i);
+                    const XnMove* b = MoveAt(outW3, i);
+                    if (a == nullptr || b == nullptr || memcmp(a, b, sizeof(XnMove)) != 0) {
+                        same = false;
+                    }
+                }
+                XN_CHECK_TRUE(same);
+            }
+            /* ⑤ **标记落点**：工位 0 的第一条（索引 0）与工位 1 的第一条（索引 3）
+             *   带 `XN_LINK_STATION`；工位 1 的**第二条**（索引 4）**原样搬运**
+             *   源刀路的 `XN_LINK_CUT`（标记只落在工位的**第一条** Move 上）。*/
+            {
+                const XnMove* w0 = MoveAt(outW3, 0);
+                const XnMove* w3 = MoveAt(outW3, 3);
+                const XnMove* w4 = MoveAt(outW3, 4);
+                const XnMove* w5 = MoveAt(outW3, 5);
+                XN_REQUIRE_TRUE(w0 != nullptr && w3 != nullptr);
+                XN_REQUIRE_TRUE(w4 != nullptr && w5 != nullptr);
+                XN_CHECK_EQ(static_cast<long long>(w0->link),
+                            static_cast<long long>(XN_LINK_STATION));
+                XN_CHECK_EQ(static_cast<long long>(w3->link),
+                            static_cast<long long>(XN_LINK_STATION));
+                XN_CHECK_EQ(static_cast<long long>(w4->link),
+                            static_cast<long long>(XN_LINK_CUT));
+                XN_CHECK_EQ(static_cast<long long>(w5->link),
+                            static_cast<long long>(XN_LINK_NONE));
+            }
+            /* ⑥ **追加件的 Move 逐位原样搬运**（坐标 / 刀轴 / 进给 / 转速 /
+             *   补偿……一个字节都没动）。*/
+            {
+                const XnMove* w6 = MoveAt(outW3, 6);
+                XN_REQUIRE_TRUE(w6 != nullptr);
+                XN_CHECK_TRUE(SameExceptLink(*w6, extraMoves[0]));
+                XN_CHECK_NEAR(w6->pt.x, 200.0, 0.0, "追加件的坐标原样搬运（0 容差）");
+                XN_CHECK_NEAR(w6->feed, 300.0, 0.0, "追加件的进给原样搬运");
+            }
+
+            /* ⑦ **零 malloc 兜底**：`arena == nullptr` ⇒ 入口自建**局部 Arena**
+             *   （用完即释放）⇒ **仍 `XN_OK`**，且产出与"给了 arena"那次
+             *   **逐字节相同**。*/
+            {
+                XnToolpath* outW3NoArena = nullptr;
+                XN_REQUIRE_TRUE(XnToolpath_Create(arena, &outW3NoArena) == XN_OK);
+                XN_CHECK_STATUS(XnWorkflow_AssembleStations(fx.id, itemsW3, 40,
+                                                            outW3NoArena, nullptr));
+                XN_CHECK_EQ(XnToolpath_Count(outW3NoArena), 43);
+                XN_CHECK_EQ(CountStationMarks(outW3NoArena), 2);
+                bool same = true;
+                for (int32_t i = 0; i < 43; ++i) {
+                    const XnMove* a = MoveAt(outW3, i);
+                    const XnMove* b = MoveAt(outW3NoArena, i);
+                    if (a == nullptr || b == nullptr || memcmp(a, b, sizeof(XnMove)) != 0) {
+                        same = false;
+                    }
+                }
+                XN_CHECK_TRUE(same);
+            }
+
+            /* ⑧ **对外上限仍是 256**：超上限且**未提供 `arena`** ⇒ `XN_BAD_PARAM`
+             *   （公共头 `@retval` 原文；**不是** `XN_OVERFLOW`——本入口**无**
+             *   "需求数"出参 ⇒ 两段式失败契约无法履行 ⇒ 只能报 `XN_BAD_PARAM`）
+             *   且 **`out` 零写入**（失败不改写出参）。*/
+            {
+                XnOpPathPair itemsW3Over[257];
+                memset(itemsW3Over, 0, sizeof(itemsW3Over));
+                for (int32_t i = 0; i < 257; ++i) {
+                    itemsW3Over[i].structSize = static_cast<int32_t>(sizeof(XnOpPathPair));
+                }
+                XnToolpath* outW3Over = nullptr;
+                XN_REQUIRE_TRUE(XnToolpath_Create(arena, &outW3Over) == XN_OK);
+                XN_CHECK_STATUS_EQ(XnWorkflow_AssembleStations(fx.id, itemsW3Over, 257,
+                                                              outW3Over, nullptr),
+                                   XN_BAD_PARAM);
+                XN_CHECK_EQ(XnToolpath_Count(outW3Over), 0);   // 失败 ⇒ 零写入
+            }
+        }
+
         XnArena_Destroy(arena);
+    }
+
+    /* ── W3：`XnWorkflow_Order`（**本波之前全仓零测试**） ─────────────────────
+     *   ──────────────────────────────────────────────────────────────────────
+     *
+     * **被测变化**（`src/Plan/Workflow.cpp` rev17 ①）：组句柄表与工序句柄表由
+     * `XnHandle[256]` **栈数组**（各 2 KiB）改为**两段式枚举**（先问需求数、再
+     * 按需求数取；≤ 32 项走**栈上小块**，超出才从 **Arena** 取）⇒ **对外行为
+     * 必须逐位不变**（公共头**零改动**）。
+     *
+     * **本段钉死的契约**（逐条对应公共头 `include/XN/Plan/Workflow.h` 的
+     * `XnWorkflow_Order` 注释与 `@retval`，**逐字**读出后写成断言）：
+     *   ① **排序键**：`Setup.seq` → `Group.seq` → `Operation.seq`（12 篇 §3.1）；
+     *   ② 键值相等时**按工序号升序**兜底（⇒ 存档可复现，P6）；
+     *   ③ **被抑制的工序仍出现在结果里**（`enabled = 0`），只是不参与生成；
+     *   ④ `@retval XN_BAD_PARAM`：**空指针**（`arena` / `out`）；
+     *   ⑤ `@retval XN_STALE_HANDLE`：**句柄悬空**；
+     *   ⑥ **两段式失败契约**：失败期**不改写出参**（`*out` 逐字节未改写）；
+     *   ⑦ **新 Arena 分支**：组数 > 32（组句柄表）与单组工序数 > 32（工序句柄
+     *      表）⇒ 与小组情形**输出同构**（组序、每组工序数、错误码一致）。
+     */
+    {
+        constexpr int32_t kW3GroupsSmall = 3;    // 小组（对照组）
+        constexpr int32_t kW3GroupsLarge = 33;   // > 32 ⇒ 组句柄表从 Arena 取
+        constexpr int32_t kW3MaxOpsPerGroup = 3;
+        constexpr int32_t kW3MaxGroups = kW3GroupsLarge;
+
+        XnArena* w3Arena = nullptr;
+        XN_REQUIRE_TRUE(XnArena_Create(&w3Arena, nullptr) == XN_OK);
+
+        /* 建"装夹 → nGroups 个组 → 每组 (g % 3) + 1 道工序"的链。
+         *
+         * @note 组序由 `XnGroup_Create` 按**创建顺序**分配（分区内在建组数）⇒
+         *       组的**实际**组序另用 `XnGroup_Ask` **读回**（**不靠"创建顺序 =
+         *       组序"的假设** ⇒ 断言的是**契约**而非实现的偶然）。*/
+        auto buildChain = [&](const char* name, int32_t seq, int32_t nGroups,
+                              XnHandle* setupOut, XnHandle* groups, XnHandle* ops,
+                              int32_t* nOps) -> bool {
+            XnSetup opts = BaseSetupOpts(chain.machine);
+            opts.seq = seq;
+            opts.name = name;
+            if (XnSetup_Create(fx.id, &opts, setupOut) != XN_OK) {
+                return false;
+            }
+            for (int32_t g = 0; g < nGroups; ++g) {
+                if (XnGroup_Create(fx.id, *setupOut, XN_HANDLE_NULL, &groups[g]) != XN_OK) {
+                    return false;
+                }
+                nOps[g] = (g % kW3MaxOpsPerGroup) + 1;
+                for (int32_t k = 0; k < nOps[g]; ++k) {
+                    XnOperation op = BaseOperation(strat, chain.tool);
+                    if (XnOperation_Create(fx.id, groups[g], &op,
+                                           &ops[g * kW3MaxOpsPerGroup + k]) != XN_OK) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        };
+
+        /* 核对一个装夹的排序结果：**逐条**按公共头写明的三级排序键核对，并把
+         *   "每组工序数（按输出顺序）"写进 `shape`（供两个规模对比）。*/
+        auto checkOrder = [&](XnHandle setup, const XnHandle* groups, const int32_t* nOps,
+                              const XnHandle* ops, int32_t nGroups, int32_t* shape) -> bool {
+            XnSetup sv;
+            memset(&sv, 0, sizeof(sv));
+            if (XnSetup_Ask(setup, &sv) != XN_OK) {
+                return false;
+            }
+            int32_t gseq[kW3MaxGroups];
+            int32_t oseq[kW3MaxGroups * kW3MaxOpsPerGroup];
+            for (int32_t g = 0; g < nGroups; ++g) {
+                XnGroup gv;
+                memset(&gv, 0, sizeof(gv));
+                if (XnGroup_Ask(groups[g], &gv) != XN_OK) {
+                    return false;
+                }
+                gseq[g] = gv.seq;
+                for (int32_t k = 0; k < nOps[g]; ++k) {
+                    XnOperation ov;
+                    memset(&ov, 0, sizeof(ov));
+                    if (XnOperation_Ask(ops[g * kW3MaxOpsPerGroup + k], &ov) != XN_OK) {
+                        return false;
+                    }
+                    oseq[g * kW3MaxOpsPerGroup + k] = ov.seq;
+                }
+            }
+            /* 期望顺序：组按 `Group.seq` 升序；组内按 `Operation.seq` 升序
+             *   （两者都用**稳定**插入排序 ⇒ 同序按原下标）。*/
+            int32_t gorder[kW3MaxGroups];
+            for (int32_t g = 0; g < nGroups; ++g) {
+                gorder[g] = g;
+            }
+            for (int32_t i = 1; i < nGroups; ++i) {
+                const int32_t cur = gorder[i];
+                int32_t j = i - 1;
+                while (j >= 0 && gseq[gorder[j]] > gseq[cur]) {
+                    gorder[j + 1] = gorder[j];
+                    --j;
+                }
+                gorder[j + 1] = cur;
+            }
+            XnOpOrder* order = nullptr;
+            const XnStatus st = XnWorkflow_Order(setup, w3Arena, &order);
+            if (st != XN_OK) {
+                XN_CHECK_STATUS(st);
+                return false;
+            }
+            XN_REQUIRE_TRUE(order != nullptr);
+            XN_CHECK_EQ(order->structSize, static_cast<long long>(sizeof(XnOpOrder)));
+            int32_t total = 0;
+            for (int32_t g = 0; g < nGroups; ++g) {
+                total += nOps[g];
+            }
+            XN_CHECK_EQ(order->nItems, total);
+            int32_t w = 0;
+            for (int32_t gi = 0; gi < nGroups; ++gi) {
+                const int32_t g = gorder[gi];
+                int32_t oorder[kW3MaxOpsPerGroup];
+                for (int32_t k = 0; k < nOps[g]; ++k) {
+                    oorder[k] = k;
+                }
+                for (int32_t i = 1; i < nOps[g]; ++i) {
+                    const int32_t cur = oorder[i];
+                    int32_t j = i - 1;
+                    while (j >= 0 &&
+                           oseq[g * kW3MaxOpsPerGroup + oorder[j]] >
+                               oseq[g * kW3MaxOpsPerGroup + cur]) {
+                        oorder[j + 1] = oorder[j];
+                        --j;
+                    }
+                    oorder[j + 1] = cur;
+                }
+                shape[gi] = nOps[g];
+                for (int32_t k = 0; k < nOps[g]; ++k) {
+                    const int32_t kk = oorder[k];
+                    const XnOpOrderItem& it = order->items[w];
+                    XN_CHECK_EQ(it.op, ops[g * kW3MaxOpsPerGroup + kk]);
+                    XN_CHECK_EQ(it.setupSeq, sv.seq);
+                    XN_CHECK_EQ(it.groupSeq, gseq[g]);
+                    XN_CHECK_EQ(it.opSeq, oseq[g * kW3MaxOpsPerGroup + kk]);
+                    XN_CHECK_EQ(it.tool, chain.tool);
+                    ++w;
+                }
+            }
+            XN_CHECK_EQ(w, total);
+            return true;
+        };
+
+        XnHandle setupSmall = XN_HANDLE_NULL;
+        XnHandle groupsSmall[kW3GroupsSmall];
+        XnHandle opsSmall[kW3GroupsSmall * kW3MaxOpsPerGroup];
+        int32_t nOpsSmall[kW3GroupsSmall];
+        XN_REQUIRE_TRUE(buildChain("W3_ORDER_SMALL", 7, kW3GroupsSmall, &setupSmall,
+                                   groupsSmall, opsSmall, nOpsSmall));
+
+        XnHandle setupLarge = XN_HANDLE_NULL;
+        XnHandle groupsLarge[kW3GroupsLarge];
+        XnHandle opsLarge[kW3GroupsLarge * kW3MaxOpsPerGroup];
+        int32_t nOpsLarge[kW3GroupsLarge];
+        XN_REQUIRE_TRUE(buildChain("W3_ORDER_LARGE", 8, kW3GroupsLarge, &setupLarge,
+                                   groupsLarge, opsLarge, nOpsLarge));
+
+        int32_t shapeSmall[kW3GroupsSmall];
+        int32_t shapeLarge[kW3GroupsLarge];
+        memset(shapeSmall, 0, sizeof(shapeSmall));
+        memset(shapeLarge, 0, sizeof(shapeLarge));
+        XN_REQUIRE_TRUE(checkOrder(setupSmall, groupsSmall, nOpsSmall, opsSmall,
+                                    kW3GroupsSmall, shapeSmall));
+        XN_REQUIRE_TRUE(checkOrder(setupLarge, groupsLarge, nOpsLarge, opsLarge,
+                                    kW3GroupsLarge, shapeLarge));
+
+        /* ⑦ **大组与小组同构**：大组的"每组工序数"序列 == 小组序列**重复 11 次**
+         *   （33 = 3 × 11）⇒ 组序口径、每组工序数**完全一致**。*/
+        XN_CHECK_EQ(shapeSmall[0], 1);
+        XN_CHECK_EQ(shapeSmall[1], 2);
+        XN_CHECK_EQ(shapeSmall[2], 3);
+        for (int32_t i = 0; i < kW3GroupsLarge; ++i) {
+            XN_CHECK_EQ(shapeLarge[i], shapeSmall[i % kW3GroupsSmall]);
+        }
+
+        /* ⑦-b **另一条新分支**：单组 33 道工序（工序句柄表从 Arena 取）。*/
+        {
+            constexpr int32_t kW3OneGroupOps = 33;
+            XnHandle setupOne = XN_HANDLE_NULL;
+            XnHandle groupOne = XN_HANDLE_NULL;
+            XnHandle opsOne[kW3OneGroupOps];
+            XnSetup opts = BaseSetupOpts(chain.machine);
+            opts.seq = 9;
+            opts.name = "W3_ORDER_ONEGROUP";
+            XN_REQUIRE_TRUE(XnSetup_Create(fx.id, &opts, &setupOne) == XN_OK);
+            XN_REQUIRE_TRUE(XnGroup_Create(fx.id, setupOne, XN_HANDLE_NULL, &groupOne) == XN_OK);
+            for (int32_t i = 0; i < kW3OneGroupOps; ++i) {
+                XnOperation op = BaseOperation(strat, chain.tool);
+                XN_REQUIRE_TRUE(XnOperation_Create(fx.id, groupOne, &op, &opsOne[i]) == XN_OK);
+            }
+            XnOpOrder* order = nullptr;
+            XN_CHECK_STATUS(XnWorkflow_Order(setupOne, w3Arena, &order));
+            XN_REQUIRE_TRUE(order != nullptr);
+            XN_CHECK_EQ(order->nItems, kW3OneGroupOps);
+            /* 同一组内 ⇒ 按 `Operation.seq` 升序（= 创建序）⇒ 逐条核对。*/
+            for (int32_t i = 0; i < kW3OneGroupOps; ++i) {
+                XnOperation ov;
+                memset(&ov, 0, sizeof(ov));
+                XN_REQUIRE_TRUE(XnOperation_Ask(opsOne[i], &ov) == XN_OK);
+                XN_CHECK_EQ(order->items[i].op, opsOne[i]);
+                XN_CHECK_EQ(order->items[i].opSeq, ov.seq);
+            }
+        }
+
+        /* ③ **被抑制的工序仍出现在结果里**（`enabled = 0`）——公共头原文：
+         *   "把它从排序里抹掉会让人看不出'这里原本有一道被跳过的工序'"。*/
+        {
+            XN_REQUIRE_TRUE(XnOperation_SetEnabled(opsSmall[0], 0) == XN_OK);
+            XnOpOrder* order = nullptr;
+            XN_CHECK_STATUS(XnWorkflow_Order(setupSmall, w3Arena, &order));
+            XN_REQUIRE_TRUE(order != nullptr);
+            XN_CHECK_EQ(order->nItems, 6);          // **条数不变**（抑制 ≠ 删除）
+            bool found = false;
+            for (int32_t i = 0; i < order->nItems; ++i) {
+                if (order->items[i].op == opsSmall[0]) {
+                    found = true;
+                    XN_CHECK_EQ(order->items[i].enabled, 0);
+                }
+            }
+            XN_CHECK_TRUE(found);
+            XN_REQUIRE_TRUE(XnOperation_SetEnabled(opsSmall[0], 1) == XN_OK);
+        }
+
+        /* ④ `@retval XN_BAD_PARAM`：**空指针**（`arena` / `out`）。
+         *   **小组与大组的错误码完全一致**（错误码口径不随规模变化）。*/
+        {
+            XnOpOrder* ordBad = nullptr;
+            XN_CHECK_STATUS_EQ(XnWorkflow_Order(setupSmall, nullptr, &ordBad), XN_BAD_PARAM);
+            XN_CHECK_TRUE(ordBad == nullptr);        // 失败不改写出参
+            XN_CHECK_STATUS_EQ(XnWorkflow_Order(setupSmall, w3Arena, nullptr), XN_BAD_PARAM);
+            XnOpOrder* ordBadL = nullptr;
+            XN_CHECK_STATUS_EQ(XnWorkflow_Order(setupLarge, nullptr, &ordBadL), XN_BAD_PARAM);
+            XN_CHECK_TRUE(ordBadL == nullptr);
+            XN_CHECK_STATUS_EQ(XnWorkflow_Order(setupLarge, w3Arena, nullptr), XN_BAD_PARAM);
+        }
+
+        /* ⑤ `@retval XN_STALE_HANDLE`：**句柄悬空**（装夹已删 ⇒ 世代号不符）。*/
+        {
+            XnSetup opts = BaseSetupOpts(chain.machine);
+            opts.name = "W3_ORDER_DEAD";
+            XnHandle dead = XN_HANDLE_NULL;
+            XN_REQUIRE_TRUE(XnSetup_Create(fx.id, &opts, &dead) == XN_OK);
+            XN_REQUIRE_TRUE(XnSetup_Delete(dead) == XN_OK);
+            XnOpOrder* const kOrdSentinel =
+                reinterpret_cast<XnOpOrder*>(0x5A5A5A5A5A5A5A5AULL);
+            XnOpOrder* ordStale = kOrdSentinel;
+            XN_CHECK_STATUS_EQ(XnWorkflow_Order(dead, w3Arena, &ordStale), XN_STALE_HANDLE);
+            XN_CHECK_TRUE(ordStale == kOrdSentinel);   // 失败不改写出参
+        }
+
+        XnArena_Destroy(w3Arena);
     }
 
     TeardownPartition(&fx);
