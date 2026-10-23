@@ -44,6 +44,22 @@ r"""============================================================================
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev4  **FUNC 节把「函数指针 typedef」误收成自由函数声明**
+ *                   （由 0.4.0 批的探测回调类型触发；**会污染 ABI 基线**）：
+ *                   `typedef XnStatus (*XnReachProbe)(void* user, ...)` **会**匹配上
+ *                   `RE_FUNC`——返回类型段吃掉了 `Xn<名>` 的位置，`[ \t]*` 吃掉空格后
+ *                   `\(` 匹配到 `(*name)` 的左括号 ⇒ 产出一条**以返回类型为函数名**
+ *                   的垃圾契约（`XnStatus(...)`）⇒ ⇒ **基线里会多出一个根本不存在的
+ *                   函数**。
+ *                   ⇒ ⚠️ 原注释声称「返回类型段吃不下 `(*name)`」⇒ **判断是错的**：
+ *                     `[ \t]*` 是**零次或多次** ⇒ 空格照样被吃掉 ⇒ 括号照样对得上。
+ *                   ⇒ ⚠️ 该缺陷**潜伏**至今：既有 8 个函数指针 typedef 的返回类型都
+ *                     是 `void`/`int32_t` ⇒ 被 `Xn[A-Za-z0-9_]+` 挡掉 ⇒ 侥幸不触发。
+ *                   ⇒ 修法：FUNC 扫描**跳过 `typedef` 开头的匹配**（**判据收紧**；
+ *                     该 typedef 本来就已被 `RE_FNPTR_TYPEDEF` 收进 TYPEDEF 节）。
+ *                   ⇒ 补 selftest 判据 ⑩（4 项断言）：返回类型以 `Xn` 开头的函数
+ *                     指针 typedef 必须**只**出现在 TYPEDEF 节、FUNC 条目数必须
+ *                     仍等于真实自由函数数。
  *      2026-10-23  rev3  **selftest 补漂移比对路径**（W262 门禁覆盖面审计）：
  *                   既有 selftest 九条**全是解析判据**，**从不触碰漂移比对**
  *                   （`_norm(base) != _norm(text)` ⇒ rc=1 那条路径）⇒ 比对一旦
@@ -428,9 +444,20 @@ def collect(paths: list[tuple[str, str]]) -> tuple[dict[str, list[str]], list[st
                 continue                       # 已由函数指针正则收录，避免重复
             typedefs.append(f"{alias} = {_flat(base)}")
 
-        for name, args in RE_FUNC.findall(src):
-            # `typedef` 行已被 RE_FUNC 排除（返回类型段吃不下 `(*name)`），
-            # 这里再挡一次函数指针 typedef，双保险。
+        for m in RE_FUNC.finditer(src):
+            # ★ **函数指针 typedef 必须排除在 FUNC 之外**（rev4，2026-10-23 负责人修正）：
+            #   `typedef XnStatus (*XnReachProbe)(void* user, ...)` **会**被 RE_FUNC 匹配上
+            #   ——返回类型段吃掉了 `Xn<名>` 的位置，`[ \t]*` 吃掉空格后 `\(` 匹配到
+            #   `(*name)` 的左括号 ⇒ 产出一条**以返回类型为函数名**的垃圾契约
+            #   （`XnStatus(...)`）⇒ ⇒ 基线里会多出一个**根本不存在的函数**。
+            #   ⚠️ 原注释声称「返回类型段吃不下 `(*name)`」⇒ **那个判断是错的**：
+            #   `[ \t]*` 是**零次或多次** ⇒ 空格照样被吃掉 ⇒ 括号照样对得上。
+            #   ⚠️ 该缺陷**潜伏**至今：既有 8 个函数指针 typedef 的返回类型都是
+            #   `void` / `int32_t` ⇒ 被 `Xn[A-Za-z0-9_]+` 挡掉 ⇒ 侥幸不触发；
+            #   直到出现 `typedef Xn<某> (*Name)(...)` 这种写法才现形。
+            if m.group(0).lstrip().startswith("typedef"):
+                continue
+            name, args = m.group(1), m.group(2)
             # ⚠️ **孤立的 `void` 形参表归一为空**（rev2，2026-10-20 负责人修正）：
             # `void f(void);` 与 `void f();` 在 C 里**同义** ⇒ 快照里应渲染成
             # 同一个东西（`f()`）⇒ 否则同一契约有两种写法 ⇒ 换一种写法就假漂移。
@@ -580,6 +607,7 @@ def selftest() -> int:
         'typedef struct XnOpaque XnOpaque;\n'
         'typedef int32_t XnStatus;\n'
         'typedef void (*XnSink)(int a, void* user);\n'
+        'typedef XnStatus (*XnStatusSink)(int a, void* user);\n'
         'typedef enum XnSev {\n'
         '    XN_SEV_NONE = 0,\n'
         '    XN_SEV_LAST = 7   ///< 无尾逗号\n'
@@ -626,8 +654,23 @@ def selftest() -> int:
          "注释文本混入了快照（会造成假失败）")
     # ⑨ 无解析缺口
     want(not problems, f"合成用例不应产生解析缺口，实得 {problems}")
+    # ⑩ **返回类型以 `Xn` 开头的函数指针 typedef**（rev4，2026-10-23 负责人修正）：
+    #     `typedef XnStatus (*XnStatusSink)(...)` **会**被 RE_FUNC 匹配上——返回类型段
+    #     吃掉了 `Xn<名>` 的位置，`[ \t]*` 吃掉空格后 `\(` 匹配到 `(*name)` 的左括号
+    #     ⇒ 产出一条**以返回类型为函数名**的垃圾 FUNC（`XnStatus(...)`）⇒ 基线里会
+    #     多出一个**根本不存在的函数**。⚠️ 只在返回类型以 `Xn` 开头时触发 ⇒ 既有 8 个
+    #     `void`/`int32_t` 返回的函数指针 typedef **侥幸躲过** ⇒ 该缺陷长期潜伏。
+    want("XnStatusSink = XnStatus (*)(int a, void* user)" in g["TYPEDEF"],
+         "返回类型以 Xn 开头的函数指针 typedef 未入 TYPEDEF")
+    want(not any(f.startswith("XnStatus(") for f in g["FUNC"]),
+         "函数指针 typedef 被误当作自由函数声明（产生了以返回类型为名的伪 FUNC）")
+    want(not any("XnStatusSink" in f for f in g["FUNC"]),
+         "函数指针 typedef 的名字出现在 FUNC 节（它只属于 TYPEDEF 节）")
+    want(len(g["FUNC"]) == 2,
+         f"FUNC 条目数不为 2（合成用例里真实的自由函数只有 XnDemo_Fn / XnDemo_None），"
+         f"实得 {sorted(g['FUNC'])}")
 
-    # ⑩ **漂移比对路径**（W262 覆盖面审计）：既有九条全是解析判据，从不触碰
+    # ⑪ **漂移比对路径**（W262 覆盖面审计）：既有九条全是解析判据，从不触碰
     #     比对 ⇒ 比对退化成"什么都不报"时主判据与自测一起恒绿（双绿）。
     fails += _selftest_drift_group()
 
@@ -637,7 +680,8 @@ def selftest() -> int:
             print(f"  {f}")
         return 1
     print("selftest OK: 枚举无尾逗号 / 函数宏续行 / 别名聚合体 / 不透明类型 / "
-          "函数指针 typedef / 注释剥离 / 哨兵排除 共 9 条解析判据"
+          "函数指针 typedef / **返回类型以 Xn 开头的函数指针 typedef 只入 TYPEDEF** / "
+          "注释剥离 / 哨兵排除 共 10 条解析判据"
           " + 漂移比对路径 2 项（真漂移必红 / 仅 CRLF 差异不红）全部命中预期")
     return 0
 

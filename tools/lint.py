@@ -74,6 +74,20 @@
  *                   五段格式实现"只核销不新增 + 未用条目判红"。
  *                   L006/L008/L009/L012/L014 属未分配或已声明未实现，
  *                   本轮不启用（17 篇 §7 的编号纪律：启用时沿用原号，不新造）。
+ *      2026-10-23  rev4  **L010 的「函数指针 typedef 被当成公共函数」判据缺口**
+ *                   （**假红**方向；由 0.4.0 批的探测回调类型触发）：
+ *                   `typedef XnStatus (*XnReachProbe)(void* user, ...)` 会**匹配上**
+ *                   `RE_FUNC_FULL`——返回类型段吃掉了 `Xn<名>` 的位置，**可零次的
+ *                   空白段**吃掉空格后，括号照样对得上 `(*name)` 的左括号 ⇒ 被当成
+ *                   名为 `XnStatus` 的**公共函数** ⇒ 要求它有 @brief/@param/@return
+ *                   ⇒ **假红**（一个**类型**本就不该有 @return）。
+ *                   ⇒ 修法：`check_doxygen` 与 `defined_symbols` 两处**都跳过
+ *                     `typedef` 开头的匹配**（**判据收紧，不是放宽**）。
+ *                   ⇒ ⚠️ 该缺陷**潜伏**至今：既有 8 个函数指针 typedef 的返回类型
+ *                     都是 `void`/`int32_t` ⇒ 被 `Xn[A-Za-z0-9_]+` 挡掉 ⇒ 侥幸
+ *                     不触发；直到出现 `typedef Xn<某> (*Name)(...)` 才现形。
+ *                   ⇒ 补 **2 组 selftest 正反例**：① 函数指针 typedef **不得**被
+ *                     判成缺 Doxygen；② 同一头里的**真函数仍必判红**（防修过头）。
  *      2026-10-20  rev3  **三处判据缺口的修复**（同一轮，均为"假红/漏报"方向）：
  *                   ① L013 符号表补**构建系统来源**：`XN_HAVE_XK` 由 CMake 的
  *                      `target_compile_definitions` 定义（CMakeLists.txt:337），
@@ -409,6 +423,15 @@ def check_doxygen(rel: str, raw: str) -> list[str]:
     """
     out: list[str] = []
     for m in RE_FUNC_FULL.finditer(raw):
+        # ★ **函数指针 typedef 不是函数**（rev4，2026-10-23 负责人修正）：
+        #   `typedef XnStatus (*XnReachProbe)(...)` 会被 RE_FUNC_FULL 匹配上
+        #   （返回类型段吃掉 `Xn<名>` 的位置，`[ \t]*` 吃掉空格后 `\(` 匹配到
+        #   `(*name)` 的左括号）⇒ 被当成名为 `XnStatus` 的**公共函数** ⇒ 要求它有
+        #   @brief/@param/@return ⇒ **假红**（一个**类型**本就不该有 @return）。
+        #   ⚠️ 只在返回类型以 `Xn` 开头时触发 ⇒ 既有 8 个 `void`/`int32_t` 返回的
+        #   函数指针 typedef **侥幸躲过** ⇒ 缺陷潜伏至今。
+        if m.group(0).lstrip().startswith("typedef"):
+            continue
         ret = " ".join(m.group("ret").split())
         name = m.group("name")
         args = m.group("args")
@@ -515,6 +538,10 @@ def defined_symbols(files: list[tuple[str, str]]) -> set[str]:
         for _ret, fname, _args in RE_FNPTR_TYPEDEF.findall(code):
             out.add(fname)
         for m in RE_FUNC_FULL.finditer(code):
+            # 同 `check_doxygen`：函数指针 typedef **不是函数声明** ⇒ 它的**返回类型**
+            # 不是"被定义的符号"（否则会把真正的 L013 悬挂引用掩盖掉）。
+            if m.group(0).lstrip().startswith("typedef"):
+                continue
             out.add(m.group("name"))
         for m in re.finditer(r"^\s*typedef\s+(?:struct\s+|enum\s+)?"
                              r"[A-Za-z_][\w\s\*]*?\**\s*([A-Za-z_]\w*)\s*;", code, re.M):
@@ -637,6 +664,26 @@ def selftest() -> int:
     chk("L010 缺 @param 必判红", check_doxygen("a.h", hdr2), 1)
     hdr3 = "/**\n * @brief 缺 @param/@return。\n */\nint XnDemo_None(int a);\n"
     chk("L010 缺块必判红", check_doxygen("a.h", hdr3), 2)
+    # L010：**函数指针 typedef 不是函数**（rev4，2026-10-23 负责人修正）：
+    #   `typedef XnStatus2 (*XnSink2)(int a, void* user);` 会被 RE_FUNC_FULL 匹配上
+    #   （返回类型段吃掉 `Xn<名>` 的位置，`[ \t]*` 吃掉空格后 `\(` 匹配到 `(*name)`
+    #   的左括号）⇒ 被当成名为 `XnStatus2` 的**公共函数** ⇒ 要求 @brief/@param/
+    #   @return ⇒ **假红**（一个类型本就不该有 @return）。
+    #   ⚠️ 只在返回类型以 `Xn` 开头时触发 ⇒ 既有 8 个 `void`/`int32_t` 返回的函数
+    #   指针 typedef **侥幸躲过** ⇒ 缺陷潜伏至今。
+    hdr_fnptr = (
+        "/**\n * @brief 一个回调类型（**不是函数**）。\n */\n"
+        "typedef int32_t XnStatus2;\n"
+        "typedef XnStatus2 (*XnSink2)(int a, void* user);\n")
+    chk_clean("L010 函数指针 typedef 不得按公共函数判红",
+              check_doxygen("a.h", hdr_fnptr))
+    hdr_fnptr2 = (
+        "/**\n * @brief 一个回调类型（**不是函数**）。\n */\n"
+        "typedef int32_t XnStatus2;\n"
+        "typedef XnStatus2 (*XnSink2)(int a, void* user);\n"
+        "int XnReal_Go(int a);\n")
+    chk("L010 同头里的真函数仍必判红（修 typedef 不得放宽真函数）",
+        [p for p in check_doxygen("a.h", hdr_fnptr2) if "XnReal_Go" in p], 1)
 
     # L013：通配与前缀写法不得判红；真悬挂引用必判红
     d = {"XnDemo_Go", "XN_OK"}
