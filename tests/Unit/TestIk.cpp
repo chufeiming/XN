@@ -99,6 +99,26 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev13 W257b：并入两段新断言体（**未新增用例名**、**未改
+ *                    `tests/Framework/TestMain.cpp`**、**未新建测试文件**）——① 第 ⑩ 节：
+ *                    **跨两块接缝**的可判别实例（67 点：块 0 ＝ (80,80)、块 1 ＝
+ *                    (130,80) ⇒ 主支超行程、块 2 ＝ (80,80)）⇒ 全段最优 **300** vs
+ *                    分块 **360**（gap **60 度**）⇒ 钉住「回溯遍的**跨块前驱传递**
+ *                    必须跨两处接缝正确」（若回溯遍与前向遍不逐位相同 ⇒ 实现会回落
+ *                    分块 DP ⇒ 本用例拿到 360 而非 300 ⇒ **转红**）；② 第 ⑪ 节：
+ *                    **失败路径逐位不变**的回归钉（40 点 McPath 刀路、刀位 2 换成
+ *                    不可达位姿 ⇒ 全段 DP 断链 ⇒ 回落现行分块 DP ⇒ `nOk` ＝ 8、
+ *                    `nBad` ＝ 32、`turnTotal` ＝ 155.69230769230776，期望值取自
+ *                    **改前实测**（提交态 HEAD 同实例逐点比对**逐位相同**）⇒ 钉住
+ *                    「有点不可解时的行为与改前逐位一致」。另在第 ⑨ 节加一条
+ *                    `XN_NOTE` 打印 `turnTotal` 的 `%.17g` 实测值（250.00000000000003）。
+ *      2026-10-23  rev12 W255：并入「**跨块边界的贪心 ≠ 全段最优**」的**可判别
+ *                    实例**（断言体第 ⑨ 节；**未新增用例名**、**未改
+ *                    `tests/Framework/TestMain.cpp`**）：35 点 T‑T 实例（块 0 的 32 点
+ *                    取 `(B,C)=(80,80)`、块 1 的 3 点取 `(130,80)` ⇒ 块 1 首点的**主支
+ *                    超行程** ⇒ 被迫换族）⇒ 分块实现 **310** vs **全段最优 250**
+ *                    （gap **60 度**）⇒ 钉住《09 篇》§6.2 的「**整段最小，非逐点**」
+ *                    （对应 `src/IK/Inverse.cpp` rev20 的全刀路单次全局 DP）。
  *      2026-10-22  rev11 W215：并入 **D4（零位刀轴预旋转到 +Z）** 的断言体
  *                     `RunPreRotationZeroToolAxis`（**未新增用例名**、**未新建
  *                     测试文件**、**未改 `tests/Framework/TestMain.cpp`**）——
@@ -4388,6 +4408,217 @@ void RunMinTurnDpMultiCandidate(XnTestPartition& fx)
         XN_CHECK_NEAR(detD[0].joints[1], 60.0, 1e-9, "实测 60.000000000000021（补支）");
         XN_CHECK_NEAR(detD[1].joints[0], 90.0, 1e-9, "实测 90（该点只有主支）");
         XN_CHECK_NEAR(detD[1].joints[1], 30.0, 1e-9, "实测 29.999999999999996（该点只有主支）");
+    }
+
+    /* ── ⑨ W255：**跨块边界的贪心 ≠ 全段最优**（分块 vs 整段）的可判别实例 ──
+     *  构型：T‑T（旋轴行程 ±120°）；35 个刀位 ⇒ **跨块**（块长 32 ⇒ 块 0 = 刀位
+     *  0..31、块 1 = 刀位 32..34）。
+     *    刀位 0..31：FK 输入 (B,C) = (80,80) ⇒ 候选 0 = (80,80)、候选 1 = (−100,100)
+     *                （两支**都在行程内** ⇒ 都有效）；
+     *    刀位 32..34：FK 输入 (B,C) = (130,80) ⇒ 候选 0 = (130,80) 的 **B 超行程**
+     *                ⇒ 无效；候选 1 = (−50,100) 有效 ⇒ **该点只剩补支** ⇒
+     *                **块边界处被迫换族**。
+     *  代价（《09 篇》§6.2 的 `Σ_r |wrap180(Δ)|` 逐轴求和）：
+     *    入口（滚动 prev ＝ 0）：主支 160、补支 200；
+     *    块 0 内逐点步长 ＝ 0；
+     *    跨块步长（刀位 31 → 32）：主支→补支 = |wrap180(−50−80)| + |wrap180(100−80)|
+     *      = 130 + 20 = **150**；补支→补支 = |wrap180(−50+100)| + 0 = **50**；
+     *  ⇒ **分块 DP（现行实现）**：块 0 只看块内 ⇒ 选**主支**（160 < 200）⇒ 跨块按
+     *    「相对上一块末位解」计 150 ⇒ **合计 310**；
+     *  ⇒ **全段全局最优**（契约：「整段最小，非逐点」）：块 0 取**补支**（200）＋ 跨块
+     *    50 ⇒ **合计 250** ⇒ **gap ＝ 60 度**。
+     *  ★ 真最优值 **250** 由**独立参考实现**核对（`build/wave/w255/iso/build/wave/
+     *    w255/ref_dp.cpp`：读取引擎转储的**真实候选图** ⇒ 对全刀路做**单次全局 DP**
+     *    ＋ 回溯 ⇒ 250.00000000000003；同一参考实现复刻的**分块**值 310 与本引擎
+     *    修前实测 309.99999999999994 一致 ⇒ 量具自洽）。
+     *  ★ 本组**不新增用例名**：并入已登记的 `Unit.IkBatchPathLongToolpathStackSafety`。
+     */
+    {
+        const int32_t kW255Pts = 35;
+        XnToolpath* tpW = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tpW));
+        XN_REQUIRE_TRUE(tpW != nullptr);
+        XN_CHECK_STATUS(XnToolpath_Reserve(tpW, kW255Pts));
+        for (int32_t i = 0; i < kW255Pts; ++i) {
+            double qW[5];
+            qW[0] = (i < 32) ? 80.0 : 130.0;
+            qW[1] = 80.0;
+            qW[2] = 10.0;
+            qW[3] = 5.0;
+            qW[4] = -3.0;
+            XnVec3 tipW;
+            XnAxis axisW;
+            XN_CHECK_STATUS(XnIk_Forward(mach, qW, nJoints, &tipW, &axisW));
+            const XnMove mvW = MakeFeedMove(tipW, axisW);
+            XN_CHECK_STATUS(XnToolpath_Push(tpW, &mvW));
+        }
+        XnIkMoveSolve* detW = nullptr;
+        XN_CHECK_STATUS(XN_ARENA_NEW(arena, XnIkMoveSolve, kW255Pts, &detW));
+        XN_REQUIRE_TRUE(detW != nullptr);
+        for (int32_t i = 0; i < kW255Pts; ++i) {
+            detW[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+        }
+        XnIkPathStat statW;
+        memset(&statW, 0, sizeof(statW));
+        statW.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+        XnIkPathReq reqW;
+        memset(&reqW, 0, sizeof(reqW));
+        reqW.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+        reqW.cap = kW255Pts;
+        reqW.out = detW;
+        reqW.stat = &statW;
+        XN_CHECK_STATUS(XnIkXf_SolvePath(mach, tpW, &opts, &reqW));
+        XN_CHECK_EQ(statW.nOk, kW255Pts);
+        XN_CHECK_EQ(statW.nBad, 0);
+        /* ★ 总转角 ＝ **全段最优** 250（修前分块实现为 309.99999999999994 ⇒ gap 60 度）。
+         *   独立全局 DP 参考值 250.00000000000003 ⇒ 与 250 差 3e-14 度。 */
+        XN_CHECK_NEAR(statW.turnTotal, 250.0, 1e-9,
+                      "实测 250.00000000000003（修前 309.99999999999994 ⇒ 跨块贪心多 60 度）");
+        /* 逐点选支：块 0（刀位 0..31）取**补支** (−100,100)；块 1（刀位 32..34）取
+         * **补支** (−50,100)（该点的主支超行程 ⇒ 只剩补支）。 */
+        for (int32_t i = 0; i < kW255Pts; ++i) {
+            const double wantB = (i < 32) ? -100.0 : -50.0;
+            XN_CHECK_NEAR(detW[i].joints[0], wantB, 1e-9,
+                          "实测 −100.00000000000001（补支 B−180）/ −49.999999999999993");
+            XN_CHECK_NEAR(detW[i].joints[1], 100.0, 1e-9, "实测 99.999999999999972（补支 180−C）");
+        }
+        XN_NOTE("W255/W257b 跨一块接缝实例（35 点）：全段最优 turnTotal=%.17g（改前分块 309.99999999999994）",
+                statW.turnTotal);
+    }
+
+    /* ── ⑩ W257b：**跨两块接缝**的可判别实例（67 点）───────────────────────────
+     *  构型（T-T 五轴，旋轴行程 ±120°）：块 0（刀位 0..31）＝ (B,C)=(80,80)
+     *    （两支都在行程内）；块 1（刀位 32..63）＝ (130,80) ⇒ **主支超行程** ⇒
+     *    该点**只剩补支** (−50,100)；块 2（刀位 64..66）＝ (80,80)。
+     *  代价（《09 篇》§6.2 的 `Σ_r |wrap180(Δ)|` 逐轴求和）：
+     *    入口（滚动 prev ＝ 0）：主支 160、补支 200；
+     *    缝 0→1：主支→补支 ＝ |−50−80| + |100−80| ＝ 130+20 ＝ **150**；
+     *            补支→补支 ＝ |−50+100| + 0 ＝ **50**；
+     *    缝 1→2：补支→主支 ＝ |80+50| + |80−100| ＝ 130+20 ＝ **150**；
+     *            补支→补支 ＝ |−100+50| + 0 ＝ **50**；
+     *  ⇒ **全段全局最优**：入口取补支 200 ＋ 缝 50 ＋ 缝 50 ＝ **300**；
+     *  ⇒ **分块最优**（改前）：块 0 取主支（160 < 200）⇒ 缝 150 ⇒ 块 1 累计 310
+     *     ⇒ 块 2 的入口相对**滚动 prev**（块 1 末位解 ＝ 补支 −50,100）⇒ 补支 50
+     *     ⇒ **360** ⇒ **gap 60 度**。
+     *  ★ 本实例比 ⑨（35 点，单接缝）**多一处接缝** ⇒ 回溯遍的**跨块前驱传递**
+     *    （`kPrev`）必须**跨两处接缝**正确 ⇒ 若回溯遍与前向遍不逐位相同
+     *    （或跨块前驱传错），本用例**必然转红** ⇒ 它就是「两遍法逐位一致」的
+     *    **测试级断言**（实测：回溯遍重算的末位 dp 向量与前向遍存下的向量逐位
+     *    相同，否则实现会回落分块 DP ⇒ 本用例会拿到 360 而非 300）。
+     */
+    {
+        const int32_t kW257bPts = 67;
+        XnToolpath* tpX = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tpX));
+        XN_REQUIRE_TRUE(tpX != nullptr);
+        XN_CHECK_STATUS(XnToolpath_Reserve(tpX, kW257bPts));
+        for (int32_t i = 0; i < kW257bPts; ++i) {
+            double qX[5];
+            qX[0] = (i < 32) ? 80.0 : ((i < 64) ? 130.0 : 80.0);
+            qX[1] = 80.0;
+            qX[2] = 10.0;
+            qX[3] = 5.0;
+            qX[4] = -3.0;
+            XnVec3 tipX;
+            XnAxis axisX;
+            XN_CHECK_STATUS(XnIk_Forward(mach, qX, nJoints, &tipX, &axisX));
+            const XnMove mvX = MakeFeedMove(tipX, axisX);
+            XN_CHECK_STATUS(XnToolpath_Push(tpX, &mvX));
+        }
+        XnIkMoveSolve* detX = nullptr;
+        XN_CHECK_STATUS(XN_ARENA_NEW(arena, XnIkMoveSolve, kW257bPts, &detX));
+        XN_REQUIRE_TRUE(detX != nullptr);
+        for (int32_t i = 0; i < kW257bPts; ++i) {
+            detX[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+        }
+        XnIkPathStat statX;
+        memset(&statX, 0, sizeof(statX));
+        statX.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+        XnIkPathReq reqX;
+        memset(&reqX, 0, sizeof(reqX));
+        reqX.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+        reqX.cap = kW257bPts;
+        reqX.out = detX;
+        reqX.stat = &statX;
+        XN_CHECK_STATUS(XnIkXf_SolvePath(mach, tpX, &opts, &reqX));
+        XN_CHECK_EQ(statX.nOk, kW257bPts);
+        XN_CHECK_EQ(statX.nBad, 0);
+        XN_CHECK_NEAR(statX.turnTotal, 300.0, 1e-9,
+                      "实测 300.00000000000006（改前分块 360 ⇒ gap 60 度）");
+        /* 逐点选支：块 0 → 补支 (−100,100)；块 1 → 补支 (−50,100)；块 2 → 补支 (−100,100)。 */
+        for (int32_t i = 0; i < kW257bPts; ++i) {
+            const double wantB = (i < 32) ? -100.0 : ((i < 64) ? -50.0 : -100.0);
+            XN_CHECK_NEAR(detX[i].joints[0], wantB, 1e-9, "补支 B（−100 / −50）");
+            XN_CHECK_NEAR(detX[i].joints[1], 100.0, 1e-9, "补支 C ＝ 100");
+        }
+        XN_NOTE("W257b 跨两块接缝实例（67 点）：全段最优 turnTotal=%.17g（改前分块 360 ⇒ gap 60 度）",
+                statX.turnTotal);
+    }
+
+    /* ── ⑪ W257b：**失败路径逐位不变**（有点不可解 ⇒ 回落现行分块 DP）────────────
+     *  构型：40 点 McPath 刀路，但**刀位 2** 换成不可达位姿（刀尖 X = 100000 mm
+     *  ⇒ 远超行程 ⇒ 该点**无候选**）⇒ MIN_TURN 的全段 DP 在该点**断链** ⇒
+     *  **放弃全局 DP ⇒ 主循环走现行分块 DP** ⇒ 行为与**改前**（提交态）**逐位一致**。
+     *  ★ 块内传播的后果（与改前同）：块 0 的刀位 2 不可达 ⇒ 该块的累计代价自刀位 2
+     *    起**全不可达** ⇒ 块 0 的**整块 32 个刀位**都取不到解 ⇒ `nBad` ＝ **32**
+     *    （不是 1）⇒ 块 1（刀位 32..39）照常解出 ⇒ `nOk` ＝ **8**。
+     *  ★ 期望值取自**改前实测**（提交态 HEAD 的同一实例，在隔离副本里逐点比对
+     *    **逐位相同**）⇒ 这条断言就是「失败路径逐位不变」的**回归钉**。
+     */
+    {
+        const int32_t kBadPts = kMcPts;
+        XnToolpath* tpB = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tpB));
+        XN_REQUIRE_TRUE(tpB != nullptr);
+        XN_CHECK_STATUS(XnToolpath_Reserve(tpB, kBadPts));
+        for (int32_t i = 0; i < kBadPts; ++i) {
+            double qB[5];
+            McPathJoint(i, qB);
+            XnVec3 tipB;
+            XnAxis axisB;
+            XN_CHECK_STATUS(XnIk_Forward(mach, qB, nJoints, &tipB, &axisB));
+            XnMove mvB = MakeFeedMove(tipB, axisB);
+            if (i == 2) {
+                mvB = MakeFeedMove(XnVec3{ 100000.0, 0.0, 0.0 }, XnVec3{ 0.0, 0.0, 1.0 });
+            }
+            XN_CHECK_STATUS(XnToolpath_Push(tpB, &mvB));
+        }
+        XnIkMoveSolve* detB = nullptr;
+        XN_CHECK_STATUS(XN_ARENA_NEW(arena, XnIkMoveSolve, kBadPts, &detB));
+        XN_REQUIRE_TRUE(detB != nullptr);
+        for (int32_t i = 0; i < kBadPts; ++i) {
+            detB[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+        }
+        XnIkPathStat statB;
+        memset(&statB, 0, sizeof(statB));
+        statB.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+        XnIkPathReq reqB;
+        memset(&reqB, 0, sizeof(reqB));
+        reqB.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+        reqB.cap = kBadPts;
+        reqB.out = detB;
+        reqB.stat = &statB;
+        XN_CHECK_STATUS_EQ(XnIkXf_SolvePath(mach, tpB, &opts, &reqB), XN_MACH_LIMIT);
+        XN_CHECK_EQ(statB.nOk, 8);
+        XN_CHECK_EQ(statB.nBad, 32);
+        XN_CHECK_NEAR(statB.turnTotal, 155.69230769230776, 1e-9,
+                      "实测 155.69230769230776（与改前逐位一致）");
+        /* 块 0（刀位 0..31，含坏点 2）整块无解 ⇒ 明细标无解、`jointValid` ＝ 0。 */
+        for (int32_t i = 0; i < 32; ++i) {
+            XN_CHECK_EQ(static_cast<long long>(detB[i].status),
+                        static_cast<long long>(XN_IK_NO_SOLUTION));
+            const XnMove* mvB2 = nullptr;
+            XN_CHECK_STATUS(XnToolpath_At(tpB, i, &mvB2));
+            XN_REQUIRE_TRUE(mvB2 != nullptr);
+            XN_CHECK_EQ(mvB2->jointValid, 0);
+        }
+        /* 块 1（刀位 32..39）照常解出（逐点值取自改前实测）。 */
+        XN_CHECK_NEAR(detB[32].joints[0], 77.179487179487182, 1e-9, "实测 77.179487179487182");
+        XN_CHECK_NEAR(detB[32].joints[1], 66.666666666666671, 1e-9, "实测 66.666666666666671");
+        XN_CHECK_NEAR(detB[39].joints[0], 70.0, 1e-9, "实测 70");
+        XN_CHECK_NEAR(detB[39].joints[1], 62.0, 1e-9, "实测 62");
+        XN_NOTE("W257b 失败路径（刀位 2 不可解）：nOk=%d nBad=%d turnTotal=%.17g（与改前逐位一致）",
+                statB.nOk, statB.nBad, statB.turnTotal);
     }
 
     XN_NOTE("W246/W252 多候选 DP（转角最优）：每刀位 2 支候选 %d/%d｜DP 选支 主支 %d / 补支 %d"

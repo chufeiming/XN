@@ -43,26 +43,16 @@
  *      上层改刀路。
  *
  *      **W205：增量入口（`XnIk_SolveIncremental`）的三处修**（D-212 ② 第一步；
- *      事实源：`build/wave/w202/w202_incremental_contract.md`，只读查实）——
- *      本入口此前**从不产生增量解**，且**违反本层自己的不变量**：
- *      ① **D-ω1（伪逆漏乘 `Aᵀ`）**：规范（《09 篇》§9.3）与本块注释都写
- *      `A⁺ = (AᵀA+λI)⁻¹·Aᵀ`，而实现算的是 `(AᵀA+λI)⁻¹·ω` ⇒ 把 ω 的**笛卡
- *      尔分量**当成**关节坐标** ⇒ 旋转增量投到**错误的关节**（实测：目标绕
- *      joint1（X 轴）转 δ，增量落在 joint0（Y 轴）上，`appliedJ1 = 0`）。
- *      ② **D-ω2（弧度当度）**：`LogMap` 的 ω 是**弧度**，关节角是**度** ⇒
- *      增量小了 **57.29578 倍**（＝180/π；与《09 篇》§4.6 MIXED 闭式解曾有的
- *      D1 **同型**，W184 已修规范）⇒ ①＋② 合起来 ⇒ 旋转步**几乎不动**
- *      （报出的刀轴误差 ≈ 完整残余）⇒ 真实运动下 **200/200 全部回退**到直接
- *      解 ⇒ 公共头承诺的「仅供交互预览」**悬空**。
- *      ③ **补关节行程校核**（**回归契约**，不是加严）：本入口改前**完全不校**
- *      行程 ⇒ 实测目标刀尖 X = 900 mm（限 ±500）时返回 **`XN_OK`** 且
- *      `joints[2] = 900.000000` ⇒ **报成功却不可执行** ⇒ 直接违反公共头
- *      不变量「**超限解一律报错而不裁剪**」（`Inverse.h:65-68`）⇒ 现在超限
- *      ⇒ **回退 `XnIk_SolveDetail`**（该入口自带同一道校核）⇒ 真正不可达时
- *      返回**既有错误码 `XN_MACH_LIMIT`**（与主路径同输入同码）。
- *      **零 ABI**（未动任何公共头）；**不新增错误码**；**不裁剪**。
- *      ⚠️ **本波不做位置校核**（D-212 ② 第二步）：位置判据待**修后实测数据**
- *      再裁（线性解精确 ⇒ 位置误差恒 0 ⇒ 阈值无数据可依）。
+ *      事实源：`build/wave/w202/w202_incremental_contract.md`，只读查实）——本入口
+ *      此前**从不产生增量解**，且**违反本层自己的不变量**：① **D-ω1（伪逆漏乘
+ *      `Aᵀ`）** ⇒ 把 ω 的**笛卡尔分量**当成**关节坐标** ⇒ 旋转增量投到**错误
+ *      的关节**；② **D-ω2（弧度当度）** ⇒ 增量小了 **57.29578 倍**（＝180/π）
+ *      ⇒ ①＋② 合起来 ⇒ 旋转步**几乎不动** ⇒ 公共头承诺的「仅供交互预览」**悬空**；
+ *      ③ **补关节行程校核**（**回归契约**，不是加严）⇒ 改前超行程仍报 `XN_OK`
+ *      ⇒ 违反公共头不变量「**超限解一律报错而不裁剪**」。**零 ABI**、**不新增
+ *      错误码**、**不裁剪**；⚠️ **本波不做位置校核**（D-212 ② 第二步：位置判据
+ *      待**修后实测数据**再裁）。逐条根因与实测数字见**变更段 rev13** 与
+ *      `XnIk_SolveIncremental` 处的代码注释（本段只留结论，不重复正本）。
  *
  *      **契约缺口（如实登记，不在实现里偷偷绕过）**：
  *      ① 《09 篇》§4 的闭式解旋转次序与 §2.1 的链连乘次序相反，且 §4.5
@@ -84,17 +74,13 @@
  *         （《09 篇》D-05）；本实现按固定 Tikhonov 正则即时求逆（固定 λ，
  *         固定扫描次序 ⇒ 仍逐位可复现），并按头文件要求标注其**不逐位
  *         等于**逐位解。
- *      ⑦ 《09 篇》§6.2 规定 `XN_IK_MIN_TURN` 求的是**整段**总转角最小，而
- *         本层**无分配入口**（`XnArena` 不可达）⇒ DP 的回溯表（O(刀位数)）
- *         只能按固定块长（`kMinTurnBlock` = 32）分块 ⇒ 实际结果是**分块
- *         最优**而非全段全局最优。块划分固定 ⇒ 逐位可复现（P6）。**本项
- *         不动**（W41 只修越界，不动优化语义）。
+ *      ⑦ 《09 篇》§6.2 规定 `XN_IK_MIN_TURN` 求**整段**总转角最小。W255 曾因
+ *         「本层**无分配入口**」而只能分块 ⇒ W257b 引入 `XnArena` 后改为**两遍法
+ *         的全段全局 DP** ⇒ **本项已收口**（缺口 ⑦ 关闭；细节见 `SolvePathCore`）。
  *
- *      **批量解算的块长不变式（本文件的硬约束）**：`SolvePathCore` 的块
- *      缓冲（`bcand` / `bcnt` / `bbad` / `pick`）是**固定容量栈数组**，
- *      容量 == `kMinTurnBlock` ⇒ **块长必须恒 <= `kMinTurnBlock`**。块长
- *      与容量取**同一常量**，故结构上不可能越界（详见 `SolvePathCore` 内
- *      `blockSize` 处的注释与 W41 缺陷记录）。
+ *      **批量解算的块长不变式（本文件的硬约束）**：`SolvePathCore` 的块缓冲
+ *      （`PathBlockBuf`）容量 == `kMinTurnBlock` ⇒ **块长必须恒 <= 它**（同一常量
+ *      ⇒ 结构上不可能越界；W257b 起该缓冲**经 Arena 分配** ⇒ 栈占用与刀路长度无关）。
  *
  *      **非有限浮点入参（D-94 结构体承载浮点审计；rev4 已兑现）**：
  *      `XnIkOpts` 的**全部浮点字段**——`tolDeg` 与 `work` 帧的**十二个**
@@ -189,8 +175,8 @@
  *      （`wcs.frame`）被替换**始终发生**，但那是**替换**、不是**丢弃** ⇒ 诊断
  *      针对的是**数值量**的丢失（β 与 G54 偏置）。
  *------------------------------------------------------------------------------
- *  依赖:   core/status、core/handle、core/diag、math/pos、machine/machine、
- *           motion/toolpath、ik/ik、ik/singular、ik/inverse
+ *  依赖:   core/status、core/handle、core/diag、core/mem、math/pos、
+ *           machine/machine、motion/toolpath、ik/ik、ik/singular、ik/inverse
  *  导出:   XN_IK_MAX_BRANCHES、XnIkRotCtx、XnIkRotBranches、XnIkLinCtx、
  *          XnIkSolveDetail、XnIkPathStat、XnIkVerify、XnIk_RotTableTable、
  *          XnIk_RotTableHead、XnIk_RotHeadTable、XnIk_RotHeadHead、
@@ -207,10 +193,18 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
- *      2026-10-23  rev19 W254：**MIN_TURN 分块 DP 的前驱判据**改成《09 篇》§6.2 的
- *                    「**累计 ＋ 转移**取最小」（原按**局部步长**取最小 ⇒ 与契约不等价
- *                    ⇒ 非全局最优）；`dp` 语义＝**自块首位起算的累计代价**（不可达 ＝
- *                    ＋∞）⇒ **零 ABI**、其余模式逐位不变（详见 DP 段注释）。
+ *      2026-10-23  rev21 W257b：① **MIN_TURN 改成「两遍法 ＋ Arena」的全段全局
+ *                    DP**（兑现《09 篇》§6.2「整段最小」；**删掉** W255 的 64 KB
+ *                    固定容量栈回溯表 ⇒ 栈占用降到常数级；**取消** >65536 点的分块
+ *                    回落 ⇒ 刀位数不再有上限）；② 块内工作缓冲一并**搬进 Arena**
+ *                    ⇒ `SolvePathCore` 栈占用与刀路长度无关；③ 失败路径**逐位
+ *                    不变**，Arena 分配失败**如实报 `XN_OOM`** 且不改写出参。
+ *                    **零 ABI**、余模式逐位不变（细节见 `SolvePathCore` 的 DP 段）。
+ *                    兑现《09 篇》§6.2「整段最小，非逐点」；回溯表 ＝ 1 字节/刀位
+ *                    （固定容量 65536 刀位）＋ 回填需再枚举一趟 ⇒ 代价见 DP 段注释。
+ *      2026-10-23  rev19 W254：MIN_TURN 分块 DP 的前驱判据改成《09 篇》§6.2 的「**累计 ＋
+ *                    转移**取最小」（原按局部步长 ⇒ 非全局最优）；`dp` ＝ 自块首位起算的
+ *                    累计代价（不可达 ＝ ＋∞）⇒ 零 ABI、余模式逐位不变（详见 DP 段注释）。
  *      2026-10-23  rev18 W252：**修 `XN_IK_MIN_TURN` 分块 DP 的「累计转角从未被
  *                    最小化」缺陷**（根因与逐行分析见 `SolvePathCore` 的 DP 段
  *                    注释）：`dp`/`bt` 从第 2 行起**从不写入** ⇒ 恒取支 0 ⇒ **契约
@@ -379,10 +373,9 @@
  *                    `toolFrame.origin` 三分量）——非有限 ⇒ `XN_BAD_PARAM`；失败时
  *                    `ctx->value[]` 逐字节未改写（哨兵实测）；合法入参逐位不变。
  *                    另补**链关节数越界**守卫（`nJoints > 6` ⇒ 越界读 `joints[6]`）。
- *      2026-10-20  rev5  D-88 / D-94（W81 组）：补**刀尖 / 刀轴三分量**的非有限
- *                    守卫（`XnIk_Solve` / `XnIk_SolveDetail` /
- *                    `XnIk_SolveIncremental`）——非有限 ⇒ `XN_BAD_PARAM`；失败时
- *                    出参逐字节未改写（哨兵实测）；合法入参逐位不变。
+ *      2026-10-20  rev5  D-88 / D-94（W81 组）：补**刀尖 / 刀轴三分量**的非有限守卫
+ *                    （`XnIk_Solve` / `XnIk_SolveDetail` / `XnIk_SolveIncremental`）——非有限
+ *                    ⇒ `XN_BAD_PARAM`；失败时出参逐字节未改写（哨兵实测）；合法入参逐位不变。
  *      2026-10-20  rev4  D-94：补 `XnIkOpts` 的浮点入参守卫（`tolDeg` + `work` 帧十二
  *                    分量）——非有限 ⇒ `XN_BAD_PARAM`；失败不改写出参；合法入参逐位不变。
  *      2026-10-20  rev3  W66：清掉"读枚举判越界"这一类 UB（D-109 ③）——先**按位**取整数值再判范围（`memcpy` 只拷对象表示、不做枚举转换 ⇒ 越界
@@ -399,6 +392,7 @@
  *============================================================================*/
 #include "XN/Core/Diag.h"
 #include "XN/Core/Handle.h"
+#include "XN/Core/Mem.h"
 #include "XN/Core/Status.h"
 #include "XN/Math/Pos.h"
 #include "XN/Machine/Machine.h"
@@ -1881,6 +1875,221 @@ XnStatus SolveOne(XnHandle mach, const XnKinChain& chain, const XnAxis& targetAx
 /// MIN_TURN 的分块 DP 规模（刀位/块）。块划分固定 ⇒ 逐位可复现（P6）。
 constexpr int32_t kMinTurnBlock = 32;
 
+/// DP 的「**不可达**」哨兵（契约视作 ＋∞）。取**有限**大值而非 `inf` ⇒ 无需新增
+/// 标准库头；且「不可达前驱一律跳过」⇒ 该值**永不参与加法**（不会产生 inf±finite
+/// 的传播，也不会污染任何有限代价）。
+constexpr double kDpUnreach = 1.0e300;
+
+/// **块内工作缓冲**（Arena 分配 ⇒ **栈占用与刀路长度无关**）。
+///
+/// **为什么必须搬出栈（W257b）**：本缓冲原是 `SolvePathCore` 的**固定容量栈数组**
+/// （`cand`/`cnt`/`bad`/`dp`/`bt`/`pick`），其中候选数组单是
+/// `32 × 4 × sizeof(Cand)` ≈ **11 KB** ⇒ 固定容量栈数组 **≥ 4 KB** ⇒ 而公共入口
+/// `XnIkXf_SolvePath`（`PostXf.h:386`）允许宿主在**任意线程**调用 ⇒ **栈占用多少
+/// 是宿主的事** ⇒ 宿主线程栈若是常见的 64 KB（甚至更小）⇒ 直接栈溢出 ⇒ ⇒ 栈占用
+/// 不能由引擎单方面决定。⇒ 按 AGENTS §3.1「动态内存一律经实体表 / Arena」搬进
+/// Arena ⇒ 本函数的栈占用降到**常数级**（只剩若干标量与 4 元素小数组）。
+///
+/// @note 容量 == `kMinTurnBlock`，与块长取**同一常量** ⇒ 下标恒 < 容量。
+struct PathBlockBuf {
+    Cand   cand[kMinTurnBlock][XN_IK_MAX_BRANCHES];     ///< 各刀位的候选分支
+    int32_t cnt[kMinTurnBlock];                          ///< 各刀位的候选数
+    bool   bad[kMinTurnBlock];                           ///< 各刀位是否不可解
+    double dp[(kMinTurnBlock + 1) * XN_IK_MAX_BRANCHES]; ///< DP 累计代价（不可达 ＝ ＋∞）
+    int32_t bt[kMinTurnBlock * XN_IK_MAX_BRANCHES];      ///< DP 前驱指针（回溯用）
+    int32_t pick[kMinTurnBlock];                         ///< 本块各刀位的选支下标
+};
+
+/// **跨块状态**：一块末位的「全段累计代价向量 ＋ 末位候选」（前向遍产出、回溯遍消费）。
+///
+/// **为什么只存末位**：块内 DP 的回溯指针只在**块内**有效 ⇒ 跨块只需要
+/// ①「上一块末位**各候选**的累计代价」（算跨块进入代价要用）＋②「上一块末位
+/// 各候选的旋转角」（算转移代价要用）⇒ 空间 ＝ 块数 × O(候选数)，与刀路长度
+/// **线性**（每块 136 B ⇒ 约 4.25 字节/刀位）。
+struct MinTurnTail {
+    double dp[XN_IK_MAX_BRANCHES];     ///< 末位各候选的**全段累计**代价
+    double rot[XN_IK_MAX_BRANCHES][3]; ///< 末位各候选的旋转角（度）
+    bool   valid[XN_IK_MAX_BRANCHES];  ///< 末位各候选是否有效
+    int32_t n;                         ///< 末位候选数（0..`XN_IK_MAX_BRANCHES`）
+};
+
+/// 块首位的**进入代价**（块内 DP 的边界条件）。
+struct MinTurnEntry {
+    double cost[XN_IK_MAX_BRANCHES]; ///< 块首位选候选 k 的进入代价（`kDpUnreach` ＝ 不可达）
+    int32_t arg[XN_IK_MAX_BRANCHES]; ///< 块首位选候选 k 的**前驱**（跨块时 ＝ 上一块末位候选下标）
+};
+
+/// **Arena 守卫**：持有 Arena 指针、**析构时释放**（RAII：任何提前返回路径都不泄漏）。
+///
+/// **为什么需要它**：`SolvePathCore` 的主循环里有若干条提前 `return`（刀路读取
+/// 失败 / 轴锁死）⇒ 若靠「函数末尾统一 `XnArena_Destroy`」，这些路径会**泄漏
+/// Arena** ⇒ 释放必须与返回路径无关。
+///
+/// **拷贝语义刻意不可用**（私有且不定义）——拷贝一份守卫会导致两次析构释放同一
+/// Arena（写法理由与 `src/Core/Diag.cpp` 的**自旋锁守卫**同款：lint 的裸分配
+/// 扫描不区分「删除运算符」与「删除语义声明」，`= delete` 会被判成裸 delete）。
+class XnIkArenaGuard
+{
+public:
+    XnIkArenaGuard() : m_arena(nullptr) {}
+    ~XnIkArenaGuard() { XnArena_Destroy(m_arena); m_arena = nullptr; }
+    void Attach(XnArena* arena) { m_arena = arena; }
+
+private:
+    XnIkArenaGuard(const XnIkArenaGuard&);
+    XnIkArenaGuard& operator=(const XnIkArenaGuard&);
+
+    XnArena* m_arena; ///< 持有的 Arena（可空 ⇒ 析构是无操作）
+};
+
+/// 枚举一块内各刀位的**全部候选分支**（与批量主循环 Pass 1 **同码** ⇒ 逐位一致）。
+///
+/// @return 真 iff 全块候选枚举成功（某点**无候选**或**轴锁死** ⇒ 假 ⇒ 调用方
+///         回落现行分块 DP ⇒ **失败语义逐位不变**）。
+bool EnumerateBlockCandidates(XnHandle mach, const XnToolpath* tp, const XnKinChain& chain,
+                              const XnIkXf& xf, const XnIkOpts& eff, int32_t blockStart,
+                              int32_t blockLen, PathBlockBuf* blk)
+{
+    for (int32_t i = 0; i < blockLen; ++i) {
+        const XnMove* view = nullptr;
+        if (XnToolpath_At(tp, blockStart + i, &view) != XN_OK) {
+            return false;
+        }
+        XnVec3 pMach;
+        XnAxis aMach;
+        ApplyPoint(xf, view->pt, &pMach);
+        ApplyAxis(xf, view->axis, &aMach);
+        SolveCtx sc;
+        MakeSolveCtx(mach, chain, aMach, &eff, &sc);
+        bool sawLimit = false;
+        XnStatus cstatus = XN_OK;
+        const int32_t nc = CollectCandidates(sc, aMach, pMach, blk->cand[i], &sawLimit, &cstatus);
+        if (cstatus == XN_MACH_AXIS_LOCK) {
+            return false;                       // ★ 主循环会原样报错（语义不变）
+        }
+        blk->cnt[i] = nc;
+        blk->bad[i] = (nc <= 0);
+        if (blk->bad[i]) {
+            return false;                       // ★ 有点不可解 ⇒ 回落（语义不变）
+        }
+    }
+    return true;
+}
+
+/// 块首位的进入代价（**首块**口径）：相对 `opts->prev` 的滚动初值。
+///
+/// @note 代价口径与《09 篇》§6.2 一致：`Σ_r |wrap180(候选角 − prev 角)|`。
+void MinTurnEntryFirst(const Cand (&first)[XN_IK_MAX_BRANCHES], int32_t nFirst,
+                       const double* initRot, int32_t nRot, MinTurnEntry* e)
+{
+    for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
+        double entry = kDpUnreach;
+        int32_t arg = 0;
+        if (k < nFirst && first[k].valid) {
+            entry = 0.0;
+            for (int32_t r = 0; r < nRot; ++r) {
+                entry += std::fabs(Wrap180(first[k].rot[r] - initRot[r]));
+            }
+        }
+        e->cost[k] = entry;
+        e->arg[k] = arg;
+    }
+}
+
+/// 块首位的进入代价（**跨块**口径）：上一块末位各候选的**全段累计代价** ＋ 跨块
+/// 转移代价。
+///
+/// ★ **这是「全段最优」的关键**（与《09 篇》§6.2 的递推逐字同型）：进入代价取
+///   「上一块末位**每个候选**的累计代价」的最小值，而**不是**「上一块末位的最优
+///   解」——只传最优那个就退化回贪心边界（⇒ 分块最优 ≠ 全段最优）。
+void MinTurnEntryCross(const Cand (&first)[XN_IK_MAX_BRANCHES], int32_t nFirst,
+                       const MinTurnTail* prev, int32_t nRot, MinTurnEntry* e)
+{
+    for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
+        double entry = kDpUnreach;
+        int32_t arg = 0;
+        if (k < nFirst && first[k].valid) {
+            for (int32_t kp = 0; kp < prev->n; ++kp) {
+                if (!prev->valid[kp]) {
+                    continue;
+                }
+                if (prev->dp[kp] >= kDpUnreach) {
+                    continue;
+                }
+                double c = 0.0;
+                for (int32_t r = 0; r < nRot; ++r) {
+                    const double d = Wrap180(first[k].rot[r] - prev->rot[kp][r]);
+                    c += std::fabs(d);
+                }
+                const double tot = prev->dp[kp] + c;      // ★ 累计 ＋ 转移
+                if (entry >= kDpUnreach || tot < entry) {
+                    entry = tot;
+                    arg = kp;
+                }
+            }
+        }
+        e->cost[k] = entry;
+        e->arg[k] = arg;
+    }
+}
+
+/// 块内 DP（《09 篇》§6.2 递推；W254 判据）：在给定的**首位进入代价**之下，算出
+/// 块内各刀位的**累计代价** `dp[i][k]` 与**前驱指针** `bt[i][k]`。
+///
+/// @note **口径**：① `dp[i][k]`（i ≥ 1）＝ 自块首位起算的**累计**代价（契约的
+///       递推值）⇒ 前驱判据是「**累计 ＋ 转移**取最小」（W254）⇒ `dp` 本身**不得**
+///       再叠加前驱；② 不可达（候选无效 / 无**可达**前驱）⇒ `dp` ＝ `kDpUnreach`
+///       （＝ ＋∞）、`bt` 保持 0（契约视作 ＋∞）；③ `bt[0][k]` ＝ 块首位的**跨块
+///       前驱**（由 `e->arg` 带入）。
+void MinTurnBlockDp(const Cand (&cand)[kMinTurnBlock][XN_IK_MAX_BRANCHES],
+                    const int32_t* cnt, int32_t len, int32_t nRot,
+                    const MinTurnEntry& e, double* dp, int32_t* bt)
+{
+    for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
+        dp[k] = e.cost[k];
+        bt[k] = e.arg[k];
+    }
+    for (int32_t i = 1; i < len; ++i) {
+        for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
+            dp[i * XN_IK_MAX_BRANCHES + k] = kDpUnreach;
+            bt[i * XN_IK_MAX_BRANCHES + k] = 0;
+        }
+        for (int32_t k = 0; k < cnt[i]; ++k) {
+            if (!cand[i][k].valid) {
+                continue;
+            }
+            double bestTotal = kDpUnreach;
+            int32_t bestK = 0;
+            bool first = true;
+            for (int32_t kp = 0; kp < cnt[i - 1]; ++kp) {
+                if (!cand[i - 1][kp].valid) {
+                    continue;
+                }
+                const double prevDp = dp[(i - 1) * XN_IK_MAX_BRANCHES + kp];
+                if (prevDp >= kDpUnreach) {
+                    continue;
+                }
+                double cost = 0.0;
+                for (int32_t r = 0; r < nRot; ++r) {
+                    const double d = Wrap180(cand[i][k].rot[r] - cand[i - 1][kp].rot[r]);
+                    cost += std::fabs(d);
+                }
+                const double total = prevDp + cost;      // ★ 累计 ＋ 转移
+                if (first || total < bestTotal) {
+                    bestTotal = total;
+                    bestK = kp;
+                    first = false;
+                }
+            }
+            if (first) {
+                continue;
+            }
+            dp[i * XN_IK_MAX_BRANCHES + k] = bestTotal;
+            bt[i * XN_IK_MAX_BRANCHES + k] = bestK;
+        }
+    }
+}
+
 /// 取第 i 条 Move 的**可写**借用视图。
 ///
 /// ⚠️ **契约缺口（已登记）**：`Toolpath.h` 的 `XnToolpath_At` 只给出**只读**
@@ -2123,6 +2332,57 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
         }
     }
 
+    /* ══ W257b：**局部 Arena**（块工作缓冲 ＋ 跨块状态 ＋ 选支结果）══════════
+     *
+     * **为什么本层首次引入分配入口**：① 块内工作缓冲（`cand`/`cnt`/`bad`/`dp`/
+     *   `bt`/`pick`）原是**固定容量栈数组**（候选数组单是 32×4×`sizeof(Cand)`
+     *   ≈ **11 KB**）⇒ 固定容量栈数组 **≥ 4 KB** ⇒ 而公共入口
+     *   `XnIkXf_SolvePath`（`PostXf.h:386`）允许宿主在**任意线程**调用 ⇒
+     *   **栈占用多少是宿主的事** ⇒ 宿主线程栈若是常见的 64 KB（甚至更小）⇒
+     *   直接栈溢出 ⇒ ⇒ 栈占用不能由引擎单方面决定；② MIN_TURN 的**跨块状态**
+     *   与**选支结果**是 O(刀位数) 的 ⇒ 也放不进固定容量栈数组。
+     *   ⇒ 按 AGENTS §3.1「动态内存一律经实体表 / Arena，分配失败**如实报
+     *   `XN_OOM`**」走 Arena。
+     *
+     * **配额算法**（按刀路长度定量 ⇒ **线性空间**，且**刀位数不再有上限**）：
+     *   `块缓冲(常量 ≈ 13 KB) + 块数 × sizeof(MinTurnTail) + 刀位数 × 1 字节
+     *    + 4096 余量` ⇒ 约 **5.25 字节/刀位**（⇒ W255 的「> 65536 点回落分块
+     *   DP」兜底由此**取消**）。
+     *
+     * **失败路径不改写调用方出参**：Arena 的创建与分配都在**任何写入之前**
+     * （刀路回填 / `out[]` 明细 / `stat` 统计都还没发生）⇒ 分配失败时
+     * **出参逐字节未改写**、**刀路未被就地回填** ⇒ 直接 `return XN_OOM`。
+     */
+    const int32_t nBlocks = (n > 0) ? ((n + kMinTurnBlock - 1) / kMinTurnBlock) : 0;
+    XnIkArenaGuard arenaGuard;
+    XnArena* arena = nullptr;
+    PathBlockBuf* blk = nullptr;
+    uint8_t* pickAll = nullptr;
+    {
+        const int64_t quotaBytes = static_cast<int64_t>(sizeof(PathBlockBuf))
+                                 + static_cast<int64_t>(nBlocks) * static_cast<int64_t>(sizeof(MinTurnTail))
+                                 + static_cast<int64_t>(n)
+                                 + 4096;                       // 余量（对齐填充 ＋ 扩展）
+        XnArenaQuota quota = {};
+        quota.structSize = static_cast<int32_t>(sizeof(XnArenaQuota));
+        quota.maxBytes = quotaBytes;
+        quota.maxBlocks = 8;
+        quota.maxBlockBytes = quotaBytes;
+        const XnStatus stArena = XnArena_Create(&arena, &quota);
+        if (stArena != XN_OK) {
+            return stArena;                    // ★ XN_OOM（尚未写任何出参）
+        }
+        arenaGuard.Attach(arena);
+        void* rawBlk = nullptr;
+        const XnStatus stBlk = XnArena_AllocArray(arena, 1,
+                                                  static_cast<int64_t>(sizeof(PathBlockBuf)),
+                                                  &rawBlk);
+        if (stBlk != XN_OK) {
+            return stBlk;                      // ★ XN_OOM（尚未写任何出参）
+        }
+        blk = static_cast<PathBlockBuf*>(rawBlk);
+    }
+
     const XnWcs wcs = EffectiveWcs(machInfo, opts);
     XnIkXf xf;
     ComposeXf(chain, wcs, &xf);
@@ -2180,24 +2440,176 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
     //    且本层**零分配入口**）。
     const int32_t blockSize = kMinTurnBlock;
 
-    // 块内状态（**固定容量栈数组** ⇒ 无堆分配）。其容量 == `kMinTurnBlock`，
+    // 块内状态（Arena 分配 ⇒ **栈占用与刀路长度无关**）。其容量 == `kMinTurnBlock`，
     // 与上面的 `blockSize` 同一常量 ⇒ 下标恒 < 容量。
-    Cand bcand[kMinTurnBlock][XN_IK_MAX_BRANCHES];
-    int32_t bcnt[kMinTurnBlock];
-    bool bbad[kMinTurnBlock];
-    double dp[(kMinTurnBlock + 1) * XN_IK_MAX_BRANCHES];
-    int32_t bt[kMinTurnBlock * XN_IK_MAX_BRANCHES];
-
-    /* ★ W254：`dp` 的「**不可达**」哨兵（契约视作 ＋∞）。取**有限**大值而非 `inf` ⇒
-     *   无需新增标准库头；且「不可达前驱一律跳过」⇒ 该值**永不参与加法**
-     *   （不会产生 inf±finite 的传播，也不会污染任何有限代价）。 */
-    constexpr double kDpUnreach = 1.0e300;
+    // ★ W257b：**别名**指向 Arena 里的缓冲 ⇒ 既有代码的下标写法**一字不改**
+    //   （6 个固定容量栈数组 ⇒ 6 个指针/引用 ⇒ 栈帧从 ≈ 13 KB 降到**常数级**）。
+    Cand (&bcand)[kMinTurnBlock][XN_IK_MAX_BRANCHES] = blk->cand;
+    int32_t* const bcnt = blk->cnt;
+    bool* const bbad = blk->bad;
+    double* const dp = blk->dp;
+    int32_t* const bt = blk->bt;
 
     /* **逐刀位工位号**（D-149 / W111，0.2.0 清单第 8 项后半）——
        初值 -1 = "**尚无工位标记**" ⇒ **第一个 `XN_LINK_STATION` 标记之前**的
        刀位恒为 -1（"无工位信息"，**不是 0**）。计数器跨块延续（函数作用域
        局部量）⇒ 与"整条刀路一次性计数"等价。 */
     int32_t station = -1;
+
+    /* ══ W257b：MIN_TURN 的**全段全局 DP**（两遍法 ＋ Arena）═════════════════
+     *
+     * **为什么要全段全局**（契约依据：《09 篇》§6.2 —— `XN_IK_MIN_TURN` 的
+     * `Distance` 是「**整段**最小，非逐点」，DP 是 `dp[i][k] = min_k' { dp[i-1][k']
+     * + 各轴 wrap180 差之和 }`，「**回溯得到全局最优分支序列**」）：
+     *
+     *   **逐块**跑 DP（块长 `kMinTurnBlock` = 32）时，每块的**首位**入口代价相对
+     *   「**上一块末位解**」计算 ⇒ ⇒ **跨块边界的那一次选择是被贪心定死的**
+     *   （块内 DP 看不到下一块）⇒ 结果是**分块最优**而非**全段最优**。
+     *   ★ **实测该偏差不是理论缺口**：T-T 实例（35 点，块 0 的 32 点取
+     *   `(B,C)=(80,80)`、块 1 的 3 点取 `(130,80)` ⇒ 块 1 首点的**主支超行程**
+     *   ⇒ 被迫换族）实测：**分块值 309.99999999999994 度 vs 独立全局 DP 的
+     *   250.00000000000003 度 ⇒ gap ≈ 60 度**。
+     *
+     * **两遍法**（W257b 定稿）：
+     *   ① **前向遍**：跨块 DP 跑完，**只保存每块末位**的「累计代价向量 ＋ 末位
+     *      候选」（`MinTurnTail`，Arena 分配）⇒ 块内的回溯指针**不必跨块保存**。
+     *   ② **回溯遍**：从最后一块起，用前一块末位的 dp 向量作**进入代价**，
+     *      **重跑该块的块内 DP**（代价口径与前向遍**完全一致** ⇒ 逐位相同）⇒
+     *      回溯出该块的选支 ⇒ **零跨块回溯存储**。
+     *   ⇒ 代价：多跑一遍块内 DP ＋ 多枚举一遍候选（实测见交付报告）。
+     *
+     * **跨块进入代价**（全段最优的关键）：块 b 首位的 dp ＝
+     * `min_k' { tail[b−1].dp[k'] + Σ_r |wrap180(cand_b[0][k].rot[r]
+     * − tail[b−1].rot[k'][r])| }` —— `tail[b−1].dp[k']` ＝ 上一块末位选 k' 时的
+     * **全段累计**代价 ⇒ **不是**「只传最优那个」（只传最优就退化回贪心边界 ⇒
+     * 分块最优）。
+     *
+     * ★★ **正确性（为何这就是全段最优）**：两遍的 dp 与《09 篇》§6.2 的递推
+     *   **逐字同型**，只是**不在块边界断开**：块 b 的首位 dp 取上式 ⇒ 由归纳，
+     *   块 b 的每个 dp 值都是**全段前缀**的最优累计代价 ⇒ 末位的 `min_k dp[k]`
+     *   ＝ **全刀路**的最小总转角 ⇒ 回溯得到**全局最优分支序列**。
+     *
+     * **回溯遍 ≡ 前向遍（逐位）**：回溯遍用的是**同一进入代价**与**同一候选
+     *   枚举**（同一 `eff` 快照 ⇒ 同一 `prev`）⇒ 块内 DP 的 `dp`/`bt` **逐位
+     *   相同** ⇒ 回溯遍另与前向遍存下的**末位 dp 向量**逐位比对（不一致 ⇒ 判为
+     *   内部不一致 ⇒ 回落分块 DP ⇒ 语义安全）。
+     *
+     * **失败路径逐位不变**：任一刀位**不可解**（候选为空）或**轴锁死** ⇒ 本趟
+     *   放弃 ⇒ 主循环走**现行分块 DP** ⇒ 与改前**逐位一致**（该失败就失败，
+     *   不另找一条路）。
+     *
+     * **刀位数不再有上限**：跨块状态与选支结果**全部经 Arena**（按刀路长度定量
+     *   ⇒ 线性空间）⇒ **取消 W255 的「> 65536 点回落分块 DP」兜底**（契约缺口
+     *   ⑦ 由此收口）。
+     */
+    bool globalDp = false;
+    if (minTurn && (n > 0)) {
+        /* ── 跨块状态 ＋ 选支结果（Arena；配额见上方 Arena 段）──────────────── */
+        MinTurnTail* tails = nullptr;
+        void* rawT = nullptr;
+        void* rawP = nullptr;
+        XnStatus stAlloc = XnArena_AllocArray(arena, nBlocks,
+                                             static_cast<int64_t>(sizeof(MinTurnTail)), &rawT);
+        if (stAlloc == XN_OK) {
+            stAlloc = XnArena_AllocArray(arena, n, 1, &rawP);
+        }
+        if (stAlloc != XN_OK) {
+            return stAlloc;                    // ★ XN_OOM（尚未写任何出参）
+        }
+        tails = static_cast<MinTurnTail*>(rawT);
+        pickAll = static_cast<uint8_t*>(rawP);
+
+        /* ── 首块进入代价的基准：`opts->prev` 的旋转初值（与主循环同源）────── */
+        double initRot[3] = { 0.0, 0.0, 0.0 };
+        for (int32_t r = 0; r < nRot; ++r) {
+            initRot[r] = eff.prev[ridx[r]];
+        }
+
+        /* ── 前向遍：跨块 DP（只算，不回填）────────────────────────────────── */
+        bool ok = true;
+        for (int32_t b = 0; b < nBlocks; ++b) {
+            const int32_t blockStart = b * blockSize;
+            const int32_t blockLen = ((n - blockStart) < blockSize) ? (n - blockStart) : blockSize;
+            if (!EnumerateBlockCandidates(mach, tp, chain, xf, eff, blockStart, blockLen, blk)) {
+                ok = false;                       // ★ 不可解 ⇒ 回落（语义不变）
+                break;
+            }
+            MinTurnEntry e;
+            if (b == 0) {
+                MinTurnEntryFirst(blk->cand[0], blk->cnt[0], initRot, nRot, &e);
+            } else {
+                MinTurnEntryCross(blk->cand[0], blk->cnt[0], &tails[b - 1], nRot, &e);
+            }
+            MinTurnBlockDp(blk->cand, blk->cnt, blockLen, nRot, e, blk->dp, blk->bt);
+            /* ── 存本块末位的跨块状态（累计代价向量 ＋ 末位候选）───────────── */
+            MinTurnTail& tail = tails[b];
+            tail.n = blk->cnt[blockLen - 1];
+            for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
+                tail.dp[k] = blk->dp[(blockLen - 1) * XN_IK_MAX_BRANCHES + k];
+                tail.valid[k] = (k < tail.n) ? blk->cand[blockLen - 1][k].valid : false;
+                for (int32_t r = 0; r < 3; ++r) {
+                    tail.rot[k][r] = (k < tail.n) ? blk->cand[blockLen - 1][k].rot[r] : 0.0;
+                }
+            }
+        }
+
+        /* ── 回溯遍：从最后一块起，**重跑块内 DP** ⇒ 回溯出每块选支 ─────────── */
+        if (ok) {
+            int32_t kPrev = -1;            // 上一块末位选中的候选（跨块前驱）
+            for (int32_t b = nBlocks - 1; b >= 0; --b) {
+                const int32_t blockStart = b * blockSize;
+                const int32_t blockLen = ((n - blockStart) < blockSize) ? (n - blockStart) : blockSize;
+                if (!EnumerateBlockCandidates(mach, tp, chain, xf, eff, blockStart, blockLen, blk)) {
+                    ok = false;            // ★ 理论上不可能（前向遍已过）⇒ 仍按回落处理
+                    break;
+                }
+                MinTurnEntry e;
+                if (b == 0) {
+                    MinTurnEntryFirst(blk->cand[0], blk->cnt[0], initRot, nRot, &e);
+                } else {
+                    MinTurnEntryCross(blk->cand[0], blk->cnt[0], &tails[b - 1], nRot, &e);
+                }
+                MinTurnBlockDp(blk->cand, blk->cnt, blockLen, nRot, e, blk->dp, blk->bt);
+                /* ── 逐位比对：回溯遍重算的末位 dp 向量 ＝ 前向遍存下的向量 ──── */
+                for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
+                    if (blk->dp[(blockLen - 1) * XN_IK_MAX_BRANCHES + k] != tails[b].dp[k]) {
+                        ok = false;        // ★ 内部不一致 ⇒ 回落（语义安全）
+                        break;
+                    }
+                }
+                if (!ok) {
+                    break;
+                }
+                /* ── 本块末位选中的候选 ─────────────────────────────────── */
+                int32_t kEnd = kPrev;
+                if (b == nBlocks - 1) {
+                    kEnd = -1;
+                    double best = kDpUnreach;
+                    for (int32_t kk = 0; kk < XN_IK_MAX_BRANCHES; ++kk) {
+                        const double c = blk->dp[(blockLen - 1) * XN_IK_MAX_BRANCHES + kk];
+                        if (c < best) {
+                            best = c;
+                            kEnd = kk;
+                        }
+                    }
+                }
+                if (kEnd < 0) {
+                    ok = false;            // ★ 末位不可达 ⇒ 回落
+                    break;
+                }
+                /* ── 块内回溯（跨块连成一条链）────────────────────────────── */
+                int32_t k = kEnd;
+                for (int32_t i = blockLen - 1; i >= 0; --i) {
+                    pickAll[blockStart + i] = static_cast<uint8_t>(k);
+                    if (i > 0) {
+                        k = blk->bt[i * XN_IK_MAX_BRANCHES + k];
+                    }
+                }
+                kPrev = blk->bt[k];        // ★ 块首位的**跨块前驱**（上一块末位候选）
+            }
+        }
+        globalDp = ok;
+    }
 
     for (int32_t blockStart = 0; blockStart < n; blockStart += blockSize) {
         const int32_t blockLen = ((n - blockStart) < blockSize) ? (n - blockStart) : blockSize;
@@ -2226,10 +2638,16 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
         }
 
         // ── Pass 2：DP（仅 MIN_TURN 需要；其余模式逐点选优）────────────
-        int32_t pick[kMinTurnBlock];
+        int32_t* const pick = blk->pick;
         for (int32_t i = 0; i < blockLen; ++i) {
             pick[i] = -1;
             if (minTurn) {
+                if (globalDp) {
+                    /* ★ W257b：全局 DP 的回溯结果（**全刀路单次 DP**）⇒ 直接取用
+                     *   （本块不再跑块内 DP ⇒ 跨块边界不再是贪心）。 */
+                    pick[i] = static_cast<int32_t>(pickAll[blockStart + i]);
+                    continue;
+                }
                 for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
                     dp[i * XN_IK_MAX_BRANCHES + k] = kDpUnreach;   // 「本槽位不可达」
                     bt[i * XN_IK_MAX_BRANCHES + k] = 0;
@@ -2240,7 +2658,7 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
             }
         }
 
-        if (minTurn) {
+        if (minTurn && !globalDp) {
             /* ── W252 + W254：`dp` / `bt` 的语义（本块的 DP 状态）─────────────────
              *   `dp[0][k]` = 本块**第 0 位**选候选 k 的**进入代价**
              *                = Σ_r |wrap180(bcand[0][k].rot[r] − eff.prev[ridx[r]])|
