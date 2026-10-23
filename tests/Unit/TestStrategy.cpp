@@ -69,10 +69,23 @@
  *  不变量: 11 个内建策略键全部可查；同名键不覆盖；失败路径不改写 `*out`；
  *          非有限浮点入参一律 XN_BAD_PARAM；**注册表持有族自己的键对象**
  *          （键串单源，无第二份真相）；**族锚点表只写 min(项数, 容量) 项**
- *          且返回**真实项数**（写入量恒 ≤ 缓冲容量 ⇒ 越界写不可能）
+ *          且返回**真实项数**（写入量恒 ≤ 缓冲容量 ⇒ 越界写不可能）；
+ *          **级别 2 采样探测的调用契约**（探测点 = `k * stride`、按索引升序、
+ *          首个未通过即停、空回调不探测）与**非有限守卫**（失败期出参逐字节
+ *          未改写）
  *  线程:   单线程（测试工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev9  W300②：**并入既有用例**（不新增 `XN_TEST` 名）：级别 2
+ *                    采样探测的**回调型新入口** `XnMultiAxis_ProbeSample`（07 篇
+ *                    §17 D-08；台账 23 篇 ③）——① **调用契约**（探测点取法
+ *                    `k * stride`、升序、次数、"首个未通过即停"）写成**可执行
+ *                    断言**（回调替身记录调用序列）；② **非有限守卫**：宿主写出的
+ *                    非有限值（被探测刀位的 6 个分量 × NaN/±Inf）与**回调写坏
+ *                    它拿到的刀位** ⇒ `XN_BAD_PARAM` ＋ **出参哨兵逐字节未改写**；
+ *                    ③ **空回调** ⇒ 不探测（不判红）；④ **布局自证**与空指针
+ *                    守卫；⑤ 族 opts 字节数**仍是改前的 88 字节**（注入点**不在**
+ *                    族 opts 的可执行证据）。
  *      2026-10-23  rev8  W279：**族锚点表的容量契约**（**并入既有用例**，不新增
  *                    `XN_TEST` 名）：以**小容量**直调族锚点表（内部符号，测试专用
  *                    声明）⇒ ① 容量外的槽**逐槽未改写**（写入量 ≤ 容量）、
@@ -359,6 +372,71 @@ bool SentinelIntact(ToolpathSentinel* s)
     }
     for (size_t i = 0; i < sizeof(s->buf); ++i) {
         if (s->buf[i] != 0x5A) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// ── W300②：级别 2 采样探测（07 篇 §17 D-08；台账 23 篇 ③）的**测试替身** ───────
+//
+//  **为什么必须有 spy**：本单的契约面是"回调被调了几次、按什么顺序、拿到的是
+//  哪个刀位"——这些**只有回调侧看得见** ⇒ 必须做成**可执行断言**，不能只写在
+//  注释里（注释不是判据）。
+//
+//  **替身怎么知道自己是第几次被调**：宿主把刀位索引编在 `tip.x` 里（引擎**原样
+//  传递**、不解释）⇒ 替身据此还原索引 ⇒ 顺序与取法都能断言。
+
+/// 探测回调的**替身状态**（宿主侧）。
+struct ProbeSpy
+{
+    int32_t  nCalls;      ///< 被调用次数
+    int32_t  idx[64];     ///< 每次调用对应的刀位索引（按调用顺序）
+    int32_t  failAt;      ///< 第几次调用起返回"未通过"（-1 = 全部通过）
+    XnStatus failStatus;  ///< "未通过"时返回的码
+    int32_t  corruptAt;   ///< 第几次调用起把 NaN 写进 axis.z（-1 = 不写）
+    void*    seenUser;    ///< 收到的 `user`（引擎须原样回传）
+};
+
+/// 探测回调替身：记录调用序列，并按剧本作答。
+extern "C" XnStatus ProbeSpyCallback(void* user, const XnVec3* tip, const XnAxis* axis)
+{
+    ProbeSpy* spy = static_cast<ProbeSpy*>(user);
+    const int32_t idx = (tip != nullptr) ? static_cast<int32_t>(tip->x) : -1;
+    if (spy->nCalls < static_cast<int32_t>(sizeof(spy->idx) / sizeof(spy->idx[0]))) {
+        spy->idx[spy->nCalls] = idx;
+    }
+    spy->seenUser = user;
+    ++spy->nCalls;
+    if (spy->corruptAt > 0 && spy->nCalls == spy->corruptAt && axis != nullptr) {
+        /* 模拟"宿主在回调里写坏了它拿到的刀位"——宿主写出的数据对引擎是**入
+           方向** ⇒ 引擎必须逐字段复查并判红（`XN_BAD_PARAM`）。 */
+        const_cast<XnAxis*>(axis)->z = std::numeric_limits<double>::quiet_NaN();
+    }
+    if (spy->failAt > 0 && spy->nCalls == spy->failAt) {
+        return spy->failStatus;
+    }
+    return XN_OK;
+}
+
+/// 探测结果的**出参哨兵**：整块填 0x5A，但 `structSize` 由调用方预置（布局
+/// 自证要用它）⇒ 哨兵覆盖**载荷三字段**；`structSize` 另做"未被改写"断言。
+void ProbeSentinelInit(XnMultiAxisProbeResult* r)
+{
+    memset(r, 0x5A, sizeof(*r));
+    r->structSize = static_cast<int32_t>(sizeof(XnMultiAxisProbeResult));
+}
+
+/// 哨兵是否**逐字节未改写**（载荷三字段仍是 0x5A，且 `structSize` 未被改写）。
+bool ProbeSentinelIntact(const XnMultiAxisProbeResult* r)
+{
+    if (r->structSize != static_cast<int32_t>(sizeof(XnMultiAxisProbeResult))) {
+        return false;
+    }
+    const unsigned char* b = reinterpret_cast<const unsigned char*>(r);
+    const size_t off = offsetof(XnMultiAxisProbeResult, structSize) + sizeof(r->structSize);
+    for (size_t i = off; i < sizeof(*r); ++i) {
+        if (b[i] != 0x5A) {
             return false;
         }
     }
@@ -1473,6 +1551,235 @@ XN_TEST(Unit, StrategyRunLayoutGuard)
                                 XN_BAD_PARAM);
             XN_CHECK_TRUE(SentinelIntact(&s));
         }
+    }
+
+    /* ── W300②：级别 2 采样探测的**回调型新入口**（07 篇 §17 D-08；台账 23 篇 ③）─
+     *
+     * 防的回归（四条）：
+     * ① **注入点错位**：把回调塞进族 opts ⇒ 追加字段破坏 `structSize` 契约
+     *    （**破坏性变更**；D-153 ③ 的标准处置是"新结构体 + 新入口"）
+     *    ⇒ 断言 `XnMultiAxisOpts` 的字节数**仍是改前的 88 字节**（注入点**不在**
+     *    族 opts 的可执行证据），且新入口**独立于** `XnStrategy_Run` 存在。
+     * ② **调用契约漂移**：探测点的取法（`k * stride`）、顺序（升序）、次数
+     *    （`ceil(nSamples / stride)`）、"首个未通过即停"任一被改坏 ⇒ 宿主对探测
+     *    成本的预估失效（P6 确定性）。
+     * ③ **非有限守卫缺失**：宿主写出的非有限值穿过判据（NaN 与任何值比较**恒为
+     *    false** ⇒ 判据静默失效）⇒ 引擎必须 `XN_BAD_PARAM` 且**失败期出参逐字节
+     *    未改写**。
+     * ④ **空回调被误当非法**：空回调 ⇒ **不探测**（**不**判红）。 */
+    {
+        /* ① 族 opts **一字未改**：字节数仍是改前的 88 字节 ⇒ 探测回调的注入点
+         *    **不在**族 opts 里（`structSize` 契约未被破坏 ⇒ 非破坏性变更）。 */
+        XnMultiAxisOpts maOpts;
+        XnMultiAxis_DefaultOpts(&maOpts);
+        XN_CHECK_EQ(maOpts.structSize, static_cast<int32_t>(sizeof(XnMultiAxisOpts)));
+        XN_CHECK_EQ(static_cast<long long>(sizeof(XnMultiAxisOpts)), 88LL);
+        XN_CHECK_EQ(static_cast<long long>(sizeof(XnMultiAxisProbeSample)), 48LL);
+        XN_CHECK_EQ(static_cast<long long>(sizeof(XnMultiAxisProbeRequest)), 40LL);
+        XN_CHECK_EQ(static_cast<long long>(sizeof(XnMultiAxisProbeResult)), 16LL);
+
+        /* 构造 10 个刀位（刀位索引编在 `tip.x` 里 ⇒ 替身可还原索引）。 */
+        XnMultiAxisProbeSample samples[10];
+        for (int32_t i = 0; i < 10; ++i) {
+            samples[i].tip.x = static_cast<double>(i);
+            samples[i].tip.y = 0.0;
+            samples[i].tip.z = 0.0;
+            samples[i].axis.x = 0.0;
+            samples[i].axis.y = 0.0;
+            samples[i].axis.z = 1.0;
+        }
+
+        XnMultiAxisProbeRequest req;
+        memset(&req, 0, sizeof(req));
+        req.structSize = static_cast<int32_t>(sizeof(XnMultiAxisProbeRequest));
+        req.stride = 3;
+        req.nSamples = 10;
+        req.probe = &ProbeSpyCallback;
+        req.user = nullptr;
+        req.samples = samples;
+
+        ProbeSpy spy;
+        memset(&spy, 0, sizeof(spy));
+        spy.failAt = -1;
+        spy.corruptAt = -1;
+        spy.failStatus = XN_OK;
+        req.user = &spy;
+
+        /* ② **调用契约**：探测索引 = `k * stride`（k = 0,1,2,…）⇒ stride = 3、
+         *    nSamples = 10 ⇒ 探测 {0, 3, 6, 9}，**4 次**，**按索引升序**；
+         *    索引 0 必被探测（"每 N 个刀位"从首个刀位起算）。 */
+        XnMultiAxisProbeResult res;
+        ProbeSentinelInit(&res);
+        XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&req, &res), XN_OK);
+        XN_CHECK_EQ(res.nProbed, 4);
+        XN_CHECK_EQ(res.firstBadIndex, -1);
+        XN_CHECK_EQ(res.firstBadStatus, XN_OK);
+        XN_CHECK_EQ(spy.nCalls, 4);
+        XN_CHECK_EQ(spy.idx[0], 0);
+        XN_CHECK_EQ(spy.idx[1], 3);
+        XN_CHECK_EQ(spy.idx[2], 6);
+        XN_CHECK_EQ(spy.idx[3], 9);
+        XN_CHECK_TRUE(spy.seenUser == &spy);      /* `user` 原样回传 */
+        XN_CHECK_TRUE(spy.nCalls < 4 || spy.idx[3] == 9);   /* 升序（末项最大） */
+
+        /* ② **首个未通过即停**：第 2 次调用（刀位索引 3）返回 `XN_MACH_LIMIT`
+         *    ⇒ 记录**首个**未通过索引 = 3、**停在那里**（索引 6/9 不再探测）、
+         *    原样回报回调的码。★ 引擎**不**把"探测到未通过"变成自己的失败码
+         *    （探测结论由出参给出，同 07 篇 §11.3 级别 3 的口径）。 */
+        memset(&spy, 0, sizeof(spy));
+        spy.failAt = 2;
+        spy.corruptAt = -1;
+        spy.failStatus = XN_MACH_LIMIT;
+        ProbeSentinelInit(&res);
+        XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&req, &res), XN_OK);
+        XN_CHECK_EQ(res.nProbed, 2);
+        XN_CHECK_EQ(res.firstBadIndex, 3);
+        XN_CHECK_EQ(res.firstBadStatus, XN_MACH_LIMIT);
+        XN_CHECK_EQ(spy.nCalls, 2);
+        XN_CHECK_EQ(spy.idx[0], 0);
+        XN_CHECK_EQ(spy.idx[1], 3);
+
+        /* ② **探测次数的边界**：`stride` 大于刀位数 ⇒ 只探测索引 0（一次）；
+         *    `stride` 恰等于刀位数 ⇒ 同样只探测索引 0（末位推进不得越界/溢出）。 */
+        {
+            const int32_t strides[4] = { 1, 5, 10, 11 };
+            const int32_t expect[4] = { 10, 2, 1, 1 };
+            for (int k = 0; k < 4; ++k) {
+                memset(&spy, 0, sizeof(spy));
+                spy.failAt = -1;
+                spy.corruptAt = -1;
+                XnMultiAxisProbeRequest sreq = req;
+                sreq.stride = strides[k];
+                sreq.user = &spy;
+                ProbeSentinelInit(&res);
+                XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&sreq, &res), XN_OK);
+                XN_CHECK_EQ(res.nProbed, expect[k]);
+                XN_CHECK_EQ(spy.nCalls, expect[k]);
+                XN_CHECK_EQ(res.firstBadIndex, -1);
+            }
+        }
+
+        /* ④ **回调可为空** ⇒ **不探测**：不判红、`nProbed = 0`、无未通过索引；
+         *    且引擎**不读**刀位数组 ⇒ 刀位里的非有限值**不判**（不读 ⇒ 不判）。 */
+        memset(&spy, 0, sizeof(spy));
+        spy.failAt = -1;
+        spy.corruptAt = -1;
+        XnMultiAxisProbeSample badSamples[10];
+        for (int32_t i = 0; i < 10; ++i) {
+            badSamples[i] = samples[i];
+        }
+        badSamples[0].tip.x = std::numeric_limits<double>::quiet_NaN();
+        XnMultiAxisProbeRequest nullReq = req;
+        nullReq.probe = nullptr;
+        nullReq.samples = badSamples;
+        ProbeSentinelInit(&res);
+        XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&nullReq, &res), XN_OK);
+        XN_CHECK_EQ(res.nProbed, 0);
+        XN_CHECK_EQ(res.firstBadIndex, -1);
+        XN_CHECK_EQ(res.firstBadStatus, XN_OK);
+        XN_CHECK_EQ(spy.nCalls, 0);
+
+        /* ③ **宿主写出的非有限数据**（被探测刀位）⇒ `XN_BAD_PARAM`，且**失败期
+         *    出参逐字节未改写**（哨兵实测）；**不夹取、不换缺省**。 */
+        const double kBad[3] = {
+            std::numeric_limits<double>::quiet_NaN(),
+            HUGE_VAL,
+            -HUGE_VAL,
+        };
+        for (int b = 0; b < 3; ++b) {
+            for (int32_t field = 0; field < 6; ++field) {
+                XnMultiAxisProbeSample bad[10];
+                for (int32_t i = 0; i < 10; ++i) {
+                    bad[i] = samples[i];
+                }
+                switch (field) {
+                    case 0: bad[3].tip.x = kBad[b]; break;
+                    case 1: bad[3].tip.y = kBad[b]; break;
+                    case 2: bad[3].tip.z = kBad[b]; break;
+                    case 3: bad[3].axis.x = kBad[b]; break;
+                    case 4: bad[3].axis.y = kBad[b]; break;
+                    default: bad[3].axis.z = kBad[b]; break;
+                }
+                memset(&spy, 0, sizeof(spy));
+                spy.failAt = -1;
+                spy.corruptAt = -1;
+                XnMultiAxisProbeRequest badReq = req;
+                badReq.samples = bad;
+                badReq.user = &spy;
+                ProbeSentinelInit(&res);
+                XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&badReq, &res), XN_BAD_PARAM);
+                XN_CHECK_TRUE(ProbeSentinelIntact(&res));
+                XN_CHECK_EQ(spy.nCalls, 1);   /* 索引 0 通过 ⇒ 索引 3 才判红 */
+            }
+        }
+
+        /* ③ **回调写坏了它拿到的刀位** ⇒ 回调返回后复查发现非有限 ⇒
+         *    `XN_BAD_PARAM` ＋ **出参逐字节未改写**（宿主写出的数据对引擎是
+         *    **入方向** ⇒ 引擎必须逐字段守卫）。 */
+        memset(&spy, 0, sizeof(spy));
+        spy.failAt = -1;
+        spy.corruptAt = 1;
+        XnMultiAxisProbeRequest corruptReq = req;
+        corruptReq.user = &spy;
+        ProbeSentinelInit(&res);
+        XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&corruptReq, &res), XN_BAD_PARAM);
+        XN_CHECK_TRUE(ProbeSentinelIntact(&res));
+        XN_CHECK_EQ(spy.nCalls, 1);
+
+        /* **布局自证**：请求 / 结果的 `structSize` 不符 ⇒ `XN_BAD_PARAM`，
+         *    且**出参逐字节未改写**（不静默按旧布局解释）。 */
+        memset(&spy, 0, sizeof(spy));
+        spy.failAt = -1;
+        spy.corruptAt = -1;
+        XnMultiAxisProbeRequest badSizeReq = req;
+        badSizeReq.structSize = static_cast<int32_t>(sizeof(XnMultiAxisProbeRequest)) + 1;
+        ProbeSentinelInit(&res);
+        XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&badSizeReq, &res), XN_BAD_PARAM);
+        XN_CHECK_TRUE(ProbeSentinelIntact(&res));
+
+        ProbeSentinelInit(&res);
+        res.structSize = static_cast<int32_t>(sizeof(XnMultiAxisProbeResult)) + 1;
+        XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&req, &res), XN_BAD_PARAM);
+        XN_CHECK_EQ(res.structSize, static_cast<int32_t>(sizeof(XnMultiAxisProbeResult)) + 1);
+
+        /* **空指针**：请求 / 结果为空 ⇒ `XN_BAD_PARAM`。 */
+        ProbeSentinelInit(&res);
+        XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(nullptr, &res), XN_BAD_PARAM);
+        XN_CHECK_TRUE(ProbeSentinelIntact(&res));
+        XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&req, nullptr), XN_BAD_PARAM);
+
+        /* **采样间隔 / 刀位数非法** ⇒ `XN_BAD_PARAM` ＋ 出参未改写。 */
+        XnMultiAxisProbeRequest badStride = req;
+        badStride.stride = 0;
+        ProbeSentinelInit(&res);
+        XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&badStride, &res), XN_BAD_PARAM);
+        XN_CHECK_TRUE(ProbeSentinelIntact(&res));
+
+        XnMultiAxisProbeRequest badCount = req;
+        badCount.nSamples = -1;
+        ProbeSentinelInit(&res);
+        XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&badCount, &res), XN_BAD_PARAM);
+        XN_CHECK_TRUE(ProbeSentinelIntact(&res));
+
+        XnMultiAxisProbeRequest nullSamples = req;
+        nullSamples.samples = nullptr;
+        ProbeSentinelInit(&res);
+        XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&nullSamples, &res), XN_BAD_PARAM);
+        XN_CHECK_TRUE(ProbeSentinelIntact(&res));
+
+        /* **零刀位** ⇒ 合法（无刀位可探测）⇒ `XN_OK` ＋ 零次探测。 */
+        XnMultiAxisProbeRequest emptyReq = req;
+        emptyReq.nSamples = 0;
+        emptyReq.samples = nullptr;
+        memset(&spy, 0, sizeof(spy));
+        spy.failAt = -1;
+        spy.corruptAt = -1;
+        emptyReq.user = &spy;
+        ProbeSentinelInit(&res);
+        XN_CHECK_STATUS_EQ(XnMultiAxis_ProbeSample(&emptyReq, &res), XN_OK);
+        XN_CHECK_EQ(res.nProbed, 0);
+        XN_CHECK_EQ(res.firstBadIndex, -1);
+        XN_CHECK_EQ(spy.nCalls, 0);
     }
 
     XnArena_Destroy(arena);

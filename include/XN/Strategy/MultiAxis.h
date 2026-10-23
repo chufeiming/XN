@@ -43,9 +43,14 @@
  *          ⇒ 级别 1 的结果**不是硬失败**：保守包络误报率高，硬失败会拒掉大量
  *          本可加工的刀路。超出者**记诊断、仍生成刀路**。
  *        · 级别 2（采样探测，推荐）：每 N 个刀位试探一次，记录首个超限索引。
- *          它需要 L7/L8 注入的探测回调（07 篇 D-08），而该回调类型**尚未
- *          冻结** ⇒ 本族**不定义**回调类型，留待契约补齐；在此之前级别 2
- *          **不可用**，实现须显式拒绝该取值，**不得静默降级为级别 1**。
+ *          **回调契约已冻结**（07 篇 D-08 的原型；台账 23 篇 ③ 采纳）⇒ 本头
+ *          **追加**回调型新入口 `XnMultiAxis_ProbeSample` ＋ 配套新结构体
+ *          （**新结构体 + 新入口**；**不改** `XnMultiAxisOpts`——族 opts 带
+ *          精确 `structSize` 校验 ⇒ 追加字段 ≡ **破坏性变更**）。
+ *          ★ **注入点仍不在族 opts 里** ⇒ **族 opts 的 `probe = SAMPLE` 仍被
+ *          显式拒绝**（族内限位预判分级判据返 `XN_NOT_IMPLEMENTED`，
+ *          **不静默降级为级别 1**）：opts 结构体**装不下回调**，而级别 2 的
+ *          能力由**独立入口**承载 ⇒ 两条路径各司其职、互不冒充。
  *        · 级别 3（完整 IK）：由 L8 批量求解完成，超限时把首个坏点索引回报给
  *          L6，由 L6 切换刀轴策略或收紧 λ——**不在 L6 的返回码里**。
  *
@@ -59,16 +64,34 @@
  *  依赖:   math/pos、tool/tool、machine/machine、geomprep/geomset、
  *           motion/toolpath、setup/setup、strategy/strategy（仅允许向下依赖）
  *  导出:   XnMultiAxisStrategy、XnMultiAxisProbe、XnMultiAxisOpts、
- *           XnMultiAxis_DefaultOpts、XnMultiAxis_AskParams
+ *           XnMultiAxis_DefaultOpts、XnMultiAxis_AskParams、
+ *           XnReachProbe、XnMultiAxisProbeSample、XnMultiAxisProbeRequest、
+ *           XnMultiAxisProbeResult、XnMultiAxis_ProbeSample
  *  不变量: 选项结构体首字段为 `structSize` 且等于 `sizeof(XnMultiAxisOpts)`；
  *          参数描述表的每一项 `offset` 落在本结构体内且与字段一一对应；
  *          产出 Move 仅限 `XN_MOVE_RAPID`、`XN_MOVE_FEED`、`XN_MOVE_ARC`、
  *          `XN_MOVE_LEAD_IN`、`XN_MOVE_LEAD_OUT`、`XN_MOVE_ARC_MORPH`
  *          （07 篇 §2 硬约束）；产出刀路须满足
- *          `XnToolpath_Stats.maxAxisTurn <= maxAxisTurn`
+ *          `XnToolpath_Stats.maxAxisTurn <= maxAxisTurn`；
+ *          **探测请求 / 探测结果**的首字段均为 `structSize` 且分别等于
+ *          `sizeof(XnMultiAxisProbeRequest)` / `sizeof(XnMultiAxisProbeResult)`；
+ *          **探测入口的失败期不改写调用方出参**（逐字节未改写）；
+ *          **被探测刀位的 6 个浮点分量逐字段有限**（非有限 ⇒ `XN_BAD_PARAM`，
+ *          **不夹取、不换缺省**）
  *  线程:   ctx-confined（纯数据头；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev3  W300②：**追加**级别 2 采样探测的**回调通道**（原型逐字
+ *                    取自《07 篇》§17 D-08；台账 23 篇 ③ 已采纳）——
+ *                    `XnReachProbe` ＋ `XnMultiAxisProbeSample` /
+ *                    `XnMultiAxisProbeRequest` / `XnMultiAxisProbeResult`
+ *                    ＋ 新入口 `XnMultiAxis_ProbeSample`。
+ *                    ★ **只追加**：既有 `XnMultiAxisOpts` **一字未改**（族 opts
+ *                    带精确 `structSize` 校验 ⇒ 追加字段 ≡ **破坏性变更**）
+ *                    ⇒ 注入点**不在族 opts 里**，而是**独立的新结构体 +
+ *                    独立的新入口**。
+ *                    ★ **族 opts 的 `probe = SAMPLE` 仍被显式拒绝**（opts 装不下
+ *                    回调 ⇒ 级别 2 的能力由独立入口承载；**不静默降级为级别 1**）。
  *      2026-10-20  rev2  W63：补**非有限浮点入参的拒绝契约**与 `fixedAxis`
  *                    "族入口当前不读该字段"的说明（纯注释，零 ABI；D-94 第三类
  *                    浮点入参）。
@@ -189,6 +212,108 @@ void XnMultiAxis_DefaultOpts(XnMultiAxisOpts* opts);
  *       模板静默丢参数。
  */
 XnStatus XnMultiAxis_AskParams(const XnParamDesc** params, int32_t* n);
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * 级别 2 采样探测（07 篇 §11.3；回调原型见《07 篇》§17 D-08）
+ *
+ * ★ **注入点不在族 opts 里**：族 opts 带**精确 `structSize` 校验** ⇒ 往里追加
+ *   字段 ≡ **破坏性变更**（台账 23 篇 ③ 的标准处置是"新结构体 + 新入口"）
+ *   ⇒ 本段是**独立的新结构体 + 独立的新入口**，**既有 `XnMultiAxisOpts`
+ *   一字未改**。
+ * ★ **两条路径各司其职**：族 opts 的 `probe = SAMPLE` 仍被**显式拒绝**（opts
+ *   结构体**装不下回调**；**不静默降级为级别 1**）；级别 2 的能力由本段的
+ *   **独立入口**承载 ⇒ 宿主可在**求解过程中**随时提供探测信息。
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/**
+ * @brief 级别 2 采样探测回调（宿主注入的可达性探测）。[EVOLVING]
+ * @param[in] user 宿主上下文（引擎**原样回传**，不解释、不持有、不释放）。
+ * @param[in] tip  该采样刀位的刀尖位置（工件坐标系，mm）。
+ * @param[in] axis 该采样刀位的刀轴（工件坐标系，单位向量）。
+ * @return 探测结论：`XN_OK` = **通过**（该刀位可达）；**任何非 `XN_OK` 的码**
+ *         = **未通过**（不可达 / 超限 / 求解失败）。
+ * @note **原型逐字取自《07 篇》§17 D-08**（原文：`typedef XnStatus (*XnReachProbe)(void* user,`
+ *       `const XnVec3* tip, const XnAxis* axis);`）——台账 23 篇 ③ 已采纳该原型，
+ *       本 typedef 与之**逐字一致**。
+ * @note **调用方向是「引擎 → 宿主」** ⇒ **宿主写出的数据对引擎是入方向**
+ *       ⇒ 宿主**可能**传入非有限值 ⇒ 引擎侧必须**逐字段**做有限性守卫
+ *       （非有限 ⇒ `XN_BAD_PARAM`，**不夹取、不换缺省**）。
+ * @note **`tip` / `axis` 是借用视图**：指向宿主提供的刀位数组元素（引擎不复制、
+ *       不持有、不延长其寿命）；回调返回后引擎**还要复查**这两个分量
+ *       （宿主**可能**在回调里写坏它们）。
+ */
+typedef XnStatus (*XnReachProbe)(void* user, const XnVec3* tip, const XnAxis* axis);
+
+/**
+ * 级别 2 采样探测的**单个刀位**（宿主提供的待探测点）[EVOLVING]
+ *
+ * @note **本结构体是宿主写出的数据** ⇒ 对引擎是**入方向** ⇒ 引擎读到的每个
+ *       浮点分量都必须**逐字段**过有限性守卫（NaN / ±Inf ⇒ `XN_BAD_PARAM`）。
+ */
+typedef struct XnMultiAxisProbeSample {
+    XnVec3 tip;   ///< 刀尖位置（工件坐标系，mm）
+    XnAxis axis;  ///< 刀轴（工件坐标系，单位向量）
+} XnMultiAxisProbeSample;
+
+/**
+ * 级别 2 采样探测请求（宿主填写；版本化）[EVOLVING]
+ *
+ * @note **与 `XnMultiAxisOpts` 是两件事**：族 opts 带精确 `structSize` 校验 ⇒
+ *       追加字段 ≡ **破坏性变更** ⇒ 探测回调的注入点**不在族 opts 里**。
+ * @note **`structSize` 是布局自证**：必须等于 `sizeof(XnMultiAxisProbeRequest)`，
+ *       不等即 `XN_BAD_PARAM`（**不静默按旧布局解释**）。
+ */
+typedef struct XnMultiAxisProbeRequest {
+    int32_t                       structSize; ///< 必须为 `sizeof(XnMultiAxisProbeRequest)`
+    int32_t                       stride;     ///< 采样间隔（刀位数；>= 1）
+    int32_t                       nSamples;   ///< 刀位总数（>= 0）
+    int32_t                       pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
+    XnReachProbe                  probe;      ///< 探测回调（**可为空** ⇒ 不探测）
+    void*                         user;       ///< 宿主上下文（原样回传给 `probe`）
+    const XnMultiAxisProbeSample* samples;    ///< 刀位数组（`nSamples` 个；宿主持有）
+} XnMultiAxisProbeRequest;
+
+/**
+ * 级别 2 采样探测结果（引擎回填；版本化）[EVOLVING]
+ *
+ * @note **`structSize` 由调用方预置**（等于 `sizeof(XnMultiAxisProbeResult)`）
+ *       并由引擎校验；其余字段**由引擎在成功时回填**。
+ * @note **失败期本结构体逐字节未改写**（《17 篇》§3.1.3「写入型出参」）⇒ 调用方
+ *       **判码在前、读字段在后**。
+ */
+typedef struct XnMultiAxisProbeResult {
+    int32_t  structSize;     ///< 必须为 `sizeof(XnMultiAxisProbeResult)`（调用方预置）
+    int32_t  nProbed;        ///< 实际发起的探测次数（含未通过的那一次）
+    int32_t  firstBadIndex;  ///< 首个探测未通过的刀位索引（-1 = 全部通过）
+    XnStatus firstBadStatus; ///< 该刀位上回调返回的码（`firstBadIndex >= 0` 时有效）
+} XnMultiAxisProbeResult;
+
+/**
+ * @brief 级别 2 采样探测（按采样间隔逐点问宿主"该刀位可达否"）。[EVOLVING]
+ * @param[in]  req 探测请求（宿主填写；`structSize` 须自证）。
+ * @param[out] out 接收探测结果（`structSize` **由调用方预置**）。
+ * @return XnStatus 成功返回 `XN_OK`（**含"探测到未通过刀位"的情形**——探测结论
+ *         由出参给出，**不在返回码里**，同《07 篇》§11.3 级别 3 的口径）。
+ * @retval XN_BAD_PARAM 参数非法：空指针 / `structSize` 不符 / 采样间隔非法 /
+ *         刀位数非法 / **被探测刀位的浮点分量非有限**（NaN / ±Inf）。
+ *         **失败时 `*out` 逐字节未改写**。
+ * @note **探测点的取法**：被探测的刀位索引为 `k * stride`（`k = 0, 1, 2, …`，只要
+ *       `k * stride < nSamples`）⇒ 首个刀位（索引 0）**必被探测**；探测次数
+ *       = `ceil(nSamples / stride)`（`nSamples == 0` 时为 0）；**按索引升序**。
+ * @note **探测在首个未通过处停止**（《07 篇》§11.3「记录首个超限刀位索引」）⇒
+ *       `nProbed` 是**实际发起**的探测次数（不是"本应探测"的次数）。
+ * @note **回调可为空**（`req->probe == nullptr`）⇒ **不探测**：`nProbed = 0`、
+ *       `firstBadIndex = -1`、`firstBadStatus = XN_OK`；且引擎**不读**刀位数组
+ *       ⇒ 刀位里的非有限值**不判**（不读 ⇒ 不判，D-94）。
+ * @note **非有限守卫**：宿主写出的数据对引擎是**入方向** ⇒ 引擎对**每个被探测
+ *       刀位**的 6 个浮点分量**逐字段**判有限性（NaN / ±Inf ⇒ `XN_BAD_PARAM`），
+ *       **不夹取、不换缺省、不用 0 顶替**；守卫**先于任何出参写入** ⇒ 失败期
+ *       出参逐字节未改写。**回调返回后再查一遍**（回调**可能**写坏它拿到的刀位）。
+ * @note **本入口是探测服务，不是策略判决**：它**报告**探测结论；是否因探测结果
+ *       否决刀路，由**调用方**（策略层）决定。
+ */
+XnStatus XnMultiAxis_ProbeSample(const XnMultiAxisProbeRequest* req,
+                                  XnMultiAxisProbeResult* out);
 
 #ifdef __cplusplus
 } /* extern "C" */
