@@ -35,7 +35,17 @@
  *          刀轴插值＋逐点 IK / 螺旋进刀点），
  *          并在 **name 字段里标明 `[代测:…]`**（13 篇 §6 的"不得让门禁对
  *          没测的东西假绿"要求披露到位）。XK 接入后须改回规范路径并重取基线。
- *          ⇒ **计数自校**：15 ＋ 10 ＋ 1 ＝ **26** ＝ 套件总数；其中 **6** 项是「代测」。
+ *          ⇒ **计数自校**：15 ＋ 10 ＋ 1 ＝ **26** ＝ 套件总数；其中 **6** 项是
+ *            「代测**且实测到计时**」（进基线）。
+ *        · **T-03 / T-10：登记名按 13 篇 §2.2 的 D-272 补「[待XK·实调…]」披露**
+ *          （前缀仍是正本场景 ⇒ 不破坏编号映射；后缀＝**实际调用的族**：T-03 →
+ *          平行加工族 `rough_parallel`；T-10 → 等高铣族 `rough_zlevel`）⇒ ★ 但
+ *          二者**与上面那 6 项不同**：它们的**实调族本身也被 XK 阻塞** ⇒ **没有
+ *          计时**（`status=XK_PENDING`、计时列写 `-`）⇒ **零覆盖、不进基线**
+ *          ⇒ ⇒ **故名字里不能标「代测」**（「代测」在本仓的准确含义是"**测了
+ *          另一个内核、有测量产出**"⇒ 符合定义的是上面那 **6** 项）⇒ 这两条
+ *          标的是「**待XK·实调…**」（保留"实调哪个族"这个有价值的信息，只去掉
+ *          **不成立**的性质词）⇒ ⇒ 计数自校式仍是 15＋10＋1。
  *
  *      **确定性（P6）**：所有输入都由**确定性公式**生成（同样的几何、同样的
  *      参数、同样的规模），**不使用随机数、不用系统时钟**；计时用
@@ -44,12 +54,30 @@
  *      **规模分档**：`--size small|medium|large`（默认 medium）。默认档一轮
  *      数十秒内跑完（门禁会反复跑）；大规模档位用于观察规模效应。
  *
- *      **目标值的依据**：13 篇 §2 的目标量级是**场景级**的（100 万面 / 100 万
- *      Move 规模），本文件的默认档规模比它小 1~2 个数量级，故对"规范路径可跑"
- *      的套件，目标值按**同档位实测基线 × 1.5~2.5** 取（13 篇 §1 纪律 1 允许以
- *      实测为基线，**不得放宽基线求绿**——15% 的回退阈值本身由门禁冻结）。
- *      对"XK 阻塞"的套件，目标值**逐字沿用 13 篇 §2**（它们不参与门禁比对，
- *      目标值仅作将来 XK 接入后的验收标尺）。
+ *      **目标值的依据（本文件的本地纪律）**：13 篇 §2 的目标量级是**场景级**的
+ *      （100 万面 / 100 万 Move 规模），本文件的默认档规模**通常**比它小 1~2 个
+ *      数量级 ⇒ 故对"规范路径可跑"的套件，目标值按**同档位实测基线 × 1.5~2.5**
+ *      取（**不得为了门禁变绿而放宽基线**——15% 的回退阈值由门禁冻结，见
+ *      `tools/benchgate.py` 的 `REGRESSION_RATIO`；13 篇 §6 同向："不许用单点
+ *      计时数字判红"、"不得为了让门禁变绿而放宽基线"）。对"XK 阻塞"的套件，目标值**逐字沿用
+ *      13 篇 §2**（它们不参与门禁比对，目标值仅作将来 XK 接入后的验收标尺）。
+ *
+ *      ★ **规模分档说明的适用范围（2026-10-24，D-272 逐条裁决）**：上段那句
+ *      "默认档规模比它小 1~2 个数量级"**不是**对全部 26 条都成立 ⇒ **逐条登记**
+ *      （bench 侧；正本侧同步登记于 13 篇 §2.2 的 D-272 表）——
+ *        · **无量 ⇒ 显式排除**（不是"差 1~2 个数量级"，是"**规模维度根本没
+ *          实现**"）：**P-02 / P-04 / T-02 / T-03** —— 它们的规范入口是 **XK 桩**
+ *          （`XnGeomPrep_Build` / `XnStrategy_Run(rough_parallel)` 恒返回
+ *          `XN_NOT_IMPLEMENTED`）⇒ **规模维度根本不存在** ⇒ 本文件的「规模分档」
+ *          纪律**不适用**（它们也不进基线，见上）。
+ *        · **扫描维度未实现 ⇒ 显式排除**：**T-10** —— 名义场景是"100 组参数扫描"，
+ *          而代码**只跑 1 组** ⇒ **参数组数不是「规模」** ⇒ 不套用规模分档说明。
+ *        · **方向相反 ⇒ 保留 bench 侧、显式登记**：**T-09** —— 正本场景是
+ *          **10000 孔**，而本套件实测 **500000 点**（bench **更大**）⇒ ⇒
+ *          **保留 bench 的 500000**（量具需要分辨率：10000 孔的耗时可能低于计时
+ *          分辨率）⇒ **本文件与正本双侧显式登记该分档** ⇒ **不静默**。
+ *        · 其余套件：默认档小 1~2 个数量级（**包括 K-01**：medium 档 50000 Move
+ *          vs 正本的 100 万 Move）⇒ 适用上段的规模分档纪律。
  *
  *      **待裁（契约缺口；本组只登记，不在实现里偷偷绕过）**：
  *        ① ~~**批量 IK 栈越界**~~ —— **已解决（D-81 / W41；提交 `9c0d05e`）**：
@@ -59,9 +87,9 @@
  *           ⇒ **现状**：`SolvePathCore` 的块长**恒等于** `kMinTurnBlock`（32）
  *           （`src/IK/Inverse.cpp`），与块缓冲容量**同一常量** ⇒ **结构上不可能
  *           越界**；块缓冲自 W257b 起**经 Arena 分配** ⇒ 栈占用与刀路长度无关。
- *           ⇒ **本文件仍用逐点入口 `XnIk_Solve`**：原理由（规避越界）已失效，
- *             但**换入口＝换测量对象** ⇒ 属**基准口径变更** ⇒ 须专门一轮 ＋
- *             基线重拍 ⇒ **本轮不动基准**（口径分歧另见待裁 ⑥）。
+ *           ⇒ **本文件已改用批量入口 `XnIk_SolvePath`**（D-272；本次落地）：
+ *             原理由（规避越界）早已失效 ⇒ 口径变更（换测量对象）的**专门一轮**
+ *             ＝ 本次 ⇒ **K-01 的基线须重拍**（详见待裁 ⑥）。
  *        ② ~~**`XnTrochoidOpts` 重名**~~ —— **已解决（D-109 / W64）**：
  *           `XN/Math/Entry.h` 与 `XN/Strategy/Trochoid.h` 曾**各自定义同名
  *           结构体**（`Strategy/HSM.h` 还间接包含后者）⇒ 同一 TU 不可同时
@@ -84,44 +112,67 @@
  *           XN 实现的残料表示是列模型（`src/Setup/StockQuery.cpp` 的
  *           `kCellXY = 0.25`，06 篇 §4.4 的工程下限），体素表示随 XK 接入后
  *           另立。P-05 的名字里已标明实测的是**列模型**。
- *        ⑥ **K-01 的机型/入口/规模三项与 13 篇 §2.3 的口径不一致**（**待裁**）：
- *           13 篇 §2.3 写「批量 IK（100 万 Move，**T-H** 五轴）」；本套件实测
- *           的是 **T-T** 五轴机（`mach5`，双摆台：旋转轴在平移块**之下**，
- *           09 篇 §4.4）、**逐点** `XnIk_Solve` 循环（每点把上一点的解接成
- *           `prev` 作增量播种）、规模 `Scale(10000, 50000, 250000)` ⇒ 三项
- *           **都不是** 13 篇 §2.3 的字面口径 ⇒ 且套件名「批量IK(T-T五轴,整条
- *           刀路)」与**实测对象**也不符（既非批量、也不是整条刀路的一次解算）。
- *           ⇒ **规模差异已被文件头解释**（「规模分档／目标值的依据」：默认档
- *             小 1~2 个数量级，目标值按同档位实测基线 × 1.5~2.5 取）；但
- *             **机型与入口的差异未被解释** ⇒ ⇒ **待裁两条路径**：
- *             ▸ **A**：K-01 改用批量入口 `XnIk_SolvePath`（＝13 篇 §2.3 的字面
- *               口径）⇒ 换测量对象 ⇒ 须**专门一轮 ＋ 基线重拍**；
- *             ▸ **B**：K-01 改名 ＋ 13 篇 §2.3 改口径为「逐点 IK（T-T 五轴）」
- *               ⇒ 属**文档口径订正**（基线 JSON 的 `cases` 存 `name` ⇒ 改
- *               套件名同样要重拍基线，否则基线里的名字与实际套件名对不上）。
- *           ⇒ **本轮两条都不做**（改＝换测量对象 ⇒ 不得在常规波次里顺手改）；
- *             由负责人在专门一轮里裁决。
- *           ⇒ **只读审计已完成（26 套件逐条核对）**：结论＝**「未被解释的机型差 /
- *             入口差」确实只有 K-01 这一条**（正本 §2 全 26 行里**只有 K-01 一行**
- *             写了机型与入口）；但审计另查出**四条新事实** ⇒ 见待裁 ⑦。
- *        ⑦ **两条套件的「登记名」与「实测对象」不符（审计新发现）**：
- *           ▸ **T-03**：登记名「Voronoi区域清除[待XK]」，而**仓内无 Voronoi 族**
- *             ⇒ 实调的是 `rough_parallel`（运行时 Note **已披露**，但**名字里没有**）。
- *           ▸ **T-10**：登记名「参数扫描(100组xT-01)[待XK]」，而代码**只跑 1 组**
- *             且调的是 `rough_zlevel`（**不是** T-01）⇒ 名字里的「100 组 × T-01」
- *             两项都与实测不符。
- *           ⇒ **本轮只修运行时 Note**（Note 是逐次输出的实测描述 ⇒ 必须诚实；
- *             Note **不进基线、不进 G6 比较面** ⇒ 零门禁影响）；**登记名暂不改**
- *             ——它是与 13 篇 §2 编号的**映射标识** ⇒ 改它属**口径决策**（是「改名」
- *             还是「改正本」）⇒ 留待专门一轮一并裁决（并连带复核其余 24 个套件的
- *             命名披露一致性）。
- *           ⇒ **另记一条未被文件头解释的事实（审计新发现）**：13 条套件的规模与
- *             正本场景规模不等，其中 **6 条**（P-02 / P-04 / T-02 / T-03 / T-10 /
- *             T-09）**不在**文件头「规模分档」（"默认档小 1~2 个数量级"）的解释
- *             范围内——P-02 / P-04 / T-02 / T-03 是**XK 桩 ⇒ 规模维度根本没实现**，
- *             T-10 是**参数组数未实现**，T-09 **方向相反**（bench 500000 点 vs 正本
- *             10000 孔）⇒ ⇒ 文件头那句「小 1~2 个数量级」对这 6 条**不成立**
- *             ⇒ 文件头自述需**按实际分档重写**（属**文档口径订正**）。
+ *        ⑥ ~~**K-01 的机型/入口/规模三项与 13 篇 §2.3 的口径不一致**~~ ——
+ *           **三项全部对齐（本次落地）**：入口＝批量；**机型＝T-H**；规模由
+ *           「规模分档」纪律解释（不属待裁）：
+ *           ▸ **入口（已做）**：13 篇 §2.3 写「**批量** IK」⇒ `SuiteK01` 改调
+ *             **批量入口 `XnIk_SolvePath`**（**整条刀路**为输入，不是逐点循环）
+ *             ⇒ 换测量对象 ⇒ **基线须重拍**（负责人统一执行）。
+ *             ⇒ 旧实现那句"仍用逐点入口的理由不是能力缺口、只是换测量对象"的
+ *             待裁状态**就此关闭**（旧理由已失效，见 `SuiteK01` 的 `@note`）。
+ *           ▸ **机型＝T-H（台转 + 头摆）——**与 13 篇 §2.3 字面一致**：仓内 T-H
+ *             **可得**（枚举 `XN_KIN_TABLE_HEAD`、机床分派 `sCheckKinConsistency`、
+ *             IK 旋转解 `XnIk_RotTableHead`、单测范例 `tests/Unit/TestIk.cpp` 的
+ *             `TableHeadStraddleOpts` **四样齐备**）⇒ 夹具新建一台 **STRADDLE**
+ *             布局的 T-H 机（链序 [旋台][X][Y][Z][旋头]）⇒ 刀位取自**该机**的 FK
+ *             位姿 ⇒ ⇒ **实测 50000/50000 解出、坏 0、锁 0**（T-T 对照同场实测
+ *             机型差 ≈ **−1.6%**，见下「机型差实测」）⇒ ⇒ **不需要「机型代测」
+ *             披露**（口径已对齐）⇒ 套件名改为「批量IK(**T-H**五轴,整条刀路)」
+ *             ⇒ **name 进基线 ⇒ 基线须重拍**。
+ *             ⚠️ **本条曾被误判**：早前一轮曾据"仓内夹具只有 T-T"写成"**T-H 不可得**
+ *             ⇒ Note 代测披露"—— 那是**未查 `XnKinType` 枚举**的**推断**，不是
+ *             实测结论 ⇒ **口径与仓库事实冲突** ⇒ 本次按实测改正（详见变更日志
+ *             rev6 的"结论错误"登记）。
+ *           ▸ **规模**：medium 档 50000 Move vs 正本 100 万 Move ⇒ 属「默认档
+ *             小 1~2 个数量级」⇒ 由「规模分档／目标值的依据」解释 ⇒ **不属待裁**。
+ *        ⑦ ~~**两条套件的「登记名」与「实测对象」不符**~~ —— **已按 13 篇 §2.2
+ *           的 D-272 裁决落地**：登记名改为「正本场景 ＋ `[待XK·实调…]`」（前缀
+ *           不变 ⇒ 编号映射不破；后缀与实际调用的族**逐字一致**）：
+ *           ▸ **T-03**：「Voronoi区域清除[待XK·实调平行加工族]」（实调
+ *             `XnStrategy_Run(rough_parallel)`；仓内无 Voronoi 族）。
+ *           ▸ **T-10**：「参数扫描(100组xT-01)[待XK·实调等高铣族(本轮1组)]」（实调
+ *             `XnStrategy_Run(rough_zlevel)`；**只跑 1 组**、**不是 T-01 的族**）。
+ *           ⇒ ★ 二者的**实调族本身也被 XK 阻塞** ⇒ **零覆盖：无计时、不进基线**
+ *             ⇒ ⇒ **名字里不标「代测」**（本仓「代测」＝"测了另一个内核、有测量
+ *             产出"；符合的是上面那 **6** 项 ⇒ 这两条是**零覆盖**，不是代测）。
+ *           ⇒ **基线影响（如实登记）**：二者当前**不在**
+ *             `docs/BENCH/baseline-medium.json` 里（`benchgate.py --write-baseline`
+ *             只收 `status == OK` ⇒ `XK_PENDING` 不收）⇒ **改名不影响现有 medium
+ *             基线**；若将来在 XK=ON 档采基线，则须用**新名**重采。
+ *           ⇒ **K-01 的名字**：随机型口径对齐改为「批量IK(**T-H**五轴,整条刀路)」
+ *             （前缀不变 ⇒ 编号映射不破）⇒ **name 进基线** ⇒ 与 K-01 的**测量对象
+ *             已变**叠加 ⇒ **K-01 的基线（名字 ＋ 数字）必须重拍**。
+ *        ⑧ ★ **K-06 的「仿真正交性」今天零覆盖（外部阻塞；待正本侧登记）**：
+ *           13 篇 §2.3 的 K-06 场景是「**仿真正交性**（结果逐位差异必须为 0）」，
+ *           而 `XnSim_Run` 的 `parallel > 1` 被**显式拒绝**为 `XN_NOT_IMPLEMENTED`
+ *           （`src/Sim/Sim.cpp` 的 rev2「**不留假开关**」）⇒ ⇒ **仿真正交性在本
+ *           构建从未执行过** ⇒ 改前 K-06 的名字声称「仿真正交性」而**名实不符**
+ *           （与 K-01 同型）⇒ ⇒ **登记名改为「并行分块归约正交性(8线程 vs 1线程)」
+ *           （实测的是引擎的真实并行路径：`XnThread_RunChunks` ＋
+ *           `XnThread_ReduceDoubles` 的逐位比对）⇒ ★ **不得因改名而让人以为
+ *           「仿真正交性」已被覆盖** ⇒ 本条**零覆盖事实**须在正本侧显式登记
+ *           （负责人处置）；**基线须重拍**（`name` 进基线）。
+ *        ⑨ ★ **K-02 改测逐点直接解（门禁完整性）**：改前 K-02 调的是
+ *           `XnIk_SolveIncremental`（伪逆投影），而 `include/XN/IK/Inverse.h`
+ *           **明文**判它「**仅供交互预览**，**不得用于门禁基线**。[INTERNAL]」、
+ *           且明写「**增量解与逐位解不会逐位一致**」⇒ ⇒ **基线里躺着的是一个被
+ *           契约禁止的用例**（比 K-01 更隐蔽：名字当时与实测**相符**，但**实测
+ *           本身被禁止**）⇒ ⇒ 改调 **[STABLE]** 入口 `XnIk_Solve`（内部即
+ *           `XnIk_SolveDetail` 逐位解；**不**直接调 `[INTERNAL]` 的
+ *           `XnIk_SolveDetail` ⇒ 基线不会因内部重构而漂）⇒ 登记名改为
+ *           「**IK逐点直接解求解**」⇒ **基线须重拍**（名字 ＋ 数字）。
+ *           ⇒ **近邻增量这条路径不可门禁化**的事实**由负责人在正本侧显式登记**
+ *           ⇒ **不靠改名字糊过去**。
  *------------------------------------------------------------------------------
  *  依赖:   Bench/Bench.h、XN/Core/{Mem,Status,Store,Thread}.h、
  *           XN/Math/{Pos,Entry,Step,AxisField}.h、XN/Tool/Tool.h、
@@ -139,6 +190,174 @@
  *  线程:   单线程（各套件内部并行度固定；K-06 的正交性用例外显式对比）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev7  负责人（D-272 收口 · 四项口径修正）：**K-06 改名** ＋
+ *                          **K-02 改测逐点直接解** ＋ **T-03/T-10 去掉「代测」**
+ *                          ＋ **T-08 后缀补「逐点」**：
+ *                          ① **K-06 改名（名实相符优先）**：「仿真正交性(8线程 vs
+ *                             1线程)」→「**并行分块归约正交性(8线程 vs 1线程)**」
+ *                             ⇒ 事实：`XnSim_Run` 的 `parallel > 1` 被**显式拒绝**
+ *                             为 `XN_NOT_IMPLEMENTED`（`src/Sim/Sim.cpp` 的 rev2
+ *                             「**不留假开关**」）⇒ **仿真正交性在本构建从未执行**
+ *                             ⇒ 改前那句"仿真报告逐位比对"**从未成立** ⇒ ⇒ 实测的
+ *                             是**引擎并行分块归约**（`XnThread_RunChunks` ＋
+ *                             `XnThread_ReduceDoubles`）的逐位比对 ⇒ **套件测的
+ *                             是真东西** ⇒ **保留在门禁内，只把名字说准**。
+ *                             ⇒ **零覆盖事实显式登记**（Note ＋ 文件头待裁 ⑧）
+ *                             ⇒ **不得因改名而让人以为「仿真正交性」已被覆盖**。
+ *                          ② **K-02 改测逐点直接解（门禁完整性）**：改前调
+ *                             `XnIk_SolveIncremental`（伪逆投影），而
+ *                             `include/XN/IK/Inverse.h` **明文**判它「**仅供交互
+ *                             预览**，**不得用于门禁基线**。[INTERNAL]」、明写
+ *                             「**增量解与逐位解不会逐位一致**」⇒ ⇒ **基线里躺着
+ *                             一个被契约禁止的用例** ⇒ ⇒ 改调 **[STABLE]** 入口
+ *                             `XnIk_Solve`（`src/IK/IK.cpp` 内部即调
+ *                             `XnIk_SolveDetail` 逐位解；**不**直接调 `[INTERNAL]`
+ *                             的 `XnIk_SolveDetail` ⇒ 基线不因内部重构而漂）
+ *                             ⇒ 登记名「IK近邻增量求解」→「**IK逐点直接解求解**」
+ *                             ⇒ **保留 `prev` 增量播种**（只影响分支选择度量
+ *                             `Σ_k wrap180(θ_k − prev_k)²`，**只对旋转关节求和**）
+ *                             ⇒ 近邻连续性保留、改的只有**入口** ⇒ Note 披露
+ *                             「近邻增量入口不作门禁基线」＋「与 T-08 不同」。
+ *                             ⇒ **实测**（medium 档 11 采样 × 5 轮 ⇒ min 82.333 /
+ *                             85.270 / 91.091 / 91.624 / 92.057 ms ⇒ **中位
+ *                             91.091 ms**；50000/50000 解出；small 18.362 ms、
+ *                             large 443.554 ms）⇒ **目标值**：91.091 × 1.75 ＝
+ *                             **159.4 ms** ⇒ **"< 160 ms"**（旧值 "< 220 ms" ＝
+ *                             旧基线 123.017 ×1.75；**改入口后实测快了 ~26%** ⇒
+ *                             目标值随实测**收紧**）。
+ *                          ③ **T-03 / T-10 去掉「代测」二字**：[代测:平行加工族] →
+ *                             [待XK·**实调**平行加工族]、[代测:等高铣族(本轮1组)] →
+ *                             [待XK·**实调**等高铣族(本轮1组)] ⇒ 依据：实调族
+ *                             本身是 **XK 桩** ⇒ **一个数都没产出** ⇒ 「代测」在
+ *                             本仓的准确含义是"**测了另一个内核、有测量产出**"
+ *                             ⇒ 二者是**零覆盖** ⇒ 名字保留"实调哪个族"（有价值
+ *                             的信息）但去掉**不成立**的性质词 ⇒ **不进基线 ⇒
+ *                             改名不影响现有 medium 基线**。
+ *                          ④ **T-08 后缀补「逐点」**：「[代测:刀轴插值+五轴IK内核]」
+ *                             → 「[代测:刀轴插值+**逐点**五轴IK内核]」⇒ 披露粒度与
+ *                             K-02 统一（**同一个 `XnIk_Solve`，在 K-01 改前被叫
+ *                             「批量IK」、在 T-08 叫「五轴IK」** ⇒ 粒度不统一）。
+ *                          ⇒ **行为面**：**K-02 的测量对象变了**（入口）＋ **K-02 /
+ *                             K-06 / T-08 的 name 变了** ⇒ **这三条的基线（名字 ＋
+ *                             数字）必须重拍**；**T-03 / T-10 的 name 变了但不在
+ *                             基线内** ⇒ 不影响现有基线；其余是注释与 Note 文本。
+ *                             ⇒ **K-06 的目标值不变**（"0" —— 指标是**逐位差异
+ *                             计数**，不是耗时；改名不改判据）。
+ *      2026-10-24  rev6  负责人（D-272 补充 · 机型口径订正）：**K-01 的机型由 T-T
+ *                          切到 T-H**（台转 + 头摆）⇒ **与 13 篇 §2.3 的字面口径
+ *                          一致** ⇒ **不再需要「机型代测」披露**：
+ *                          ① ★ **「结论错误」登记（反面教材，如实记）**：rev5 的
+ *                             交付报告写「**T-H 机型（仓内不可得）** ⇒ 按裁决在 Note
+ *                             披露代测」⇒ **该前提不成立** —— 当时的**唯一**仓库
+ *                             事实是"bench 夹具只建了一台 **T-T** 机"
+ *                             （`TableTableOpts` 的 `XN_KIN_TABLE_TABLE`），而
+ *                             "**仓内有没有 T-H**"**从未查证**（未查
+ *                             `XnKinType` 枚举、未查机床分派、未查 IK 旋转解
+ *                             分派、未查单测范例）⇒ ⇒ **把来件里的「若不可得则
+ *                             Note 披露」当成了既成事实** ⇒ **未验证的推断被写成
+ *                             结论** ⇒ 本次按实测改正（**教训：裁决里的「若…」是
+ *                             条件，不是事实；条件必须自己查**）。
+ *                          ② **T-H 在仓内可得（四样齐备，均可复算）**：
+ *                             `XN_KIN_TABLE_HEAD`（`include/XN/Machine/Machine.h`
+ *                             的 `XnKinType`）／机床分派（`src/Machine/Machine.cpp`
+ *                             的 `sCheckKinConsistency`：T-H 要求 **2 根旋转轴
+ *                             ＋ ≥3 根平移轴 ＋ STRADDLE 布局**）／IK 旋转解
+ *                             （`src/IK/Inverse.cpp` 的 `XnIk_RotTableHead`）／
+ *                             单测范例（`tests/Unit/TestIk.cpp` 的
+ *                             `TableHeadStraddleOpts`，链序 [旋Y][X][Y][Z][旋X]）。
+ *                          ③ **夹具改动**：新增 T-H 机（`fx.machTH`，STRADDLE 链
+ *                             [旋台][X][Y][Z][旋头]，与单测同构）＋ T-H 位姿表
+ *                             （`BuildPosesTH`）⇒ K-01 的刀路改由 **T-H 的 FK
+ *                             位姿**生成（`fx.posesTH`）。
+ *                             ⇒ **角色化赋值**（`JointRoles` / `RolesAt`）：位姿
+ *                             公式按**物理角色**（外侧旋转／内侧旋转／X／Y／Z）
+ *                             赋值 ⇒ **换机型时同一角色的关节指令逐位相同**
+ *                             ⇒ "只换机型"的对照才是单变量。
+ *                          ④ **实测（T-H 与 T-T 同场对照，11 采样 × 4 轮交替）**：
+ *                             **T-H**：50000/50000 解出、**坏 0、锁 0**、就地回填
+ *                             抽查 16/16 有效；medium 档 min **93.300 / 95.531 /
+ *                             98.140 / 101.431 ms**（中位 **96.84**）⇒ 目标值
+ *                             **"< 175 ms"**（96.84 × 1.75 ≈ 169 ms）**不变**。
+ *                             **T-T 对照**（同场、同公式、同规模）：min 95.428 /
+ *                             98.280 / 98.594 / 103.031 ms（中位 **98.44**）⇒
+ *                             **机型差 ≈ −1.6%**（噪声量级内 ⇒ 机型差**不显著**）。
+ *                             small 档：T-H 21.081 / T-T 19.315 ms（+9.1%）；
+ *                             large 档：T-H 504.365 / T-T 483.819 ms（+4.2%）。
+ *                          ⑤ **登记名**：K-01 改为「批量IK(**T-H**五轴,整条刀路)」
+ *                             ⇒ **name 进基线** ⇒ **基线（名字 ＋ 数字）必须
+ *                             重拍**（负责人统一执行）。
+ *                          ⑥ **Note 文本**：K-01 的 Note 去掉「代测机型」披露、改
+ *                             为「T-H 五轴＝台转+头摆」；**T-03 / T-10 的 Note
+ *                             调整为「状态码收尾」**（`bench/Bench.cpp` 的 `Note()`
+ *                             尾字节吞缺陷已由负责人修复 ⇒ 状态码可完整收尾）。
+ *                          ⇒ **行为面**：**K-01 的测量对象变了**（机型 ＋ 入口）⇒
+ *                             **基线必须重拍**；T-03 / T-10 的 name 不变（仍不进
+ *                             基线）；其余是注释与 Note 文本。
+ *                          ⑦ **夹具固定开销（rev6 的 T-H 读数，取代 rev5 ⑥）**：
+ *                             净值夹具开销 **20,149,619 指令 / 3,979,058 分支**
+ *                             （启动 1,866,238 / 335,633）⇒ 相对基线记录的
+ *                             11,351,729 / 2,185,743 ＝ **+77.5% / +82.0%**
+ *                             ⇒ **超门禁夹具对称性阈值 15%** ⇒ **基线必须整体
+ *                             重拍（含 `fixture_overhead`）** ⇒ 否则 G6 会以"夹具
+ *                             判据失效"判红（**非产品变慢**）。
+ *      2026-10-24  rev5  负责人（13 篇 §2.3 的 D-272 裁决落地）：**K-01 切到批量
+ *                          入口** ＋ **两条登记名订正** ＋ **文件头分档自述重写**：
+ *                          ① **K-01 改测批量入口 `XnIk_SolvePath`**（**整条刀路**为
+ *                             输入）：⇒ 13 篇 §2.3 的「批量 IK」判据**首次有覆盖**
+ *                             （此前全仓无套件调该入口）；**K-02 不动** ⇒ 两者
+ *                             **不再测同一件事**（K-01＝刀路级批量解算，
+ *                             K-02＝逐点增量解算）。
+ *                             ⇒ **新夹具**：五轴刀路由**夹具预建**（`fx.ikPath`，
+ *                             `BuildFiveAxisPath`）——套件函数被**整体计时** ⇒
+ *                             建路若在套件内，建路开销会混进「批量解算」的测量。
+ *                             ⇒ **规模分档不变**：`Scale(10000, 50000, 250000)`
+ *                             （与夹具建路同源常量 `kIkMoves*`）。
+ *                             ⇒ **目标值**：实测（medium 档 11 采样 × **9 轮** ⇒ min
+ *                             94.96 / 95.37 / 96.79 / 97.71 / 97.75 / 98.39 /
+ *                             101.78 / 102.06 / 102.37 ms ⇒ **中位 97.75 ms**）
+ *                             ×1.75 ＝ **171 ms** ⇒ **"< 175 ms"**
+ *                             （旧值 "< 160 ms" ＝ 旧基线 91.35 ×1.75）。
+ *                             ⇒ **K-01 的套件名未改**（「批量IK(T-T五轴,整条刀路)」）
+ *                             ——改用批量入口**之后**它**首次与实测一致**。
+ *                             ⚠️ **已被 rev6 取代**：机型随后由 T-T 切到 **T-H**
+ *                             ⇒ 名字改为「批量IK(T-H五轴,整条刀路)」（上句仅作
+ *                             rev5 的考古线索）。
+ *                          ② **T-03 / T-10 登记名按 13 篇 §2.2 的 D-272 补披露**
+ *                             （前缀仍是正本场景 ⇒ 编号映射不破）：T-03 →
+ *                             「Voronoi区域清除[代测:平行加工族]」（实调
+ *                             `rough_parallel`）；T-10 → 「参数扫描(100组xT-01)
+ *                             [代测:等高铣族(本轮1组)]」（实调 `rough_zlevel`、**只跑
+ *                             1 组**、**不是 T-01**）⇒ **name 会进基线** ⇒ 但二者
+ *                             当前**不在** medium 基线里（`XK_PENDING` 不收）⇒
+ *                             **现有基线不受影响**；**K-01 的基线数字须重拍**。
+ *                          ③ **文件头「规模分档」自述按 D-272 逐条重写**：**无量**
+ *                             （P-02 / P-04 / T-02 / T-03：XK 桩 ⇒ 规模维度根本没
+ *                             实现）⇒ **显式排除**；**扫描维度未实现**（T-10）⇒
+ *                             **显式排除**；**方向相反**（T-09：bench 500000 点 vs
+ *                             正本 10000 孔）⇒ **保留 bench 的 500000** ＋
+ *                             **双侧显式登记**（不静默）。
+ *                          ④ **删掉不存在的引用**：原「13 篇 §1 纪律 1 允许以实测为
+ *                             基线」——正本 §1 的五条纪律**无此表述** ⇒ 改指**本地
+ *                             纪律**（本文件的分档规则 ＋ 门禁冻结的 15% 阈值）。
+ *                          ⑤ **计数自校**（15 ＋ 10 ＋ 1 ＝ 26）**不变**：T-03 /
+ *                             T-10 的「代测」是**族级披露**且**无计时** ⇒ 不计入
+ *                             「6 项代测且实测到计时」⇒ 分类与计数均未变。
+ *                          ⑥ ★ **夹具固定开销上涨（如实登记；影响基线重拍）**：五轴
+ *                             刀路在**夹具**里建 ⇒ 夹具净值开销（perf 计数器：
+ *                             「建夹具跑」−「`--list` 早退」）由基线记录的
+ *                             **11,351,729 指令 / 2,185,743 分支**涨到
+ *                             **19,796,135 指令 / 3,947,021 分支**
+ *                             （**+74% / +81%**；**rev5 的 T-T 机型读数，已被
+ *                             rev6 的 T-H 读数取代**）⇒ ⇒ **超过门禁的夹具对称性
+ *                             阈值（15%，`tools/benchgate.py` 的
+ *                             `FIXTURE_ASYMMETRY_RATIO`）** ⇒ ⇒ **基线必须整体
+ *                             重拍（含 `fixture_overhead` 字段）** ⇒ 否则 G6 会以
+ *                             "夹具判据失效"判红（**那不是产品变慢的结论**——
+ *                             夹具是**量具**，本条只是把量具做重了）。
+ *                          ⇒ **行为面**：**K-01 的测量对象变了**（换入口 ⇒ 基线须
+ *                             重拍）；**T-03 / T-10 的 name 变了**（不进现有基线）；
+ *                             其余全是注释与 Note 文本（Note **不进基线、不进
+ *                             G6 比较面** ⇒ 零门禁影响）。
  *      2026-10-23  rev4  负责人：**26 套件 × 13 篇 §2 口径映射只读审计**落地后的
  *                          自述订正（纪律⑲：描述失真）：
  *                          ① **文件头计数错**：原「可跑 14 ＋ XK 阻塞 10 ＋ 代测 4」
@@ -267,8 +486,19 @@ struct Fixture
     XnArena* pathArena = nullptr;             ///< 共享刀路（只读用途）
     XnToolpath* path  = nullptr;              ///< 共享阶梯刀路（10 万 Move 量级）
     int32_t    pathMoves = 0;
-    Poses      poses;                         ///< FK 生成的五轴位姿表
+    XnHandle   machTH  = XN_HANDLE_NULL;      ///< T-H 五轴机（台转 + 头摆）
+    XnToolpath* ikPath  = nullptr;            ///< K-01 批量 IK 的刀路（T-H 机型）
+    int32_t    ikMoves  = 0;
+    Poses      poses;                         ///< FK 生成的五轴位姿表（T-T 机型）
+    Poses      posesTH;                       ///< FK 生成的五轴位姿表（T-H 机型）
 };
+
+/// K-01 批量 IK 的刀路规模（分档纪律：small / medium / large）。
+/// @note **夹具建路与套件实测同源**：夹具（`IkMoves`）与套件（`Scale`）都读
+///       这三个常量 ⇒ 规模不会漂（**缓冲区容量必须与档位规模同源**）。
+constexpr int32_t kIkMovesSmall  = 10000;
+constexpr int32_t kIkMovesMedium = 50000;
+constexpr int32_t kIkMovesLarge  = 250000;
 
 /// 按规模档位取规模（0=small / 1=medium / 2=large）。
 int32_t Scale(const xnb::BenchCtx& c, int32_t small, int32_t medium, int32_t large)
@@ -280,6 +510,20 @@ int32_t Scale(const xnb::BenchCtx& c, int32_t small, int32_t medium, int32_t lar
         return large;
     }
     return medium;
+}
+
+/// 按规模档位取 **K-01 批量 IK 的刀路规模**（0=small / 1=medium / 2=large）。
+/// @note 与 `Scale` 同口径，但入参是**档位号**（夹具在 `main` 里建路时用得上；
+///       套件里用 `Scale` 读 `BenchCtx::sizeTier` ⇒ 两者同源，见 `kIkMoves*`）。
+int32_t IkMoves(int sizeTier)
+{
+    if (sizeTier == 0) {
+        return kIkMovesSmall;
+    }
+    if (sizeTier == 2) {
+        return kIkMovesLarge;
+    }
+    return kIkMovesMedium;
 }
 
 /// 建 Arena（带配额；失败返回 nullptr）。
@@ -358,6 +602,39 @@ XnMachineOpts TableTableOpts()
     o.chain.joints[3] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
     o.chain.joints[4] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
     o.chain.kin      = XN_KIN_TABLE_TABLE;
+    o.chain.toolFrame = BaseFrame();
+    o.chain.partFrame = BaseFrame();
+    o.spindle.rpmMin = 100;
+    o.spindle.rpmMax = 10000;
+    o.spindle.powerKw = 15.0;
+    o.spindle.torqueNm = 50.0;
+    o.atc.capacity  = 20;
+    o.atc.nStations = 10;
+    o.atc.initSta   = 1;
+    return o;
+}
+
+/// T-H 五轴机（**台转 + 头摆**）：物理串联序 [旋台][X][Y][Z][旋头]（**STRADDLE**）。
+/// @note **布局是硬约束（建机期交叉校验）**：`XnMachine_Create` 要求「旋转轴的
+///       数量与位置须与 `chain.kin` 声明的构型一致」（`src/Machine/Machine.cpp`
+///       的 `sCheckKinConsistency`）⇒ `XN_KIN_TABLE_HEAD` 要求**恰好 2 根**旋转
+///       轴、**≥3 根**平移轴、且两根旋转轴**一前一后**夹住平移块
+///       （`XN_LAYOUT_STRADDLE`）⇒ 本链 [旋][X][Y][Z][旋] 正是该布局 ⇒ 与
+///       `tests/Unit/TestIk.cpp` 的 `TableHeadStraddleOpts` **同构**。
+/// @note **旋转轴取 Y、X**：与该单测的 T-H 夹具同轴向 ⇒ 两边数字可比。
+XnMachineOpts TableHeadOpts()
+{
+    XnMachineOpts o;
+    std::memset(&o, 0, sizeof(o));
+    o.structSize = static_cast<int32_t>(sizeof(XnMachineOpts));
+    o.name       = "XN_BENCH_TH_5AXIS";
+    o.chain.nJoints = 5;
+    o.chain.joints[0] = MakeJoint(XN_JOINT_ROTARY, 0.0, 1.0, 0.0, -120.0, 120.0);
+    o.chain.joints[1] = MakeJoint(XN_JOINT_LINEAR, 1.0, 0.0, 0.0, -500.0, 500.0);
+    o.chain.joints[2] = MakeJoint(XN_JOINT_LINEAR, 0.0, 1.0, 0.0, -400.0, 400.0);
+    o.chain.joints[3] = MakeJoint(XN_JOINT_LINEAR, 0.0, 0.0, 1.0, -300.0, 300.0);
+    o.chain.joints[4] = MakeJoint(XN_JOINT_ROTARY, 1.0, 0.0, 0.0, -120.0, 120.0);
+    o.chain.kin      = XN_KIN_TABLE_HEAD;
     o.chain.toolFrame = BaseFrame();
     o.chain.partFrame = BaseFrame();
     o.spindle.rpmMin = 100;
@@ -461,37 +738,113 @@ XnStatus BuildStair(XnArena* arena, int32_t nMoves, XnToolpath** out)
 }
 
 /// 造一条确定性的"五轴"刀路：刀位取自 **FK 生成的可达位姿**（256 个位姿循环）。
-/// @note **为什么用 FK 而不是手写刀轴**：T-T 构型的旋转解在"目标刀轴落在 XY
+/// @note **为什么用 FK 而不是手写刀轴**：五轴构型的旋转解在"目标刀轴落在 XY
 ///       平面"这类位形上是**退化的**（解不唯一），枚举分支时会越界——本工程
 ///       的 IK 在那种输入上会崩。FK 生成的位姿天然落在可解域内（09 篇 §6 的
 ///       往返校核即以此为基准），且完全确定性（关节角是 i 的确定函数）。
 /// @note 关节角序列为 i 的确定函数 ⇒ 同一输入两次跑逐位相同（P6）。
 
-/// 生成位姿表（调用一次；用 FK 从确定的关节角序列得到刀尖与刀轴）。
-void BuildPoses(XnHandle mach, Poses& p){
+/// 关节的**物理角色值**（确定性公式；**与机型无关** ⇒ 换机型时同一角色的值不变）。
+/// @note **为什么要按"角色"而不是按"链槽位"赋值**：T-T 的链序是
+///       [旋1][旋2][X][Y][Z]、T-H 的链序是 [旋台][X][Y][Z][旋头] ⇒ 同一个链槽位
+///       在两台机器上**不是同一个零件** ⇒ 若按槽位赋值，"只换机型"的对照就变成
+///       "连零件都换了" ⇒ **不可比**。按角色赋值 ⇒ 两台机器上**同一角色的关节
+///       指令逐位相同** ⇒ 机型差才是对照的唯一变量。
+struct JointRoles
+{
+    double rotOuter;  ///< 外侧旋转关节（T-T 的旋1 ／ T-H 的工作台）
+    double rotInner;  ///< 内侧旋转关节（T-T 的旋2 ／ T-H 的主轴头）
+    double x;         ///< X 平移
+    double y;         ///< Y 平移
+    double z;         ///< Z 平移
+};
+
+/// 取第 i 个位姿的角色值（确定性公式；**无随机数、无系统时钟** ⇒ P6）。
+JointRoles RolesAt(int32_t i)
+{
+    const double u = static_cast<double>(i) * 0.05;
+    JointRoles r;
+    r.rotOuter = 30.0 * std::sin(u);
+    r.rotInner = 25.0 * std::cos(u * 0.7);
+    r.x        = 100.0 * std::sin(u * 0.3);
+    r.y        = 80.0 * std::cos(u * 0.11);
+    r.z        = -20.0 + 5.0 * std::sin(u * 0.17);
+    return r;
+}
+
+/// 由 FK 求一个位姿（失败 ⇒ 落回一个**确定的**默认位姿，不留未初始化值）。
+bool PoseFromFk(XnHandle mach, const double q[5], XnVec3* tip, XnAxis* axis)
+{
+    if (XnIk_Forward(mach, q, 5, tip, axis) == XN_OK) {
+        return true;
+    }
+    *tip  = XnVec3{ 0.0, 0.0, -10.0 };
+    *axis = XnAxis{ 0.0, 0.0, 1.0 };
+    return false;
+}
+
+/// 生成 **T-T（台台）** 位姿表：链序 [旋1][旋2][X][Y][Z]。
+/// @note 角色 ⇒ 链槽位的映射：`旋1`=旋外侧、`旋2`=旋内侧、X/Y/Z 同名。
+void BuildPosesTT(XnHandle mach, Poses& p)
+{
     for (int32_t i = 0; i < kPoseCount; ++i) {
-        const double u = static_cast<double>(i) * 0.05;
-        const double q[5] = {
-            30.0 * std::sin(u),                 // B
-            25.0 * std::cos(u * 0.7),           // C
-            100.0 * std::sin(u * 0.3),          // X
-            80.0 * std::cos(u * 0.11),          // Y
-            -20.0 + 5.0 * std::sin(u * 0.17)    // Z
-        };
-        XnVec3 tip;
-        XnAxis axis;
-        if (XnIk_Forward(mach, q, 5, &tip, &axis) != XN_OK) {
-            p.tip[i] = XnVec3{ 0.0, 0.0, -10.0 };
-            p.axis[i] = XnAxis{ 0.0, 0.0, 1.0 };
-            continue;
-        }
-        p.tip[i] = tip;
-        p.axis[i] = axis;
+        const JointRoles r = RolesAt(i);
+        const double q[5] = { r.rotOuter, r.rotInner, r.x, r.y, r.z };
+        (void)PoseFromFk(mach, q, &p.tip[i], &p.axis[i]);
     }
 }
 
+/// 生成 **T-H（台头）** 位姿表：链序 [旋台][X][Y][Z][旋头]。
+/// @note 角色 ⇒ 链槽位的映射：`旋外侧`=工作台、`旋内侧`=主轴头、X/Y/Z 同名。
+void BuildPosesTH(XnHandle mach, Poses& p)
+{
+    for (int32_t i = 0; i < kPoseCount; ++i) {
+        const JointRoles r = RolesAt(i);
+        const double q[5] = { r.rotOuter, r.x, r.y, r.z, r.rotInner };
+        (void)PoseFromFk(mach, q, &p.tip[i], &p.axis[i]);
+    }
+}
+
+/// 造一条**五轴**刀路（**K-01 批量 IK 的输入**）：刀位取自 **FK 生成的可达位姿**。
+/// @note **为什么不用 `BuildStair`**：阶梯刀路的刀轴恒为 +Z（三轴语义）⇒ 五轴 IK
+///       在上面无解（目标是五轴机的完整位姿空间）⇒ 必须用 FK 位姿。
+/// @note **无随机数**：位姿来自 FK 产物（`fx.posesTH`；关节角是下标的确定函数）⇒
+///       **确定性**（P6）⇒ 同一档位两次运行输入逐位相同。
+/// @note **轴归一化**：IR 写入门要求 `axis` 长度 == 1（容差 1e-9，`Toolpath.cpp`
+///       的 `kAxisLenTol`）⇒ 这里再过一次公共入口 `XnAxis_Normalize` ⇒ 不依赖
+///       FK 的舍入位。
+/// @note **坐标系**：FK 产出的刀位在**机床系**；`XnMove.pt` / `XnMove.axis` 的
+///       契约是**工件系** ⇒ 本仓机床的工件系（WCS 恒等：shift 全 0、β = 0）两者
+///       数值一致 ⇒ 与既有逐点 K-01 的入参口径**同源**（不是新引入的偏差）。
+XnStatus BuildFiveAxisPath(XnArena* arena, const Poses& poses, int32_t nMoves, XnToolpath** out)
+{
+    XnToolpath* tp = nullptr;
+    XnStatus st = XnToolpath_Create(arena, &tp);
+    if (st != XN_OK) {
+        return st;
+    }
+    st = XnToolpath_Reserve(tp, nMoves);
+    if (st != XN_OK) {
+        return st;
+    }
+    for (int32_t i = 0; i < nMoves; ++i) {
+        const int32_t k = i % kPoseCount;
+        XnMove mv = MakeMove(XN_MOVE_FEED, poses.tip[k].x, poses.tip[k].y, poses.tip[k].z, 800.0);
+        mv.axis = poses.axis[k];
+        if (XnAxis_Normalize(&mv.axis) != XN_OK) {
+            return XN_BAD_PARAM;
+        }
+        st = XnToolpath_Push(tp, &mv);
+        if (st != XN_OK) {
+            return st;
+        }
+    }
+    *out = tp;
+    return XN_OK;
+}
+
 /// 建夹具：上下文 / 分区 / 刀具 / 机床 / 工序。
-bool SetupFixture(Fixture& fx, int32_t pathMoves)
+bool SetupFixture(Fixture& fx, int32_t pathMoves, int32_t ikMoves)
 {
     if (XnContext_Create(nullptr, &fx.ctx) != XN_OK) {
         return false;
@@ -523,7 +876,14 @@ bool SetupFixture(Fixture& fx, int32_t pathMoves)
     if (XnMachine_Create(fx.partId, &m, &fx.mach5) != XN_OK) {
         return false;
     }
-    BuildPoses(fx.mach5, fx.poses);
+    BuildPosesTT(fx.mach5, fx.poses);
+
+    /* ── T-H 五轴机（台转 + 头摆）：**K-01 的机型**（13 篇 §2.3 的字面口径）── */
+    m = TableHeadOpts();
+    if (XnMachine_Create(fx.partId, &m, &fx.machTH) != XN_OK) {
+        return false;
+    }
+    BuildPosesTH(fx.machTH, fx.posesTH);
 
     /* ── Setup / Group：给策略族一个可用的工序上下文 ───────────────────────── */
     XnSetup su;
@@ -586,6 +946,20 @@ bool SetupFixture(Fixture& fx, int32_t pathMoves)
         return false;
     }
     fx.pathMoves = pathMoves;
+
+    /* ── 共享五轴刀路（K-01 批量 IK 的输入；**T-H 机型**）──────────────────────
+     * @note **预建而非在套件里建**：套件函数被**整体计时** ⇒ 建路若在套件内，
+     *       **建路开销**会混进「批量解算」的测量 ⇒ 故刀路由夹具预建，套件只
+     *       调一次批量入口（`XnIk_SolvePath`）。
+     * @note **可写**：批量入口**就地回填** Move 的 A/B/C 与 `jointValid`
+     *       （ADR-5）⇒ 这条刀路必须是可写的共享存储。
+     * @note 刀位取自 **T-H 机床的 FK 位姿**（`fx.posesTH`）⇒ 天然落在 T-H 的
+     *       可解域内（与 T-T 同理，见 `BuildFiveAxisPath` 的说明）。
+     * @note 与阶梯刀路共用 `pathArena`（同一把 Arena ⇒ 只增不减）。 */
+    if (BuildFiveAxisPath(fx.pathArena, fx.posesTH, ikMoves, &fx.ikPath) != XN_OK) {
+        return false;
+    }
+    fx.ikMoves = ikMoves;
     return true;
 }
 
@@ -829,7 +1203,15 @@ int SuiteT02(void* vctx)
     return (st == XN_OK) ? XNB_OK : XNB_FAIL;
 }
 
-/// **T-03 Voronoi 区域清除**：规范路径（XN 尚无 Voronoi 族，以 rough_parallel 探测）。
+/// **T-03 Voronoi 区域清除（待XK·实调平行加工族）**：仓内**无 Voronoi 族**
+///     ⇒ 按 13 篇 §2.2 的 D-272 裁决，实调**平行加工族** `rough_parallel`。
+/// @note **登记名 = 正本场景 ＋ `[待XK·实调…]`**（前缀仍是正本场景 ⇒ 不破坏
+///       与 13 篇 §2.2 的编号映射；后缀与实际调用的族**逐字一致** ⇒ 名字不骗人）。
+/// @note ★ **本套件是「零覆盖」，不是「代测」**：实调族 `rough_parallel` 本身
+///       就是 **XK 桩**（恒 `XN_NOT_IMPLEMENTED`）⇒ **没有计时**
+///       （`status=XK_PENDING`、计时列写 `-`）⇒ **不进基线** ⇒ ⇒ **名字里不能
+///       标「代测」**（本仓「代测」＝"测了另一个内核、**有测量产出**"⇒ 符合的是
+///       P-01 / T-01 / T-05 / T-07 / T-08 / T-09 那 **6** 项）。
 int SuiteT03(void* vctx)
 {
     xnb::BenchCtx* c = static_cast<xnb::BenchCtx*>(vctx);
@@ -837,7 +1219,8 @@ int SuiteT03(void* vctx)
     XnParallelStratOpts opts;
     XnParallelStrat_DefaultOpts(&opts);
     const XnStatus st = RunStrategyPath(fx, XN_STRAT_KEY_PARALLEL, &opts);
-    c->Note("规范路径 XnStrategy_Run(rough_parallel)（XN 尚无 Voronoi 族）→ " +
+    c->Note("实调族 XnStrategy_Run(rough_parallel)（正本场景＝Voronoi 区域清除；"
+            "仓内无 Voronoi 族；**零覆盖**：族本身是 XK 桩，无计时、不进基线）→ " +
             std::string(XnStatus_Text(st)));
     if (st == XN_NOT_IMPLEMENTED) {
         return XNB_XK;
@@ -977,8 +1360,9 @@ int SuiteT08(void* vctx)
         }
     }
     g_sink += acc + static_cast<double>(nOk);
-    c->Note("刀轴插值 XnAxis_Slerp × " + std::to_string(nSlerp) + " + 五轴 IK × " +
-            std::to_string(nIk) + "（解出 " + std::to_string(nOk) + "；规范路径 sw_blend 待 XK）");
+    c->Note("刀轴插值 XnAxis_Slerp × " + std::to_string(nSlerp) + " + 五轴逐点 IK XnIk_Solve × " +
+            std::to_string(nIk) + "（解出 " + std::to_string(nOk) + "；规范路径 sw_blend 待 XK；"
+            "与 K-02 不同：T-08 是代测混合负载）");
     return XNB_OK;
 }
 
@@ -1016,7 +1400,16 @@ int SuiteT09(void* vctx)
     return XNB_OK;
 }
 
-/// **T-10 参数扫描（100 组参数 × T-01）**：规范路径被 XK 阻塞。
+/// **T-10 参数扫描（待XK·实调等高铣族；本轮只跑 1 组）**。
+/// @note 13 篇 §2.2 的场景是「**100 组参数 × T-01**」；仓内**参数扫描维度未实现**
+///       （无 100 组循环）⇒ 按 13 篇 §2.2 的 D-272 裁决，实调**等高铣族**
+///       `rough_zlevel`（**不是** T-01 的族）⇒ 登记名的后缀把这两点都写明。
+/// @note ★ **参数组数不是「规模」** ⇒ 不适用本文件的「规模分档」说明。
+/// @note ★ **本套件是「零覆盖」，不是「代测」**：实调族 `rough_zlevel` 本身
+///       就是 **XK 桩**（恒 `XN_NOT_IMPLEMENTED`）⇒ **没有计时**
+///       （`status=XK_PENDING`、计时列写 `-`）⇒ **不进基线** ⇒ ⇒ **名字里不能
+///       标「代测」**（本仓「代测」＝"测了另一个内核、**有测量产出**"⇒ 符合的是
+///       P-01 / T-01 / T-05 / T-07 / T-08 / T-09 那 **6** 项）。
 int SuiteT10(void* vctx)
 {
     xnb::BenchCtx* c = static_cast<xnb::BenchCtx*>(vctx);
@@ -1024,7 +1417,8 @@ int SuiteT10(void* vctx)
     XnZLevelOpts opts;
     XnZLevel_DefaultOpts(&opts);
     const XnStatus st = RunStrategyPath(fx, XN_STRAT_KEY_ZLEVEL, &opts);
-    c->Note("参数扫描（**本轮只跑 1 组**：100 组循环未实现）→ 规范路径 XnStrategy_Run(rough_zlevel) → " +
+    c->Note("实调族 XnStrategy_Run(rough_zlevel)（参数扫描维度未实现：本轮只跑 1 组，"
+            "且不是 T-01 的族；**零覆盖**：族本身是 XK 桩，无计时、不进基线）→ " +
             std::string(XnStatus_Text(st)));
     if (st == XN_NOT_IMPLEMENTED) {
         return XNB_XK;
@@ -1036,20 +1430,101 @@ int SuiteT10(void* vctx)
 //  K 族：运动学与仿真
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// **K-01 批量 IK**：逐点解五轴 IK（`XnIk_Solve`，并把上一点的解接成 `prev`）。
-/// @note **不用批量入口 `XnIk_SolvePath`**：**旧理由已失效**——该入口曾因非
-///       MIN_TURN 模式下把块长取成整条刀路（`blockSize = n`）而越栈（D-81 /
-///       W41，提交 `9c0d05e`）；**现状**是块长**恒等于** `kMinTurnBlock`（32）
-///       且与块缓冲容量**同一常量** ⇒ **结构上不可能越界**（`src/IK/Inverse.cpp`
-///       `SolvePathCore`；块缓冲自 W257b 起经 Arena 分配 ⇒ 栈占用与刀路长度
-///       无关）。
-/// @note **仍用逐点入口的原因不是能力缺口，是口径问题**：改用批量入口
-///       **＝换测量对象**（逐点带 `prev` 增量播种 vs 批量内部状态）⇒ 属基准
-///       口径变更 ⇒ 须专门一轮 ＋ 基线重拍 ⇒ **本轮不改**。
-/// @note **口径分歧待裁**：13 篇 §2.3 写的是「批量 IK（100 万 Move，T-H
-///       五轴）」，本套件实测的是 **T-T** 五轴机 ＋ 逐点 ＋ 小 1~2 个数量级的
-///       规模 ⇒ 详见文件头「待裁」段 ⑥。
+/// **K-01 批量 IK**：把**整条刀路**交给**批量入口** `XnIk_SolvePath` 一次解算。
+/// @note **入口＝批量（13 篇 §2.3 的字面口径，D-272）**：本套件自本次起**不再**
+///       逐点调 `XnIk_Solve` ⇒ ⇒ 13 篇 §2.3 的「批量 IK」判据**首次有覆盖**
+///       （此前 `XnIk_SolvePath` 全仓无任何套件在调 ⇒ 该判据零覆盖）；逐点那条
+///       路径由 **K-02**（`XnIk_Solve`，逐点直接解）单独承担 ⇒ **两者不再测
+///       同一件事**。
+/// @note **为什么切回批量入口的依据是现成的**：该入口曾因非 MIN_TURN 模式下把
+///       块长取成整条刀路（`blockSize = n`）而越栈（D-81 / W41，提交 `9c0d05e`）；
+///       **现状**是块长**恒等于** `kMinTurnBlock`（32）且与块缓冲容量**同一常量**
+///       ⇒ **结构上不可能越界**（`src/IK/Inverse.cpp` 的 `SolvePathCore`；块缓冲
+///       自 W257b 起经 Arena 分配 ⇒ 栈占用与刀路长度无关）。
+/// @note **刀路在夹具里预建（建路开销不计入本测量）**：套件函数被**整体计时**
+///       ⇒ 建路若在套件内，建路开销会混进「批量解算」的耗时 ⇒ 故五轴刀路由
+///       夹具预建（`fx.ikPath`），本套件**只**调一次批量入口。
+/// @note **模式＝NEAREST**（与 K-02 同族模式）：13 篇 §2.3 的「批量 IK」未指定
+///       模式 ⇒ **只换入口、不换模式** ⇒ 变的只有「测量对象」这一项。
+/// @note **机型＝T-H（台转 + 头摆）**：13 篇 §2.3 写「批量 IK（100 万 Move，**T-H**
+///       五轴）」⇒ 本套件的机型**与正本字面一致**（仓内的 T-H 机型**可得**：枚举
+///       `XN_KIN_TABLE_HEAD`、机床分派、IK 旋转解、单测范例四样齐备；夹具链取
+///       STRADDLE 布局 [旋台][X][Y][Z][旋头]，与 `tests/Unit/TestIk.cpp` 的
+///       `TableHeadStraddleOpts` 同构）⇒ ⇒ **无「机型代测」披露**（口径已对齐）。
+/// @note **失败语义**：`nBad > 0` ⇒ 返回 `XN_MACH_LIMIT`（该码同时覆盖「不可达」
+///       与「超限」⇒ 宿主侧分不开 ⇒ **只可断言「由失败转成功」**）⇒ 本套件的
+///       夹具全是 **FK 可达位姿** ⇒ 出现坏刀位即**如实报失败**，不静默当成成功。
 int SuiteK01(void* vctx)
+{
+    xnb::BenchCtx* c = static_cast<xnb::BenchCtx*>(vctx);
+    const Fixture& fx = FxOf(vctx);
+    /* 分档纪律：规模与**夹具建路同源**（不一致 ⇒ 夹具与档位脱节 ⇒ 判失败）。 */
+    const int32_t n = Scale(*c, kIkMovesSmall, kIkMovesMedium, kIkMovesLarge);
+    if (fx.ikPath == nullptr || n != fx.ikMoves || fx.machTH == XN_HANDLE_NULL) {
+        return XNB_FAIL;
+    }
+
+    XnIkOpts io;
+    std::memset(&io, 0, sizeof(io));
+    io.structSize = static_cast<int32_t>(sizeof(XnIkOpts));
+    io.mode       = XN_IK_NEAREST;
+    io.lockAxis   = -1;
+    io.nPrev      = 0;        /* 批量入口**内部**滚动 prev（不由调用方外部播种） */
+    io.tolDeg     = 0.0;
+
+    int32_t nOk = 0;
+    int32_t nBad = 0;
+    int32_t nLocked = 0;
+    const XnStatus st = XnIk_SolvePath(fx.machTH, fx.ikPath, &io, &nOk, &nBad, &nLocked);
+
+    /* 回填抽查（就地回填＝ADR-5 ⇒ 解以 A/B/C ＋ `jointValid` 落在**刀路里**）：
+     * 抽查固定 16 条 ⇒ 代价可忽略，不污染「批量解算」的测量。 */
+    double acc = 0.0;
+    int32_t nFilled = 0;
+    const int32_t nMoves = XnToolpath_Count(fx.ikPath);
+    for (int32_t i = 0; i < 16 && i < nMoves; ++i) {
+        const XnMove* mv = nullptr;
+        if (XnToolpath_At(fx.ikPath, i, &mv) == XN_OK) {
+            acc += mv->a + mv->b + mv->c;
+            nFilled += (mv->jointValid != 0) ? 1 : 0;
+        }
+    }
+    g_sink += acc;
+
+    if (st != XN_OK) {
+        c->Note("批量 IK XnIk_SolvePath × " + std::to_string(n) + "（" +
+                std::string(XnStatus_Text(st)) + "；解出 " + std::to_string(nOk) + "／坏 " +
+                std::to_string(nBad) + "；批量入口未成功）");
+        return XNB_FAIL;
+    }
+    c->Note("批量 IK XnIk_SolvePath × " + std::to_string(n) + "（解出 " + std::to_string(nOk) +
+            "／坏 " + std::to_string(nBad) + "／锁 " + std::to_string(nLocked) + "；NEAREST；T-H 五轴＝台转+头摆；"
+            "就地回填抽查 " + std::to_string(nFilled) + "／16 条有效；口径＝13 篇 §2.3）");
+    return XNB_OK;
+}
+
+/// **K-02 IK 逐点直接解求解**：逐点调 **[STABLE]** 入口 `XnIk_Solve`。
+/// @note **入口＝逐点直接解（门禁完整性，D-272 补充裁决）**：本套件**不再**调
+///       `XnIk_SolveIncremental` ⇒ 依据**公共头原文**：
+///       · `include/XN/IK/Inverse.h` 的 `XnIk_SolveIncremental`：「增量求解（伪逆
+///         投影）：**仅供交互预览**，不得用于门禁基线。[INTERNAL]」、明写
+///         「**增量解与逐位解不会逐位一致**」⇒ ⇒ **G6 黄金快照／回归门禁必须走
+///         逐位解** ⇒ 改前的 K-02 是「**基线里躺着一个被契约禁止的用例**」
+///         （比 K-01 的「名字与实测不符」更隐蔽：名字当时与实测**相符**，但
+///         **该实测本身被公共头判为不得作门禁基线**）。
+///       · `include/XN/IK/IK.h` 的 `XnIk_Solve`：「逆运动学求解（刀尖 + 刀轴 →
+///         关节角）。**[STABLE]**」，且 `src/IK/IK.cpp` 的 `XnIk_Solve` **内部
+///         即调 `XnIk_SolveDetail`**（逐位解）⇒ ⇒ **既满足「门禁必须走逐位解」，
+///         又走 [STABLE] 公共入口**（不挂 `[INTERNAL]` ⇒ 内部重构不会让基线漂）。
+///         ⇒ **不直接调 `XnIk_SolveDetail`**（它是 `[INTERNAL]`：只承诺不承诺
+///         API 稳定 ⇒ 基线挂在它上面有代价）。
+/// @note **保留 `prev` 增量播种**（把上一点的解接成下一点的 `prev`）：分支选择
+///       度量 `Σ_k wrap180(θ_k − prev_k)²`（**只对旋转关节求和**）⇒ 播种只影响
+///       **选哪个分支**，**不影响"这是逐位解"这件事** ⇒ 近邻连续性保留，且与
+///       改前同形（改的只有**入口**）。
+/// @note **与 T-08 不是同一件测量**：`T-08` 是**代测**（刀轴插值 ＋ 五轴 IK 的
+///       **混合**负载，名字带 `[代测:…]`）；本套件是**纯 IK 逐点直接解**的基准。
+int SuiteK02(void* vctx)
 {
     xnb::BenchCtx* c = static_cast<xnb::BenchCtx*>(vctx);
     const Fixture& fx = FxOf(vctx);
@@ -1066,50 +1541,13 @@ int SuiteK01(void* vctx)
     XnIkResult res;
     std::memset(&res, 0, sizeof(res));
     res.structSize = static_cast<int32_t>(sizeof(XnIkResult));
-    int32_t nOk = 0;
-    double acc = 0.0;
-    for (int32_t i = 0; i < n; ++i) {
-        const int32_t k = i % kPoseCount;
-        if (XnIk_Solve(fx.mach5, &fx.poses.tip[k], &fx.poses.axis[k], &io, &res) == XN_OK) {
-            ++nOk;
-            acc += res.joints[0];
-            for (int32_t j = 0; j < 5; ++j) {
-                io.prev[j] = res.joints[j];
-            }
-            io.nPrev = 5;
-        }
-    }
-    g_sink += acc;
-    c->Note("逐点 IK XnIk_Solve × " + std::to_string(n) + "（解出 " + std::to_string(nOk) +
-            "；T-T 五轴；口径分歧见文件头待裁⑥）");
-    return XNB_OK;
-}
-
-/// **K-02 IK 近邻增量求解**：逐点以"上一点解"为初值做增量 IK。
-int SuiteK02(void* vctx)
-{
-    xnb::BenchCtx* c = static_cast<xnb::BenchCtx*>(vctx);
-    const Fixture& fx = FxOf(vctx);
-    const int32_t n = Scale(*c, 10000, 50000, 250000);
-
-    XnIkOpts io;
-    std::memset(&io, 0, sizeof(io));
-    io.structSize = static_cast<int32_t>(sizeof(XnIkOpts));
-    io.mode       = XN_IK_NEAREST;
-    io.lockAxis   = -1;
-    io.nPrev      = 0;
-    io.tolDeg     = 0.0;
-
-    XnIkSolveDetail res;
-    std::memset(&res, 0, sizeof(res));
-    res.structSize = static_cast<int32_t>(sizeof(XnIkSolveDetail));
     double acc = 0.0;
     int32_t nOk = 0;
     for (int32_t i = 0; i < n; ++i) {
         const int32_t k = i % kPoseCount;
         const XnVec3 tip = fx.poses.tip[k];
         const XnAxis axis = fx.poses.axis[k];
-        if (XnIk_SolveIncremental(fx.mach5, &tip, &axis, &io, &res) == XN_OK) {
+        if (XnIk_Solve(fx.mach5, &tip, &axis, &io, &res) == XN_OK) {
             ++nOk;
             acc += res.joints[0];
             for (int32_t j = 0; j < 5; ++j) {
@@ -1119,8 +1557,10 @@ int SuiteK02(void* vctx)
         }
     }
     g_sink += acc;
-    c->Note("增量 IK XnIk_SolveIncremental × " + std::to_string(n) + "（解出 " +
-            std::to_string(nOk) + "）");
+    c->Note("逐点直接解 IK XnIk_Solve（→ XnIk_SolveDetail 逐位解）× " + std::to_string(n) +
+            "（解出 " + std::to_string(nOk) + "；prev 增量播种）；**近邻增量入口 "
+            "XnIk_SolveIncremental 被公共头判为 [INTERNAL]·仅供交互预览·非逐位解 ⇒ "
+            "不作门禁基线**；与 T-08 不同：T-08 是代测混合负载）");
     return XNB_OK;
 }
 
@@ -1223,7 +1663,18 @@ void ChunkTask(int32_t chunkIndex, int32_t begin, int32_t end, void* user)
     w->slots[chunkIndex] = acc;
 }
 
-/// **K-06 仿真正交性（8 线程 vs 1 线程）**：并行分块归约 + 仿真报告逐位比对。
+/// **K-06 并行分块归约正交性（8 线程 vs 1 线程）**：并行分块归约 + 仿真报告逐位比对。
+/// @note ★ **登记名必须如实说**：13 篇 §2.3 的场景是「**仿真正交性**（结果逐位差异
+///       必须为 0）」⇒ **该场景今天零覆盖**（**外部阻塞**：`XnSim_Run` 的
+///       `parallel > 1` 被**显式拒绝**为 `XN_NOT_IMPLEMENTED`，`src/Sim/Sim.cpp`
+///       的 rev2「**不留假开关**」）⇒ ⇒ 本套件实测的是**引擎的并行分块归约**
+///       （`XnThread_RunChunks` ＋ `XnThread_ReduceDoubles`）与 1 线程结果的
+///       **逐位比对** ⇒ ⇒ 名字改为「**并行分块归约正交性**」⇒ **不得因改名而
+///       让人以为「仿真正交性」已被覆盖**（见文件头待裁 ⑧）。
+/// @note 改前本套件**名字声称「仿真正交性」**而仿真正交性**从未执行过**
+///       （`parallel=8` 恒返回 `XN_NOT_IMPLEMENTED` ⇒ 下面那句"仿真报告逐位比对"
+///       从未成立）⇒ ⇒ 与 `K-01` 同型的**名实不符**（K-01：名字与实测不符；
+///       K-06：名字与实测不符 ＋ 实测对象比名字窄）。
 /// @note 13 篇 §2.3 的"仿真正交性"要求结果**逐位差异为 0**。XK 未接入时
 ///       仿真的材料去除未执行，故此处用**引擎的并行分块归约路径**
 ///       （`XnThread_RunChunks` + `XnThread_ReduceDoubles`）与**仿真报告**
@@ -1288,8 +1739,10 @@ int SuiteK06(void* vctx)
     }
 
     /* 仿真门面的并行档：当前**只有串行档**（`parallel > 1` ⇒ `XN_NOT_IMPLEMENTED`，
-     * 见 `src/Sim/Sim.cpp` 的 rev2 说明）⇒ 仿真的"8 线程 vs 1 线程"在本构建
-     * **无法执行**。正交性因此在**引擎的真实并行路径**上验证（上面的分块归约）。 */
+     * 见 `src/Sim/Sim.cpp` 的 rev2 说明「不留假开关」）⇒ ⇒ **13 篇 §2.3 的
+     * 「仿真正交性」在本构建零覆盖**（**外部阻塞**：仿真并行档不存在）⇒ 正交性
+     * 因此只能在**引擎的真实并行路径**上验证（上面的分块归约）⇒ ⇒ **登记名必须
+     * 如实说**（不叫「仿真正交性」）⇒ 见文件头待裁 ⑧。 */
     XnSimReport rep1;
     XnSimReport rep8;
     std::memset(&rep1, 0, sizeof(rep1));
@@ -1306,20 +1759,22 @@ int SuiteK06(void* vctx)
     opts.parallel = 8;
     const XnStatus stSim8 = XnSim_Run(fx.partId, XN_HANDLE_NULL, fx.path, fx.mach3, &opts,
                                       nullptr, &rep8);
+    std::string simNote;
     if (stSim1 == XN_OK && stSim8 != XN_OK) {
-        c->Note("仿真并行档：parallel=1 成功而 parallel=8 → " + std::string(XnStatus_Text(stSim8)) +
-                "（并行档未实现，正交性改由引擎分块归约验证）");
+        simNote = "（仿真 parallel=8 → " + std::string(XnStatus_Text(stSim8)) + "）";
     } else if (stSim1 == XN_OK && stSim8 == XN_OK) {
         if (std::memcmp(&rep1, &rep8, sizeof(XnSimReport)) != 0) {
             c->Note("仿真报告 1 线程 vs 8 线程**逐位不一致**");
             return XNB_FAIL;
         }
+        simNote = "（仿真报告 1 vs 8 线程逐位一致）";
     } else {
-        c->Note("仿真门面不支持并行档（parallel=1 → " + std::string(XnStatus_Text(stSim1)) +
-                "，parallel=8 → " + std::string(XnStatus_Text(stSim8)) + "）");
+        simNote = "（仿真门面不支持并行档：parallel=1 → " + std::string(XnStatus_Text(stSim1)) +
+                  "，parallel=8 → " + std::string(XnStatus_Text(stSim8)) + "）";
     }
     g_sink += r1;
-    c->Note("并行分块归约（" + std::to_string(plan.nChunks) + " 块）+ 仿真报告逐位比对：差异 0");
+    c->Note("并行分块归约正交性（8 vs 1 线程）：" + std::to_string(plan.nChunks) + " 块，差异 0；"
+            "**仿真正交性今天零覆盖**（仿真门面拒绝 parallel>1，不留假开关）" + simNote);
     return XNB_OK;
 }
 
@@ -1765,7 +2220,8 @@ int SuiteN05(void* vctx)
 /// 26 个黄金基准套件（13 篇 §2）。
 /// @note `name` 中的 `[代测:…]` / `[待XK]` 标记**必须保留**——它是"本行到底
 ///       测了什么"的唯一披露位（13 篇 §6：不得让门禁对没测的东西假绿）。
-/// @note **目标值的依据**（13 篇 §1 纪律 1 + §6）：
+/// @note **目标值的依据**（本文件的本地分档规则 ＋ 13 篇 §6 的"不得为了让门禁
+///       变绿而放宽基线"）：
 ///       · `XK_PENDING` 的 10 项——**逐字沿用 13 篇 §2 的场景级目标**（它们不参与
 ///         门禁比对，目标值是 XK 接入后的验收标尺）；
 ///       · 已测的 15 项——本机 **Release 构型 medium 档实测 min × 1.5~2.5** 取整
@@ -1781,21 +2237,21 @@ const xnb::Suite kSuites[] = {
     /* ── 刀路生成（T-01…T-10）——核心竞争力基准 ───────────────────────────── */
     {"T-01", "等高铣粗加工[代测:自适应离散步长内核]", "ms", "< 12 ms",    SuiteT01},
     {"T-02", "区域清除Steeple-Despill[待XK]",        "ms", "< 10 s",    SuiteT02},
-    {"T-03", "Voronoi区域清除[待XK]",                "ms", "< 15 s",    SuiteT03},
+    {"T-03", "Voronoi区域清除[待XK·实调平行加工族]",     "ms", "< 15 s",    SuiteT03},
     {"T-04", "流线精加工(D6公差0.01mm)[待XK]",       "ms", "< 12 s",    SuiteT04},
     {"T-05", "摆线加工[代测:摆线轨迹点内核]",         "ms", "< 20 ms",    SuiteT05},
     {"T-06", "清根(D20->D6接力三级)[待XK]",          "ms", "< 20 s",    SuiteT06},
     {"T-07", "侧铣(叶片型腔 3D HSM)[代测:HSM切入角内核]", "ms", "< 12 ms", SuiteT07},
-    {"T-08", "五轴综合[代测:刀轴插值+五轴IK内核]",   "ms", "< 55 ms",   SuiteT08},
+    {"T-08", "五轴综合[代测:刀轴插值+逐点五轴IK内核]", "ms", "< 55 ms",  SuiteT08},
     {"T-09", "钻孔阵列(G83)[代测:螺旋进刀点内核]",   "ms", "< 22 ms",    SuiteT09},
-    {"T-10", "参数扫描(100组xT-01)[待XK]",           "ms", "< 8 s",     SuiteT10},
+    {"T-10", "参数扫描(100组xT-01)[待XK·实调等高铣族(本轮1组)]", "ms", "< 8 s", SuiteT10},
     /* ── 运动学与仿真（K-01…K-06）─────────────────────────────────────────── */
-    {"K-01", "批量IK(T-T五轴,整条刀路)",             "ms", "< 160 ms",  SuiteK01},
-    {"K-02", "IK近邻增量求解",                       "ms", "< 220 ms",  SuiteK02},
+    {"K-01", "批量IK(T-H五轴,整条刀路)",             "ms", "< 175 ms",  SuiteK01},
+    {"K-02", "IK逐点直接解求解",                     "ms", "< 160 ms",  SuiteK02},
     {"K-03", "Gouge检测(网格法)[待XK]",               "ms", "< 25 s",    SuiteK03},
     {"K-04", "完整材料去除仿真[部分:仅时间轴]",       "ms", "< 3 ms",    SuiteK04},
     {"K-05", "碰撞检测(含刀柄+主轴头)[待XK]",        "ms", "< 30 s",    SuiteK05},
-    {"K-06", "仿真正交性(8线程 vs 1线程)",           "bits", "0",       SuiteK06},
+    {"K-06", "并行分块归约正交性(8线程 vs 1线程)",     "bits", "0",       SuiteK06},
     /* ── 后处理与 IO（N-01…N-05）──────────────────────────────────────────── */
     {"N-01", "Move->FANUC NC(后处理全链)",           "ms", "< 22 ms",   SuiteN01},
     {"N-02", "模态压缩前后语义等价性",               "check", "PASS",  SuiteN02},
@@ -1858,7 +2314,9 @@ int main(int argc, char** argv)
     } else if (opt.sizeTier == 2) {
         pathMoves = 200000;
     }
-    if (!SetupFixture(fx, pathMoves)) {
+    /* K-01 批量 IK 的刀路规模（与 `SuiteK01` 的 `Scale` 同源常量）。 */
+    const int32_t ikMoves = IkMoves(opt.sizeTier);
+    if (!SetupFixture(fx, pathMoves, ikMoves)) {
         std::printf("# ERROR      : 夹具建立失败（上下文/分区/刀具/机床/刀路）。\n");
         return 3;
     }
