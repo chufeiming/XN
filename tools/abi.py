@@ -704,7 +704,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     help="基线路径（由 CMake 的 XN_ABI_BASELINE 传入，不硬编码）")
     ap.add_argument("--version", default=DEFAULT_VERSION,
                     help=f"ABI 版本串（默认 {DEFAULT_VERSION}；"
-                         "真实事实源是 git tag XN_<major>.<minor>.<patch>）")
+                         "真实事实源是本仓 `CMakeLists.txt` 的 "
+                         "`project(XN VERSION …)`，工具内不写死）")
     ap.add_argument("--selftest", action="store_true",
                     help="只跑判据自测（合成正反例，临时目录内进行）："
                          "不扫描仓库、不读真基线、不写仓库任何文件")

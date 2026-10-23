@@ -547,6 +547,12 @@ _ST_VERSION = _detect_fixture_version()
 _ST_ABI_BASELINE = f"docs/ABI/XN_{_ST_VERSION}-abi.txt"
 _ST_BENCH_BASELINE = "docs/BENCH/baseline-medium.json"
 
+#: ★ **公开**给同目录的 `gateitems.py` 复用（避免第二处**写死版本号**）。
+#: ⇒ 夹具里的基线路径**一律由本仓 `CMakeLists.txt` 派生** ⇒ 版本演进后夹具恒成立
+#: ⇒ 也杜绝了「夹具写死旧版本 ⇒ 变异退化成恒等 ⇒ 反例变正例 ⇒ 假绿」那类洞。
+FIXTURE_VERSION = _ST_VERSION
+FIXTURE_ABI_BASELINE = _ST_ABI_BASELINE
+
 
 # ── selftest（判据自测：合成正反例，不碰主树）────────────────────────────────
 SELFTEST_GATES_CMAKE = """\

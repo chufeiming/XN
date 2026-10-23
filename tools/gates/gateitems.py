@@ -674,27 +674,33 @@ if(XN_BUILD_TYPE_LOWER STREQUAL "release" AND TARGET xn_bench)
 endif()
 """
 
+# ★ 夹具的 ABI 基线路径**由本仓版本派生**（复用同目录 `gatereg.py` 的同一机制）
+#   ⇒ **不写死版本号** ⇒ 版本演进后夹具恒成立；也杜绝了「夹具写死旧版本 ⇒
+#   变异退化成恒等 ⇒ 反例其实还是正例 ⇒ 夹具假绿」那类洞。
+_ST_VERSION = gatereg.FIXTURE_VERSION
+_ST_ABI_BASELINE = gatereg.FIXTURE_ABI_BASELINE
+
 SELFTEST_EXPECT = """\
 GATE | xn_gate_alpha | alpha.py | 正例门禁 | W272 | 测试
 GATE | xn_gate_abi | abi.py | 条件门禁（基线存在） | W272 | 测试
 GATE | xn_gate_bench | benchgate.py | 条件门禁（release 构型） | W272 | 测试
 """
 
-SELFTEST_CONDS = """\
-COND | xn_gate_abi | baseline:docs/ABI/XN_0.3.0-abi.txt | 基线存在才注册 | W272 | 测试
+SELFTEST_CONDS = f"""\
+COND | xn_gate_abi | baseline:{_ST_ABI_BASELINE} | 基线存在才注册 | W272 | 测试
 COND | xn_gate_bench | build_type:release,target:xn_bench | release 构型且 bench 目标存在才注册 | W272 | 测试
 """
 
-SELFTEST_CMAKE_LISTS = """\
+SELFTEST_CMAKE_LISTS = f"""\
 project(XN
-        VERSION 0.3.0
+        VERSION {_ST_VERSION}
         LANGUAGES CXX)
-set(XN_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
-set(XN_VERSION_MINOR ${PROJECT_VERSION_MINOR})
-set(XN_VERSION_PATCH ${PROJECT_VERSION_PATCH})
-set(XN_VERSION "${XN_VERSION_MAJOR}.${XN_VERSION_MINOR}.${XN_VERSION_PATCH}")
-set(XN_ABI_BASELINE "${CMAKE_CURRENT_SOURCE_DIR}/docs/ABI/XN_${XN_VERSION}-abi.txt")
-set(XN_BENCH_BASELINE "${CMAKE_CURRENT_SOURCE_DIR}/docs/BENCH/baseline-medium.json")
+set(XN_VERSION_MAJOR ${{PROJECT_VERSION_MAJOR}})
+set(XN_VERSION_MINOR ${{PROJECT_VERSION_MINOR}})
+set(XN_VERSION_PATCH ${{PROJECT_VERSION_PATCH}})
+set(XN_VERSION "${{XN_VERSION_MAJOR}}.${{XN_VERSION_MINOR}}.${{XN_VERSION_PATCH}}")
+set(XN_ABI_BASELINE "${{CMAKE_CURRENT_SOURCE_DIR}}/{_ST_ABI_BASELINE}")
+set(XN_BENCH_BASELINE "${{CMAKE_CURRENT_SOURCE_DIR}}/docs/BENCH/baseline-medium.json")
 """
 
 
@@ -718,8 +724,7 @@ def _make_fixture(root: Path, *, gates: str = SELFTEST_GATES,
     conds_p.write_text(conds, encoding="utf-8")
     (root / "CMakeLists.txt").write_text(cmake_lists, encoding="utf-8")
     if with_baseline:
-        (root / "docs" / "ABI" / "XN_0.3.0-abi.txt").write_text("# fixture\n",
-                                                                encoding="utf-8")
+        (root / _ST_ABI_BASELINE).write_text("# fixture\n", encoding="utf-8")
     build = root / "build"
     (build / "CMakeFiles").mkdir(parents=True, exist_ok=True)
     (build / "CMakeCache.txt").write_text(
@@ -751,6 +756,17 @@ def selftest() -> int:
         else:
             print(f"  selftest FAILED {name}：{detail}")
             bad += 1
+
+    def mut(before: str, after: str, what: str) -> str:
+        """★ 断言「变异**真的发生**了」—— 变异退化成恒等 ⇒ 反例变正例 ⇒ 假绿。
+
+        （与 `tools/gates/gatereg.py` 的同名辅助**同款**：任何「把夹具改坏」的反例
+        都必须先过这道关，否则「反例其实还是正例 ⇒ 判据没有牙却报绿」。）
+        """
+        if before == after:
+            chk(f"变异有效性：{what} 的变异**未生效**", False,
+                "变异前后文本逐字相同 ⇒ 该反例已退化成正例（假绿）")
+        return after
 
     with tempfile.TemporaryDirectory(prefix="xn_gateitems_st_") as td:
         base = Path(td)
@@ -792,8 +808,10 @@ def selftest() -> int:
 
         # ⑤ 条件块**未登记**注册条件 ⇒ 红
         r5 = base / "no_cond_record"
-        conds5 = "\n".join(l for l in SELFTEST_CONDS.split("\n")
-                           if "xn_gate_abi" not in l)
+        conds5 = mut(SELFTEST_CONDS,
+                     "\n".join(l for l in SELFTEST_CONDS.split("\n")
+                               if "xn_gate_abi" not in l),
+                     "⑤ 条件块未登记注册条件")
         g5, e5, c5, b5 = _make_fixture(r5, conds=conds5)
         res5 = check(r5, g5, e5, c5, b5)
         chk("⑤ 条件块未登记注册条件 ⇒ 红",
@@ -803,8 +821,10 @@ def selftest() -> int:
 
         # ⑥ 条件登记与源条件**脱节**（登记了另一个基线）⇒ 红
         r6 = base / "stale_cond"
-        conds6 = SELFTEST_CONDS.replace("docs/ABI/XN_0.3.0-abi.txt",
-                                         "docs/ABI/XN_9.9.9-abi.txt")
+        conds6 = mut(SELFTEST_CONDS,
+                     SELFTEST_CONDS.replace(_ST_ABI_BASELINE,
+                                            "docs/ABI/XN_9.9.9-abi.txt"),
+                     "⑥ 条件登记与源条件脱节")
         g6, e6, c6, b6 = _make_fixture(r6, conds=conds6)
         res6 = check(r6, g6, e6, c6, b6)
         chk("⑥ 条件登记与源条件脱节 ⇒ 红",
