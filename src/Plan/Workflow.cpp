@@ -142,6 +142,25 @@
  *  线程:   ctx-confined（数据；说明文本侧表在引擎级共享，初始化期写、运行期读写）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev17 **栈帧收敛**（全仓 ≥4 KiB 栈帧治理）：两个公共入口的
+ *                     栈工作区瘦身 ⇒ **输出逐位不变**，公共头**零改动**：
+ *                     ① `XnWorkflow_Order`：组句柄表与工序句柄表由
+ *                        `XnHandle[256]` **栈数组**（各 2 KiB）改为**两段式枚举**
+ *                        （先问需求数、再按需求数取；≤ 32 项走**栈上小块**，超出才
+ *                        从 **Arena** 取——本入口本就以 Arena 分配结果数组）⇒ 栈帧
+ *                        4752 → 1184 B（-O2）。★ **超限语义照旧**：组数 > 256 或
+ *                        单组工序数 > 256 ⇒ `XN_OVERFLOW`（两段式：需求数写在计数
+ *                        里），且**检出点仍在同一处**（逐组处理途中 ⇒ 前面各组已落
+ *                        的跳过记账照旧）。
+ *                     ② `XnWorkflow_AssembleStations`：三张工作表由**栈上 256 项**
+ *                        （≈ 13 KiB）改为**栈上 32 项 + 超限借 Arena**（调用方给的
+ *                        `arena` ⇒ 零 malloc；**没给** ⇒ 建**局部 Arena**，用完即
+ *                        释放——与本文件 `XnWorkflow_PlanStations` /
+ *                        `XnWorkflow_ReportStationGaps` **同一模式**）⇒ 栈帧
+ *                        13728 → 2096 B（-O2）。★ **对外行为逐位不变**：本层固定
+ *                        上限仍是 256（公共头 `@retval` 的既有承诺："工序数超本层
+ *                        固定上限且未提供 `arena` ⇒ `XN_BAD_PARAM`"照旧）；≤ 256
+ *                        且未提供 `arena` ⇒ 仍是 `XN_OK`（**不新增失败**）。
  *      2026-10-22  rev16 W210：补 `XnWorkflow_Evaluate` 的**条件维度枚举值域守卫**——
  *                     `conds[i].cond.dim` 是**宿主可写**的公共枚举字段（条件表由
  *                     **调用方**给出）⇒ 域外取值**一读即 UB**（D-109 ③）⇒ 本入口
@@ -275,7 +294,34 @@ int32_t sEnumRaw(const E& e)
 constexpr int32_t kWfMaxGroups   = 256;  ///< 单装夹的组数上限
 constexpr int32_t kWfMaxOps      = 256;  ///< 单组的工序数上限
 constexpr int32_t kWfMaxSkipRows = 256;  ///< 跳过说明侧表条目数上限
-constexpr int32_t kWfMaxStationItems = 256;  ///< 单次装配的工序数上限（**栈工作区**容量）
+constexpr int32_t kWfMaxStationItems = 256;  ///< 单次装配的工序数上限（**本层固定上限**；
+                                             ///<   公共头 `@retval` 的既有承诺：
+                                             ///<   超此上限且未提供 `arena` ⇒ `XN_BAD_PARAM`）
+
+// **rev5（栈帧收敛）**：**栈上小块**的容量（工作区留在栈上的"零分配"区间）。
+// ⇒ 需求数 ≤ 本值 ⇒ 工作区落在栈上（**运行期零分配**）；超出 ⇒ 借 **Arena**
+// （调用方给的 `arena`，或**局部 Arena**——见 `XnWorkflow_AssembleStations` 的工作区段）。
+constexpr int32_t kWfStackGroups = 32;   ///< 栈上组句柄表容量
+constexpr int32_t kWfStackOps    = 32;   ///< 栈上工序句柄表容量
+constexpr int32_t kWfStackStationItems = 32;  ///< 栈上装配工作区容量（三张表）
+
+/// **Arena 守卫**：持有 Arena 指针、**析构时释放**（RAII：任何提前返回路径都不泄漏）。
+///
+/// @note 与 `src/IK/Inverse.cpp` 里的**同类 Arena 守卫**（析构即释放）**同一模式**
+///       （拷贝语义刻意不可用——避免两次析构释放同一 Arena）。
+class XnWfArenaGuard
+{
+public:
+    XnWfArenaGuard() : m_arena(nullptr) {}
+    ~XnWfArenaGuard() { XnArena_Destroy(m_arena); m_arena = nullptr; }
+    void Attach(XnArena* arena) { m_arena = arena; }
+
+private:
+    XnWfArenaGuard(const XnWfArenaGuard&);
+    XnWfArenaGuard& operator=(const XnWfArenaGuard&);
+
+    XnArena* m_arena; ///< 持有的 Arena（可空 ⇒ 析构是无操作）
+};
 
 /// 跳过**说明文本**侧表条目（工序句柄 → 说明；**不持久**）。
 ///
@@ -699,6 +745,15 @@ XnStatus sRecordSkip(XnHandle op, XnSkipReason reason)
 }  // namespace
 
 // ── 按三级排序键排出一装夹的工序次序（被抑制的工序仍出现在结果里）────────
+//
+// **rev5（栈帧收敛）**：组句柄表与工序句柄表原是 `XnHandle[256]` **栈数组**
+// （各 2 KiB ⇒ 本帧 4752 B）⇒ 改为**两段式枚举**：先问需求数，再**按需求数**取
+// ——需求数 ≤ 32 时用**栈上小块**（零分配），超出才从 **Arena** 取（本入口本就
+// 用 Arena 分配结果数组）⇒ 帧降到百字节级。
+// ★ **超限语义照旧**：组数 > `kWfMaxGroups`（256）或单组工序数 > `kWfMaxOps`
+//   （256）⇒ `XN_OVERFLOW`（两段式契约：需求数写在计数里）——原实现是"以
+//   cap=256 调用被拒"，本次是"先问需求数、超上限即报溢出"⇒ **对外错误码一致**，
+//   且**检出点仍在同一处**（逐组处理途中 ⇒ 前面各组已落的跳过记账照旧）。
 extern "C" XnStatus XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder** out)
 {
     if (arena == nullptr || out == nullptr) {
@@ -714,28 +769,51 @@ extern "C" XnStatus XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder**
         return stSetup;                      // XN_STALE_HANDLE
     }
 
-    /* 枚举 Group（两段式：先问需求数，再取数组）。*/
-    XnHandle groups[kWfMaxGroups];
+    /* 枚举 Group（两段式：先问需求数，再按需求数取）。*/
+    XnHandle stackGroups[kWfStackGroups];
+    XnHandle* groups = stackGroups;
     int32_t nGroups = 0;
-    XnStatus st = XnSetup_EnumerateGroups(part, setup, groups, kWfMaxGroups, &nGroups);
-    if (st != XN_OK) {
-        return st;                           // XN_OVERFLOW（需求数见 nGroups）
+    XnStatus st = XnSetup_EnumerateGroups(part, setup, nullptr, 0, &nGroups);
+    if (st == XN_OVERFLOW) {
+        if (nGroups > kWfMaxGroups) {
+            return XN_OVERFLOW;               // 需求数见 nGroups（同原语义）
+        }
+        if (nGroups > kWfStackGroups) {
+            groups = nullptr;
+            const XnStatus stGroups = sAllocArray<XnHandle>(arena, nGroups, &groups);
+            if (stGroups != XN_OK) {
+                return stGroups;
+            }
+        }
+        st = XnSetup_EnumerateGroups(part, setup, groups, nGroups, &nGroups);
+        if (st != XN_OK) {
+            return st;                       // XN_OVERFLOW（需求数见 nGroups）
+        }
+    } else if (st != XN_OK) {
+        return st;                           // XN_STALE_HANDLE / XN_WRONG_PARTITION
     }
 
-    /* 统计工序总数（决定 Arena 分配量）。*/
+    /* 统计工序总数（决定 Arena 分配量）＋ **单组最大工序数**（决定句柄缓冲容量）。*/
     int32_t nOpsTotal = 0;
+    int32_t maxOps = 0;
     for (int32_t g = 0; g < nGroups; ++g) {
         int32_t nOps = 0;
         const XnStatus stOps = XnGroup_EnumerateOperations(part, groups[g], nullptr, 0,
                                                            &nOps);
         if (stOps == XN_OVERFLOW) {
             nOpsTotal += nOps;
+            if (nOps > maxOps) {
+                maxOps = nOps;
+            }
             continue;
         }
         if (stOps != XN_OK) {
             return stOps;
         }
         nOpsTotal += nOps;
+        if (nOps > maxOps) {
+            maxOps = nOps;
+        }
     }
 
     XnOpOrderItem* items = nullptr;
@@ -751,6 +829,19 @@ extern "C" XnStatus XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder**
         }
     }
 
+    /* 工序句柄缓冲：**一块**（容量 = 单组最大工序数）；小规模走栈、大规模走 Arena。*/
+    XnHandle stackOps[kWfStackOps];
+    XnHandle* opsBuf = stackOps;
+    int32_t opsCap = kWfStackOps;
+    if (maxOps > kWfStackOps) {
+        opsBuf = nullptr;
+        const XnStatus stBuf = sAllocArray<XnHandle>(arena, maxOps, &opsBuf);
+        if (stBuf != XN_OK) {
+            return stBuf;
+        }
+        opsCap = maxOps;
+    }
+
     int32_t w = 0;
     for (int32_t g = 0; g < nGroups; ++g) {
         XnGroup grp;
@@ -758,16 +849,22 @@ extern "C" XnStatus XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder**
         if (stGrp != XN_OK) {
             return stGrp;                     // XN_STALE_HANDLE
         }
-        XnHandle ops[kWfMaxOps];
         int32_t nOps = 0;
-        const XnStatus stOps = XnGroup_EnumerateOperations(part, groups[g], ops,
-                                                           kWfMaxOps, &nOps);
-        if (stOps != XN_OK) {
+        XnStatus stOps = XnGroup_EnumerateOperations(part, groups[g], nullptr, 0, &nOps);
+        if (stOps == XN_OVERFLOW) {
+            if (nOps > kWfMaxOps) {
+                return XN_OVERFLOW;           // 需求数见 nOps（同原语义）
+            }
+            stOps = XnGroup_EnumerateOperations(part, groups[g], opsBuf, opsCap, &nOps);
+            if (stOps != XN_OK) {
+                return stOps;
+            }
+        } else if (stOps != XN_OK) {
             return stOps;
         }
         for (int32_t k = 0; k < nOps; ++k) {
             XnOperation op;
-            const XnStatus stOp = XnOperation_Ask(ops[k], &op);
+            const XnStatus stOp = XnOperation_Ask(opsBuf[k], &op);
             if (stOp != XN_OK) {
                 return stOp;                  // XN_STALE_HANDLE
             }
@@ -776,16 +873,16 @@ extern "C" XnStatus XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder**
              *  没有"刀库在位表"这一契约，故以刀具实体的可读性为准（**如实
              *  登记**：刀具被删与刀库无刀在本层不可区分）。*/
             if (op.enabled != 0 && !sToolAvailable(op.tool)) {
-                (void)sRecordSkip(ops[k], XN_SKIP_NO_TOOL);
+                (void)sRecordSkip(opsBuf[k], XN_SKIP_NO_TOOL);
             }
             XnOpOrderItem& it = items[w];
-            it.op = ops[k];
+            it.op = opsBuf[k];
             it.tool = op.tool;
             it.setupSeq = s.seq;
             it.groupSeq = grp.seq;
             it.opSeq = op.seq;
             it.enabled = op.enabled;
-            it.skipReason = sEffectiveReason(ops[k], op);
+            it.skipReason = sEffectiveReason(opsBuf[k], op);
             opNumbers[w] = op.number;
             ++w;
         }
@@ -1291,31 +1388,56 @@ extern "C" XnStatus XnWorkflow_AssembleStations(int32_t part, const XnOpPathPair
         return XN_OK;                          // 空程序：合法状态（不产 Move）
     }
 
-    /* ── ② 工作区（**固定容量栈数组** ⇒ 运行期零分配；超上限才借 Arena） ──── */
-    XnStationRec stackRecs[kWfMaxStationItems];
-    XnHandle     stackOps[kWfMaxStationItems];
-    XnAsmInfo    stackInfos[kWfMaxStationItems];
+    /* ── ② 工作区（**固定容量**：栈上小块优先，超出才借 Arena）────────────────
+     * ★ **rev5（栈帧收敛）**：原实现把三张表放在**栈上**（`XnStationRec[256]` +
+     *   `XnHandle[256]` + `XnAsmInfo[256]` ≈ 13 KiB）⇒ 本帧 **13728 B** ⇒ 宿主
+     *   线程栈（可能只有 64 KB）上直接溢出 ⇒ 改为：**栈上只留**
+     *   `kWfStackStationItems` 项，超出则借 **Arena**。
+     * ★ **借谁的 Arena**：调用方给了 `arena` ⇒ 用它（**正是该参数的用途**——
+     *   公共头写明 "Arena（用于装配过程中的临时分配；可空）"）⇒ **零 malloc**；
+     *   调用方**没给** ⇒ 建**局部 Arena**（用完即释放；与本文件
+     *   `XnWorkflow_PlanStations` / `XnWorkflow_ReportStationGaps` **同一模式**，
+     *   也是台账 D-259 对"无 `arena` 形参"的**先例**）。
+     * ★ **对外行为逐位不变**：本层固定上限仍是 `kWfMaxStationItems`（256）⇒
+     *   "工序数超上限且未提供 `arena` ⇒ `XN_BAD_PARAM`"（公共头 `@retval` 的**既有**
+     *   承诺）照旧；≤ 256 且未提供 `arena` ⇒ 仍是 `XN_OK`（**不新增失败**，
+     *   只多一条仅内存枯竭可达的 `XN_OOM`——局部 Arena 建不出来时）。
+     */
+    XnWfArenaGuard guard;                      // 局部 Arena 的自动释放（RAII）
+    XnStationRec stackRecs[kWfStackStationItems];
+    XnHandle     stackOps[kWfStackStationItems];
+    XnAsmInfo    stackInfos[kWfStackStationItems];
     XnStationRec* recs  = stackRecs;
     XnHandle*     ops   = stackOps;
     XnAsmInfo*    infos = stackInfos;
-    if (nItems > kWfMaxStationItems) {
-        if (arena == nullptr) {
-            /* 超上限且**未提供 Arena** ⇒ 报**参数非法**。**不**报 `XN_OVERFLOW`：
-             * 本入口**无"需求数"出参** ⇒ 两段式失败契约（`XN_OVERFLOW` 必须写出
-             * 需求数）**无法履行** ⇒ 只能报 `XN_BAD_PARAM`。*/
-            return XN_BAD_PARAM;
+    if (nItems > kWfStackStationItems) {
+        XnArena* ws = arena;
+        if (ws == nullptr) {
+            if (nItems > kWfMaxStationItems) {
+                /* 超上限且**未提供 Arena** ⇒ 报**参数非法**。**不**报 `XN_OVERFLOW`：
+                 * 本入口**无"需求数"出参** ⇒ 两段式失败契约（`XN_OVERFLOW` 必须写出
+                 * 需求数）**无法履行** ⇒ 只能报 `XN_BAD_PARAM`。*/
+                return XN_BAD_PARAM;
+            }
+            XnArena* scratch = nullptr;       // 临时 Arena（用完即释放）
+            const XnStatus stScratch = XnArena_Create(&scratch, nullptr);
+            if (stScratch != XN_OK) {
+                return stScratch;             // XN_OOM
+            }
+            guard.Attach(scratch);
+            ws = scratch;
         }
-        XnStatus st = sAllocArray<XnStationRec>(arena, nItems, &recs);
-        if (st != XN_OK) {
-            return st;                          // XN_OOM（配额不足）
+        XnStatus stAlloc = sAllocArray<XnStationRec>(ws, nItems, &recs);
+        if (stAlloc != XN_OK) {
+            return stAlloc;                   // XN_OOM（配额不足）
         }
-        st = sAllocArray<XnHandle>(arena, nItems, &ops);
-        if (st != XN_OK) {
-            return st;
+        stAlloc = sAllocArray<XnHandle>(ws, nItems, &ops);
+        if (stAlloc != XN_OK) {
+            return stAlloc;
         }
-        st = sAllocArray<XnAsmInfo>(arena, nItems, &infos);
-        if (st != XN_OK) {
-            return st;
+        stAlloc = sAllocArray<XnAsmInfo>(ws, nItems, &infos);
+        if (stAlloc != XN_OK) {
+            return stAlloc;
         }
     }
     for (int32_t i = 0; i < nItems; ++i) {

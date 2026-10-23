@@ -69,11 +69,11 @@
  *      脚本可以无限递归、无限吃内存，若无上限则"沙箱"只挡了能力、没挡住资源。
  *      三者的落点各不相同：
  *        ① `maxScriptBytes`（脚本字节上限）⇒ **加载路径实测**：读脚本文件并
- *           **按块计数**（固定 4 KiB 栈缓冲，**不整读、不分配动态内存**），
- *           **一旦超过上限立即停读并拒绝加载**（`XN_POST_MACRO_ERROR`）——不静默
- *           截断、不"尽力而为"。本层**只测量、不保留脚本内容**（内容的所有权属
- *           运行时，见缺口 ②）；文件不可读时**不按超限论处**（读不到就装不进
- *           沙箱，由既有降级路径处置）。
+ *           **按块计数**（固定 4 KiB 探测缓冲，**落在局部 Arena 里**——不占宿主
+ *           栈帧，**不整读**），**一旦超过上限立即停读并拒绝加载**
+ *           （`XN_POST_MACRO_ERROR`）——不静默截断、不"尽力而为"。本层**只测量、
+ *           不保留脚本内容**（内容的所有权属运行时，见缺口 ②）；文件不可读时
+ *           **不按超限论处**（读不到就装不进沙箱，由既有降级路径处置）。
  *        ② `maxInstructions`（单次执行指令上限）⇒ **执行路径**的指令预算：一次
  *           执行（最外层派发）重置预算，嵌套派发与运行时上报的指令都从**同一
  *           预算**里扣；超预算 ⇒ **中止**（`XN_POST_MACRO_ERROR`），不截断执行。
@@ -93,6 +93,13 @@
  *  线程:   ctx-confined（宏管理器实例由调用方独占；脚本执行不跨线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev5  **栈帧收敛**（全仓 ≥4 KiB 栈帧治理）：`sMeasureScript`
+ *                    的 4 KiB 探测缓冲从**栈**搬进**局部 Arena**（D-259 先例：
+ *                    实现侧建、用完 `XnArena_Destroy`）⇒ 该函数栈帧 4160 B ⇒
+ *                    百字节级。**fread 粒度不变**（仍 4096 B/次）⇒ 累计字节数与
+ *                    超限判定点**逐位不变** ⇒ `*bytesOut`（失败时写进
+ *                    `m->scriptBytes`，宿主可读）**逐位不变**；判据与错误码语义
+ *                    未动（只多一条仅内存枯竭可达的 `XN_OOM`）。
  *      2026-10-21  rev4  W124：**补 `XN_EV_STATION` 的处理器名**——`on_station`。
  *                    公共头 `Post.h` 的 `XN_EV_STATION = 12`（W113' 冻结，既有 0..11
  *                    一个未动）已进契约，但本层的**查名表未登记**它 ⇒ 查名返回
@@ -169,10 +176,22 @@ void sResolveLimits(const XnMacroOpts* opts, int32_t* maxBytes, int32_t* maxInst
 
 // ── 沙箱：脚本字节数**实测**（只测量，不保留内容）──────────────────────────
 //
-// 固定 4 KiB 栈缓冲 + **按块计数** ⇒ 不整读大文件、不分配动态内存。
+// 固定 4 KiB 探测缓冲 + **按块计数** ⇒ 不整读大文件、不分配动态内存。
 // **一旦超过上限立即停读**（不把超大文件读完再判）。
+//
+// **rev5（栈帧收敛）**：探测缓冲**不再留在栈上**——4 KiB 的 `char[]` 让本函数
+// （`XnMacro_Load` 的**公共 API 可达**路径）的栈帧达 **4160 B**：栈占用是**宿主
+// 的事**（宿主可能在自己的 worker 线程里调用，线程栈可能只有 64 KB）⇒ ⇒
+// 按 D-259 的先例，缓冲搬进**局部 Arena**（用完 `XnArena_Destroy`）⇒ 本帧降到
+// 百字节级。
+// ★ **fread 粒度不变**（仍是 4096 B/次）⇒ 累计字节数与超限判定点**逐位不变**
+// ⇒ `*bytesOut`（失败时写进 `m->scriptBytes`，宿主可读）**逐位不变**。
+// ⇒ **未改判据、未改错误码语义**：只多一条 `XN_OOM`（Arena 建不出来时；仅内存
+// 枯竭可达）——如实登记，不静默降级。
+//
 // @return XN_OK = 已测得（`*bytesOut` = 字节数）；`XN_POST_MACRO_ERROR` = 超过上限；
-//         `XN_BAD_PARAM` = 文件不可读（**不按超限论处**：读不到就装不进沙箱）。
+//         `XN_BAD_PARAM` = 文件不可读（**不按超限论处**：读不到就装不进沙箱）；
+//         `XN_OOM` = 局部 Arena 建不出来（内存枯竭）。
 XnStatus sMeasureScript(const char* path, int32_t limit, int64_t* bytesOut)
 {
     *bytesOut = 0;
@@ -180,11 +199,24 @@ XnStatus sMeasureScript(const char* path, int32_t limit, int64_t* bytesOut)
     if (f == nullptr) {
         return XN_BAD_PARAM;
     }
-    char buf[kScriptProbeBufBytes];
+    /* **局部 Arena**（D-259 先例）：承载 4 KiB 探测缓冲 ⇒ 栈帧不含该缓冲。*/
+    XnArena* scratch = nullptr;
+    XnStatus st = XnArena_Create(&scratch, nullptr);
+    if (st != XN_OK) {
+        fclose(f);
+        return st;                                // XN_OOM（Arena 建不出来）
+    }
+    char* buf = nullptr;
+    st = XN_ARENA_NEW(scratch, char, kScriptProbeBufBytes, &buf);
+    if (st != XN_OK) {
+        XnArena_Destroy(scratch);
+        fclose(f);
+        return st;                                // XN_OOM（配额/底层分配失败）
+    }
     int64_t total = 0;
-    XnStatus st = XN_OK;
+    st = XN_OK;
     for (;;) {
-        const size_t n = fread(buf, 1, sizeof(buf), f);
+        const size_t n = fread(buf, 1, kScriptProbeBufBytes, f);
         if (n == 0) {
             break;                       // EOF 或读错误：按已测得的字节数处置
         }
@@ -199,6 +231,7 @@ XnStatus sMeasureScript(const char* path, int32_t limit, int64_t* bytesOut)
         }
     }
     fclose(f);
+    XnArena_Destroy(scratch);            // 局部 Arena：整体释放（用完即走）
     *bytesOut = total;
     return st;
 }

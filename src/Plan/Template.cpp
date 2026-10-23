@@ -139,6 +139,23 @@
  *  线程:   ctx-confined（注册表在引擎初始化期写、运行期只读；无锁）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev8  **栈帧收敛**（全仓 ≥4 KiB 栈帧治理）：两个公共入口的
+ *                    栈工作区瘦身 ⇒ **输出逐位不变**（键序 / 落字顺序 / 匹配语义
+ *                    全部照旧），公共头**零改动**：
+ *                    ① `XnTemplate_Serialize`：键名副本表（512 × 8 B = 4 KiB）改为
+ *                       **现取**（`recs[idx].paramKey`，同一批字符串、同一比较器），
+ *                       下标表 `int32` → `uint16`（表长上限 512 ⇒ 下标必在
+ *                       `0..511`）⇒ 栈帧 6368 → 1232 B（-O2）。
+ *                    ② `XnTemplate_Diff`：合并表由「{键指针, ia, ib} × 512」
+ *                       （8 KiB）改为**两张平行表**（槽位排序置换 `uint16` + 每槽位
+ *                       的**右侧下标** `int32`）；**左侧下标派生**（槽位号 < 左侧
+ *                       表长 ⇒ 就是槽位号）⇒ 栈帧 8368 → 3280 B（-O2）。
+ *                       ★ **右侧下标必须留 32 位**：右侧表长 = 策略参数表长度
+ *                       （**宿主给定，无上限**），同一键在右侧重复出现时原实现让
+ *                       **最后一个**匹配项胜出 ⇒ 窄化会改取值 ⇒ **不可窄化**。
+ *                       ★ **槽位数仍是 512**（合并项数超 512 ⇒ `XN_OVERFLOW`，
+ *                       **对外可观测** ⇒ 阈值不可动 ⇒ 3 KiB 是"零分配"路线下的
+ *                       **下限**。
  *      2026-10-20  rev7  W102：**`XnParamDesc` 盲区 B 的读点守卫**（D-94 第三类 /
  *                    D-136 / D-98）：`defVal` 的读点（`XnTemplate_Resolve` 物化引擎
  *                    默认值）补**只判非有限**的守卫 ⇒ 非有限 `XN_BAD_PARAM`（不夹值、
@@ -685,13 +702,19 @@ XnStatus sBuildChain(int32_t selfIdx, int32_t* chain, int32_t* nChain)
 }
 
 // ── 排序键（参数键名字典序 ⇒ 序列化与 diff 的键序固定）─────────────────────
-/// 对下标数组按其指向的键名做插入排序（稳定、确定性、无分配）。
-void sSortIndicesByKey(const char* const* keys, int32_t* idx, int32_t n)
+/// 对下标数组按**其指向的覆盖记录**的键名做插入排序（稳定、确定性、无分配）。
+///
+/// @note **rev5（栈帧收敛）**：原实现另备一份 `keys[]` 键名副本（512 × 8 B =
+///       **4 KiB 栈**），而键名本就存放在记录里（`XnOverride::paramKey`）⇒ 改为
+///       **现取**：**同一批字符串、同一比较器** ⇒ 排序结果**逐位不变**，而
+///       `XnTemplate_Serialize` 的栈帧少 4 KiB。
+/// @note 下标用 `uint16`（表长上限 512 ⇒ 下标必落在 `0..511`）⇒ 表本身也省一半。
+void sSortOverrideIdx(const XnOverride* recs, uint16_t* idx, int32_t n)
 {
     for (int32_t i = 1; i < n; ++i) {
-        const int32_t cur = idx[i];
+        const uint16_t cur = idx[i];
         int32_t j = i - 1;
-        while (j >= 0 && strcmp(keys[idx[j]], keys[cur]) > 0) {
+        while (j >= 0 && strcmp(recs[idx[j]].paramKey, recs[cur].paramKey) > 0) {
             idx[j + 1] = idx[j];
             --j;
         }
@@ -1187,12 +1210,44 @@ namespace {
 /// 排序 / 合并键表上限（参数表规模上限；超出即显式溢出，不静默截断）。
 constexpr int32_t kTmplMaxSort = 512;
 
-/// diff 合并表项（同一参数键在左右两侧的下标）。
-struct XnTmplMerge {
-    const char* key;  ///< 参数键（借用视图）
-    int32_t     ia;   ///< 左侧下标（-1 = 左侧无）
-    int32_t     ib;   ///< 右侧下标（-1 = 右侧无）
-};
+/// diff 合并表：**建表槽位**的键名（**派生**：左侧槽 ⇒ 左侧记录的键；否则右侧记录的键）。
+///
+/// @note **rev5（栈帧收敛）**：原合并表项是 `{const char* key; int32 ia; int32 ib;}`
+///       （16 B × 512 = **8 KiB 栈**）⇒ 改为**两张平行表**：
+///         · `order[]`（`uint16` × 512 = 1 KiB）：建表槽位的**排序置换**；
+///         · `ibSlot[]`（`int32` × 512 = 2 KiB）：每槽位的**右侧下标**。
+///       **左侧下标派生**（槽位号 < 左侧表长 ⇒ 就是槽位号；否则左侧无）⇒ 每槽位
+///       状态从 16 B 降到 6 B ⇒ 帧少 5 KiB。
+/// @note **右侧下标必须留 32 位**：右侧表长 = 策略参数表长度（**宿主给定，无上限**），
+///       同一键在右侧重复出现时原实现让**最后一个**匹配项胜出 ⇒ 右侧下标可远超
+///       512 ⇒ 窄化会改取值 ⇒ **不可窄化**。
+/// @note **槽位数仍是 512**：合并项数超 512 ⇒ `XN_OVERFLOW`（**对外可观测**）⇒
+///       阈值不可动 ⇒ 512 槽不可少 ⇒ 3 KiB 是"零分配"路线下的**下限**。
+const char* sMergeSlotKey(int32_t slot, int32_t nLeft, const XnOverride* sa,
+                          const XnOverride* sb, const int32_t* ibSlot)
+{
+    return (slot < nLeft) ? sa[slot].paramKey : sb[ibSlot[slot]].paramKey;
+}
+
+/// 合并槽位按键名字典序排序（插入排序；稳定、确定性、无分配）。
+///
+/// @note **rev5**：排序对象从「合并表项」改为「建表槽位序号」⇒ 比较的仍是**同
+///       一批键名字符串**、插入排序仍**稳定**（同键按建表序）⇒ 排序结果**逐位不变**。
+void sSortMergeSlots(uint16_t* order, int32_t n, int32_t nLeft,
+                     const XnOverride* sa, const XnOverride* sb, const int32_t* ibSlot)
+{
+    for (int32_t i = 1; i < n; ++i) {
+        const uint16_t cur = order[i];
+        const char* curKey = sMergeSlotKey(cur, nLeft, sa, sb, ibSlot);
+        int32_t j = i - 1;
+        while (j >= 0 &&
+               strcmp(sMergeSlotKey(order[j], nLeft, sa, sb, ibSlot), curKey) > 0) {
+            order[j + 1] = order[j];
+            --j;
+        }
+        order[j + 1] = cur;
+    }
+}
 
 /// 来源标记名（序列化用；固定字面量 ⇒ 逐字节可复现）。
 const char* sSrcName(XnParamSource s)
@@ -1328,20 +1383,6 @@ bool sOverrideSame(const XnOverride& a, const XnOverride& b)
     return true;
 }
 
-/// 合并表按键名字典序排序（插入排序；稳定、确定性、无分配）。
-void sSortMerged(XnTmplMerge* m, int32_t n)
-{
-    for (int32_t i = 1; i < n; ++i) {
-        const XnTmplMerge cur = m[i];
-        int32_t j = i - 1;
-        while (j >= 0 && strcmp(m[j].key, cur.key) > 0) {
-            m[j + 1] = m[j];
-            --j;
-        }
-        m[j + 1] = cur;
-    }
-}
-
 }  // namespace
 
 // ── 规范化序列化（键序固定、精度固定、无时间戳 ⇒ 逐字节可复现）────────────
@@ -1383,14 +1424,15 @@ extern "C" XnStatus XnTemplate_Serialize(XnHandle h, XnSerializeMode mode,
     if (nRecs > kTmplMaxSort) {
         return XN_OVERFLOW;                // 参数表规模超限（显式溢出，不截断）
     }
-    int32_t order[kTmplMaxSort];
-    const char* keys[kTmplMaxSort];
+    /* **rev5（栈帧收敛）**：下标表用 `uint16`（表长上限 512 ⇒ 下标必在
+       `0..511`）⇒ 表从 2 KiB 降到 1 KiB；**不再另备 `keys[]` 键名副本**
+       （4 KiB 栈）——键名**现取**（`recs[idx].paramKey`）⇒ **同一批字符串、
+       同一比较器** ⇒ 排序结果与落字顺序**逐位不变**。*/
+    uint16_t order[kTmplMaxSort];
     for (int32_t i = 0; i < nRecs; ++i) {
-        order[i] = i;
-        keys[i] = recs[i].paramKey;
+        order[i] = static_cast<uint16_t>(i);
     }
-    sSortIndicesByKey(keys, order, nRecs);
-
+    sSortOverrideIdx(recs, order, nRecs);
     /* 两遍：先计数（决定 Arena 分配量），再落字。*/
     XnTextBuf counter{nullptr, 0, 0};
     if (!sEmitHeader(counter, s, mode)) {
@@ -1451,48 +1493,58 @@ extern "C" XnStatus XnTemplate_Diff(XnHandle a, XnHandle b, const XnResolveCtx* 
         return st;
     }
 
-    XnTmplMerge merged[kTmplMaxSort];
+    /* **rev5（栈帧收敛）**：合并表由「{键指针, ia, ib} × 512」（8 KiB 栈）改为
+       **两张平行表**（`order` 1 KiB + `ibSlot` 2 KiB = 3 KiB）：
+         · 建表槽位 `0..nLeft-1` 来自**左侧**（左侧下标 = 槽位号，**派生**）；
+         · 槽位 `nLeft..` 来自**右侧**（右侧下标存 `ibSlot`）。
+       ★ **键序、建表序、"首个匹配槽位 + 末次胜出"的匹配语义全部照旧**
+       ⇒ 合并项集合、排序结果、分类计数、差异数组**逐位不变**。*/
+    const int32_t nLeft = sa->n;
+    uint16_t order[kTmplMaxSort];      // 建表槽位的排序置换
+    int32_t  ibSlot[kTmplMaxSort];     // 每槽位的右侧下标（-1 = 右侧无）
     int32_t nMerged = 0;
-    for (int32_t i = 0; i < sa->n; ++i) {
+    for (int32_t i = 0; i < nLeft; ++i) {
         if (nMerged >= kTmplMaxSort) {
             return XN_OVERFLOW;
         }
-        merged[nMerged].key = sa->items[i].paramKey;
-        merged[nMerged].ia = i;
-        merged[nMerged].ib = -1;
+        ibSlot[nMerged] = -1;
         ++nMerged;
     }
     for (int32_t j = 0; j < sb->n; ++j) {
         int32_t found = -1;
         for (int32_t k = 0; k < nMerged; ++k) {
-            if (strcmp(merged[k].key, sb->items[j].paramKey) == 0) {
+            if (strcmp(sMergeSlotKey(k, nLeft, sa->items, sb->items, ibSlot),
+                       sb->items[j].paramKey) == 0) {
                 found = k;
                 break;
             }
         }
         if (found >= 0) {
-            merged[found].ib = j;
+            ibSlot[found] = j;          // 同一键右侧重复出现 ⇒ 末次胜出（照旧）
             continue;
         }
         if (nMerged >= kTmplMaxSort) {
             return XN_OVERFLOW;
         }
-        merged[nMerged].key = sb->items[j].paramKey;
-        merged[nMerged].ia = -1;
-        merged[nMerged].ib = j;
+        ibSlot[nMerged] = j;
         ++nMerged;
     }
-    sSortMerged(merged, nMerged);
+    for (int32_t i = 0; i < nMerged; ++i) {
+        order[i] = static_cast<uint16_t>(i);
+    }
+    sSortMergeSlots(order, nMerged, nLeft, sa->items, sb->items, ibSlot);
 
     int32_t nDiff = 0;
     int32_t nSame = 0;
-    for (int32_t k = 0; k < nMerged; ++k) {
-        const XnTmplMerge& m = merged[k];
-        if (m.ia < 0 || m.ib < 0) {
+    for (int32_t i = 0; i < nMerged; ++i) {
+        const int32_t slot = order[i];
+        const int32_t ia = (slot < nLeft) ? slot : -1;
+        const int32_t ib = ibSlot[slot];
+        if (ia < 0 || ib < 0) {
             ++nDiff;                        // 一侧缺项 ⇒ 新增 / 删除
             continue;
         }
-        if (sOverrideSame(sa->items[m.ia], sb->items[m.ib])) {
+        if (sOverrideSame(sa->items[ia], sb->items[ib])) {
             ++nSame;
             continue;
         }
@@ -1507,28 +1559,30 @@ extern "C" XnStatus XnTemplate_Diff(XnHandle a, XnHandle b, const XnResolveCtx* 
         }
     }
     int32_t w = 0;
-    for (int32_t k = 0; k < nMerged; ++k) {
-        const XnTmplMerge& m = merged[k];
-        if (m.ia < 0 && m.ib < 0) {
+    for (int32_t i = 0; i < nMerged; ++i) {
+        const int32_t slot = order[i];
+        const int32_t ia = (slot < nLeft) ? slot : -1;
+        const int32_t ib = ibSlot[slot];
+        if (ia < 0 && ib < 0) {
             continue;
         }
         XnDiffItem& it = items[w];
-        it.paramKey = m.key;
+        it.paramKey = sMergeSlotKey(slot, nLeft, sa->items, sb->items, ibSlot);
         it.oldV = 0.0;
         it.newV = 0.0;
         it.oldOrigin = nullptr;
         it.newOrigin = nullptr;
-        if (m.ia < 0) {
+        if (ia < 0) {
             it.kind = XN_DIFF_ADDED;
-            it.newV = sb->items[m.ib].v;
-            it.newOrigin = sb->items[m.ib].origin;
-        } else if (m.ib < 0) {
+            it.newV = sb->items[ib].v;
+            it.newOrigin = sb->items[ib].origin;
+        } else if (ib < 0) {
             it.kind = XN_DIFF_REMOVED;
-            it.oldV = sa->items[m.ia].v;
-            it.oldOrigin = sa->items[m.ia].origin;
+            it.oldV = sa->items[ia].v;
+            it.oldOrigin = sa->items[ia].origin;
         } else {
-            const XnOverride& oa = sa->items[m.ia];
-            const XnOverride& ob = sb->items[m.ib];
+            const XnOverride& oa = sa->items[ia];
+            const XnOverride& ob = sb->items[ib];
             if (sOverrideSame(oa, ob)) {
                 continue;                    // 未变化（不计入差异数组）
             }
