@@ -35,7 +35,8 @@
  *           XN/Core/Thread.h、XN/IK/PostXf.h、XN/IK/Singular.h、
  *           XN/Machine/Machine.h、XN/Tool/Tool.h、
  *           XN/GeomPrep/Stock.h、XN/Setup/Setup.h、XN/Setup/StockQuery.h、
- *           XN/Strategy/Strategy.h、XN/Plan/Schedule.h、XN/Plan/Workflow.h
+ *           XN/Strategy/Strategy.h、XN/Strategy/Rest.h、
+ *           XN/Plan/Schedule.h、XN/Plan/Workflow.h
  *  导出:   用例 Unit.ProcessStrategyReference / Unit.ProcessTreeRoundTrip /
  *          Unit.ProcessFailureContract / Unit.ProcessStockModelRuntime /
  *          Unit.ProcessStockValidate / Unit.ProcessSkipReason
@@ -45,6 +46,20 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev17 W300 单③：并入 **L11 工序分派入口**（`XnWorkflow_Dispatch`）
+ *                    的断言（**并入既有用例** `Unit.ProcessStrategyReference`，
+ *                    **未新增用例名**——本仓的用例声明清单在
+ *                    `tests/Framework/TestMain.cpp`，新增用例须在登记）：
+ *                    ① **分派真的到达族**：同一族、同一 opts，**只改"给不给残料
+ *                    模型"** ⇒ 清根族的**前置条件核对**给出**两个不同的码**
+ *                    （`XN_STRAT_FAULT` / `XN_NOT_IMPLEMENTED`）⇒ 证明分派走进了
+ *                    **族自己的**守卫（不是通用桩）；② **与族内入口直调逐字节
+ *                    一致**（L11 分派 vs `XnStrategy_Run` vs 族内入口
+ *                    `XnRest_Generate`）；③ 三类非法请求（族不存在 / `opts` 的
+ *                    `structSize` 不符 / 工位未绑分区）⇒ `XN_BAD_PARAM` ＋ 出参
+ *                    哨兵**逐字节未改写**；④ **L5 门面行为未变**
+ *                    （`XnOperation_Generate` 仍整体降级）。
+ *                    **既有断言一条未改**。
  *      2026-10-23  rev16 W293：并入 **已知偏差**（可达性半径估计的**残余过切**：
  *                    墙只存在于**别的行/列** ⇒ 8 条射线扫不到 ⇒ `r_est` **大于**
  *                    真值 ⇒ 判「可达」而实际不可达 ⇒ **过切方向**）的断言
@@ -220,6 +235,7 @@
 #include "XN/Setup/StockQuery.h"
 #include "XN/Sim/Material.h"
 #include "XN/Strategy/Strategy.h"
+#include "XN/Strategy/Rest.h"
 #include "XN/Strategy/ZLevel.h"
 #include "XN/Tool/Tool.h"
 
@@ -230,6 +246,15 @@
 
 #include "Framework/Assert.h"
 #include "Framework/Runner.h"
+
+// ── 族生成入口（族内实现文件的**导出 C 符号**；**未列入公共头**）──────────────
+// @note **为何在测试里直接声明它**：族入口是**导出的 C 符号**，可被直接链接调用
+//       （`tests/Unit/TestStrategy.cpp` 对 8 个族入口已用同一做法）⇒ 只有**直调
+//       族入口**才能与"L11 分派"作**同族、同 opts、同上下文**的逐字节对照。
+// @note ⚠️ 这些符号**不在公共头里** ⇒ 本文件的声明是**测试专用**的外部声明，
+//       **不构成公共 API 承诺**，也不改变公共头的 ABI 契约。
+extern "C" XnStatus XnRest_Generate(const void* opts, const XnStratCommon* common,
+                                    XnHandle op, XnArena* arena, XnToolpath** out);
 
 namespace {
 
@@ -665,6 +690,162 @@ XN_TEST(Unit, ProcessStrategyReference)
     XnHandle zl = XN_HANDLE_NULL;
     XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_ZLEVEL, &zl));
     XN_CHECK_EQ(zl, strat);
+
+    /* ── ⑤ L11 工序分派入口（`XnWorkflow_Dispatch`）——W300 单③ ───────────────
+     *
+     * **分派落在 L11**（台账 D-261 ③② / D-262 ④ 的裁决 ② 与裁决 4）：L11 → L6 是
+     * **向下依赖**（合法），而 L5 → L6 是**向上依赖** ⇒ L5 的 `XnOperation_Generate`
+     * **保持桩**，分派入口在本层（`XN/Plan/Workflow.h`）。
+     *
+     * 本节钉四件事：
+     *   ① **分派真的到达族**（不是通用桩）：同一族、同一 opts，**只改"给不给残料
+     *      模型"** ⇒ 清根族的**前置条件核对**给出**两个不同的码**（无残料 ⇒
+     *      `XN_STRAT_FAULT`；有残料 ⇒ 放行到族入口 ⇒ `XN_NOT_IMPLEMENTED`——诚实桩
+     *      不产出刀路）⇒ 证明分派真的走进了**族自己的**守卫。
+     *   ② **与族内入口直调逐字节一致**：L11 分派 vs L6 统一入口（`XnStrategy_Run`）
+     *      vs **族内入口**（`XnRest_Generate`）⇒ 三者返回码相同、出参**逐字节**
+     *      **未改写**（即三者结果一致）。
+     *   ③ **三类非法请求**（族不存在 / `opts` 的 `structSize` 不符 / 工位未绑分区）
+     *      ⇒ `XN_BAD_PARAM` ＋ **出参哨兵逐字节未改写**。
+     *   ④ **L5 门面行为未变**：`XnOperation_Generate` 仍整体降级
+     *      `XN_NOT_IMPLEMENTED`（本单**不改** L5 的可观测行为）。
+     */
+    XnArena* arena = nullptr;
+    XN_REQUIRE_TRUE(XnArena_Create(&arena, nullptr) == XN_OK);
+
+    XnRestOpts restOpts;
+    XnRest_DefaultOpts(&restOpts);
+    XN_CHECK_EQ(restOpts.structSize, static_cast<long long>(sizeof(XnRestOpts)));
+
+    XnStratCommon common;
+    XN_CHECK_STATUS(XnStratCommon_Default(&common));
+
+    XnWfDispatchReq req;
+    memset(&req, 0, sizeof(req));
+    req.structSize = static_cast<int32_t>(sizeof(XnWfDispatchReq));
+    req.part = fx.id;
+    req.strategy = XN_STRAT_KEY_REST;
+    req.op = oph;
+    req.opts = &restOpts;
+    req.common = &common;
+    req.arena = arena;
+    req.stock = nullptr;
+
+    /* ① 无残料模型 ⇒ 清根族的**前置条件核对**报 `XN_STRAT_FAULT`（残料模型是本族
+     *    的一等输入：缺失即报错，不降级）⇒ **分派真的到达了族自己的守卫**。 */
+    XnToolpath* tpNoStock = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tpNoStock));
+    const XnToolpath* sentinelNoStock = tpNoStock;
+    req.out = &tpNoStock;
+    XN_CHECK_STATUS_EQ(XnWorkflow_Dispatch(&req), XN_STRAT_FAULT);
+    XN_CHECK_TRUE(tpNoStock == sentinelNoStock);   // 出参哨兵逐字节未改写
+    XN_CHECK_EQ(XnToolpath_Count(tpNoStock), 0);
+
+    /* 有残料模型 ⇒ 前置条件**放行** ⇒ 进入族入口（诚实桩 ⇒ `XN_NOT_IMPLEMENTED`，
+     *    不产出刀路、不写出参）⇒ **与上一条码不同** ⇒ 前置条件真的被调用了。 */
+    XnStockModel stock;
+    memset(&stock, 0, sizeof(stock));
+    stock.structSize = static_cast<int32_t>(sizeof(XnStockModel));
+    stock.source = XN_STOCKSRC_SIMULATED;
+    stock.predicted = 0;
+    stock.nOps = 0;
+    stock.bbMin = XnVec3{ 0.0, 0.0, 0.0 };
+    stock.bbMax = XnVec3{ 10.0, 20.0, 30.0 };
+    stock.residualVol = 0.0;
+    stock.removedVol = 0.0;
+
+    XnToolpath* tpWithStock = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tpWithStock));
+    const XnToolpath* sentinelWithStock = tpWithStock;
+    req.stock = &stock;
+    req.out = &tpWithStock;
+    XN_CHECK_STATUS_EQ(XnWorkflow_Dispatch(&req), XN_NOT_IMPLEMENTED);
+    XN_CHECK_TRUE(tpWithStock == sentinelWithStock);
+    XN_CHECK_EQ(XnToolpath_Count(tpWithStock), 0);
+
+    /* ② 与"族内入口直调"逐字节一致：三个入口给**同一族、同一 opts、同一残料**。 */
+    XnHandle restH = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnStrategy_Find(XN_STRAT_KEY_REST, &restH));
+
+    XnToolpath* tpL6 = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tpL6));
+    const XnToolpath* sentinelL6 = tpL6;
+    const XnStatus stL6 = XnStrategy_Run(fx.id, restH, oph, &common, &restOpts,
+                                          arena, &stock, &tpL6);
+
+    XnToolpath* tpFamily = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tpFamily));
+    const XnToolpath* sentinelFamily = tpFamily;
+    const XnStatus stFamily = XnRest_Generate(&restOpts, &common, oph, arena, &tpFamily);
+
+    XnToolpath* tpL11 = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tpL11));
+    const XnToolpath* sentinelL11 = tpL11;
+    req.out = &tpL11;
+    const XnStatus stL11 = XnWorkflow_Dispatch(&req);
+
+    XN_CHECK_EQ(stL11, stL6);
+    XN_CHECK_EQ(stL11, stFamily);
+    XN_CHECK_TRUE(tpL6 == sentinelL6);             // L6 入口未改写出参
+    XN_CHECK_TRUE(tpFamily == sentinelFamily);     // 族内入口未改写出参
+    XN_CHECK_TRUE(tpL11 == sentinelL11);           // L11 分派未改写出参
+    XN_CHECK_EQ(XnToolpath_Count(tpL11), 0);
+
+    /* ③ 三类非法请求 ⇒ `XN_BAD_PARAM` ＋ 出参哨兵**逐字节未改写**。 */
+    /* (a) 族不存在：策略键未在注册表登记。 */
+    XnToolpath* tpBadFamily = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tpBadFamily));
+    const XnToolpath* sentinelBadFamily = tpBadFamily;
+    req.strategy = "w300_no_such_family";
+    req.stock = nullptr;
+    req.out = &tpBadFamily;
+    XN_CHECK_STATUS_EQ(XnWorkflow_Dispatch(&req), XN_BAD_PARAM);
+    XN_CHECK_TRUE(tpBadFamily == sentinelBadFamily);
+
+    /* (b) `opts` 的 `structSize` 与该族 `optsSize` 不符 ⇒ 布局不自证 ⇒ 失败
+     *     （不做静默重解释：传错布局若被默许，读到的就是别人的字段）。 */
+    XnToolpath* tpBadLayout = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tpBadLayout));
+    const XnToolpath* sentinelBadLayout = tpBadLayout;
+    req.strategy = XN_STRAT_KEY_REST;
+    const int32_t savedStructSize = restOpts.structSize;
+    restOpts.structSize = savedStructSize + 4;
+    req.out = &tpBadLayout;
+    XN_CHECK_STATUS_EQ(XnWorkflow_Dispatch(&req), XN_BAD_PARAM);
+    XN_CHECK_TRUE(tpBadLayout == sentinelBadLayout);
+    restOpts.structSize = savedStructSize;
+
+    /* (c) 工位未绑分区：工序句柄**不带分区归属**（`XN_HANDLE_NULL`）。 */
+    XnToolpath* tpBadOp = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tpBadOp));
+    const XnToolpath* sentinelBadOp = tpBadOp;
+    req.op = XN_HANDLE_NULL;
+    req.out = &tpBadOp;
+    XN_CHECK_STATUS_EQ(XnWorkflow_Dispatch(&req), XN_BAD_PARAM);
+    XN_CHECK_TRUE(tpBadOp == sentinelBadOp);
+    req.op = oph;
+
+    /* (c') 工位未绑分区：**调用线程未绑定任何分区** ⇒ 同样是 `XN_BAD_PARAM`
+     *      （与"绑到了**别的**分区"＝ `XN_WRONG_PARTITION` 是**两种病因**）。 */
+    XnToolpath* tpUnbound = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tpUnbound));
+    const XnToolpath* sentinelUnbound = tpUnbound;
+    XnThread_Unbind();
+    req.out = &tpUnbound;
+    XN_CHECK_STATUS_EQ(XnWorkflow_Dispatch(&req), XN_BAD_PARAM);
+    XN_CHECK_TRUE(tpUnbound == sentinelUnbound);
+    XN_REQUIRE_TRUE(XnThread_Bind(fx.part) == XN_OK);
+
+    /* ④ **L5 门面行为未变**：本单**不改** `XnOperation_Generate` 的可观测行为 ——
+     *    它仍整体降级 `XN_NOT_IMPLEMENTED`，且**不改写**出参。 */
+    XnToolpath* tpL5 = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tpL5));
+    const XnToolpath* sentinelL5 = tpL5;
+    XN_CHECK_STATUS_EQ(XnOperation_Generate(fx.id, oph, arena, &tpL5, nullptr),
+                        XN_NOT_IMPLEMENTED);
+    XN_CHECK_TRUE(tpL5 == sentinelL5);
+
+    XnArena_Destroy(arena);
 
     TeardownPartition(&fx);
 }

@@ -35,14 +35,14 @@
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、tool/tool、machine/machine、
  *           motion/toolpath（**IR 数据契约面**，00 篇 §3.0 例外）、
- *           setup/setup、plan/template
+ *           setup/setup、**strategy/common**、plan/template
  *  导出:   XnWfConstraint、XnWfSeverity、XnOpCondition、
  *          XnOpSkip、XnSkipSet、XnOpRequirement、XnOpOrderItem、XnOpOrder、
  *          XnWfViolation、XnWfReport、XnStationPlanEntry、XnOpPathPair、
- *          XnStationGap、
+ *          XnStationGap、**XnWfDispatchReq**、
  *          XnWorkflow_Order / _Check / _SetEnabled /
  *          _SetSkip / _Evaluate / _PlanStations / _AssembleStations /
- *          _ReportStationGaps
+ *          _ReportStationGaps / **_Dispatch**
  *          （`XnSkipReason` **自本头迁至 `setup/setup`**：见下方 rev2 注记）
  *  不变量: 排序结果中**同一装夹的工序连续**（不同装夹不混排）；
  *          抑制/跳过**不改变任何工艺参数**（只改标志与跳过原因）；
@@ -61,6 +61,20 @@
  *  线程:   ctx-confined（纯数据头；无状态、无锁、无全局量）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev8  W300 单③：**新增工序分派入口**（`XnWfDispatchReq` +
+ *                    `XnWorkflow_Dispatch`，**+2 条 ABI**）——**L5 → L6 的策略
+ *                    分派机制落在 L11**（台账 D-261 ③② / D-262 ④ 的裁决 ② 与
+ *                    裁决 4）。**只追加**：既有类型与入口**逐字未动** ⇒ 既有
+ *                    契约零变化。
+ *                    ① **为什么落 L11**：L11 → L6 是**向下依赖**（合法，
+ *                       `CMakeLists.txt` 的 `xn_plan DEPENDS xn_strategy`），
+ *                       而 L5 → L6 是**向上依赖** ⇒ 破它要改"依赖只向下"铁律
+ *                       （`tools/depscan.py` 强制）⇒ 代价与收益不成比例。
+ *                    ② **经注册表取族实现**（21 篇 §5 第 4 条：Component 之间
+ *                       互不依赖，必要时经 Core 机制中介）：本头**不 include
+ *                       任何族头**（D005）⇒ 族实现经 L6 的**策略注册表**取。
+ *                    ③ **L5 的 `XnOperation_Generate` 保持桩**（行为一字未改，
+ *                       只改其公共头注释）——分派在 L11，**不因本单而解冻**。
  *      2026-10-21  rev7  W159（rev1 + rev2）：**装配层补写 `XnMove.tool`（T 号）**
  *                       ＋ **刀具查号两病因可分**（**只改注释** ⇒ 零 ABI；既有 `@note` /
  *                       `@retval` 的**语义**逐字未动）——① **`@note` 解冻**：`tool` 在
@@ -129,6 +143,7 @@
 #include "XN/Machine/Machine.h"
 #include "XN/Motion/Toolpath.h"
 #include "XN/Setup/Setup.h"
+#include "XN/Strategy/Common.h"
 #include "XN/Plan/Template.h"
 
 #ifdef __cplusplus
@@ -230,7 +245,7 @@ typedef struct XnWfReport {
  * @note **实现依赖 L5 的子节点枚举入口**（Setup→Group、Group→Operation 的
  *       列表查询）：**rev3 订正（W122）**——该缺口**已关闭**
  *       （`XnSetup_EnumerateGroups` / `XnGroup_EnumerateOperations` 已提供并
- *       实现；契约见 `include/XN/Setup/Setup.h:332/348`）。本注记此前仍写
+ *       实现；契约见 `include/XN/Setup/Setup.h:347-364/366-380`）。本注记此前仍写
  *       "未提供"，属**陈旧注记**（D-154 ① 的同类问题），本次一并订正。
  */
 XnStatus XnWorkflow_Order(XnHandle setup, XnArena* arena, XnOpOrder** out);
@@ -450,6 +465,76 @@ typedef struct XnStationGap {
  */
 XnStatus XnWorkflow_ReportStationGaps(int32_t part, const XnOpPathPair* req, int32_t nReq,
                                       XnStationGap* buf, int32_t cap, int32_t* n);
+
+/// 工序分派请求（**L11 → L6 的分派面**：本层唯一的策略分派入口契约）[STABLE]
+///
+/// @note 本结构体是**输入契约**（调用方填、实现方只读）⇒ 实现**逐字段读**、
+///       **不回填、不改写**（两段式失败契约）。
+/// @note **两个"策略"不是同一件东西**：`strategy` 是**分派目标**（**策略键**）；
+///       `XnOperation.strategy`（L5 的**持久关联**）是**分区实体句柄** ⇒ 宿主若
+///       要按工序自身的策略分派，取 `XnStrategy_AskDesc` 的 `desc.key`
+///       （**借用视图**，进程级寿命）填进 `strategy` 即可。
+typedef struct XnWfDispatchReq {
+    int32_t              structSize; ///< 必须为 `sizeof(XnWfDispatchReq)`；版本化打头
+    int32_t              part;       ///< 所属分区号（>= 0）
+    const char*          strategy;   ///< 策略键（如 "rough_zlevel"）；**分派目标**
+    XnHandle             op;         ///< 工序句柄（几何 / 刀具 / 留量上下文）
+    const void*          opts;       ///< 族特有选项（首字段 `structSize` == 该族 `optsSize`）
+    const XnStratCommon* common;     ///< 跨族通用参数（**可空** = 引擎默认）
+    XnArena*             arena;      ///< Arena（刀路在其中分配）
+    XnStockModel*        stock;      ///< 残料模型（**可空**；见入口的 @note）
+    XnToolpath**         out;        ///< 接收刀路（**借用视图**，随 Arena 生命周期）
+} XnWfDispatchReq;
+
+/**
+ * @brief 工序分派：按策略键把一道工序分派到对应的 L6 策略族并生成刀路。[STABLE]
+ * @param[in] req 分派请求（`XnWfDispatchReq`；**逐字段读，不回填**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM **非法请求**（`req == NULL` / `req->structSize` 不符 /
+ *         `req->part < 0`（请求**未绑定分区**）/ `req->out` 或 `req->arena` 或
+ *         `req->opts` 或 `req->strategy` 为空 / **族不存在**（策略键未登记，
+ *         或键本身非法）/ **`opts` 的 `structSize` 与该族 `optsSize` 不符** /
+ *         **工位未绑分区**（**调用线程未绑定任何分区**，或工序句柄**不带分区
+ *         归属**——两者都是"还没准备好"，故同报"非法请求"；与"绑到了**别的**
+ *         分区"＝ `XN_WRONG_PARTITION` 是**两种病因**））。
+ * @retval XN_WRONG_PARTITION 工序句柄**属于别的分区**（与"悬空"是**两种病因**，
+ *         D-58 / D-69）。
+ * @retval XN_STALE_HANDLE 工序句柄悬空（**原样传播**）。
+ * @retval XN_NOT_IMPLEMENTED 目标族在本构建**尚无族实现**，或几何未接入
+ *         （**原样传播** L6 的诚实桩；本层**不产出假坐标**）。
+ * @retval XN_STRAT_EMPTY_REGION 加工区域为空（族级判定，**原样传播**）。
+ * @retval XN_STRAT_UNREACHABLE 区域不可达（族级判定，**原样传播**）。
+ * @retval XN_STRAT_TOL_NOT_MET 离散公差严于几何能力（族级判定，**原样传播**）。
+ * @retval XN_STRAT_GOUGE_PREDICT 自检预判过切（**MILD，可继续**；原样传播）。
+ * @retval XN_STRAT_FAULT 策略执行失败（族级判定，**原样传播**）。
+ * @retval XN_OOM 内存不足或超出 Arena 配额（**原样传播**）。
+ * @retval XN_OVERFLOW 容量或数值溢出（**原样传播**）。
+ * @note **分派落在 L11 是依赖方向的必然结果**：L11 → L6 是**向下依赖**（合法）；
+ *       L5 → L6 是**向上依赖**（违反"依赖只向下"，`tools/depscan.py` 强制）
+ *       ⇒ 故 L5 的 `XnOperation_Generate` **保持桩**，分派入口在本层。
+ * @note **经注册表取族实现，不直接 include 族头**（21 篇 §5 第 4 条：Component
+ *       之间互不依赖，必要时经 Core 机制中介）：本层只经 L6 的**策略注册表**
+ *       （`XnStrategy_Find` / `XnStrategy_AskDesc` / `XnStrategy_Run`）取族实现
+ *       ⇒ **本头与本实现都不 include 任何族头**（D005）。
+ * @note **族选项只能由宿主填**：`XnParamDesc[]` 的 `offset` **无宽度信息**、且
+ *       全仓**无**"按参数表构造 opts"的既有代码 ⇒ **本入口不替宿主消除"要填
+ *       哪个族结构体"这一负担** ⇒ 宿主仍须按目标族填对应结构的 `opts`。
+ * @note **清根族的残料来源闸门当前在族内不可兑现**：该闸门依赖的判据（残料来源
+ *       可信度三态判定）是**族内符号、不在公共头** ⇒ L11 **调不到** ⇒ 本入口
+ *       **不做**该闸门 ⇒ **不伪装成已兑现**（缺口已在台账登记为待裁项）。
+ * @note **两段式失败契约**：失败期**不改写出参**（`*out` **逐字节未改写**）、
+ *       **不自动修正运动**、**不填诊断**；**禁假坐标糊桩**（族返回未实现时
+ *       **原样传播**，绝不以假坐标产出"看起来像刀路"的结果）。
+ * @note **`*out` 的"逐字节未改写"是本层的独立保证**：本入口对 `*req->out` 做
+ *       **保存-还原** ⇒ 即使被调方在失败路径上写了出参，本层也**还原**回调用
+ *       方交给本层时的原值 ⇒ **不依赖** L6 的当前行为（L6 亦承诺不写）。
+ * @note **`stock` 的就地更新当前未被 L6 兑现**（L6 的 `XnStrategy_Run` 至今
+ *       **从不写** `stock`）⇒ 本入口**原样透传**该指针、**不代写**（该不实承诺
+ *       已在台账登记为待裁项）。
+ * @note ⚠️ **零消费者**（本波**无生产调用方**；消费路径在宿主侧）⇒ **不是
+ *       "功能已交付"**。
+ */
+XnStatus XnWorkflow_Dispatch(const XnWfDispatchReq* req);
 
 #ifdef __cplusplus
 } /* extern "C" */

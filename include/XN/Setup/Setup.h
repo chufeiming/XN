@@ -50,6 +50,11 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev9  W300 单③：**把 `XnOperation_Generate` 的 @note 订正为
+ *                   "分派在 L11"的事实**（纯注释，零 ABI、零行为改动）——分派机制
+ *                   **已冻结**，但落在 **L11**（L11 → L6 是**向下依赖**，合法），
+ *                   而 L5 → L6 是**向上依赖** ⇒ 本入口**保持桩**；分派入口是
+ *                   `XnWorkflow_Dispatch`（`XN/Plan/Workflow.h`）。
  *      2026-10-23  rev8  W299：**订正 `XnOperation_Generate` 的"L6 唯一入口"承诺为
  *                   事实**（纯注释，零 ABI）——原 @note 写"等高/平行/流线/区域清除/
  *                   侧铣/5 轴等**全部**共用本入口，靠 `op->strategy` 分派"
@@ -401,23 +406,23 @@ XnStatus XnOperation_Create(int32_t part, XnHandle group, const XnOperation* op,
  * @retval XN_BAD_PARAM 参数非法（`part` 为负 / `arena` 或 `out` 为空）。
  * @retval XN_WRONG_PARTITION 线程未绑定分区，或绑定的分区与 `part` 不符。
  * @retval XN_STALE_HANDLE 工序句柄悬空，或不是 Operation 类实体。
- * @retval XN_NOT_IMPLEMENTED **当前实现整体降级**（见下方 @note）：L5 → L6
- *         的分派机制未冻结 ⇒ 本入口**尚不能**按 `op->strategy` 分派。
+ * @retval XN_NOT_IMPLEMENTED **当前实现整体降级**（见下方 @note）：**分派落在
+ *         L11**（L11 → L6 是**向下依赖**，合法）⇒ 本层**不得**跨层分派 ⇒ 本入口
+ *         **保持桩**（**不因 L6 已实现而改称"已实现"**）。
  * @retval XN_STRAT_EMPTY_REGION 加工区域为空（无材料可去除）。**解冻后才可达**。
  * @retval XN_STRAT_TOL_NOT_MET  离散公差严于几何能力。**解冻后才可达**。
- * @note **这是 L6 策略族对上层暴露的唯一形态**（**签名层面**：调用方不需要
+ * @note **这是 L5 侧对 L6 策略族暴露的形态**（**签名层面**：调用方不需要
  *       为每种策略写一次调用，编译期也不会因新增策略而改签名 —— ADR-2 收益）。
- * @note ⚠️ **当前实现状态（rev8 订正，W299 实测）——"共用本入口、靠
- *       `op->strategy` 分派"目前**尚未发生**：本入口**整体降级**
+ * @note ⚠️ **当前实现状态（rev9 订正，W300 单③ 实测）——"共用本入口、靠
+ *       `op->strategy` 分派"**仍未发生**：本入口**整体降级**
  *       `XN_NOT_IMPLEMENTED`（`src/Setup/Setup.cpp` 的 `XnOperation_Generate`
  *       末行）⇒ 等高/平行/流线/区域清除/侧铣/5 轴等**没有任何一族**能从
- *       本入口产出刀路。**降级的真实理由不是"L6 未实现"**——L6 的统一入口
- *       `XnStrategy_Run` **已完整实现**（`src/Strategy/Strategy.cpp`）——而是
- *       **"L5 → L6 的分派机制未冻结"**（L5 → L6 是**向上依赖**，违反"依赖只
- *       向下"）⇒ 分派落在 **L11**（台账 D-261 ③②）。
+ *       本入口产出刀路。**分派机制已冻结，但落在 L11**（L11 → L6 是**向下
+ *       依赖**，合法；L5 → L6 是**向上依赖**，违反"依赖只向下"）⇒ 本入口
+ *       **保持桩**（台账 D-261 ③②）。**分派入口在 L11**：`XnWorkflow_Dispatch`
+ *       （`XN/Plan/Workflow.h`）——它**经 L6 的策略注册表**取族实现。
  *       **已真实实现的部分**：参数校验（分区号、工序句柄、Arena 与刀路出参
- *       非空）⇒ 相应失败返回 `XN_BAD_PARAM` / `XN_STALE_HANDLE` /
- *       `XN_WRONG_PARTITION`。
+ *       非空）⇒ 相应失败返回 `XN_BAD_PARAM` / `XN_STALE_HANDLE` / `XN_WRONG_PARTITION`。
  */
 XnStatus XnOperation_Generate(int32_t part, XnHandle op, XnArena* arena,
                               XnToolpath** out, XnStockModel* stock);

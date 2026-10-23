@@ -467,7 +467,7 @@ void sSortOrder(XnOpOrderItem* items, int32_t* nums, int32_t n)
 // **排序口径（复用既有口径，不另立排序）**：工位序 = `Setup.seq` 升序（12 篇
 // §3.1 排序键的**首键**：不同装夹不能混排——一次装夹是一次坐标与夹具的绑定）；
 // 工位内的工序序 = `Group.seq` → `Operation.seq` → 工序号（与 `sOrderCmp` 同一
-// 套键；公共头 `Workflow.h:160-162` 的注记）；**最后一级兜底 = 调用方给定数组
+// 套键；公共头 `Workflow.h:197-206` 的注记）；**最后一级兜底 = 调用方给定数组
 // 的下标** ⇒ 键**全序** ⇒ 计划与遍历顺序无关（P6 确定性）。
 struct XnStationRec {
     XnHandle setup;     ///< 所属装夹句柄（工位的**身份**）
