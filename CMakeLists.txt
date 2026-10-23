@@ -21,7 +21,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(XN
-        VERSION 0.3.0
+        VERSION 0.4.0
         DESCRIPTION "XN — 工业级自研 CAM 加工引擎"
         LANGUAGES CXX)
 

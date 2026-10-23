@@ -110,7 +110,7 @@ XK 未接入时（工程以 `-DXN_WITH_XK=OFF` 构建），凡**必须依赖真�
 - 段失败枚举统一 `XN_<SEG>FAULT_*` 前缀（与错误码宏**命名空间分离**，D-11）。
 - 规则撞上**合法领域概念**时**改名而非开豁免**（D-23）。
 - **不承诺不存在的符号**：头里声明的必须真有实现（幽灵 API 检查）。
-- 公共头的 ABI 快照基线：`docs/ABI/XN_0.3.0-abi.txt`（`tools/abi.py` 维护，**不手写**）。
+- 公共头的 ABI 快照基线：`docs/ABI/XN_0.4.0-abi.txt`（`tools/abi.py` 维护，**不手写**）。
 
 ### 3.6 依赖方向
 
@@ -181,7 +181,7 @@ python3 tools/depscan.py
 python3 tools/plancheck.py
 python3 tools/lint.py
 python3 tools/contract_check.py
-python3 tools/abi.py --check --baseline docs/ABI/XN_0.3.0-abi.txt
+python3 tools/abi.py --check --baseline docs/ABI/XN_0.4.0-abi.txt
 ```
 
 > ⚠️ **已订正（2026-10-23，D-261）**：上句原写「门禁（**四项**必须 0 违规）」⇒ **实为五项**：
@@ -257,12 +257,17 @@ cmake --build <builddir> -j 8
 
 ---
 
-## 11. 当前阶段（2026-10-23，版本 **0.3.0**）
+## 11. 当前阶段（2026-10-23，版本 **0.4.0**）
 
 **契约期已结束**（**公共头数 / ABI 契约条数以 `tools/abi.py` 实测为准**，基线
-`docs/ABI/XN_0.3.0-abi.txt`；复算命令：`python3 tools/abi.py --check --baseline
-docs/ABI/XN_0.3.0-abi.txt`），现处**实现期**：**L0–L12 全层实现已落地**。
-0.3.0 批次已**收口**（版本递增 + 基线重拍 + 门禁工具单元 + 两处行为变更显式声明）。
+`docs/ABI/XN_0.4.0-abi.txt`；复算命令：`python3 tools/abi.py --check --baseline
+docs/ABI/XN_0.4.0-abi.txt`），现处**实现期**：**L0–L12 全层实现已落地**。
+0.4.0 批次已**收口**（版本递增 + 基线重拍 + 三单新增能力 + 两项新门禁 + 两处工具判据修复）。
+
+> ⚠️ **已订正（2026-10-23，0.4.0 收口；上句原样保留作考古线索）**：上句原文为
+> 「0.3.0 批次已**收口**（版本递增 + 基线重拍 + 门禁工具单元 + 两处行为变更显式声明）」⇒
+> **该句已过期**（0.4.0 是当前版本）；0.3.0 那一批的收口事实**本身不变**（见下方
+> 「0.3.0 收口再同步」记录）。
 
 > ⚠️ **已订正（2026-10-23，D-261；上句原样保留作考古线索）**：上句原文为「**契约期已结束**
 > （**64 个公共头 / 1332 条 ABI 契约**冻结，基线 `docs/ABI/XN_0.3.0-abi.txt`）」⇒
@@ -277,6 +282,17 @@ docs/ABI/XN_0.3.0-abi.txt`），现处**实现期**：**L0–L12 全层实现已
 > 增量全部来自 L4 几何运算面新增的公共头（**纯追加**，无既有条目被删除或改写）
 > ⇒ **复算命令**：`python3 tools/abi.py --snapshot <临时文件>`（版本串由
 > `CMakeLists.txt` 的 `project(XN VERSION …)` **派生**，工具内不再写死）。
+> ★ **2026-10-23（0.4.0 收口）再同步**：版本 `0.3.0` → `0.4.0`，基线重拍为
+> `docs/ABI/XN_0.4.0-abi.txt`（旧文件 `docs/ABI/XN_0.3.0-abi.txt` **已改名**），
+> 实测 **65 个公共头 / 1387 条契约**
+> （MACRO 136 ＋ ENUM 654 ＋ STRUCT 233 ＋ TYPEDEF 15 ＋ FUNC 349）；
+> 增量 **+15** 全部来自 0.4.0 批三单**新增**的公共契约（**纯追加** —— 用 `diff`
+> 旧基线 vs 新基线实测：只有 `version:` 行与 4 个分段计数头变化，**既有条目一条
+> 未删、未改写**）⇒ ⇒ **调用方不需要改一行代码即可升级**（**无破坏性变更**）。
+> ★ 逐条新增：`XnPostWcsVerdict` / `XnPostWcsRow` / `XnPost_WcsReconcile`（单①）、
+> `XnReachProbe` / `XnMultiAxisProbeSample` / `XnMultiAxisProbeRequest` /
+> `XnMultiAxisProbeResult` / `XnMultiAxis_ProbeSample`（单②）、
+> `XnWfDispatchReq` / `XnWorkflow_Dispatch`（单③）。
 
 **换面标记（工位/换装夹）已全链贯通**：IR 枚举 → 写入门 → CL 交换格式 → 连刀/进刀**两层**
 保全 → L11 工位分段计划 → 工位程序装配 → 写出器切 G54 族 → IK 逐刀位工位号 →
