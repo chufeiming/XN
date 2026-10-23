@@ -207,6 +207,10 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev19 W254：**MIN_TURN 分块 DP 的前驱判据**改成《09 篇》§6.2 的
+ *                    「**累计 ＋ 转移**取最小」（原按**局部步长**取最小 ⇒ 与契约不等价
+ *                    ⇒ 非全局最优）；`dp` 语义＝**自块首位起算的累计代价**（不可达 ＝
+ *                    ＋∞）⇒ **零 ABI**、其余模式逐位不变（详见 DP 段注释）。
  *      2026-10-23  rev18 W252：**修 `XN_IK_MIN_TURN` 分块 DP 的「累计转角从未被
  *                    最小化」缺陷**（根因与逐行分析见 `SolvePathCore` 的 DP 段
  *                    注释）：`dp`/`bt` 从第 2 行起**从不写入** ⇒ 恒取支 0 ⇒ **契约
@@ -2184,6 +2188,11 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
     double dp[(kMinTurnBlock + 1) * XN_IK_MAX_BRANCHES];
     int32_t bt[kMinTurnBlock * XN_IK_MAX_BRANCHES];
 
+    /* ★ W254：`dp` 的「**不可达**」哨兵（契约视作 ＋∞）。取**有限**大值而非 `inf` ⇒
+     *   无需新增标准库头；且「不可达前驱一律跳过」⇒ 该值**永不参与加法**
+     *   （不会产生 inf±finite 的传播，也不会污染任何有限代价）。 */
+    constexpr double kDpUnreach = 1.0e300;
+
     /* **逐刀位工位号**（D-149 / W111，0.2.0 清单第 8 项后半）——
        初值 -1 = "**尚无工位标记**" ⇒ **第一个 `XN_LINK_STATION` 标记之前**的
        刀位恒为 -1（"无工位信息"，**不是 0**）。计数器跨块延续（函数作用域
@@ -2222,7 +2231,7 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
             pick[i] = -1;
             if (minTurn) {
                 for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
-                    dp[i * XN_IK_MAX_BRANCHES + k] = 0.0;
+                    dp[i * XN_IK_MAX_BRANCHES + k] = kDpUnreach;   // 「本槽位不可达」
                     bt[i * XN_IK_MAX_BRANCHES + k] = 0;
                 }
             } else {
@@ -2232,18 +2241,20 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
         }
 
         if (minTurn) {
-            /* ── W252：`dp` / `bt` 的语义（本块的 DP 状态）─────────────────────
+            /* ── W252 + W254：`dp` / `bt` 的语义（本块的 DP 状态）─────────────────
              *   `dp[0][k]` = 本块**第 0 位**选候选 k 的**进入代价**
              *                = Σ_r |wrap180(bcand[0][k].rot[r] − eff.prev[ridx[r]])|
              *                （到**滚动 prev**（上一块末位解 / `opts->prev`）的转角距离）；
-             *   `dp[i][k]`（i ≥ 1）= 本块**第 0..i 位的累计代价**（块内前缀最优）：
-             *                min_k' { dp[i−1][k'] + Σ_r |wrap180(bcand[i][k].rot[r]
-             *                                                − bcand[i−1][k'].rot[r])| }
-             *                ⇒ 两个下标维度**口径一致**：`dp[i][k]` 一律是「自本块第 0 位
-             *                起算的累计代价」，`dp[0][k]` 的「进入代价」恰是它的**首项**
-             *                （＝ `dp[−1][·]` 的常量项）⇒ 故两者可直接相加。
+             *   ★★ **W254：`dp[i][k]`（i ≥ 1）的最终语义 ＝ 「自本块第 0 位起算的
+             *                **累计**代价」**，即**契约**（《09 篇》§6.2）的递推值：
+             *                    dp[i][k] = min_k' { dp[i−1][k'] + Σ_r |wrap180(bcand[i][k].rot[r]
+             *                                                    − bcand[i−1][k'].rot[r])| }
+             *                ⇒ `min` 取在**和**之外 ⇒ 前驱判据是「**累计 ＋ 转移**取最小」
+             *                ⇒ `dp[i][k]` **本身已是累计代价** ⇒ 递推时**不得**再把
+             *                `dp[i−1][k']` 叠加一次（否则**重复累加**）。
+             *                「本槽位不可达」（候选无效 / 无**可达**前驱）⇒ `dp` ＝
+             *                `kDpUnreach`（＝ ＋∞）、`bt` 保持 0（契约视作 ＋∞）。
              *   `bt[i][k]` = 取得 `dp[i][k]` 的**前驱候选下标**（回溯指针；`i == 0` 不用）。
-             *   「本槽位未被写入」（候选无效 / 无有效前驱）⇒ `dp` 保持 0.0、`bt` 保持 0。
              *
              * ★★ **W252 缺陷修复（`dp` 的第 2 行起**从未**被写入 ⇒ 累计转角从未被
              *   最小化）**：原写法是「**零初始化 + 比较**」
@@ -2259,10 +2270,20 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
              *   落笔」）——`dp[i][k]` 的槽位由 `k` 唯一确定 ⇒ 第一次（也是唯一一次）
              *   拿到代价即写入终值。
              *   ★ **`dp` 与 `bt` 必须同改**：只修 `dp` 会得到「代价对、回溯错」的半修
-             *   状态（`bt` 仍恒为 0 ⇒ 回溯走出的前驱链与 `dp` 的最小化**不一致**）。 */
+             *   状态（`bt` 仍恒为 0 ⇒ 回溯走出的前驱链与 `dp` 的最小化**不一致**）。
+             *
+             * ★★ **W254 缺陷修复（前驱判据与契约不等价 ⇒ 仍非全局最优）**：W252 修好后
+             *   `dp[i-1][kp]` **已是累计代价**，但前驱搜索仍在**只比较转移代价**的
+             *   口径上选前驱（「**先按转移代价选前驱、再累加**」）⇒ 与契约的
+             *   「**累计 ＋ 转移**取最小」**不等价** ⇒ 修好 `dp` 的写入后 DP **仍然不是
+             *   严格全局最优**（实测反例：`tests/Unit/TestIk.cpp` 的 W254 断言体 ＝ T-T 的
+             *   **2 点**实例，旧口径 **360** 度 vs 真最优 **300** 度，gap **60** 度）。
+             *   ⇒ **修法**：前驱搜索比较 `dp[i−1][kp] + cost(kp)`（**累计 ＋ 转移**），
+             *   且 `dp[i][k]` **直接取该和**（**不再**叠加 `dp[i−1][bestK]`）。 */
             for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
-                double entry = 0.0;
+                double entry = kDpUnreach;                 // ★ 不可达初值（＋∞）
                 if (!bbad[0] && k < bcnt[0] && bcand[0][k].valid) {
+                    entry = 0.0;
                     for (int32_t r = 0; r < nRot; ++r) {
                         const double d = Wrap180(bcand[0][k].rot[r] - eff.prev[ridx[r]]);
                         entry += std::fabs(d);
@@ -2272,48 +2293,50 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
             }
             for (int32_t i = 1; i < blockLen; ++i) {
                 for (int32_t k = 0; k < XN_IK_MAX_BRANCHES; ++k) {
-                    dp[i * XN_IK_MAX_BRANCHES + k] = 0.0;    // 「本槽位未被写入」的初值
+                    dp[i * XN_IK_MAX_BRANCHES + k] = kDpUnreach;   // 「本槽位不可达」
                     bt[i * XN_IK_MAX_BRANCHES + k] = 0;
                 }
                 for (int32_t k = 0; k < bcnt[i]; ++k) {
                     if (!bcand[i][k].valid) {
                         continue;
                     }
-                    double bestCost = 0.0;
+                    double bestTotal = kDpUnreach;      // ★ 「累计 ＋ 转移」的最小值
                     int32_t bestK = 0;
                     bool first = true;
                     for (int32_t kp = 0; kp < bcnt[i - 1]; ++kp) {
                         if (!bcand[i - 1][kp].valid) {
                             continue;
                         }
+                        const double prevDp = dp[(i - 1) * XN_IK_MAX_BRANCHES + kp];
+                        if (prevDp >= kDpUnreach) {
+                            continue;                   // ★ 不可达前驱（契约视作 ＋∞）
+                        }
                         double cost = 0.0;
                         for (int32_t r = 0; r < nRot; ++r) {
                             const double d = Wrap180(bcand[i][k].rot[r] - bcand[i - 1][kp].rot[r]);
                             cost += std::fabs(d);
                         }
-                        if (first || cost < bestCost) {   // 严格小于 ⇒ 并列取最小下标
-                            bestCost = cost;
+                        /* ★★ W254：前驱判据 ＝ 「**累计 ＋ 转移**取最小」（契约《09 篇》
+                         *   §6.2：`dp[i][k] = min_k' { dp[i-1][k'] + |wrap180(...)| }`
+                         *   ⇒ `min` 取在**和**之外）。原写法只比较**转移代价** `cost`
+                         *   ⇒ 「先按转移代价选前驱、再累加」⇒ 与契约**不等价** ⇒
+                         *   修好 `dp` 的写入后仍**不是全局最优**（W254 实测反例：T-T 的
+                         *   2 点实例，旧口径 360 vs 真最优 300，gap 60 度）。
+                         *   严格小于 ⇒ 并列取最小下标（与旧口径的并列规则一致）。 */
+                        const double total = prevDp + cost;      // ★ 累计 ＋ 转移
+                        if (first || total < bestTotal) {
+                            bestTotal = total;
                             bestK = kp;
                             first = false;
                         }
                     }
                     if (first) {
-                        continue;                        // 前驱无有效候选
+                        continue;                            // 无可达前驱 ⇒ 本槽位不可达
                     }
-                    const double total = dp[(i - 1) * XN_IK_MAX_BRANCHES + bestK] + bestCost;
-                    const double cur = dp[i * XN_IK_MAX_BRANCHES + k];
-                    /* ★ W252：**首见即写入**（`firstWrite` ＝「本槽位尚未落笔」；与上方
-                     *   前驱搜索的 `first` **同型**）。槽位由 `k` 唯一确定 ⇒ 本分支即该
-                     *   槽位的**第一次**（也是唯一一次）落笔 ⇒ 直接写入终值。
-                     *   ★ 原写法 `if (i == 1 || total < cur)` 在 `i ≥ 2` 时因 `cur == 0.0`
-                     *   而**恒假** ⇒ `dp`/`bt` 从第 2 行起**从不写入** ⇒ 累计转角从未被
-                     *   最小化（恒取支 0）⇒ 此处改为**首见即写入**。 */
-                    bool firstWrite = true;
-                    if (firstWrite || total < cur) {
-                        dp[i * XN_IK_MAX_BRANCHES + k] = total;
-                        bt[i * XN_IK_MAX_BRANCHES + k] = bestK;   // ★ 与 `dp` 同步写入
-                        firstWrite = false;
-                    }
+                    /* ★ `dp[i][k]` 此刻**已是累计代价**（`bestTotal` ＝ `dp[i−1][bestK]`
+                     *   ＋ 转移代价）⇒ **不得**再叠加 `dp[i−1][bestK]`（否则重复累加）。 */
+                    dp[i * XN_IK_MAX_BRANCHES + k] = bestTotal;
+                    bt[i * XN_IK_MAX_BRANCHES + k] = bestK;    // ★ 与 `dp` 同步写入
                 }
             }
             // 回溯
@@ -2324,6 +2347,9 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
                     continue;
                 }
                 const double c = dp[(blockLen - 1) * XN_IK_MAX_BRANCHES + k];
+                if (c >= kDpUnreach) {
+                    continue;                     // ★ 不可达末位（契约视作 ＋∞）
+                }
                 if (bestK < 0 || c < bestCost) {
                     bestCost = c;
                     bestK = k;

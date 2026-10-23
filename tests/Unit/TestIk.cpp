@@ -198,6 +198,19 @@
  *                    ③ **重解幂等**（同一刀路解两次 ⇒ 序列**逐位相同**）；
  *                    ④ **加字段不改变既有数值**（带标记与不带标记的**同一条**刀路
  *                    解出的 `tip`/`axis`/`joints`/状态/统计**逐位相同**）。
+ *      2026-10-23  rev10 W254：**`RunMinTurnDpMultiCandidate` 新增「前驱判据」的可判别
+ *                    实例**（并入**已登记**的 `Unit.IkBatchPathLongToolpathStackSafety`
+ *                    ⇒ **零新增用例名**、**未改 `TestMain.cpp`**、**未新建测试文件**）。
+ *                    背景：`src/IK/Inverse.cpp` rev19 把 MIN_TURN 分块 DP 的**前驱判据**
+ *                    改成《09 篇》§6.2 的「**累计 ＋ 转移**取最小」（原按**局部步长**取
+ *                    最小 ⇒ 与契约不等价 ⇒ 非全局最优）。
+ *                    ① **原 40 点实例的期望值实测未变**（`turnTotal` 仍 228.00000000000031、
+ *                       40/40 选补支）——理由：T-T 的**跨族步长恒 ≥ 同族步长** ⇒ 任何
+ *                       「混族」路径都不可能优于「单一族」路径 ⇒ 该实例**结构上不可判别**；
+ *                    ② 故**另加 2 点可判别实例**：第 1 点 (B,C)=(120,120) 两支候选都在
+ *                       行程内、第 2 点 (B,C)=(90,30) 的补支 (−90,150) **超行程** ⇒ 该行
+ *                       只有主支 ⇒ **真最优 300**（**独立穷举** 2² 组合核对）／**旧口径
+ *                       360** ⇒ 差 60 度；新断言钉 `turnTotal` = 300 与逐点选支。
  *      2026-10-23  rev9  W252：**`RunMinTurnDpMultiCandidate` 的期望值与 DP 缺陷修复
  *                    同批更新**——`src/IK/Inverse.cpp` rev18 修好了 `XN_IK_MIN_TURN`
  *                    分块 DP 的「累计转角从未被最小化」缺陷（`dp`/`bt` 从第 2 行起
@@ -4029,6 +4042,11 @@ XnToolpath* BuildMcToolpath(XnArena* arena, XnHandle mach, int32_t nJoints)
 ///       `Σ_j |wrap180(Δq_j)|` **整段**最小；Pass 2 的 DP 递推 ＋ 回溯得全局最优
 ///       分支序列；且明文**否决**「逐点取 MIN_TURN」）＋ `include/XN/IK/IK.h:102`
 ///       ＋ `include/XN/IK/Inverse.h:205`（`turnTotal` ＝ MIN_TURN 的优化目标）。
+/// @note ★ **W254：本组新增「前驱判据」的**可判别实例**（断言体第 ⑧ 节）。40 点实例
+///       在 T-T 构型下**结构上不可判别**（跨族步长恒 ≥ 同族步长 ⇒ 混族路径永不更优）
+///       ⇒ 另加 2 点实例（首点两支候选、次点仅主支）：**真最优 300**（**独立穷举**
+///       2² 组合核对）／**旧判据 360** ⇒ 差 60 度 ⇒ 钉住「累计 ＋ 转移取最小」这一
+///       **契约判据**本身（对应 `src/IK/Inverse.cpp` rev19）。
 void RunMinTurnDpMultiCandidate(XnTestPartition& fx)
 {
     /* ── 构型：T-T 五轴（双摆台）────────────────────────────────────────── */
@@ -4308,6 +4326,68 @@ void RunMinTurnDpMultiCandidate(XnTestPartition& fx)
         XN_CHECK_STATUS(XnToolpath_At(tp3, 0, &v3));
         XN_REQUIRE_TRUE(v3 != nullptr);
         XN_CHECK_EQ(v3->jointValid, 0);                // 不就地回填
+    }
+
+    /* ── ⑧ W254：**前驱判据**（累计 ＋ 转移 vs 局部步长）的**可判别实例**─────
+     *  构型：T-T；两点的 FK 输入关节角：
+     *     第 1 点 (B,C) = (120,120) ⇒ **两支候选都在旋轴行程内**：
+     *        主支 (120,120)、补支 (B−180, 180−C) = (−60,60)；
+     *     第 2 点 (B,C) = (90,30) ⇒ 补支 (B−180, 180−C) = (−90,150) 的 C **超行程**
+     *        ⇒ 该行**只有主支** (90,30)（补支被限位剔除 ⇒ 该行**被迫换族**）。
+     *  代价（《09 篇》§6.2：`Σ_r |wrap180(Δ)|` 逐轴求和）：
+     *     入口代价（滚动 prev ＝ 0）：补支 |−60| + |60| = **120**；主支 |120| + |120| = **240**；
+     *     转移代价（第 1 点 → 第 2 点）：
+     *        补支→主支 = |wrap180(90−(−60))| + |wrap180(30−60)| = 150 + 30 = **180**；
+     *        主支→主支 = |wrap180(90−120)| + |wrap180(30−120)| = 30 + 90 = **120**；
+     *  ⇒ **真最优**（契约「**累计 ＋ 转移**取最小」）：取**补支** ⇒ 120 + 180 = **300**；
+     *  ⇒ **旧判据**（按**局部步长**取最小 ⇒ 并列取最小下标）：取**主支** ⇒ 240 + 120 = **360**；
+     *  ⇒ 二者差 **60 度** ⇒ 该实例**可判别**（W254 实测：修前 360、修后 300.00000000000011）。
+     *  ★ 真最优值 **300** 由**独立穷举**（2² = 4 种分支组合全枚举）核对，**不是**取自实现。
+     *  ★ 本组**不新增用例名**：并入已登记的 `Unit.IkBatchPathLongToolpathStackSafety`。
+     */
+    {
+        const double qDisc[2][5] = {
+            { 120.0, 120.0, 10.0, 5.0, -3.0 },
+            { 90.0, 30.0, 10.0, 5.0, -3.0 }
+        };
+        XnToolpath* tpD = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tpD));
+        XN_REQUIRE_TRUE(tpD != nullptr);
+        XN_CHECK_STATUS(XnToolpath_Reserve(tpD, 2));
+        for (int32_t i = 0; i < 2; ++i) {
+            XnVec3 tipD;
+            XnAxis axisD;
+            XN_CHECK_STATUS(XnIk_Forward(mach, qDisc[i], nJoints, &tipD, &axisD));
+            const XnMove mvD = MakeFeedMove(tipD, axisD);
+            XN_CHECK_STATUS(XnToolpath_Push(tpD, &mvD));
+        }
+        XnIkMoveSolve* detD = nullptr;
+        XN_CHECK_STATUS(XN_ARENA_NEW(arena, XnIkMoveSolve, 2, &detD));
+        XN_REQUIRE_TRUE(detD != nullptr);
+        for (int32_t i = 0; i < 2; ++i) {
+            detD[i].structSize = static_cast<int32_t>(sizeof(XnIkMoveSolve));
+        }
+        XnIkPathStat statD;
+        memset(&statD, 0, sizeof(statD));
+        statD.structSize = static_cast<int32_t>(sizeof(XnIkPathStat));
+        XnIkPathReq reqD;
+        memset(&reqD, 0, sizeof(reqD));
+        reqD.structSize = static_cast<int32_t>(sizeof(XnIkPathReq));
+        reqD.cap = 2;
+        reqD.out = detD;
+        reqD.stat = &statD;
+        XN_CHECK_STATUS(XnIkXf_SolvePath(mach, tpD, &opts, &reqD));
+        XN_CHECK_EQ(statD.nOk, 2);
+        XN_CHECK_EQ(statD.nBad, 0);
+        /* 总转角 ＝ **真最优** 300（实测 300.00000000000011 ⇒ 与 300 差 1.1e-13 度）。
+         * ★ 旧口径（局部步长取前驱）给出 360 ⇒ 本断言同时钉住「前驱判据」与「真最优」。 */
+        XN_CHECK_NEAR(statD.turnTotal, 300.0, 1e-9,
+                      "实测 300.00000000000011 ⇒ 与真最优 300 差 1.1e-13 度（旧口径为 360）");
+        /* 选中的分支：第 1 点取**补支** (−60,60)（期望值由 FK 输入导出）、第 2 点取**主支**。 */
+        XN_CHECK_NEAR(detD[0].joints[0], -60.0, 1e-9, "实测 −60.000000000000021（补支）");
+        XN_CHECK_NEAR(detD[0].joints[1], 60.0, 1e-9, "实测 60.000000000000021（补支）");
+        XN_CHECK_NEAR(detD[1].joints[0], 90.0, 1e-9, "实测 90（该点只有主支）");
+        XN_CHECK_NEAR(detD[1].joints[1], 30.0, 1e-9, "实测 29.999999999999996（该点只有主支）");
     }
 
     XN_NOTE("W246/W252 多候选 DP（转角最优）：每刀位 2 支候选 %d/%d｜DP 选支 主支 %d / 补支 %d"
