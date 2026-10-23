@@ -102,7 +102,15 @@ void BenchCtx::Note(const std::string& text)
         --start;                                   // 跳过续接字节 ⇒ start = 末字符起点
     }
     if (start == end) {
-        end = (end > 0) ? (end - 1) : 0;           // 末字节是起始字节 ⇒ 它被截断 ⇒ 砍掉
+        /* **rev4（D-272 缺陷修复）**：末字节**不是**续接字节 ⇒ 它要么是
+         * **ASCII**（**单字节即完整** ⇒ **不得砍**），要么是**多字节字符的首
+         * 字节**（手里只有 1 字节 ⇒ **确实被截断** ⇒ 砍掉）。
+         * ★ 旧写法在这里**无条件** `end - 1` ⇒ **凡是 Note 以 ASCII 结尾就
+         *   恒吞掉最后一个字符**（实测：`XN_NOT_IMPLEMENTED` 显示成
+         *   `XN_NOT_IMPLEMENTE`，少一个 `D`）⇒ 量具自述失真。 */
+        if (end > 0 && static_cast<unsigned char>(note[end - 1]) >= 0x80u) {
+            end -= 1;              // 多字节首字节且只有 1 字节 ⇒ 截断 ⇒ 砍掉
+        }
     } else {
         const unsigned char lead = static_cast<unsigned char>(note[start]);
         std::size_t need = 1;
