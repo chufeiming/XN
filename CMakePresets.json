@@ -2,7 +2,8 @@
   "vendor": {
     "xn.local/notes": {
       "why": "注释载体说明：cmake 4.2.3 的 preset 根对象**不认**「//」注释键（实测报错 Invalid extra field // in root object，version 3 与 version 10 **均如此**）⇒ 本文件历史上那两个「//」注释键**本身就让整个 preset 文件非法**；官方注释键是 `$comment`，但它**要求 version ≥ 10**（⇒ 预设侧最低 cmake 3.31）⇒ 本仓保持 version 3（不抬高 cmake 门槛）⇒ 注释改放 `vendor`（手册：CMake 不解释其内容，只校验它是 map）。⚠️ 不要再把注释改回「//」键。",
-      "build": "XN 构建预设（01 篇 §1.1）。dev 日常 / debug 断言 / release 为 G6 性能门禁唯一有效构型。",
+      "build": "XN 构建预设（01 篇 §1.1）。**两档并列、互为等价**：`dev` / `debug` / `release` / `asan` / `ubsan` / `tsan` / `fuzz` 是 **XK=OFF 档**（通用机默认 ⇒ 任何机器都能 configure）；同名加 `-xk` 后缀（`dev-xk` / `debug-xk` / `release-xk` / `asan-xk` / `ubsan-xk` / `tsan-xk`）是 **XK=ON 档**（＝对应档 + 几何内核 XK，除 XN_WITH_XK 与 displayName 外逐项继承 ⇒ 两档不会漂移）。★ **G6 性能门禁的唯一有效构型 ＝ `release` 预设**（`CMAKE_BUILD_TYPE=Release` ＋ `CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON` ＋ `XN_WITH_XK=OFF`）⇒ ⇒ **`-xk` 档不是 G6 构型**（XK=ON 另走 GF 的 xk-on 输出基线分档，见 `cmake/XNGates.cmake`）。⚠️ **旧预设名一个都没删、没改名**（外部脚本/文档可能引用它们）⇒ 新能力一律用新增的 `-xk` 档表达。",
+      "xkTiers": "为什么默认档是 XK=OFF：历史事实是 `dev`/`debug`/`release`/`asan`/`ubsan`/`tsan` 六档**全部**写死 `XN_WITH_XK: ON`，而 `CMakeLists.txt` 的 XK 接入块在 `find_package(XK CONFIG)` 失败时 `FATAL_ERROR`（D-45「拒绝静默降级」）⇒ ⇒ **没装 XK 的机器上六档一律 configure 失败**（实测 rc=1，报「XN: XN_WITH_XK=ON 但未找到几何内核 XK —— 拒绝静默降级（D-45）」）⇒ ⇒ README 承诺的预设**实际一个都不可用** ⇒ 默认档必须是 XK=OFF。XK=ON 档怎么用：① 先把 XK 装成可被 `find_package(XK CONFIG)` 消费的包（`install(EXPORT … NAMESPACE XK::)` ⇒ 产出 `lib/cmake/XK/XKConfig.cmake`）⇒ ② `cmake --preset dev-xk -DCMAKE_PREFIX_PATH=<XK 安装前缀>`（前缀是**机器相关**的 ⇒ **不写进预设**）⇒ ③ 显式要 XK 却找不到 ⇒ **配置期硬失败是刻意行为**：宁可红也不假绿（D-45）⇒ **不降级、不静默跳过、不改代码侧那个 FATAL_ERROR**。另：`fuzz` 档**从不**设 `XN_WITH_XK` ⇒ 继承 `base` ⇒ 实际就是 XK=OFF 档（且 fuzz 目标尚未实现 ⇒ 开启即配置期硬失败，见 `CMakeLists.txt`）。",
       "sanitize": "消毒器仅在 Linux 可用：Windows 本机 MSYS2/ucrt64 不提供 libasan，ASan 须在 CI 的 ubuntu 上跑（XK 已踩过此坑）。",
       "buildParallel": "buildPresets 刻意**不写并行度字段**：cmake 4.2.3 的 buildPresets 合法字段里**没有 parallel**（与 targets / configuration / cleanFirst / verbose 等并列的只有 jobs），而 jobs 是**只接受写死整数**的字段（手册未给宏展开）⇒ 写死会在小核机／CI runner 上超订、在大核机上欠并行 ⇒ 故整段省略 ⇒ `cmake --build --preset <x>` 走 cmake 的默认并行度（本仓预设用 Ninja 生成器 ⇒ ninja 自带的「CPU 核数+2」）。⚠️ 历史上此处写的是 parallel: true ⇒ 该字段名不存在 ⇒ cmake 判定整个 preset 文件非法 ⇒ `cmake --list-presets` 与 `--preset <x>` 全部 rc=1（**与 version 号无关**）。"
     }
@@ -24,70 +25,119 @@
     },
     {
       "name": "dev",
-      "displayName": "Dev（日常构建）",
+      "displayName": "Dev（日常构建；XK=OFF，通用机默认）",
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Dev",
-        "XN_WITH_XK": "ON"
+        "XN_WITH_XK": "OFF"
       }
     },
     {
       "name": "debug",
-      "displayName": "Debug（断言全开）",
+      "displayName": "Debug（断言全开；XK=OFF）",
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "XN_WITH_XK": "ON"
+        "XN_WITH_XK": "OFF"
       }
     },
     {
       "name": "release",
-      "displayName": "Release（-O3 + LTO，G6 唯一有效构型）",
+      "displayName": "Release（-O3 + LTO；XK=OFF；G6 唯一有效构型）",
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "ON",
-        "XN_WITH_XK": "ON"
+        "XN_WITH_XK": "OFF"
       }
     },
     {
       "name": "asan",
-      "displayName": "ASan（地址消毒器；仅 Linux）",
+      "displayName": "ASan（地址消毒器；仅 Linux；XK=OFF）",
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Dev",
         "XN_SANITIZE": "address",
-        "XN_WITH_XK": "ON"
+        "XN_WITH_XK": "OFF"
       }
     },
     {
       "name": "ubsan",
-      "displayName": "UBSan（未定义行为消毒器）",
+      "displayName": "UBSan（未定义行为消毒器；XK=OFF）",
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Dev",
         "XN_SANITIZE": "undefined",
-        "XN_WITH_XK": "ON"
+        "XN_WITH_XK": "OFF"
       }
     },
     {
       "name": "tsan",
-      "displayName": "TSan（线程消毒器）",
+      "displayName": "TSan（线程消毒器；XK=OFF）",
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Dev",
         "XN_SANITIZE": "thread",
-        "XN_WITH_XK": "ON"
+        "XN_WITH_XK": "OFF"
       }
     },
     {
       "name": "fuzz",
-      "displayName": "Fuzz（libFuzzer + ASan；仅 clang）",
+      "displayName": "Fuzz（libFuzzer + ASan；仅 clang；XK=OFF）",
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Dev",
         "XN_SANITIZE": "address",
         "XN_ENABLE_FUZZ": "ON"
+      }
+    },
+
+    {
+      "name": "dev-xk",
+      "displayName": "Dev（日常构建；XK=ON，需 XK 前缀）",
+      "inherits": "dev",
+      "cacheVariables": {
+        "XN_WITH_XK": "ON"
+      }
+    },
+    {
+      "name": "debug-xk",
+      "displayName": "Debug（断言全开；XK=ON，需 XK 前缀）",
+      "inherits": "debug",
+      "cacheVariables": {
+        "XN_WITH_XK": "ON"
+      }
+    },
+    {
+      "name": "release-xk",
+      "displayName": "Release（-O3 + LTO；XK=ON，需 XK 前缀；非 G6 构型）",
+      "inherits": "release",
+      "cacheVariables": {
+        "XN_WITH_XK": "ON"
+      }
+    },
+    {
+      "name": "asan-xk",
+      "displayName": "ASan（地址消毒器；仅 Linux；XK=ON，需 XK 前缀）",
+      "inherits": "asan",
+      "cacheVariables": {
+        "XN_WITH_XK": "ON"
+      }
+    },
+    {
+      "name": "ubsan-xk",
+      "displayName": "UBSan（未定义行为消毒器；XK=ON，需 XK 前缀）",
+      "inherits": "ubsan",
+      "cacheVariables": {
+        "XN_WITH_XK": "ON"
+      }
+    },
+    {
+      "name": "tsan-xk",
+      "displayName": "TSan（线程消毒器；XK=ON，需 XK 前缀）",
+      "inherits": "tsan",
+      "cacheVariables": {
+        "XN_WITH_XK": "ON"
       }
     }
   ],
@@ -99,7 +149,13 @@
     { "name": "asan", "configurePreset": "asan" },
     { "name": "ubsan", "configurePreset": "ubsan" },
     { "name": "tsan", "configurePreset": "tsan" },
-    { "name": "fuzz", "configurePreset": "fuzz" }
+    { "name": "fuzz", "configurePreset": "fuzz" },
+    { "name": "dev-xk", "configurePreset": "dev-xk" },
+    { "name": "debug-xk", "configurePreset": "debug-xk" },
+    { "name": "release-xk", "configurePreset": "release-xk" },
+    { "name": "asan-xk", "configurePreset": "asan-xk" },
+    { "name": "ubsan-xk", "configurePreset": "ubsan-xk" },
+    { "name": "tsan-xk", "configurePreset": "tsan-xk" }
   ],
 
   "testPresets": [
@@ -114,6 +170,42 @@
       "configurePreset": "release",
       "output": { "outputOnFailure": true },
       "execution": { "stopOnFailure": false }
+    },
+    {
+      "name": "dev-xk",
+      "configurePreset": "dev-xk",
+      "output": { "outputOnFailure": true },
+      "execution": { "stopOnFailure": false, "noTestsAction": "error" }
+    },
+    {
+      "name": "debug-xk",
+      "configurePreset": "debug-xk",
+      "output": { "outputOnFailure": true },
+      "execution": { "stopOnFailure": false, "noTestsAction": "error" }
+    },
+    {
+      "name": "release-xk",
+      "configurePreset": "release-xk",
+      "output": { "outputOnFailure": true },
+      "execution": { "stopOnFailure": false }
+    },
+    {
+      "name": "asan-xk",
+      "configurePreset": "asan-xk",
+      "output": { "outputOnFailure": true },
+      "execution": { "stopOnFailure": false, "noTestsAction": "error" }
+    },
+    {
+      "name": "ubsan-xk",
+      "configurePreset": "ubsan-xk",
+      "output": { "outputOnFailure": true },
+      "execution": { "stopOnFailure": false, "noTestsAction": "error" }
+    },
+    {
+      "name": "tsan-xk",
+      "configurePreset": "tsan-xk",
+      "output": { "outputOnFailure": true },
+      "execution": { "stopOnFailure": false, "noTestsAction": "error" }
     }
   ]
 }
