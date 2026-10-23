@@ -1566,6 +1566,15 @@ extern "C" XnStatus XnTemplate_Diff(XnHandle a, XnHandle b, const XnResolveCtx* 
         if (ia < 0 && ib < 0) {
             continue;
         }
+        /* **rev5 缺陷修复（D-272）：`nDiff == 0` 时 `items` 为 NULL（未分配），
+         * 而旧写法**先取 `items[w]` 引用再判「未变化」** ⇒ 两个模板完全相同
+         * （`nDiff == 0`）时**经空指针写** ⇒ 段错误。
+         * ⇒ **「未变化」的判定必须前移到任何 `items` 解引用之前**：
+         * 两侧都在且值相同 ⇒ 不进差异数组 ⇒ **不碰 `items`**。
+         * （`ia < 0` / `ib < 0` 两侧其一缺失 ⇒ 必是差异项 ⇒ 仍要落笔。）*/
+        if (ia >= 0 && ib >= 0 && sOverrideSame(sa->items[ia], sb->items[ib])) {
+            continue;                        // 未变化（不计入差异数组）
+        }
         XnDiffItem& it = items[w];
         it.paramKey = sMergeSlotKey(slot, nLeft, sa->items, sb->items, ibSlot);
         it.oldV = 0.0;
@@ -1581,11 +1590,10 @@ extern "C" XnStatus XnTemplate_Diff(XnHandle a, XnHandle b, const XnResolveCtx* 
             it.oldV = sa->items[ia].v;
             it.oldOrigin = sa->items[ia].origin;
         } else {
+            /* 「未变化」已在**上方**（任何 `items` 解引用之前）判掉 ⇒
+             * 走到这里两侧都在且**值必不同** ⇒ 恒为 `XN_DIFF_CHANGED`。 */
             const XnOverride& oa = sa->items[ia];
             const XnOverride& ob = sb->items[ib];
-            if (sOverrideSame(oa, ob)) {
-                continue;                    // 未变化（不计入差异数组）
-            }
             it.kind = XN_DIFF_CHANGED;
             it.oldV = oa.v;
             it.newV = ob.v;
