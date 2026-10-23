@@ -46,7 +46,7 @@
  *         待裁——是否允许在无 XK 时给出"判据②已成立 ⇒ 装不下"的确定结论。
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Handle,Mem,Status,Store,Thread}.h、
- *           XN/GeomPrep/{Defeature,GeomSet,Prep,Stock}.h、XN/Setup/Setup.h
+ *           XN/GeomPrep/{Defeature,GeomOps,GeomSet,Prep,Stock}.h、XN/Setup/Setup.h
  *  导出:   用例 Unit.GeomPrepStockValidate、Unit.GeomPrepHonestStub、
  *          Unit.GeomPrepFailureContract、Unit.GeomPrepDefaults
  *  不变量: 几何依赖入口在无 XK 构型下一律 XN_NOT_IMPLEMENTED 且不改写出参；
@@ -55,6 +55,20 @@
  *  线程:   单线程（测试工具；每个用例自建上下文与分区，用例间互不依赖）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev8  W267：**几何运算面（L4 运算面 `XN/GeomPrep/GeomOps.h`）**
+ *                    的覆盖（**并入既有用例**，未新增 `XN_TEST` 名——本组不拥有
+ *                    `tests/Framework/TestMain.cpp` 的声明清单）：
+ *                    ① `Unit.GeomPrepHonestStub`：**8 个入口全部** `XN_NOT_IMPLEMENTED`
+ *                    且**出参逐字节未改写**（哨兵实测；XK=OFF 构型）；XK=ON 构型
+ *                    下 **P1 包围盒真跑通**（`bbMax - bbMin` 与盒 20×30×40
+ *                    **逐位相等，容差 0**，且与 `XkBody_BBox` 逐位相同 ⇒ 本层
+ *                    **不二次加工**；同一输入两次调用逐位相同 ⇒ 确定性）。
+ *                    ② `Unit.GeomPrepFailureContract`：新入口的**纯值守卫**
+ *                    （空出参 / 非法分区号 / 结构体版本不符 / 非有限浮点 /
+ *                    非法操作码 / 负容差）⇒ `XN_BAD_PARAM` 且**出参逐字节未改写**；
+ *                    并以 `XN_NOTE` **如实登记** `XN_OVERFLOW`（写需求数）路径
+ *                    在本波**不可达**（P2–P8 全为诚实桩）⇒ 契约已冻结、运行期
+ *                    **未验证**（不写成"已覆盖"）。
  *      2026-10-20  rev7  W107：**失败分类的失败期通道**（0.2.0 清单第 9 项；
  *                    **并入既有用例**，未新增 `XN_TEST` 名）：
  *                    ① `Unit.GeomPrepFailureContract`（两构型同结论）：失败点 ⇒
@@ -137,6 +151,7 @@
 #include "XN/Core/Thread.h"
 #include "XN/Core/XRef.h"
 #include "XN/GeomPrep/Defeature.h"
+#include "XN/GeomPrep/GeomOps.h"
 #include "XN/GeomPrep/GeomSet.h"
 #include "XN/GeomPrep/Prep.h"
 #include "XN/GeomPrep/Stock.h"
@@ -209,6 +224,148 @@ void TeardownPartition(XnTestPartition* f)
 bool BitwiseEqual(double a, double b)
 {
     return memcmp(&a, &b, sizeof(double)) == 0;
+}
+
+/// 几何运算面（L4 运算面）**P2–P8** 的诚实降级核对（**两构型同结论**）。
+///
+/// @param[in] part     分区号。
+/// @param[in] partBody 零件体句柄（真实引用或裸实体皆可——降级路径不看它）。
+/// @param[in] geomSet  几何集句柄（**XK 构型**下须为**真实**几何集：否则
+///                     句柄类错误会先于"能力缺席"被报出，两者是不同的失败）。
+/// @note 本函数**只断言"能力缺席"的表达**：返回 `XN_NOT_IMPLEMENTED` 且**出参
+///       逐字节未改写**（17 篇 §3.1 的两段式失败契约）⇒ 桩**不碰**出参。
+/// @note **为什么 P2–P8 在两构型下同结论**：本波（0.3.0 批的 P0）只有 P1
+///       包围盒是真实现，其余七个原语的**几何读口尚缺**⇒ 缺能力就是
+///       `XN_NOT_IMPLEMENTED`，与"有没有链接几何内核"无关（链接了也缺）。
+void CheckGeomOpsStubEntries(int32_t part, XnHandle partBody, XnHandle geomSet)
+{
+    /* ── P2 面度量（两段式：`buf` / `cap` / `n`）──────────────────────────── */
+    {
+        int32_t faces[1];
+        faces[0] = 0;
+        XnGeomOpsFaceMetric buf[4];
+        memset(buf, 0x5A, sizeof(buf));
+        XnGeomOpsFaceMetric bufBefore[4];
+        memcpy(bufBefore, buf, sizeof(buf));
+        int32_t n = 4242;                              // 哨兵
+        XN_CHECK_STATUS_EQ(XnGeomOps_AskFaceMetrics(part, geomSet, faces, 1, buf, 4, &n),
+                           XN_NOT_IMPLEMENTED);
+        XN_CHECK_EQ(n, 4242);
+        XN_CHECK_TRUE(memcmp(buf, bufBefore, sizeof(buf)) == 0);
+    }
+
+    /* ── P3 截面轮廓（两段式）────────────────────────────────────────────── */
+    {
+        XnGeomOpsContourReq req;
+        memset(&req, 0, sizeof(req));
+        req.structSize = static_cast<int32_t>(sizeof(XnGeomOpsContourReq));
+        req.mode = static_cast<int32_t>(XN_GEOPS_CMODE_PLANE);
+        req.planeNormal.z = 1.0;
+        XnGeomOpsContour buf[4];
+        memset(buf, 0x5A, sizeof(buf));
+        XnGeomOpsContour bufBefore[4];
+        memcpy(bufBefore, buf, sizeof(buf));
+        int32_t n = 4242;                              // 哨兵
+        XN_CHECK_STATUS_EQ(XnGeomOps_AskContours(part, partBody, &req, buf, 4, &n),
+                           XN_NOT_IMPLEMENTED);
+        XN_CHECK_EQ(n, 4242);
+        XN_CHECK_TRUE(memcmp(buf, bufBefore, sizeof(buf)) == 0);
+    }
+
+    /* ── P4 轮廓偏置（两段式）────────────────────────────────────────────── */
+    {
+        XnGeomOpsFrame frame;
+        memset(&frame, 0, sizeof(frame));
+        frame.structSize = static_cast<int32_t>(sizeof(XnGeomOpsFrame));
+        frame.normal.z = 1.0;
+        XnGeomOpsContour src;
+        memset(&src, 0, sizeof(src));
+        src.structSize = static_cast<int32_t>(sizeof(XnGeomOpsContour));
+        XnGeomOpsPoly out[4];
+        memset(out, 0x5A, sizeof(out));
+        XnGeomOpsPoly outBefore[4];
+        memcpy(outBefore, out, sizeof(out));
+        int32_t n = 4242;                              // 哨兵
+        XN_CHECK_STATUS_EQ(XnGeomOps_OffsetContour(&frame, &src, 1, 1.0, out, 4, &n),
+                           XN_NOT_IMPLEMENTED);
+        XN_CHECK_EQ(n, 4242);
+        XN_CHECK_TRUE(memcmp(out, outBefore, sizeof(out)) == 0);
+    }
+
+    /* ── P5 轮廓布尔（两段式）────────────────────────────────────────────── */
+    {
+        XnGeomOpsFrame frame;
+        memset(&frame, 0, sizeof(frame));
+        frame.structSize = static_cast<int32_t>(sizeof(XnGeomOpsFrame));
+        frame.normal.z = 1.0;
+        XnGeomOpsPoly a;
+        memset(&a, 0, sizeof(a));
+        a.structSize = static_cast<int32_t>(sizeof(XnGeomOpsPoly));
+        XnGeomOpsPoly b;
+        memset(&b, 0, sizeof(b));
+        b.structSize = static_cast<int32_t>(sizeof(XnGeomOpsPoly));
+        XnGeomOpsPoly out[4];
+        memset(out, 0x5A, sizeof(out));
+        XnGeomOpsPoly outBefore[4];
+        memcpy(outBefore, out, sizeof(out));
+        int32_t n = 4242;                              // 哨兵
+        XN_CHECK_STATUS_EQ(XnGeomOps_CombineContours(&frame, &a, &b,
+                                                      XN_GEOPS_POP_UNION, out, 4, &n),
+                           XN_NOT_IMPLEMENTED);
+        XN_CHECK_EQ(n, 4242);
+        XN_CHECK_TRUE(memcmp(out, outBefore, sizeof(out)) == 0);
+    }
+
+    /* ── P6 刀路切扫（单段式：`out`）─────────────────────────────────────── */
+    {
+        XnVec3 path[2];
+        memset(path, 0, sizeof(path));
+        path[1].x = 10.0;
+        path[1].y = 20.0;
+        path[1].z = 5.0;
+        XnGeomOpsCut cut;
+        memset(&cut, 0, sizeof(cut));
+        cut.structSize = static_cast<int32_t>(sizeof(XnGeomOpsCut));
+        cut.removedVol = 12345.0;                      // 哨兵
+        cut.remainVol = 54321.0;                       // 哨兵
+        cut.tolEff = 0.125;                            // 哨兵
+        XnGeomOpsCut cutBefore;
+        memcpy(&cutBefore, &cut, sizeof(cut));
+        XN_CHECK_STATUS_EQ(XnGeomOps_CutByToolpath(part, partBody, path, 2, 3.0, &cut),
+                           XN_NOT_IMPLEMENTED);
+        XN_CHECK_TRUE(memcmp(&cut, &cutBefore, sizeof(cut)) == 0);
+    }
+
+    /* ── P7 点内外分类（单段式：`out`）──────────────────────────────────── */
+    {
+        XnVec3 p;
+        memset(&p, 0, sizeof(p));
+        p.x = 1.0;
+        p.y = 2.0;
+        p.z = 3.0;
+        XnGeomOpsClass cls = XN_GEOPS_CLASS_ON;         // 哨兵
+        XN_CHECK_STATUS_EQ(XnGeomOps_ClassifyPoint(part, partBody, p, 0.01, &cls),
+                           XN_NOT_IMPLEMENTED);
+        XN_CHECK_EQ(static_cast<int32_t>(cls),
+                    static_cast<int32_t>(XN_GEOPS_CLASS_ON));
+    }
+
+    /* ── P8 最近点查询（单段式：`out`）───────────────────────────────────── */
+    {
+        XnVec3 p;
+        memset(&p, 0, sizeof(p));
+        p.x = 1.0;
+        XnGeomOpsNear near;
+        memset(&near, 0, sizeof(near));
+        near.structSize = static_cast<int32_t>(sizeof(XnGeomOpsNear));
+        near.valid = 1;                                // 哨兵
+        near.dist = 777.0;                             // 哨兵
+        XnGeomOpsNear nearBefore;
+        memcpy(&nearBefore, &near, sizeof(near));
+        XN_CHECK_STATUS_EQ(XnGeomOps_AskNearest(part, partBody, p, 0.01, &near),
+                           XN_NOT_IMPLEMENTED);
+        XN_CHECK_TRUE(memcmp(&near, &nearBefore, sizeof(near)) == 0);
+    }
 }
 /// 造一个**活着**的外部几何体引用（`XN_STORE_BODY` 类槽位）。
 ///
@@ -1136,6 +1293,50 @@ XN_TEST(Unit, GeomPrepHonestStub)
         XN_REQUIRE_TRUE(XkPartition_SetPrecision(xkPart, nullptr) == XK_OK);
     }
 
+    /* ── ⑥ 几何运算面（L4 运算面）：P1 包围盒**真跑通** ─────────────────────
+     *
+     * **判据是"逐位相等（容差 0）"**：盒 20×30×40（`XkModel_MakeBox`，单位坐标系）
+     * ⇒ 几何内核给出的包围盒是 (0,0,0)-(20,30,40) ⇒ `bbMax - bbMin` **逐位**等于
+     * (20, 30, 40)。用位模式硬判据（`BitwiseEqual`）而非容差比较 ⇒ 任何"先算再
+     * 近似"的二次加工都会立刻暴露。
+     */
+    {
+        XnVec3 bbMin;
+        XnVec3 bbMax;
+        memset(&bbMin, 0x5A, sizeof(bbMin));
+        memset(&bbMax, 0x5A, sizeof(bbMax));
+        XN_CHECK_STATUS(XnGeomOps_AskBodyBox(fx.id, partRef, &bbMin, &bbMax));
+        XN_CHECK_TRUE(BitwiseEqual(bbMax.x - bbMin.x, 20.0));
+        XN_CHECK_TRUE(BitwiseEqual(bbMax.y - bbMin.y, 30.0));
+        XN_CHECK_TRUE(BitwiseEqual(bbMax.z - bbMin.z, 40.0));
+        /* 本层**不二次加工** ⇒ 与几何内核的读口**逐位相同** */
+        XkBBox kbox;
+        memset(&kbox, 0, sizeof(kbox));
+        XN_REQUIRE_TRUE(XkBody_BBox(xkBody, &kbox) == XK_OK);
+        XN_CHECK_TRUE(BitwiseEqual(bbMin.x, kbox.min.x));
+        XN_CHECK_TRUE(BitwiseEqual(bbMin.y, kbox.min.y));
+        XN_CHECK_TRUE(BitwiseEqual(bbMin.z, kbox.min.z));
+        XN_CHECK_TRUE(BitwiseEqual(bbMax.x, kbox.max.x));
+        XN_CHECK_TRUE(BitwiseEqual(bbMax.y, kbox.max.y));
+        XN_CHECK_TRUE(BitwiseEqual(bbMax.z, kbox.max.z));
+        /* **确定性**：同一输入两次调用 ⇒ 逐位相同（工业 CAM 的刀路必须可复现） */
+        XnVec3 bbMin2;
+        XnVec3 bbMax2;
+        XN_CHECK_STATUS(XnGeomOps_AskBodyBox(fx.id, partRef, &bbMin2, &bbMax2));
+        XN_CHECK_TRUE(BitwiseEqual(bbMin2.x, bbMin.x));
+        XN_CHECK_TRUE(BitwiseEqual(bbMin2.y, bbMin.y));
+        XN_CHECK_TRUE(BitwiseEqual(bbMin2.z, bbMin.z));
+        XN_CHECK_TRUE(BitwiseEqual(bbMax2.x, bbMax.x));
+        XN_CHECK_TRUE(BitwiseEqual(bbMax2.y, bbMax.y));
+        XN_CHECK_TRUE(BitwiseEqual(bbMax2.z, bbMax.z));
+    }
+    /* P2–P8：几何读口尚缺 ⇒ 诚实降级且**不改写出参**（与 XK=OFF 构型同结论） */
+    CheckGeomOpsStubEntries(fx.id, partRef, geomSet);
+
+    /* ★ **释放次序**（W267 修）：XK 体与 XK 逻辑分区**必须在本层断言做完之后**
+     *   才释放 —— 本层的 P1 断言依赖**活着的** XK 体（`XkBody_BBox` 逐位比对）
+     *   ⇒ 放在释放之前；否则 `XkBody_BBox` 会对已释放的体失败，且外部引用桥
+     *   解回的 XK 句柄已悬空 ⇒ P1 会误报 `XN_BAD_PARAM`（**假红**）。 */
     XkBody_Delete(xkBody);
     XkPartition_Delete(xkPart);
     XkSession_Stop(session);
@@ -1244,6 +1445,29 @@ XN_TEST(Unit, GeomPrepHonestStub)
     XN_CHECK_STATUS_EQ(XnStock_BuildClamp(fx.id, &stock, &noClamp, arena, &clampBody),
                        XN_PREP_FAULT);
     XN_CHECK_EQ(clampBody, body);
+
+    /* ── 几何运算面（L4 运算面）：**8 个入口全部**诚实降级 ──────────────────
+     * 缺几何内核 ⇒ 凡依赖真实几何的运算入口一律 `XN_NOT_IMPLEMENTED`，且
+     * **出参逐字节未改写**（17 篇 §3.1）——绝不用假坐标 / 随机数糊过去
+     * （AGENTS.md §3.4）。若哪天这些入口在无 XK 构型下"成功"了，本用例反而
+     * 判红：那说明有人在没有几何的情况下臆造了几何。
+     */
+    {
+        XnVec3 bbMin;
+        XnVec3 bbMax;
+        memset(&bbMin, 0x5A, sizeof(bbMin));
+        memset(&bbMax, 0x5A, sizeof(bbMax));
+        XnVec3 bbMinBefore;
+        XnVec3 bbMaxBefore;
+        memcpy(&bbMinBefore, &bbMin, sizeof(bbMin));
+        memcpy(&bbMaxBefore, &bbMax, sizeof(bbMax));
+        XN_CHECK_STATUS_EQ(XnGeomOps_AskBodyBox(fx.id, body, &bbMin, &bbMax),
+                           XN_NOT_IMPLEMENTED);
+        XN_CHECK_TRUE(memcmp(&bbMin, &bbMinBefore, sizeof(bbMin)) == 0);
+        XN_CHECK_TRUE(memcmp(&bbMax, &bbMaxBefore, sizeof(bbMax)) == 0);
+    }
+    /* P2–P8：几何读口尚缺 ⇒ 诚实降级且**不改写出参**（与 XK=ON 构型同结论） */
+    CheckGeomOpsStubEntries(fx.id, body, geomSet);
 
     XnArena_Destroy(arena);
     TeardownPartition(&fx);
@@ -1844,6 +2068,96 @@ XN_TEST(Unit, GeomPrepFailureContract)
                     "**可达**（几何路径真的执行）；但本用例的 `body` 是裸实体 ⇒ 解不回"
                     " XK 体 ⇒ 判据侧**未被触发** ⇒ 该守卫的触发路径仍**未验证**。");
         }
+    }
+
+    /* ── 几何运算面（L4 运算面）的**失败契约**：参数非法 ⇒ `XN_BAD_PARAM`，且
+     *     **出参逐字节未改写**（17 篇 §3.1）────────────────────────────────
+     * 这批断言**两构型同结论**（纯值守卫在诚实桩**之前**⇒ 与几何内核在否无关）。 */
+    {
+        XnVec3 bbMin;
+        XnVec3 bbMax;
+        memset(&bbMin, 0x5A, sizeof(bbMin));
+        memset(&bbMax, 0x5A, sizeof(bbMax));
+        XnVec3 bbMinBefore;
+        XnVec3 bbMaxBefore;
+        memcpy(&bbMinBefore, &bbMin, sizeof(bbMin));
+        memcpy(&bbMaxBefore, &bbMax, sizeof(bbMax));
+        /* 空出参 ⇒ `XN_BAD_PARAM`，且**不碰**另一个出参 */
+        XN_CHECK_STATUS_EQ(XnGeomOps_AskBodyBox(fx.id, body, nullptr, &bbMax), XN_BAD_PARAM);
+        XN_CHECK_TRUE(memcmp(&bbMax, &bbMaxBefore, sizeof(bbMax)) == 0);
+        /* 非法分区号 ⇒ `XN_BAD_PARAM`（分区号是**纯值**判据，不依赖几何） */
+        XN_CHECK_STATUS_EQ(XnGeomOps_AskBodyBox(-1, body, &bbMin, &bbMax), XN_BAD_PARAM);
+        XN_CHECK_TRUE(memcmp(&bbMin, &bbMinBefore, sizeof(bbMin)) == 0);
+        XN_CHECK_TRUE(memcmp(&bbMax, &bbMaxBefore, sizeof(bbMax)) == 0);
+
+        /* 结构体版本不符 ⇒ `XN_BAD_PARAM`（版本化打头的意义：不符就不认） */
+        XnGeomOpsCut cut;
+        memset(&cut, 0, sizeof(cut));
+        cut.structSize = static_cast<int32_t>(sizeof(XnGeomOpsCut)) + 1;
+        cut.removedVol = 12345.0;                      // 哨兵
+        XnGeomOpsCut cutBefore;
+        memcpy(&cutBefore, &cut, sizeof(cut));
+        XnVec3 path[1];
+        memset(path, 0, sizeof(path));
+        XN_CHECK_STATUS_EQ(XnGeomOps_CutByToolpath(fx.id, body, path, 1, 3.0, &cut),
+                           XN_BAD_PARAM);
+        XN_CHECK_TRUE(memcmp(&cut, &cutBefore, sizeof(cut)) == 0);
+
+        /* 非有限浮点入参 ⇒ `XN_BAD_PARAM`（D-94 第三类浮点入参：不静默放行） */
+        XnGeomOpsFrame frame;
+        memset(&frame, 0, sizeof(frame));
+        frame.structSize = static_cast<int32_t>(sizeof(XnGeomOpsFrame));
+        frame.normal.z = 1.0;
+        XnGeomOpsContour src;
+        memset(&src, 0, sizeof(src));
+        src.structSize = static_cast<int32_t>(sizeof(XnGeomOpsContour));
+        XnGeomOpsPoly polyOut[2];
+        memset(polyOut, 0x5A, sizeof(polyOut));
+        XnGeomOpsPoly polyOutBefore[2];
+        memcpy(polyOutBefore, polyOut, sizeof(polyOut));
+        int32_t nPoly = 4242;                          // 哨兵
+        XN_CHECK_STATUS_EQ(XnGeomOps_OffsetContour(&frame, &src, 1, 1.0 / 0.0,
+                                                    polyOut, 2, &nPoly),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(nPoly, 4242);
+        XN_CHECK_TRUE(memcmp(polyOut, polyOutBefore, sizeof(polyOut)) == 0);
+
+        /* 非法操作码（`XN_GEOPS_POP_NONE` = "未指定"）⇒ `XN_BAD_PARAM` */
+        XnGeomOpsPoly a;
+        memset(&a, 0, sizeof(a));
+        a.structSize = static_cast<int32_t>(sizeof(XnGeomOpsPoly));
+        XnGeomOpsPoly b;
+        memset(&b, 0, sizeof(b));
+        b.structSize = static_cast<int32_t>(sizeof(XnGeomOpsPoly));
+        nPoly = 4242;                                  // 哨兵
+        XN_CHECK_STATUS_EQ(XnGeomOps_CombineContours(&frame, &a, &b,
+                                                      XN_GEOPS_POP_NONE, polyOut, 2, &nPoly),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(nPoly, 4242);
+        XN_CHECK_TRUE(memcmp(polyOut, polyOutBefore, sizeof(polyOut)) == 0);
+
+        /* 非法容差（负值）⇒ `XN_BAD_PARAM` */
+        XnVec3 p;
+        memset(&p, 0, sizeof(p));
+        XnGeomOpsClass cls = XN_GEOPS_CLASS_ON;         // 哨兵
+        XN_CHECK_STATUS_EQ(XnGeomOps_ClassifyPoint(fx.id, body, p, -1.0, &cls),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(static_cast<int32_t>(cls),
+                    static_cast<int32_t>(XN_GEOPS_CLASS_ON));
+
+        /* ⚠️ **`XN_OVERFLOW` 路径在本波**不可达**（如实登记，不写成"已覆盖"）——
+         * 本波的 8 个原语里，两个两段式入口（P2 / P3 / P4 / P5）**全部是诚实桩**
+         * ⇒ 无从知道"需求数" ⇒ 一律返回 `XN_NOT_IMPLEMENTED` 且**不写** `*n`
+         * （写 0 会与"结果为空"混淆）。
+         * ⇒ "两段式失败契约 ⇒ `XN_OVERFLOW` 必须写出需求数"这条**契约**已写在
+         * `include/XN/GeomPrep/GeomOps.h` 的各 `@retval` 里，但**本波无实现**
+         * ⇒ 其**运行期行为未验证**。层级的两段式溢出行为（`XN_OVERFLOW` + 写
+         * 需求数）由既有入口 `XnDefeat_AskRecs` 覆盖（见上）⇒ 约定本身是活的。 */
+        XN_NOTE("几何运算面（GeomOps）两段式入口的 `XN_OVERFLOW`（写需求数）路径"
+                "在本波**不可达**（P2–P8 全为诚实桩 ⇒ 无从知道需求数 ⇒ 返回 "
+                "XN_NOT_IMPLEMENTED 且不写 `*n`）⇒ 该条**契约**已冻结（公共头的 "
+                "@retval），其**运行期行为未验证**；层级两段式的溢出行为由 "
+                "`XnDefeat_AskRecs` 覆盖。");
     }
 
     TeardownPartition(&fx);

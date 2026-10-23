@@ -1,0 +1,118 @@
+# XN **未受检文件**登记表（tools/gates/coverage.py 读取）
+#
+# ── 这份清单登记「当前**确实无人检查**的 tracked 文件」───────────────────────
+#   ⚠️ **登记 ≠ 放行**：登记只表示「**现在**不检查，且**为什么**现在不检查」，
+#     它**不**豁免差集判据 ⇒ **新增一个没人管的文件 ⇒ 立刻判红**。
+#   ⚠️ **每条都要写清「为什么现在不检查」**（理由栏缺一即判红）⇒ 白名单可审计。
+#   ⚠️ 登记条目若**已不再未受检**（被覆盖了）⇒ 判红（登记过期）；
+#      登记条目指向的文件若**已被删除** ⇒ 判红（登记失效）。
+#
+# ── 格式（缺一即判红；与 gatereg-expect.txt 同形："裸条目进不来"）──────────────
+#   UNCOVERED | <仓库相对路径> | <类别> | <为什么现在不检查> | <轮次> | <负责人>
+#   （6 段）**一行一条，不得折行**。
+#
+# ── ★ 本波**刻意**只做「登记式」──────────────────────────────────────────────
+#   **不**把 `bench/` ＋ `demo/` 拉进 lint/plancheck/depscan 的扫描面
+#   ⇒ 那会**立刻引爆一批存量违规**（命名/盒式头/分层/扇出）⇒ 需要**另一轮**
+#   专门消化 ⇒ ⇒ 本波只登记，等专门那一轮。
+#
+# ── 覆盖面登记在 `tools/gates/scan-surface.txt`（**带锚点**，从门禁脚本读出）─
+#
+# ── 分类小计：12 类 / 63 条 ─────────────────────────────────────────────────
+#
+# ══ 类别 ①：bench 性能量具（3 条）══════════════════════════════════════════
+UNCOVERED | bench/Bench.cpp | bench 性能量具 | bench 是 G6 性能门禁的**被测对象** ⇒ 把它纳入 lint/plancheck/depscan 的扫描面会**立刻引爆一批存量违规**（命名/盒式头/分层/扇出）⇒ 需另立一轮专门消化 | W272 | 工具组
+UNCOVERED | bench/Bench.h | bench 性能量具 | 同 `bench/Bench.cpp`：bench 是 G6 的**被测对象**，纳入静态检查面会立刻引爆存量违规 ⇒ 另立一轮专门消化 | W272 | 工具组
+UNCOVERED | bench/BenchMain.cpp | bench 性能量具 | 同 `bench/Bench.cpp`：bench 的 main 承袭 bench harness 形态（与 `tests/` 不同）⇒ 纳入静态检查面会立刻引爆存量违规 ⇒ 另立一轮专门消化 | W272 | 工具组
+#
+# ══ 类别 ②：demo 活证据（1 条）════════════════════════════════════════════
+UNCOVERED | demo/xn_demo.cpp | demo 活证据 | demo 的**产物**已被两道门禁覆盖（`output_baseline` 逐字节基线 ＋ `ncsyntax` 产物语义）⇒ **源码本身**暂不进静态检查面；纳入会立刻引爆存量违规 ⇒ 另立一轮专门消化 | W272 | 工具组
+#
+# ══ 类别 ③：子目录构建脚本（3 条）══════════════════════════════════════════
+#   contract_check 的构建档只扫**根** `CMakeLists.txt` ＋ `cmake/*.cmake`
+UNCOVERED | bench/CMakeLists.txt | 子目录构建脚本 | contract_check 的构建档只扫根 `CMakeLists.txt` ＋ `cmake/*.cmake` ⇒ 子目录的 CMakeLists.txt **无静态检查**；纳入面会立刻引爆存量违规 ⇒ 另立一轮 | W272 | 工具组
+UNCOVERED | demo/CMakeLists.txt | 子目录构建脚本 | 同 `bench/CMakeLists.txt`：子目录的 CMakeLists.txt 无静态检查；纳入面会立刻引爆存量违规 ⇒ 另立一轮 | W272 | 工具组
+UNCOVERED | tests/CMakeLists.txt | 子目录构建脚本 | 同 `bench/CMakeLists.txt`：子目录的 CMakeLists.txt 无静态检查；纳入面会立刻引爆存量违规 ⇒ 另立一轮 | W272 | 工具组
+#
+# ══ 类别 ④：构型矩阵（1 条）════════════════════════════════════════════════
+UNCOVERED | CMakePresets.json | 构型矩阵 | 构型矩阵的合法性由 **CMake 自己**校验（`cmake --list-presets` / `--preset` 会拒绝非法字段）⇒ 无需静态门禁；contract_check 的构建档要吃它得先加 JSON 解析 ⇒ 另立一轮 | W272 | 工具组
+#
+# ══ 类别 ⑤：仓库元数据（3 条）══════════════════════════════════════════════
+UNCOVERED | .clang-format | 仓库元数据 | 格式约定文件：由 **clang-format 自身**消费（编译期 `-Werror` 与 lint 的风格判据共同兜底）⇒ 无静态门禁解析它 | W272 | 工具组
+UNCOVERED | .gitattributes | 仓库元数据 | Git 属性文件：由 **git 自身**消费（换行/差异过滤）⇒ 无静态门禁解析它 | W272 | 工具组
+UNCOVERED | .gitignore | 仓库元数据 | 忽略规则文件：由 **git 自身**消费 ⇒ 无静态门禁解析它 | W272 | 工具组
+#
+# ══ 类别 ⑥：顶层说明文档（2 条）════════════════════════════════════════════
+#   contract_check 的文档档只扫 `txt/XN/**/*.md`（**契约正本**）
+UNCOVERED | AGENTS.md | 顶层说明文档 | contract_check 的文档档只扫 `txt/XN/**/*.md`（契约正本）⇒ 顶层文档不在其面内；把顶层文档纳入文档面会**误判**（它大量引用非契约符号）⇒ 另立一轮 | W272 | 工具组
+UNCOVERED | README.md | 顶层说明文档 | 同 `AGENTS.md`：顶层文档不在 contract_check 的文档面内；纳入会误判 ⇒ 另立一轮 | W272 | 工具组
+#
+# ══ 类别 ⑦：docs 目录（6 条）═══════════════════════════════════════════════
+UNCOVERED | docs/ABI/XN_0.3.0-abi.txt | docs 目录 | 这是 **G5 的 ABI 基线**本身 ⇒ 它的正确性由 `abi.py --check` 的**逐项比对**保证 ⇒ 基线文件**不需要**再被静态检查（否则自证循环） | W272 | 工具组
+UNCOVERED | docs/BENCH/baseline-medium.json | docs 目录 | 这是 **G6 的性能基线**本身 ⇒ 由 `benchgate.py` 的比对保证 ⇒ 基线文件不需要再被静态检查（否则自证循环） | W272 | 工具组
+UNCOVERED | docs/XK对接交接单.md | docs 目录 | docs 目录被 plancheck 的 `SKIP_DIR_NAMES` 排除，且 contract_check 的文档档只扫 `txt/XN/**` ⇒ docs 下的文档无静态检查；纳入文档面会误判 ⇒ 另立一轮 | W272 | 工具组
+UNCOVERED | docs/XK接入评估.md | docs 目录 | 同 `docs/XK对接交接单.md`：docs 下的文档无静态检查；纳入文档面会误判 ⇒ 另立一轮 | W272 | 工具组
+UNCOVERED | docs/CI运行手册.md | docs 目录 | 同 `docs/XK对接交接单.md`：docs 下的文档无静态检查；纳入文档面会误判 ⇒ 另立一轮 | W281 | 工具组
+UNCOVERED | docs/版本说明-0.3.0.md | docs 目录 | 同 `docs/XK对接交接单.md`：docs 下的文档无静态检查；纳入文档面会误判 ⇒ 另立一轮 | W288 | 工具组
+#
+# ══ 类别 ⑧：门禁台账与基线（11 条）═════════════════════════════════════════
+#   这些文件**都是被某道门禁消费的输入** ⇒ 它们由**消费方**核对，
+#   本身不需要再被静态门禁扫（否则自证循环）
+UNCOVERED | tools/deadopts-bless.txt | 门禁台账与基线 | 死选项豁免台账：由 `deadopts.py` 逐条消费并核对 ⇒ 台账本身不需要再被静态检查 | W272 | 工具组
+UNCOVERED | tools/ghostapi-bless.txt | 门禁台账与基线 | 幽灵 API 豁免台账：由 `ghostapi.py` 逐条消费并核对 ⇒ 台账本身不需要再被静态检查 | W272 | 工具组
+UNCOVERED | tools/lint-bless.txt | 门禁台账与基线 | lint 豁免台账：由 `lint.py` 逐条消费并核对 ⇒ 台账本身不需要再被静态检查 | W272 | 工具组
+UNCOVERED | tools/structfloat-audit.txt | 门禁台账与基线 | 结构体浮点审计台账：由 `structfloat.py` 双向比对消费 ⇒ 台账本身不需要再被静态检查 | W272 | 工具组
+UNCOVERED | tools/gates/gatereg-expect.txt | 门禁台账与基线 | 门禁注册表冻结清单：由 `gatereg.py` 逐项双向比对消费 ⇒ 清单本身不需要再被静态检查 | W272 | 工具组
+UNCOVERED | tools/gates/output-baseline.txt | 门禁台账与基线 | demo stdout 的逐字节基线（XK=OFF 档）：由 `output_baseline.py` 哈希比对消费 ⇒ 基线本身不需要再被静态检查 | W272 | 工具组
+UNCOVERED | tools/gates/output-baseline-xk-on.txt | 门禁台账与基线 | demo stdout 的逐字节基线（XK=ON 档）：由 `output_baseline.py` 哈希比对消费 ⇒ 基线本身不需要再被静态检查 | W272 | 工具组
+UNCOVERED | tools/gates/gateitems-expect.txt | 门禁台账与基线 | 条件注册门禁的条件登记表：由 `gateitems.py` 逐条消费并核对 ⇒ 登记表本身不需要再被静态检查 | W272 | 工具组
+UNCOVERED | tools/gates/scan-surface.txt | 门禁台账与基线 | 静态门禁覆盖面登记表：由 `coverage.py` 消费**并回读门禁脚本核对锚点** ⇒ 登记表本身不需要再被静态检查 | W272 | 工具组
+UNCOVERED | tools/gates/uncovered-files.txt | 门禁台账与基线 | 未受检文件登记表（本文件）：由 `coverage.py` 消费（差集判据的另一半）⇒ 登记表本身不需要再被静态检查 | W272 | 工具组
+UNCOVERED | docs/LEDGER/ledger-refs-baseline.txt | 门禁台账与基线 | 台账引用体检的存量基线：由 `ledger_refs.py` 逐条消费并核对（strict 档的对照源）⇒ 基线本身不需要再被静态检查（否则自证循环） | W285 | 工具组
+#
+# ══ 类别 ⑨：门禁自测夹具（20 条）═══════════════════════════════════════════
+#   ⚠️ 这些是**自造反例/正例**，**刻意**含缺陷 ⇒ 纳入静态检查面会**恒红**
+UNCOVERED | tools/fixtures/README.md | 门禁自测夹具 | 夹具区说明文档：由夹具的**消费方**（各工具自测）核对 ⇒ 夹具区不在静态检查面内 | W272 | 工具组
+UNCOVERED | tools/fixtures/bench/baseline-cpu.json | 门禁自测夹具 | benchgate 自测夹具（CPU 机型的性能基线）：由 `benchgate.py --selftest` 消费 ⇒ 夹具不纳入静态检查面 | W272 | 工具组
+UNCOVERED | tools/fixtures/bench/baseline.json | 门禁自测夹具 | benchgate 自测夹具（性能基线）：由 `benchgate.py --selftest` 消费 ⇒ 夹具不纳入静态检查面 | W272 | 工具组
+UNCOVERED | tools/fixtures/bench/report-busy-cpu.txt | 门禁自测夹具 | benchgate 自测夹具（繁忙机型的报告）：由 `benchgate.py --selftest` 消费 ⇒ 夹具不纳入静态检查面 | W272 | 工具组
+UNCOVERED | tools/fixtures/bench/report-missing.txt | 门禁自测夹具 | benchgate 自测夹具（缺项报告）：由 `benchgate.py --selftest` 消费 ⇒ 夹具不纳入静态检查面 | W272 | 工具组
+UNCOVERED | tools/fixtures/bench/report-ok-cpu.txt | 门禁自测夹具 | benchgate 自测夹具（CPU 机型的达标报告）：由 `benchgate.py --selftest` 消费 ⇒ 夹具不纳入静态检查面 | W272 | 工具组
+UNCOVERED | tools/fixtures/bench/report-ok.txt | 门禁自测夹具 | benchgate 自测夹具（达标报告）：由 `benchgate.py --selftest` 消费 ⇒ 夹具不纳入静态检查面 | W272 | 工具组
+UNCOVERED | tools/fixtures/bench/report-slow-cpu.txt | 门禁自测夹具 | benchgate 自测夹具（CPU 机型的超阈报告）：由 `benchgate.py --selftest` 消费 ⇒ 夹具不纳入静态检查面 | W272 | 工具组
+UNCOVERED | tools/fixtures/bench/report-slow.txt | 门禁自测夹具 | benchgate 自测夹具（超阈报告）：由 `benchgate.py --selftest` 消费 ⇒ 夹具不纳入静态检查面 | W272 | 工具组
+UNCOVERED | tools/fixtures/bench/report.json | 门禁自测夹具 | benchgate 自测夹具（报告样例）：由 `benchgate.py --selftest` 消费 ⇒ 夹具不纳入静态检查面 | W272 | 工具组
+UNCOVERED | tools/fixtures/nc/defect-arc-ijk-r.nc | 门禁自测夹具 | ncsyntax 自测**反例**（code=9：R 与 I/J/K 同现）：**刻意**含缺陷 ⇒ 纳入静态检查面会恒红；由 `ncsyntax.py --selftest` 消费 | W272 | 工具组
+UNCOVERED | tools/fixtures/nc/defect-arc-missing-center.nc | 门禁自测夹具 | ncsyntax 自测**反例**（code=6：圆弧缺中心）：**刻意**含缺陷 ⇒ 纳入静态检查面会恒红；由 `ncsyntax.py --selftest` 消费 | W272 | 工具组
+UNCOVERED | tools/fixtures/nc/defect-block-number.nc | 门禁自测夹具 | ncsyntax 自测**反例**（code=2：块号不单调）：**刻意**含缺陷 ⇒ 纳入静态检查面会恒红；由 `ncsyntax.py --selftest` 消费 | W272 | 工具组
+UNCOVERED | tools/fixtures/nc/defect-modal-open.nc | 门禁自测夹具 | ncsyntax 自测**反例**（code=8：模态未闭合）：**刻意**含缺陷 ⇒ 纳入静态检查面会恒红；由 `ncsyntax.py --selftest` 消费 | W272 | 工具组
+UNCOVERED | tools/fixtures/nc/defect-subprogram.nc | 门禁自测夹具 | ncsyntax 自测**反例**（code=10/11：子程序缺失/配对不平衡）：**刻意**含缺陷 ⇒ 纳入静态检查面会恒红；由 `ncsyntax.py --selftest` 消费 | W272 | 工具组
+UNCOVERED | tools/fixtures/nc/differ-a.nc | 门禁自测夹具 | ncsyntax 自测**对比样例**（语义不等价的一侧）：刻意与 `differ-b.nc` 不同 ⇒ 由 `ncsyntax.py --selftest` 消费 | W272 | 工具组
+UNCOVERED | tools/fixtures/nc/differ-b.nc | 门禁自测夹具 | ncsyntax 自测**对比样例**（语义不等价的另一侧）：刻意与 `differ-a.nc` 不同 ⇒ 由 `ncsyntax.py --selftest` 消费 | W272 | 工具组
+UNCOVERED | tools/fixtures/nc/equiv-compressed.nc | 门禁自测夹具 | ncsyntax 自测**等价比对样例**（模态压缩后）：由 `ncsyntax.py --selftest` 与 `equiv-plain.nc` 比对消费 | W272 | 工具组
+UNCOVERED | tools/fixtures/nc/equiv-plain.nc | 门禁自测夹具 | ncsyntax 自测**等价比对样例**（未压缩）：由 `ncsyntax.py --selftest` 与 `equiv-compressed.nc` 比对消费 | W272 | 工具组
+UNCOVERED | tools/fixtures/nc/valid-basic.nc | 门禁自测夹具 | ncsyntax 自测**正例**（合规样例）：由 `ncsyntax.py --selftest` 消费 | W272 | 工具组
+#
+# ══ 类别 ⑩：文献调研原始抓取件（11 条）═════════════════════════════════════
+#   ⚠️ 这些是**外部 API 的原始响应**（arxiv / crossref / openalex / s2 / github）
+#   ⇒ 里面全是**外来符号** ⇒ 纳入 contract_check 的文档面会**大面积误判**
+UNCOVERED | txt/XN/refs/_raw_arxiv.txt | 文献调研原始抓取件 | arxiv API 的**原始响应**（外部抓取件）⇒ 满篇外来符号 ⇒ 纳入 contract_check 的文档面会大面积误判 ⇒ 登记备查 | W272 | 工具组
+UNCOVERED | txt/XN/refs/_raw_crossref.txt | 文献调研原始抓取件 | crossref API 的**原始响应**（外部抓取件）⇒ 纳入 contract_check 的文档面会大面积误判 ⇒ 登记备查 | W272 | 工具组
+UNCOVERED | txt/XN/refs/_raw_crossref2.txt | 文献调研原始抓取件 | crossref API 的**原始响应**（外部抓取件）⇒ 纳入 contract_check 的文档面会大面积误判 ⇒ 登记备查 | W272 | 工具组
+UNCOVERED | txt/XN/refs/_raw_crossref3.txt | 文献调研原始抓取件 | crossref API 的**原始响应**（外部抓取件）⇒ 纳入 contract_check 的文档面会大面积误判 ⇒ 登记备查 | W272 | 工具组
+UNCOVERED | txt/XN/refs/_raw_crossref4.txt | 文献调研原始抓取件 | crossref API 的**原始响应**（外部抓取件）⇒ 纳入 contract_check 的文档面会大面积误判 ⇒ 登记备查 | W272 | 工具组
+UNCOVERED | txt/XN/refs/_raw_github.txt | 文献调研原始抓取件 | GitHub API 的**原始响应**（外部抓取件）⇒ 纳入 contract_check 的文档面会大面积误判 ⇒ 登记备查 | W272 | 工具组
+UNCOVERED | txt/XN/refs/_raw_openalex.txt | 文献调研原始抓取件 | OpenAlex API 的**原始响应**（外部抓取件）⇒ 纳入 contract_check 的文档面会大面积误判 ⇒ 登记备查 | W272 | 工具组
+UNCOVERED | txt/XN/refs/_raw_openalex2.txt | 文献调研原始抓取件 | OpenAlex API 的**原始响应**（外部抓取件）⇒ 纳入 contract_check 的文档面会大面积误判 ⇒ 登记备查 | W272 | 工具组
+UNCOVERED | txt/XN/refs/_raw_openalex3.txt | 文献调研原始抓取件 | OpenAlex API 的**原始响应**（外部抓取件）⇒ 纳入 contract_check 的文档面会大面积误判 ⇒ 登记备查 | W272 | 工具组
+UNCOVERED | txt/XN/refs/_raw_s2.txt | 文献调研原始抓取件 | Semantic Scholar API 的**原始响应**（外部抓取件）⇒ 纳入 contract_check 的文档面会大面积误判 ⇒ 登记备查 | W272 | 工具组
+UNCOVERED | txt/XN/refs/_raw_s2_arxiv.txt | 文献调研原始抓取件 | Semantic Scholar（arxiv 源）的**原始响应**（外部抓取件）⇒ 纳入 contract_check 的文档面会大面积误判 ⇒ 登记备查 | W272 | 工具组
+#
+# ══ 类别 ⑪：tests 下的 .py（1 条）══════════════════════════════════════════
+#   lint 的 `.py` 面**只在 `tools/` 下**；plancheck 的 `.py` 面**只在 `tools/` 顶层**
+UNCOVERED | tests/Contract/scan_enums.py | tests 下的 .py | lint 的 `.py` 面**只在 `tools/` 子树**、plancheck 的 `.py` 面**只在 `tools/` 顶层** ⇒ `tests/` 下的 `.py` 无静态检查；纳入面会立刻引爆存量违规 ⇒ 另立一轮 | W272 | 工具组
+#
+# ══ 类别 ⑫：tools 下的 .sh（1 条）═══════════════════════════════════════════
+#   八道静态门禁的扫描面收 `.h`/`.cpp`/`.py`/`.cmake`/`.md(仅 txt/XN)`
+#   ⇒ `tools/` 下的 **bash 脚本**不在任何静态面内
+UNCOVERED | tools/ci/xn_ci.sh | tools 下的 .sh | 八道静态门禁的扫描面收 `.h`/`.cpp`/`.py`/`.cmake`/`.md(仅 txt/XN)` ⇒ `tools/` 下的 bash 脚本无静态检查；纳入面会立刻引爆存量违规 ⇒ 另立一轮 | W281 | 工具组

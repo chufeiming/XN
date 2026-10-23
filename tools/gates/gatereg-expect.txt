@@ -8,7 +8,11 @@
 # ── 格式（缺一即判红；与 tools/deadopts-bless.txt 同形："裸条目进不来"）──────
 #   GATE     | <TEST 名> | <SCRIPT> | <理由> | <轮次> | <负责人>      （6 段）
 #   BASELINE | <仓库相对路径> | <理由> | <轮次> | <负责人>             （5 段）
+#   COUNT    | <门禁块数> | <GATE 条数> | <BASELINE 条数>              （4 段）
 #   **一行一条，不得折行**。理由/轮次/负责人三项缺一即判红。
+#   ★ **COUNT 行**（W272）：表头的三个数字**必须机器可核** ⇒ `gatereg.py` 每次
+#     运行都拿它跟**实有**块数／GATE 条数／BASELINE 条数比对 ⇒ 对不上 ⇒ 判红
+#     ⇒ ⇒ **不再写会过期的散文数字**。
 #
 # ── 纪律 ─────────────────────────────────────────────────────────────────────
 #   ① **登记即冻结**：新增/删除/改名任何一条 `xn_add_gate`，**必须**同时改这份清单，
@@ -21,15 +25,20 @@
 #   ④ 本清单**不**包含「哪些门禁在哪种构型下注册」的细节：`abi` 与 `benchgate`
 #      是**条件注册**（基线存在 / release 构型），但**注册块必须存在**⇒
 #      块数与登记数必须相等。
-# ── 当前状态（负责人登记 / D-243；W240 / P1 首次登记）──────────────────────
-#   `cmake/XNGates.cmake` 实有 **22** 个 `xn_add_gate(` 块（dev 构型注册 **23** 项
-#   ctest：21 门禁 − `benchgate`（仅 release）+ `xn_tests` + `xn_tests_list`）。#   ⚠️ **构型差异说明**：dev 构型下 `benchgate` 的注册条件不满足 ⇒ 该块**仍在文件里**
-#   （本清单按**文件里的块**登记）但**不产生 ctest 项** ⇒ dev 构型 ctest 项数
-#   少于 release。本清单核对的是**注册块**，不是**某次运行的 ctest 项数**
-#   （后者会随构型变 ⇒ 不能当冻结基准）。
-#   ⚠️ **ctest 项数不是本清单的比对对象**（会随构型与工具增删变）⇒ ⇒ **台账里
-#      「ctest 13/13」这类断言从此不得写死项数**（负责人 D-241 ② 已立此纪律）。
-# ── 门禁块清单（22 条，顺序与文件内一致）──────────────────────────────────
+# ── 当前状态：**由下方 COUNT 行机器核**（W272 订正）─────────────────────────
+#   ⚠️ **本段原先写着会过期的散文数字**（「22 个块 / 23 项 ctest / 22 条」）⇒
+#      W262 实测发现它早已过期（实有 23 块 / 23 条 GATE 行）⇒ **散文数字不可信**
+#      ⇒ ⇒ **改为机器可核**：块数／GATE 条数／BASELINE 条数一律由本清单末尾的
+#      **`COUNT` 行**声明，并由 `tools/gates/gatereg.py` **逐次比对** ⇒
+#      对不上 ⇒ **判红**（不许靠改判据求绿 ⇒ 改 COUNT 行即可）。
+#   ⚠️ **构型差异说明**：`benchgate` / `abi` / `output_baseline` 是**条件注册**
+#      （基线存在 / release 构型 / demo 目标存在）⇒ dev 构型下它们**不产生**
+#      ctest 项 ⇒ **ctest 项数随构型变** ⇒ **不是**本清单的比对对象。
+#      ⇒ 「某次运行的 ctest 项数」由 **`tools/gates/gateitems.py`** 在**构型级**
+#      核对（它读构建目录的 `CTestTestfile.cmake` ⇒ **configure 后**即可判）。
+#   ⚠️ **台账纪律**（负责人 D-241 ②）：「ctest 13/13」这类**写死项数**的断言
+#      **一律不得**再写 ⇒ 本清单也不写。
+# ── 门禁块清单（顺序与文件内一致；**条数由末尾 COUNT 行机器核**）────────────
 GATE | xn_gate_depscan | depscan.py | G4 依赖只向下（层间非法依赖判红） | W240 | 工具组
 GATE | xn_gate_plancheck | plancheck.py | G4 盒式头/扇出/include 守卫 | W240 | 工具组
 GATE | xn_gate_lint | lint.py | G3 静态检查（注释/裸分配/异常/行长/覆盖率） | W240 | 工具组
@@ -52,7 +61,55 @@ GATE | xn_gate_abi_selftest | abi.py | 十工具自测接线：ABI 判据的鉴�
 GATE | xn_gate_benchgate_selftest | benchgate.py | 十工具自测接线：性能判据的鉴别力护栏（该工具无 --root 参数） | W240 | 工具组
 GATE | xn_gate_gatereg | gates/gatereg.py | GE 门禁注册表自检（堵「门禁不见了」；本块自身亦登记） | W240 | 工具组
 GATE | xn_gate_output_baseline | gates/output_baseline.py | GF 输出产物逐字节基线（归一化 5 条；非确定性判红） | W240 | 工具组
+GATE | xn_gate_output_baseline_selftest | gates/output_baseline.py | GF 输出基线判据的鉴别力护栏（含 3 条阳性对照注入） | W256 | 工具组
+GATE | xn_gate_gateitems | gates/gateitems.py | GH 本次构型的 ctest 项核对（堵「条件注册的门禁静默消失」） | W272 | 工具组
+GATE | xn_gate_gateitems_selftest | gates/gateitems.py | GH 本次构型 ctest 项核对判据的鉴别力护栏（含阳性对照） | W272 | 工具组
+GATE | xn_gate_coverage | gates/coverage.py | GI 静态门禁覆盖面核对（堵「被编译、但零静态检查的代码区」） | W272 | 工具组
+GATE | xn_gate_coverage_selftest | gates/coverage.py | GI 覆盖面核对判据的鉴别力护栏（含阳性对照） | W272 | 工具组
+GATE | xn_gate_ledger_refs | ledger_refs.py | GJ 台账引用体检（存量基线 ＋ strict；新增失效判红并点名） | W285 | 工具组
+GATE | xn_gate_ledger_refs_selftest | ledger_refs.py | GJ 台账引用体检门禁判据的鉴别力护栏（含阳性对照） | W285 | 工具组
 #
-# ── 基线文件清单（2 条；被门禁当作「不注册」条件的文件必须在此登记）──────────
-BASELINE | docs/ABI/XN_0.2.0-abi.txt | G5 的 ABI 快照基线（改名即判红） | W240 | 工具组
+# ── 增量登记（W256）────────────────────────────────────────────────────────────
+#   2026-10-23（W256）：新增 **1** 条 GATE（`xn_gate_output_baseline_selftest`）
+#   ⇒ 门禁块清单由 **22** 条增至 **23** 条。
+#   ⚠️ 上方「门禁块清单（22 条…）」标题行是 **W240 当时**的快照；按纪律
+#      「**不得删改既有行**」保留原样作考古线索 ⇒ **实有块数以本行为准（23）**。
+#   ⚠️ **W272 订正**：该标题行已被 W272 改成「条数由末尾 COUNT 行机器核」
+#      （散文数字已过期）⇒ **实有条数一律以末尾 COUNT 行为准**。
+#
+# ── 增量登记（W272）────────────────────────────────────────────────────────────
+#   2026-10-23（W272）：新增 **4** 条 GATE ⇒ 门禁块清单由 **23** 条增至 **27** 条。
+#   ① `xn_gate_gateitems`：本次构型的 **ctest 项核对**（堵「条件注册的门禁
+#      **静默消失**」）—— 读构建目录的 `CTestTestfile.cmake` ⇒ 核对每个
+#      **无条件**块都产出了 ctest 项；**条件**块则按登记的注册条件**两种情形
+#      都判**（该在时必须在、不该在时必须不在）。
+#   ② `xn_gate_gateitems_selftest`：上一项的**鉴别力护栏**（含阳性对照）。
+#   ③ `xn_gate_coverage`：**静态门禁覆盖面**核对（堵「被编译、但零静态检查的
+#      代码区」）—— 覆盖面从**门禁脚本的锚点**读出；未受检的 tracked 文件
+#      **必须显式登记**（`tools/gates/uncovered-files.txt`）⇒ 差集非空 ⇒ 红。
+#   ④ `xn_gate_coverage_selftest`：上一项的**鉴别力护栏**（含阳性对照）。
+#   ⚠️ 另：G8（`xn_gate_ncsyntax`）的 **ARGS 变了**（新增 `--demo`）⇒ 产物来源
+#      由「仓内残留」改为「**自己生成**」⇒ 「0 产物 ⇒ 静默绿」那条洞被堵。
+#      ★ **ARGS 不在本清单的比对范围内**（本清单只比 TEST 名与 SCRIPT）。
+#
+# ── 增量登记（W285）────────────────────────────────────────────────────────────
+#   2026-10-23（W285）：新增 **2** 条 GATE ＋ **1** 条 BASELINE ⇒ 门禁块清单由
+#   **27** 条增至 **29** 条，BASELINE 清单由 **2** 条增至 **3** 条。
+#   ① `xn_gate_ledger_refs`：台账引用体检门禁（**存量基线 ＋ strict**）——
+#      基线内的存量失效**不判红但要打印**，**新增**失效 ⇒ rc=1 且**点名**；
+#      基线缺失 ⇒ rc=3（ctest 侧 `SKIP_RETURN_CODE 3` ⇒ 显式 SKIPPED）。
+#   ② `xn_gate_ledger_refs_selftest`：上一项的**鉴别力护栏**（含阳性对照）。
+#   ③ BASELINE `docs/LEDGER/ledger-refs-baseline.txt`：该门禁**依赖**的存量基线
+#      （**工具自举生成**，不得手写）⇒ 改名 / 缺失 ⇒ 本清单判据⑤**判红**
+#      （⇒ 与门禁侧的 rc=3 构成两层互补：注册表这里**硬红**，门禁那里 SKIPPED）。
+#   ⚠️ **本波的门禁是「无条件注册」** ⇒ **不**进 `tools/gates/gateitems-expect.txt`
+#      的条件登记（那是对**条件注册**块的要求）⇒ **`gateitems-expect.txt` 无需改动**。
+#
+# ── 基线文件清单（3 条；被门禁当作「不注册」条件的文件必须在此登记）──────────
+BASELINE | docs/ABI/XN_0.3.0-abi.txt | G5 的 ABI 快照基线（改名即判红） | W240 | 工具组
 BASELINE | docs/BENCH/baseline-medium.json | G6 的性能基线（改名即判红） | W240 | 工具组
+BASELINE | docs/LEDGER/ledger-refs-baseline.txt | GJ 台账引用体检门禁的存量基线（改名即判红；缺失即 rc=3 显式 SKIPPED） | W285 | 工具组
+#
+# ── 表头数字（机器可核；`gatereg.py` 逐次比对 ⇒ 对不上即判红）────────────────
+#   格式：COUNT | <门禁块数> | <GATE 条数> | <BASELINE 条数>
+COUNT | 29 | 29 | 3

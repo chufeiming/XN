@@ -70,6 +70,53 @@
 #         （`tools/gates/output-baseline.txt` 随行为变更一起提交）⇒ ⇒ 变更因此变成
 #         **显式的**，而不是静默的 ⇒ **不得**先改行为、事后补基线。
 #
+# 2026-10-23  rev4  （W256）**输出基线门禁**新增 **XK=ON 构型档** ＋ **自测项**。
+#      背景：rev3 的基线采自 **XK=OFF** 构型 ⇒ 而 `XN_WITH_XK=ON` 的构型里 demo
+#      **真的**跑起毛坯实体/残料模型/材料核算/过切校核 ⇒ stdout **合法地**多出
+#      内容 ⇒ 拿同一份基线去比 ⇒ **假红**（实测：仅 `demo_stdout` 漂移，3 个 NC
+#      产物逐字节相符 ⇒ 可见差异只来自**构型**，不是行为回归）。
+#      ⇒ 本次**不是**把门禁调绿，而是**补上一个构型档位**：
+#        ① **基线分档**：`output-baseline.txt`（XK=OFF，**逐字节不动**）／
+#           `output-baseline-xk-on.txt`（XK=ON，**机器采集**，条目「理由」段登记
+#           采基线时的 XK 版本与 commit id ⇒ 日后可判断漂移来源）。
+#        ② **构型由构建系统显式传入**（`--config xk-on|xk-off`，取 `XN_WITH_XK`
+#           的实际取值）⇒ 门禁**不许猜**（猜 = 拿错基线比）。
+#        ③ **构型自检**（工具内）：用 demo stdout 的 **XK=OFF 真标记**
+#           （`几何内核未接入（XK=OFF）`，由 `XnStock_Build` 返回
+#           `XN_NOT_IMPLEMENTED` 时**运行时**打印 ⇒ 真标记，非编译期开关）
+#           核对二进制的**实际**构型 ⇒ 与 `--config` 声明不符 ⇒ **判红**
+#           ⇒ 挡住「XK=ON 的二进制去比 XK=OFF 的基线」这类假红/假绿。
+#        ④ **新增自测项** `xn_gate_output_baseline_selftest`：与 `contract_check` /
+#           `structfloat` 同理——只注册主判据的话，判据一旦退化成「什么都不报」，
+#           主判据恒绿 ⇒ 门禁**假绿** ⇒ 两项缺一不可。自测含**三条阳性对照注入**
+#           （篡改基线 sha256／构型错配／demo 不产 NC），每条都要求
+#           「注入前绿 → 注入后红 → 复原后绿」。
+#      ⚠️ **不新增归一化规则**（N1..N5 不变）：demo stdout **不含** XK 版本号
+#         （实测 `grep XK` 只命中固定文案）⇒ 构型差异**不靠归一化掩盖**，而是
+#         **分档登记** ⇒ 构型覆盖披露不失效。
+#
+# 2026-10-23  rev5  （W285）**新增「GJ 台账引用体检门禁」两项门禁** ＋ **两档退出码**。
+#      背景：台账里的「文件:行号」引用会随代码演进而**静默失效**（读者按台账去
+#      翻代码，翻到的是别的东西，**没有任何报错**）⇒ `tools/ledger_refs.py`
+#      （W264）此前只是「报告漂移」的报告器，**未接成门禁** ⇒ 失效引用**无人管**。
+#      语义＝**「存量基线 ＋ strict」**：台账现存 **56 处 / 去重 27 条**失效引用
+#      ⇒ 直接判红等于**当天即红** ⇒ 故引入**门禁基线**
+#      `docs/LEDGER/ledger-refs-baseline.txt`（**工具自举生成**，不得手写）：
+#      基线内的存量失效**不判红但要打印**（让人知道还欠多少），**新增**失效
+#      ⇒ **判红（rc=1）且点名**（定位串 ＋ 台账行号）。
+#      ★ **两档退出码**：`rc=1`＝产品缺陷（新增失效 / 基线过期 / 基线格式问题）；
+#        `rc=3`＝环境或前置未就绪（**基线缺失** / 台账缺失）⇒ 本块配
+#        `SKIP_RETURN_CODE 3` ⇒ ctest 侧显示为 **SKIPPED（非零）** ⇒ **绝不静默
+#        假绿**（纪律③：`cmake/XNGates.cmake:8-9`）。
+#        ⚠️ 基线缺失**另有**一道硬门禁：`tools/gates/gatereg.py` 判据⑤核对
+#        `tools/gates/gatereg-expect.txt` 登记的 BASELINE 文件**存在** ⇒ 同一
+#        缺失在**注册表自检**那里是**硬红** ⇒ 两层互补，不会只靠 SKIP 放行。
+#      ★ **无条件注册**（**刻意**不设「基线存在才注册」的条件）：门禁「不见了」
+#        比「门禁红了」更危险（台账 6520 / D-161 ②）⇒ 基线缺失时门禁**仍注册**，
+#        以 rc=3 显式 SKIPPED 暴露，而不是静默消失。
+#      ★ **自测项**：与 `contract_check` / `structfloat` 同理 ⇒ 只注册主判据的话，
+#        判据一旦退化成「什么都不报」，主判据恒绿 ⇒ 门禁**假绿** ⇒ 二者缺一不可。
+#
 set(XN_TOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tools")
 
 # ── 门禁辅助函数 ────────────────────────────────────────────────────────────
@@ -181,11 +228,31 @@ xn_add_gate(
 # 为什么必须有：模态压缩、块合并、圆弧拟合都是"改写程序"的变换，
 # 每一处都可能产生**语法合法但语义错误**的 NC。传统 C++ 门禁查不出这种问题，
 # 因为它们看的是源码而不是产物。必须对产物做二次解析验证。
+#
+# ★ W272：**把「产物从哪来」接上**（堵「0 产物 ⇒ 静默绿」那条洞）。
+#   此前本门禁只扫**源码树**里的 `artifacts/nc/*.nc` ⇒ 而 `artifacts/` 被
+#   `.gitignore:50` 排除、**不入库** ⇒ ⇒ **新克隆上树内根本没有产物** ⇒
+#   `tools/ncsyntax.py` 此前在「0 产物」时**静默返回 0**（空转绿）。
+#   ⇒ 现在把 demo 二进制传给门禁：`tools/ncsyntax.py --demo <xn_demo>` ⇒
+#     工具在**仓库外**的临时目录里跑一遍 demo ⇒ demo 的 `FindRepoRoot()` 找不到
+#     仓库根 ⇒ 产物落在 `<临时目录>/artifacts/nc/` ⇒ **本门禁自己拿到产物**
+#     ⇒ ⇒ **不依赖仓内残留**（也不污染源码树）。
+#   ⚠️ **没有 demo 目标时**：退回**树扫描** ⇒ 树内若也没有产物 ⇒ 工具
+#     **显式非零**（rc=3，消息明写「产物生成步骤未接入/失败 ⇒ 本门禁本次未生效」）
+#     ⇒ 纪律③（**本文件 8-9 行**：「因为环境不具备而跳过必须**显式 SKIPPED(非零)**，
+#     绝不静默通过」）—— **绝不**出现「0 产物 ⇒ 绿」。
+set(_xn_g8_demo_arg)
+if(TARGET xn_demo)
+    list(APPEND _xn_g8_demo_arg --demo "$<TARGET_FILE:xn_demo>")
+else()
+    message(STATUS "XN G8：demo 目标不存在 ⇒ 本门禁**没有产物来源** ⇒ "
+                   "若树内也无 NC 产物，本门禁将**显式非零**（纪律③，不静默通过）")
+endif()
 xn_add_gate(
     NAME    ncsyntax
     SCRIPT  ncsyntax.py
     TEST    xn_gate_ncsyntax
-    ARGS    --root "${CMAKE_CURRENT_SOURCE_DIR}")
+    ARGS    --root "${CMAKE_CURRENT_SOURCE_DIR}" ${_xn_g8_demo_arg})
 
 # ── GC 契约交叉校验（公共头 ↔ 文档的符号一致性）────────────────────────────
 # 为什么必须有：它查的是**跨文件**的一致性——"文档/头里引用的符号在公共头里不存在"
@@ -306,7 +373,7 @@ xn_add_gate(
     TEST    xn_gate_gatereg
     ARGS    --root "${CMAKE_CURRENT_SOURCE_DIR}")
 
-# ── GF 输出产物逐字节基线（W240 / P3）────────────────────────────────────────
+# ── GF 输出产物逐字节基线（W240 / P3；W256 增加 XK=ON 构型档）────────────────
 # ★ 为什么必须有：台账里「demo stdout 逐字节不变」这类断言出现 **118** 次，且被
 #   D-221 ② 当作**行为保持型优化的唯一硬证据**；但此前 `git grep` 只在台账自身命中
 #   ⇒ 代码／测试／工具**零命中** ⇒ 这条「证据」**没有任何机器检查**。
@@ -315,14 +382,127 @@ xn_add_gate(
 # ★ **非确定性 ⇒ 判红**（同一产物两遍哈希不同 ⇒ 判红，不静默跳过）。
 # ★ **纪律**：demo 输出**故意变更**时，必须**在同一个提交里**重拍基线 ⇒ 变更因此
 #   变成**显式的**；**不得**先改行为、事后补基线。
+# ★★ **构型分档（W256）**：`XN_WITH_XK=ON` 构型里 demo **真的**跑起毛坯实体／
+#   残料模型／材料核算／过切校核 ⇒ stdout **合法地**多出内容 ⇒ 与 XK=OFF 构型
+#   **不可共用**一份基线（共用 ⇒ 拿 XK=ON 的产物去比 XK=OFF 的基线 ⇒ 假红）。
+#   ⇒ 基线**分档**：`output-baseline.txt`（XK=OFF，**逐字节不动**）／
+#     `output-baseline-xk-on.txt`（XK=ON）。
+#   ⇒ **构型由构建系统显式传入**（`--config`）：门禁**不许猜**（猜 = 拿错基线比）。
+#   ⇒ 工具内部另有**构型自检**（用 demo stdout 的 XK=OFF 真标记核对二进制的
+#     **实际**构型）⇒ 声明与实测不符 ⇒ **判红** ⇒ 挡住「拿错基线比」的假红/假绿。
 if(TARGET xn_demo)
+    if(XN_WITH_XK)
+        set(_xn_ob_config "xk-on")
+    else()
+        set(_xn_ob_config "xk-off")
+    endif()
     xn_add_gate(
         NAME    output_baseline
         SCRIPT  gates/output_baseline.py
         TEST    xn_gate_output_baseline
-        ARGS    --demo "$<TARGET_FILE:xn_demo>" --root "${CMAKE_CURRENT_SOURCE_DIR}")
+        ARGS    --demo "$<TARGET_FILE:xn_demo>" --root "${CMAKE_CURRENT_SOURCE_DIR}"
+                --config ${_xn_ob_config})
 else()
     message(STATUS "XN GF：demo 目标不存在，跳过输出基线门禁（跳过是设计行为，非失败）")
+endif()
+
+# ── GF 自测（鉴别力护栏）────────────────────────────────────────────────────
+# ★ 与 `contract_check` / `structfloat` 同理：只注册主判据的话，判据一旦退化成
+#   「什么都不报」，主判据恒绿 ⇒ 门禁**假绿** ⇒ 两项缺一不可。
+# ★ 本项**不需要** demo 二进制（自测用合成正反例，在临时目录里跑）⇒
+#   **不放在** `if(TARGET xn_demo)` 里。
+xn_add_gate(
+    NAME    output_baseline_selftest
+    SCRIPT  gates/output_baseline.py
+    TEST    xn_gate_output_baseline_selftest
+    ARGS    --selftest)
+
+# ── GH 本次构型的 ctest 项核对（W272：堵「条件注册的门禁静默消失」）──────────
+# ★ 为什么必须有：`abi` / `benchgate` / `output_baseline` 是**条件注册**的 ⇒
+#   它们**不注册**时，**ctest 项数变少，但 ctest 仍然全绿** ⇒ 「门禁不见了」
+#   **无人发现**。而 `gatereg.py` 只核「`xn_add_gate(` **注册块**存在」
+#   （**源码级**）⇒ **不核**「本次构型下真的产出了对应的 ctest 项」（**构型级**）
+#   ⇒ ⇒ 两层合起来才不留那条洞。
+# ★ **ctest 项列表从哪来**：读构建目录下的 `CTestTestfile.cmake`（**configure
+#   之后就有** ⇒ **不依赖构建成功**；`ctest -N` 需要构建成功 ⇒ 不用它）。
+# ★ **构建目录参数化传入**（`${CMAKE_BINARY_DIR}`）⇒ **不许硬编码路径**
+#   （本仓构建目录常在 `/tmp/xxx` 或 `build/`）。
+# ★ **两种情形都判**：条件**应当**满足但块没出现 ⇒ 红（门禁被无声删掉）；
+#   条件**不**满足且块没出现 ⇒ 绿（**设计行为**，如 Dev 构型不注册 benchgate）。
+#   条件块**未登记**注册条件 ⇒ 红（登记在 `tools/gates/gateitems-expect.txt`）。
+xn_add_gate(
+    NAME    gateitems
+    SCRIPT  gates/gateitems.py
+    TEST    xn_gate_gateitems
+    ARGS    --root "${CMAKE_CURRENT_SOURCE_DIR}" --build-dir "${CMAKE_BINARY_DIR}")
+
+# ── GH 自测（鉴别力护栏）────────────────────────────────────────────────────
+# ★ 与 `contract_check` / `structfloat` 同理：只注册主判据的话，判据一旦退化成
+#   「什么都不报」，主判据恒绿 ⇒ 门禁**假绿** ⇒ 两项缺一不可。
+# ★ 本项**不需要**构建目录（自测用合成夹具，在临时目录里跑）。
+xn_add_gate(
+    NAME    gateitems_selftest
+    SCRIPT  gates/gateitems.py
+    TEST    xn_gate_gateitems_selftest
+    ARGS    --selftest)
+
+# ── GI 静态门禁覆盖面核对（W272：堵「被编译、但零静态检查的代码区」）────────
+# ★ 为什么必须有：有一整块代码区**被编译、但零静态检查** ⇒ 没人知道 ⇒ 没人管。
+#   本波**只做「登记式」**：把「未受检文件」**显式登记**下来 ⇒
+#   差集 = tracked − 已覆盖 − 已登记 ⇒ **非空 ⇒ 红**
+#   ⇒ ⇒ **新增一个文件却没人管 ⇒ 立刻响**。
+# ★ **覆盖面从门禁脚本里读出来**（`tools/gates/scan-surface.txt` 的**锚点**
+#   机制：每条规则都带该门禁脚本里**逐字**存在的代码片段 ⇒ 每次运行都回读核对
+#   ⇒ 锚点对不上 ⇒ 判红 ⇒ **覆盖面不会悄悄失真**）。
+# ★ **刻意不**把 `bench/` ＋ `demo/` 拉进 lint/plancheck/depscan 的扫描面
+#   （那会立刻引爆一批存量违规 ⇒ 需要另一轮专门消化）。
+xn_add_gate(
+    NAME    coverage
+    SCRIPT  gates/coverage.py
+    TEST    xn_gate_coverage
+    ARGS    --root "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# ── GI 自测（鉴别力护栏）────────────────────────────────────────────────────
+xn_add_gate(
+    NAME    coverage_selftest
+    SCRIPT  gates/coverage.py
+    TEST    xn_gate_coverage_selftest
+    ARGS    --selftest)
+
+# ── GJ 台账引用体检门禁（存量基线 ＋ strict；W285）────────────────────────────
+# ★ 语义见文件头 rev5：**只对新增失效引用判红**；基线内的存量失效只打印
+#   （让人知道还欠多少）⇒ 门禁**不会**因为存量未清而恒红。
+# ★ **无条件注册**（**刻意**不设「基线存在才注册」的条件）⇒
+#   ① 本块**不**进 `tools/gates/gateitems-expect.txt` 的条件登记
+#      （那是对**条件注册**块的要求；`gateitems` 的判据①会核对本块在本次构型
+#      的 ctest 列表里**确实出现**）；
+#   ② 基线缺失时门禁**仍注册** ⇒ 以 rc=3 显式 SKIPPED 暴露，而不是静默消失
+#      （台账 6520：门禁「不见了」比「门禁红了」更危险）。
+xn_add_gate(
+    NAME    ledger_refs
+    SCRIPT  ledger_refs.py
+    TEST    xn_gate_ledger_refs
+    ARGS    --gate --root "${CMAKE_CURRENT_SOURCE_DIR}"
+            --gate-baseline "${CMAKE_CURRENT_SOURCE_DIR}/docs/LEDGER/ledger-refs-baseline.txt")
+
+# ── GJ 自测（鉴别力护栏）────────────────────────────────────────────────────
+# ★ 与 `contract_check` / `structfloat` 同理：只注册主判据的话，判据一旦退化成
+#   「什么都不报」，主判据恒绿 ⇒ 门禁**假绿** ⇒ 二者缺一不可。
+# ★ 本项**不需要**仓库内容（自测用合成正反例，在临时目录里跑）⇒
+#   **不放在**任何条件里。
+xn_add_gate(
+    NAME    ledger_refs_selftest
+    SCRIPT  ledger_refs.py
+    TEST    xn_gate_ledger_refs_selftest
+    ARGS    --gate-selftest)
+
+# ★ **两档退出码的第二档（环境 / 前置未就绪）**：rc=3 ⇒ ctest 显示 SKIPPED（非零）
+#   ⇒ **绝不静默假绿**（纪律③：`cmake/XNGates.cmake:8-9`）。
+# ★ 用 `if(TEST ...)` 包裹：工具脚本缺失时 `xn_add_gate` 会**不创建**该 ctest 项
+#   ⇒ 无条件 `set_tests_properties` 会让 configure 直接报错（把「工具缺失」变成
+#   configure 失败 ⇒ 反而掩盖真实原因）⇒ 这里必须先问 TEST 存不存在。
+if(TEST xn_gate_ledger_refs)
+    set_tests_properties(xn_gate_ledger_refs PROPERTIES SKIP_RETURN_CODE 3)
 endif()
 
 # ── 汇总未落地门禁 ──────────────────────────────────────────────────────────

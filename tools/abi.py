@@ -44,6 +44,16 @@ r"""============================================================================
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev3  **selftest 补漂移比对路径**（W262 门禁覆盖面审计）：
+ *                   既有 selftest 九条**全是解析判据**，**从不触碰漂移比对**
+ *                   （`_norm(base) != _norm(text)` ⇒ rc=1 那条路径）⇒ 比对一旦
+ *                   退化成"什么都不报"，**主判据恒绿且自测恒绿**（双绿洞）。
+ *                   ⇒ 补 **2 项**：① 合成两版快照（多一个枚举成员 + 多一个结构体
+ *                   字段）⇒ **必报漂移**（rc=1）且 diff 看得见新增项；② **阴性
+ *                   对照**：两份快照**只有 CRLF/LF 差异** ⇒ **不得**报漂移（rc=0）。
+ *                   自测走**真实 CLI 路径**（`main(--check)` → `_norm` 比对 → rc），
+ *                   基线写在**临时目录**，**不触碰真基线**。`main()` 增加可选
+ *                   `argv` 形参（与 ghostapi/structfloat 同形，**判据逻辑一字未改**）。
  *      2026-10-20  rev2  **三处判据缺口修复**（本脚本的 selftest **长期红着**
  *                   ⇒ 门禁的判据本身从没被钉住）：
  *                   ① **函数式宏的参数表要剥掉**：`#define NAME(a, b) body` 里
@@ -73,7 +83,7 @@ r"""============================================================================
  *                      ⇒ 基线须**重拍**（与 W64 改名 + D-116 新增符号**一并**重拍），
  *                      且该格式变化**已登记在案**（不是"用重拍把漂移洗掉"）。
  *      2026-10-13  rev1  初版（契约冻结期：G5 门禁落地）。基线入库
- *                   docs/ABI/XN_0.2.0-abi.txt，覆盖 13 个已冻结公共头。
+ *                   docs/ABI/XN_0.3.0-abi.txt，覆盖 13 个已冻结公共头。
  *                   相对 XK 同族工具的增补：① 函数宏体跨行完整入快照；
  *                   ② 不透明 typedef（`typedef struct XnArena XnArena;`）单列；
  *                   ③ 新增 TYPEDEF 节（别名→底层类型）以补四类契约的盲区。
@@ -85,16 +95,40 @@ r"""============================================================================
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
+import io
 import os
 import re
 import sys
+import tempfile
+from pathlib import Path
+from typing import Optional, Sequence
 
-# XN 当前无 XN_VERSION_* 宏（无统一 XN.h），故版本串默认取 0.2.0。
+# 版本串的**唯一事实源是 `CMakeLists.txt`**（`project(XN VERSION x.y.z)`）：
+# 门禁基线路径 `docs/ABI/XN_<version>-abi.txt` 本来就由 CMake 的 `XN_VERSION`
+# 拼出（`CMakeLists.txt` 的 `XN_ABI_BASELINE`）⇒ 工具侧若写死版本号，版本一递增
+# 就会让快照抬头出现一条无意义的噪声行 ⇒ ⇒ **派生，不写死**。
 # **刻意不做"扫描头文件猜版本"**：版本串只作为快照抬头的一部分参与 diff，
-# 猜错会让每次 diff 多一条无意义的噪声行；真正的版本事实源是 git tag
-# （`XN_<major>.<minor>.<patch>`，01 篇 §10），由 CMake 传入时以传入值为准。
-DEFAULT_VERSION = "0.2.0"
+# 猜错会让每次 diff 多一条无意义的噪声行；由 CMake 传入时以传入值为准。
+def _derive_version_from_cmake(repo_root: Optional[Path] = None) -> str:
+    """从 `CMakeLists.txt` 的 `project(XN VERSION x.y.z ...)` 派生版本串。
+
+    读不到时返回 "0.0.0"（**不猜**）⇒ 调用方可用 `--version` 显式覆盖。
+    """
+    root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
+    try:
+        text = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+    except OSError:
+        return "0.0.0"
+    mm = re.search(r"project\s*\(\s*XN\s+VERSION\s+([0-9]+)\.([0-9]+)\.([0-9]+)",
+                   text, re.S)
+    if not mm:
+        return "0.0.0"
+    return "%s.%s.%s" % mm.groups()
+
+
+DEFAULT_VERSION = _derive_version_from_cmake()
 
 # ── 正则：分头文件抓宏常量、枚举、结构体与函数签名 ────────────────────────────
 # 枚举值或宏常量：位标识符或枚举成员。**末尾同时接受逗号或行尾**——位标识符作枚举
@@ -442,6 +476,92 @@ def report_gaps(problems: list[str]) -> None:
         print(f"  {p}", file=sys.stderr)
 
 
+def _snapshot_of(root: Path) -> str:
+    """合成头树 → 快照文本（**走生产路径**：read_headers → collect → render）。
+
+    自测**不得**另写一份"简化比对"：自测里的简化逻辑退化了，生产判据照样绿。
+    """
+    paths = read_headers(str(root))
+    groups, problems = collect(paths)
+    if problems:
+        raise AssertionError(f"合成头树不应产生解析缺口：{problems}")
+    return render(groups, DEFAULT_VERSION, len(paths))
+
+
+def _run_check(root: Path, baseline: Path) -> tuple[int, str]:
+    """走**真实 CLI 路径**跑一次 `--check`（argparse → 读头 → 比对 → rc 判定）。
+
+    返回 (退出码, 合并后的 stdout/stderr)。**不触碰真基线**：基线写在临时目录。
+    """
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        rc = main(["--root", str(root), "--check", "--baseline", str(baseline)])
+    return rc, buf.getvalue()
+
+
+def _selftest_drift_group() -> list[str]:
+    """**漂移比对路径**的自测（W262 覆盖面审计）。
+
+    既有 selftest 九条**全是解析判据**，**从不触碰漂移比对** ⇒ 比对一旦退化成
+    "什么都不报"（`_norm(base) != _norm(text)` 恒假），主判据恒绿且自测恒绿
+    （**双绿**）。本组走**真实比对路径**（`main(--check)` → `_norm` 比对 → rc）：
+
+      ① **正例**：合成两版快照（多一个枚举成员 + 多一个结构体字段）⇒ **必报漂移**
+         （rc=1）且 diff 里**看得见**新增项；
+      ② **阴性对照**：两份快照**只有 CRLF/LF 差异** ⇒ **不得**报漂移（rc=0）——
+         行尾噪声不是 ABI 漂移（否则每次换行都要重拍基线）。
+
+    返回失败消息列表（空 = 全部命中预期）。
+    """
+    fails: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="xn_abi_selftest_") as td:
+        root = Path(td) / "tree"
+        inc = root / "include" / "XN"
+        inc.mkdir(parents=True)
+        hdr = inc / "T.h"
+        base_file = Path(td) / "baseline.txt"
+
+        base_hdr = ("#ifndef XN_T_H\n#define XN_T_H\n"
+                    "typedef enum XnSev {\n"
+                    "    XN_SEV_NONE = 0,\n"
+                    "} XnSev;\n"
+                    "typedef struct XnVec3 {\n"
+                    "    double x;\n"
+                    "} XnVec3;\n"
+                    "#endif\n")
+        new_hdr = base_hdr.replace(
+            "    XN_SEV_NONE = 0,\n",
+            "    XN_SEV_NONE = 0,\n    XN_SEV_NEW = 1,\n").replace(
+            "    double x;\n",
+            "    double x;\n    double y;\n")
+
+        # 基线 = v1 快照；当前 = v2 头 ⇒ v2 多一个枚举成员与一个结构体字段
+        hdr.write_text(base_hdr, encoding="utf-8")
+        base_file.write_text(_snapshot_of(root), encoding="utf-8")
+        hdr.write_text(new_hdr, encoding="utf-8")
+
+        rc, out = _run_check(root, base_file)
+        if rc != 1:
+            fails.append(f"① 枚举成员/结构体字段新增时漂移路径未判红（rc={rc}，"
+                         f"期望 1）")
+        if "ABI DRIFT DETECTED" not in out:
+            fails.append("① 漂移时未打印 'ABI DRIFT DETECTED'（比对路径没走到）")
+        if "XnSev.XN_SEV_NEW = 1" not in out:
+            fails.append("① 漂移 diff 里看不到新增的枚举成员（判据没咬住）")
+        if "double y" not in out:
+            fails.append("① 漂移 diff 里看不到新增的结构体字段（判据没咬住）")
+
+        # ② 阴性对照：内容完全相同，只有 CRLF/LF 差异 ⇒ 不得报漂移
+        base_file.write_bytes(_snapshot_of(root).replace("\n", "\r\n")
+                              .encode("utf-8"))
+        rc2, out2 = _run_check(root, base_file)
+        if rc2 != 0:
+            fails.append(f"② 仅 CRLF 差异时误报漂移（rc={rc2}，期望 0）")
+        if "ABI DRIFT DETECTED" in out2:
+            fails.append("② 仅 CRLF 差异时打印了漂移（_norm 的行尾归一失效）")
+    return fails
+
+
 def selftest() -> int:
     """解析判据自测（合成用例，不扫描代码树、不读写任何文件）。
 
@@ -507,13 +627,18 @@ def selftest() -> int:
     # ⑨ 无解析缺口
     want(not problems, f"合成用例不应产生解析缺口，实得 {problems}")
 
+    # ⑩ **漂移比对路径**（W262 覆盖面审计）：既有九条全是解析判据，从不触碰
+    #     比对 ⇒ 比对退化成"什么都不报"时主判据与自测一起恒绿（双绿）。
+    fails += _selftest_drift_group()
+
     if fails:
         print("selftest FAILED:")
         for f in fails:
             print(f"  {f}")
         return 1
     print("selftest OK: 枚举无尾逗号 / 函数宏续行 / 别名聚合体 / 不透明类型 / "
-          "函数指针 typedef / 注释剥离 / 哨兵排除 共 9 条判据全部命中预期")
+          "函数指针 typedef / 注释剥离 / 哨兵排除 共 9 条解析判据"
+          " + 漂移比对路径 2 项（真漂移必红 / 仅 CRLF 差异不红）全部命中预期")
     return 0
 
 
@@ -522,7 +647,7 @@ def _norm(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
-def main() -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         description="生成或校验 XN 公共头 ABI 快照（门禁 G5）")
     ap.add_argument("--root", default=".",
@@ -537,9 +662,9 @@ def main() -> int:
                     help=f"ABI 版本串（默认 {DEFAULT_VERSION}；"
                          "真实事实源是 git tag XN_<major>.<minor>.<patch>）")
     ap.add_argument("--selftest", action="store_true",
-                    help="只跑解析判据自测（合成正反例），"
-                         "不扫描代码树、不读基线、不写快照")
-    args = ap.parse_args()
+                    help="只跑判据自测（合成正反例，临时目录内进行）："
+                         "不扫描仓库、不读真基线、不写仓库任何文件")
+    args = ap.parse_args(argv)
 
     # 自测必须**在任何文件 IO 之前**短路：否则 --selftest 会顺带重写基线快照，
     # 破坏门禁语义（XK 同款教训）。

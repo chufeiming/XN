@@ -1,0 +1,59 @@
+# XN **静态门禁覆盖面**登记表（tools/gates/coverage.py 读取）
+#
+# ── 这份清单登记「每一道静态门禁到底扫哪些文件」───────────────────────────────
+#   ⚠️ **覆盖面必须从门禁脚本里读出来**，不许照抄任何人的清单（包括台账里的
+#     口头清单）⇒ ⇒ 故本清单的每条规则都带**锚点**：该门禁脚本里**逐字**存在的
+#     代码片段 ⇒ `coverage.py` 每次运行都**回读门禁脚本**核对锚点 ⇒
+#     **锚点对不上 ⇒ 判红**（「扫描面声明已与门禁脚本脱节」）⇒ ⇒ **覆盖面不会
+#     悄悄失真**。
+#   ★ 锚点写法：`;;` 分隔多个片段；**全部**片段都必须在脚本里出现。
+#
+# ── 格式（缺一即判红）───────────────────────────────────────────────────────
+#   SURFACE | <门禁名> | <脚本相对路径> | <锚点，;; 分隔> | <规则，; 分隔>
+#           | <理由> | <轮次> | <负责人>                                   （8 段）
+#   **一行一条，不得折行**。理由/轮次/负责人三项缺一即判红。
+#
+# ── 规则语法 ─────────────────────────────────────────────────────────────────
+#   dir:<目录>@<扩展名,...>  ⇒ 该目录**及其子目录**下的这些扩展名
+#   dir1:<目录>@<扩展名,...> ⇒ **仅该目录**（不含子目录）下的这些扩展名
+#   file:<仓库相对路径>      ⇒ 精确匹配这一个文件
+#
+# ── 覆盖面登记（8 道静态门禁；**逐条从脚本读出**，非照抄）────────────────────
+#   ① `lint`（`tools/lint.py:249` `source_files()`）：遍历 `include` / `src` /
+#      `tests` / `tools` 四个子树，收 `.h` / `.cpp`；**`tools` 子树额外**收 `.py`。
+#   ② `plancheck`（`tools/plancheck.py:530` `collect_sources()`）：遍历
+#      `include` / `src` / `tests` 收 `.h` / `.cpp`；**`tools` 只取顶层**
+#      （`os.listdir`，**不含** `tools/gates/` 等子目录）的 `.py`。
+#   ③ `depscan`（`tools/depscan.py:682` `iter_scanned()`）：`include/XN/**` 的
+#      `.h` ＋ `src/**` 的 `.cpp/.h/.hpp/.cxx/.cc`。
+#   ④ `abi`（`tools/abi.py:168`）：下探到 `include/XN` 后收全部 `.h`。
+#   ⑤ `ghostapi`（`tools/ghostapi.py:445` `collect()`）：`include/XN/**` 的 `.h`
+#      ＋ `src/**` 的 `.cpp`。
+#   ⑥ `deadopts`（`tools/deadopts.py:158/361`）：`include/XN/**` 的 `.h`
+#      ＋ `src/**` 的 `.cpp`。
+#   ⑦ `contract_check`（`tools/contract_check.py`）：`CMakeLists.txt` ＋
+#      `cmake/*.cmake`（构建期符号）＋ `include/**` 的 `.h`（守卫）＋
+#      `src/**` 的 `.h/.hpp/.cpp/.cxx`（私有符号）＋ `tests/Framework/**` 的
+#      `.h/.hpp/.cpp`（测试框架宏）＋ `txt/XN/**` 的 `.md`（文档引用）。
+#   ⑧ `structfloat`（`tools/structfloat.py:346` `collect()`）：`include/XN/**`
+#      的 `.h`。
+#   ⚠️ **`ncsyntax` 不在此表**：它是**产物**门禁（扫 `.nc`），不扫源码。
+#   ⚠️ **`benchgate` / `output_baseline` / `gatereg` 不在此表**：它们不判源码。
+#   ⚠️ **`ledger_refs` 不在此表**：它**已于 W285 注册为门禁**（`xn_gate_ledger_refs`
+#      ＋ `xn_gate_ledger_refs_selftest`），但它判的是**台账里的「文件:行号」
+#      引用**（设计资料的引用有效性），**不判源码** ⇒ 与 `contract_check` 的
+#      文档面不是同一类检查 ⇒ **不新增扫描面**。
+#      ⇒ 其读取对象**均已被覆盖或显式登记**，无新增差集：
+#      ① 台账本篇 `txt/XN/23_项目决策记录.md` ⇒ 已由 `contract_check` 的
+#         `dir:txt/XN@.md` 覆盖；
+#      ② 门禁基线 `docs/LEDGER/ledger-refs-baseline.txt` ⇒ 已显式登记在
+#         `tools/gates/uncovered-files.txt`（基线文件本身不需要再被静态检查）。
+#
+SURFACE | lint | tools/lint.py | for sub in ("include", "src", "tests", "tools"): ;; name.endswith((".h", ".cpp")) ;; sub == "tools" and name.endswith(".py") | dir:include@.h,.cpp;dir:src@.h,.cpp;dir:tests@.h,.cpp;dir:tools@.h,.cpp,.py | G3 静态检查（命名/裸分配/异常/行长/Doxygen 覆盖率）的受检面 | W272 | 工具组
+SURFACE | plancheck | tools/plancheck.py | for sub in ("include", "src", "tests"): ;; name.endswith((".h", ".cpp")) ;; if name.endswith(".py"): | dir:include@.h,.cpp;dir:src@.h,.cpp;dir:tests@.h,.cpp;dir1:tools@.py | G4 盒式头/扇出/include 守卫的受检面 | W272 | 工具组
+SURFACE | depscan | tools/depscan.py | inc = os.path.join(root, "include", "XN") ;; src = os.path.join(root, "src") ;; name.endswith((".cpp", ".h", ".hpp", ".cxx", ".cc")) | dir:include/XN@.h;dir:src@.cpp,.h,.hpp,.cxx,.cc | G4 依赖只向下的受检面 | W272 | 工具组
+SURFACE | abi | tools/abi.py | os.path.join(root, "include", "XN"), root ;; if not name.endswith(".h"): | dir:include/XN@.h | G5 ABI 快照冻结的受检面 | W272 | 工具组
+SURFACE | ghostapi | tools/ghostapi.py | inc = root / "include" / "XN" ;; src = root / "src" ;; inc.rglob("*.h") ;; src.rglob("*.cpp") | dir:include/XN@.h;dir:src@.cpp | 幽灵 API（公共头有声明、src 无实现）的受检面 | W272 | 工具组
+SURFACE | deadopts | tools/deadopts.py | inc = root / "include" / "XN" ;; src = root / "src" ;; inc.rglob("*.h") ;; src.rglob("*.cpp") | dir:include/XN@.h;dir:src@.cpp | 死选项（写了从不读的字段/形参）的受检面 | W272 | 工具组
+SURFACE | contract_check | tools/contract_check.py | cands = [root / "CMakeLists.txt"] ;; cmake_dir.glob("*.cmake") ;; base = root / "include" ;; base = root / "src" ;; base = root / "tests" / "Framework" ;; txt = root / "txt" / "XN" ;; p.suffix not in (".h", ".hpp", ".cpp", ".cxx") | file:CMakeLists.txt;dir:cmake@.cmake;dir:include@.h;dir:src@.h,.hpp,.cpp,.cxx;dir:tests/Framework@.h,.hpp,.cpp;dir:txt/XN@.md | GC 契约交叉校验（公共头 ↔ 文档的符号一致性）的受检面 | W272 | 工具组
+SURFACE | structfloat | tools/structfloat.py | inc = root / "include" / "XN" ;; inc.rglob("*.h") | dir:include/XN@.h | GD 结构体承载浮点的入参审计的受检面 | W272 | 工具组

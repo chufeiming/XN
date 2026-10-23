@@ -1,0 +1,36 @@
+# XN 门禁**条件注册**登记表（tools/gates/gateitems.py 读取）
+#
+# ── 这份清单登记「哪些门禁是**条件注册**的、它们的注册条件是什么」────────────
+#   台账纪律 6520：「**门禁『不见了』比『门禁红了』更危险**」；
+#   台账纪律 6521：「必须显式核对测试清单（`ctest -N`），不能只看『全绿』」。
+#   ⇒ `tools/gates/gatereg.py` 只核「`xn_add_gate(` **注册块**存在」
+#     （**源码级**）；**本清单**核「**本次构型**真的产出了对应的 ctest 项」
+#     （**构型级**）⇒ 两层合起来才不留「门禁静默消失」那条洞。
+#   ⚠️ **条件块不登记 ⇒ 判红**（它的注册与否就没人核对了）。
+#
+# ── 格式（缺一即判红；与 gatereg-expect.txt 同形："裸条目进不来"）──────────────
+#   COND | <TEST 名> | <原子式，逗号分隔> | <理由> | <轮次> | <负责人>   （6 段）
+#   **一行一条，不得折行**。理由/轮次/负责人三项缺一即判红。
+#
+# ── 原子式语法（**与 CMake 源条件一一对应**）────────────────────────────────
+#   baseline:<仓库相对路径>  ⇒ 该文件存在
+#   build_type:<构型名>      ⇒ 本次构型的 `CMAKE_BUILD_TYPE`（小写）等于它
+#   target:<目标名>           ⇒ 本次构型里该目标存在（`CMakeFiles/<名>.dir` 在）
+#   ⚠️ **多个原子式 ⇒ 与**（与源条件里的 `AND` 一一对应）。
+#   ⚠️ 每个原子式都必须在 `cmake/XNGates.cmake` 的**源条件**（变量展开后）里
+#      找得到对应物 ⇒ 登记表一旦过期 ⇒ **判红**（不许悄悄过期）。
+#   ⚠️ 源条件里若出现本工具**不支持**的语法 ⇒ 判红（「不许猜」）⇒ 请把该条件
+#      改写成上面三种原子式的组合。
+#
+# ── 条件注册块清单（3 条；与 `cmake/XNGates.cmake` 的 `if(...)` 块一一对应）──
+#
+#   ① `abi`：`if(NOT EXISTS "${XN_ABI_BASELINE}")` 的 **else 分支** ⇒ 注册条件
+#      是「ABI 基线**存在**」⇒ 原子式 `baseline:docs/ABI/XN_0.3.0-abi.txt`。
+#   ② `benchgate`：`if(XN_BUILD_TYPE_LOWER STREQUAL "release" AND
+#      EXISTS "${XN_BENCH_BASELINE}" AND TARGET xn_bench)` ⇒ **三者同时成立**
+#      才注册 ⇒ 三个原子式。
+#   ③ `output_baseline`：`if(TARGET xn_demo)` ⇒ demo 目标存在才注册。
+#
+COND | xn_gate_abi | baseline:docs/ABI/XN_0.3.0-abi.txt | G5：ABI 基线存在才注册（源：`if(NOT EXISTS "${XN_ABI_BASELINE}")` 的 else 分支） | W272 | 工具组
+COND | xn_gate_bench | build_type:release,target:xn_bench,baseline:docs/BENCH/baseline-medium.json | G6：release 构型 ＋ 性能基线存在 ＋ bench 目标存在，三者同时成立才注册 | W272 | 工具组
+COND | xn_gate_output_baseline | target:xn_demo | GF：demo 目标存在才注册 | W272 | 工具组

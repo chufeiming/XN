@@ -28,7 +28,8 @@
  *      ① `XnOperation_Generate`：**L5 → L6 是向上依赖**（`00 篇` §3：依赖只
  *         向下），本层**不得**直接调用 `XN/Strategy/Strategy.h` 的
  *         `XnStrategy_Run`；而"策略注册表 → 分派"的**回调机制**在冻结契约中
- *         没有给出（`Setup.h:311-314` 只说"靠 `op->strategy` 分派"）⇒
+ *         没有给出（`Setup.h:408-409` 只说"靠 `op->strategy` 分派"；同处
+ *         `Setup.h:410-420` 已如实登记本入口**整体降级**）⇒
  *         本入口整体降级 `XN_NOT_IMPLEMENTED`。**参数校验已真实实现。**
  *         ⚠️ **rev4（2026-10-23，文档事实订正，D-261）**：本段原写「L6 的
  *         `XnStrategy_Run` 本身亦尚无实现 ⇒ 本入口整体降级」⇒ **该陈述已过期**：
@@ -127,6 +128,19 @@
  *  线程:   partition-confined（实体表不做内部加锁；调用线程须已绑定分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev7  W299：**订正"L6 唯一入口"承诺的事实描述**（纯注释、
+ *                    零 ABI、零行为改动）——① 公共头 `XN/Setup/Setup.h` 的
+ *                    `XnOperation_Generate` @note 原写"等高/平行/流线/区域清除/
+ *                    侧铣/5 轴等**全部**共用本入口，靠 `op->strategy` 分派"
+ *                    ⇒ **该承诺为假**（本入口**整体降级 `XN_NOT_IMPLEMENTED`**，
+ *                    末行即 `return XN_NOT_IMPLEMENTED;`）⇒ 已改为事实描述，
+ *                    并**补齐缺失的 @retval**（`XN_NOT_IMPLEMENTED` /
+ *                    `XN_WRONG_PARTITION` / `XN_STALE_HANDLE`——三者均为本实现
+ *                    **实际返回**的码，此前未列）。② **订正本文件两处失效的
+ *                    行号引用**：`Setup.h:311-314` 指向的是
+ *                    `XnOperation_SetEnabled` 的 rev3 注记（**与 L6 唯一入口
+ *                    无关**），真实位置是 `Setup.h:408-409`（唯一形态注记）与
+ *                    `Setup.h:410-420`（实现状态注记）⇒ 两处均已改指。
  *      2026-10-23  rev6  W269（文档事实订正，D-261）：订正文件头说明段 ① 与
  *                    `XnOperation_Generate` 上方注释里「`XnStrategy_Run` 尚无
  *                    实现」的过期陈述 ⇒ L6 统一入口已实现（2026-10-19 rev1 起）；
@@ -926,8 +940,9 @@ XnStatus XnOperation_Create(int32_t part, XnHandle group, const XnOperation* op,
 
 // ── 生成一条 Operation 的刀路 ──────────────────────────────────────────────
 //
-// **降级点**：`XN/Setup/Setup.h:311-314` 说"全部策略共用本入口，靠
-// `op->strategy` 分派"，但**分派机制本身没有冻结**：L6 的统一入口
+// **降级点**：`XN/Setup/Setup.h:408-409` 说"全部策略共用本入口，靠
+// `op->strategy` 分派"（同处 `:410-420` 已如实登记本入口**整体降级**），
+// 但**分派机制本身没有冻结**：L6 的统一入口
 // `XnStrategy_Run` 属 `XN/Strategy/Strategy.h`（L6），而 **L5 → L6 是向上
 // 依赖**（`00 篇` §3：依赖只向下），本层**不得**直接调用它；"策略注册表 →
 // 分派"的回调机制在已冻结的公共头里没有给出。

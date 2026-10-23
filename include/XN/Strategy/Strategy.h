@@ -32,6 +32,16 @@
  *  线程:   ctx-confined（注册须在引擎初始化期完成，运行期只读）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev3  W299：**把 `XnStrategy_Run` 的非有限浮点承诺收紧到事实**
+ *                    （纯注释，零 ABI）——承诺**成立**（逐族实测：`common` 的
+ *                    三个 double 由统一入口的 `sValidateCommon` 覆盖；11 个
+ *                    内建族各在 `sValidateOpts` 里逐字段 `isfinite`，覆盖其
+ *                    opts 的**全部** double 字段 ⇒ 端到端仍是 `XN_BAD_PARAM`）
+ *                    ⇒ 但**校验落点必须写明**：`common` 由统一入口自审，
+ *                    **族选项由族入口自审、统一入口不代劳**（它只校验族选项的
+ *                    `structSize`）⇒ @retval 与 @note 均已按此收紧；另**如实
+ *                    登记**"失败时 `*out` 逐字节未改写"当前**属空洞成立**
+ *                    （11 族皆诚实桩 ⇒ 从不写 `*out` ⇒ 无出参可被改写）。
  *      2026-10-20  rev2  W58：补**非有限浮点入参的拒绝契约**（纯注释，零 ABI）——
  *                    `XnStrategy_Register` 拒非有限的参数表边界/默认值；
  *                    `XnStrategy_Run` 拒 `common` 与族选项的非有限浮点字段
@@ -176,7 +186,11 @@ XnStatus XnStrategy_Find(const char* key, XnHandle* out);
  * @param[out]    out   接收刀路（借用视图，随 Arena 生命周期）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 与策略 `optsSize` 不符，
- *         **或 `common` / 族选项的任一浮点字段非有限**（NaN / ±Inf）。
+ *         **或 `common` 的三个浮点字段（`chordTol` / `stepover` / `safeZ`）
+ *         非有限**（NaN / ±Inf）——**这一段由本入口自己审**；
+ *         **族选项的浮点字段非有限同样返回本码**，但**由族入口自审**
+ *         （各族的 `sValidateOpts`；平行/清根两族另有前置核对 `CheckPre`）
+ *         ⇒ 本入口**不代劳**族选项的浮点校验（它只校验族选项的 `structSize`）。
  * @retval XN_STRAT_EMPTY_REGION 加工区域为空。
  * @retval XN_STRAT_UNREACHABLE 区域不可达（刀具过小/余量不足/夹具阻挡）。
  * @retval XN_STRAT_TOL_NOT_MET  离散公差严于几何能力。
@@ -187,6 +201,15 @@ XnStatus XnStrategy_Find(const char* key, XnHandle* out);
  * @note **非有限浮点入参一律拒绝**（D-94 第三类浮点入参）：`common` 的
  *       `chordTol` / `stepover` / `safeZ` 与族选项的全部浮点字段，任一为
  *       NaN / ±Inf ⇒ `XN_BAD_PARAM`，且**失败时 `*out` 逐字节未改写**。
+ *       **校验落点（rev3 订正，W299 逐族实测）**——"拒绝"成立，但**两段的
+ *       落点不同**：① `common` 由**本入口**审（`sValidateCommon`，
+ *       `src/Strategy/Strategy.cpp`；`chordTol` / `stepover` 还须 `> 0`，
+ *       `passes` 须 `>= 1`）；② **族选项的浮点字段由族入口自审**（11 个内建
+ *       族各在 `sValidateOpts` 里逐字段 `isfinite`，覆盖其 opts 的**全部**
+ *       double 字段）⇒ **本入口分派前只校验族选项的 `structSize`**（布局自证）。
+ *       ⚠️ **"失败时 `*out` 逐字节未改写"当前属空洞成立**：11 个内建族
+ *       **全是诚实桩**（几何未接入 ⇒ 族入口返回 `XN_NOT_IMPLEMENTED`，
+ *       且**从不写** `*out`）⇒ 还没有族会写出参可被改写。
  *       理由：NaN 与任何值比较**恒为 false** ⇒ NaN 穿过所有 `> tol` 类判据 ⇒
  *       **判据静默失效**（离散步长 / 抬刀高度判据失效能产出自交刀路）；
  *       `+Inf` 则穿得过 `!(x > 0.0)` 这类判据。**不夹值、不换缺省**。

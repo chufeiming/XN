@@ -50,6 +50,18 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev8  W299：**订正 `XnOperation_Generate` 的"L6 唯一入口"承诺为
+ *                   事实**（纯注释，零 ABI）——原 @note 写"等高/平行/流线/区域清除/
+ *                   侧铣/5 轴等**全部**共用本入口，靠 `op->strategy` 分派"
+ *                   ⇒ **该承诺为假**：本入口**整体降级 `XN_NOT_IMPLEMENTED`**
+ *                   （`src/Setup/Setup.cpp` 的 `XnOperation_Generate` 末行）
+ *                   ⇒ **没有任何一族**能从本入口产出刀路。**降级的真实理由不是
+ *                   "L6 未实现"**（`XnStrategy_Run` 已完整实现）**而是"L5 → L6
+ *                   的分派机制未冻结"**（L5 → L6 是向上依赖，违反"依赖只向下"）
+ *                   ⇒ 分派落在 L11（台账 D-261 ③②）。⇒ @note 改为事实描述，并
+ *                   **补齐缺失的 @retval**（`XN_NOT_IMPLEMENTED` /
+ *                   `XN_WRONG_PARTITION` / `XN_STALE_HANDLE`——三者均为实现
+ *                   **实际返回**的码，此前未列；17 篇 §3.1 的两段式失败契约）。
  *      2026-10-22  rev7  W199：**`XnStock` / `XnStockType` 的值定义下沉到 L4**
  *                   `XN/GeomPrep/Stock.h`（毛坯的**值类型**与毛坯的**算法**
  *                   同层）⇒ 本头改为 include 它（L5 → L4 **向下**，合法）⇒
@@ -386,12 +398,26 @@ XnStatus XnOperation_Create(int32_t part, XnHandle group, const XnOperation* op,
  * @param[out]    out   接收刀路（借用视图，随 Arena 生命周期）。
  * @param[in,out] stock 残料模型（可空；非空时按预测结果就地更新）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法。
- * @retval XN_STRAT_EMPTY_REGION 加工区域为空（无材料可去除）。
- * @retval XN_STRAT_TOL_NOT_MET  离散公差严于几何能力。
- * @note **这是 L6 策略族对上层暴露的唯一形态**：等高/平行/流线/区域清除/
- *       侧铣/5 轴等**全部**共用本入口，靠 `op->strategy` 分派。调用方不需要
- *       为每种策略写一次调用，编译期也不会因新增策略而改签名（ADR-2 收益）。
+ * @retval XN_BAD_PARAM 参数非法（`part` 为负 / `arena` 或 `out` 为空）。
+ * @retval XN_WRONG_PARTITION 线程未绑定分区，或绑定的分区与 `part` 不符。
+ * @retval XN_STALE_HANDLE 工序句柄悬空，或不是 Operation 类实体。
+ * @retval XN_NOT_IMPLEMENTED **当前实现整体降级**（见下方 @note）：L5 → L6
+ *         的分派机制未冻结 ⇒ 本入口**尚不能**按 `op->strategy` 分派。
+ * @retval XN_STRAT_EMPTY_REGION 加工区域为空（无材料可去除）。**解冻后才可达**。
+ * @retval XN_STRAT_TOL_NOT_MET  离散公差严于几何能力。**解冻后才可达**。
+ * @note **这是 L6 策略族对上层暴露的唯一形态**（**签名层面**：调用方不需要
+ *       为每种策略写一次调用，编译期也不会因新增策略而改签名 —— ADR-2 收益）。
+ * @note ⚠️ **当前实现状态（rev8 订正，W299 实测）——"共用本入口、靠
+ *       `op->strategy` 分派"目前**尚未发生**：本入口**整体降级**
+ *       `XN_NOT_IMPLEMENTED`（`src/Setup/Setup.cpp` 的 `XnOperation_Generate`
+ *       末行）⇒ 等高/平行/流线/区域清除/侧铣/5 轴等**没有任何一族**能从
+ *       本入口产出刀路。**降级的真实理由不是"L6 未实现"**——L6 的统一入口
+ *       `XnStrategy_Run` **已完整实现**（`src/Strategy/Strategy.cpp`）——而是
+ *       **"L5 → L6 的分派机制未冻结"**（L5 → L6 是**向上依赖**，违反"依赖只
+ *       向下"）⇒ 分派落在 **L11**（台账 D-261 ③②）。
+ *       **已真实实现的部分**：参数校验（分区号、工序句柄、Arena 与刀路出参
+ *       非空）⇒ 相应失败返回 `XN_BAD_PARAM` / `XN_STALE_HANDLE` /
+ *       `XN_WRONG_PARTITION`。
  */
 XnStatus XnOperation_Generate(int32_t part, XnHandle op, XnArena* arena,
                               XnToolpath** out, XnStockModel* stock);

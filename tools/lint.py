@@ -56,6 +56,16 @@
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev4  **selftest 覆盖面补 L001 / L002**（W262 门禁覆盖面审计）：
+ *                   既有 selftest 只覆盖 L003/L004/L005/L010/L013 共 5 条规则，
+ *                   **L001（include 白名单 + 层升序）与 L002（命名 + 成员 `///<`）
+ *                   零覆盖** ⇒ 这两条规则的判据一旦退化成"什么都不报"，主判据恒绿
+ *                   且配套自测也恒绿（**双绿**）——正是 D-169 ④ 当初修
+ *                   `contract_check` 的全部动机，在本工具上原样开着。
+ *                   ⇒ 本轮补 **8 组**正反例（L001 四组 + L002 四组），**一律调用
+ *                   **生产判据函数**（`check_includes` / `check_naming`）——自测里
+ *                   另写一份"简化判据"等于自测自己的副本 ⇒ 判据退化时自测照样绿。
+ *                   **主判据逻辑一字未改**（本轮只加 selftest 组）。
  *      2026-10-13  rev1  初版（契约冻结期：G3 静态门禁落地）。实现
  *                   L001 头包含 hygiene（白名单 + 层升序）/ L002 命名 /
  *                   L003 行宽 / L004 裸分配 / L005 异常与 RTTI /
@@ -651,11 +661,57 @@ def selftest() -> int:
         chk("L013 CMake 里没有的仍必判红",
             check_dangling_refs("a.cpp", "// 见 `XN_NOT_A_MACRO`\n", bsyms), 1)
 
+    # ── L001：头包含 hygiene（白名单 + 层升序）────────────────────────────────
+    # ⚠️ **必须调用生产判据 `check_includes`**：自测里另写一份"简化判据"等于自测
+    # 自己的副本 ⇒ 生产判据退化成"什么都不报"时自测照样绿（**双绿**洞）。
+    # 合成样本按 depscan 的真值表构造：`XN/<层>/<头>.h`；层号 Core=0 / Math=1
+    # （层升序 ⇒ **低层在前**）。XK 引用归 depscan D001 ⇒ 本规则**不得**判红。
+    chk("L001 include 路径不在白名单必判红",
+        check_includes("a.h", '#include "Vendor/ThirdParty.h"\n'), 1)
+    chk("L001 include 层序倒置必判红",
+        check_includes("a.h",
+                       '#include "XN/Math/Vec3.h"\n'
+                       '#include "XN/Core/Status.h"\n'), 1)
+    chk_clean("L001 层升序合规不得判红",
+              check_includes("a.h",
+                             '#include "XN/Core/Status.h"\n'
+                             '#include "XN/Math/Vec3.h"\n'))
+    chk_clean("L001 XK 引用不由本规则判红（depscan D001 负责）",
+              check_includes("a.h", '#include "XK/Geom/Poly.h"\n'))
+
+    # ── L002：命名（类型前缀 / 成员 `///<` / 宏前缀）─────────────────────────
+    # ⚠️ 同上：**必须**调用生产判据 `check_naming`，且**两套文本各司其职**——
+    # 前缀检查跑在**去注释**文本上，成员 `///<` 检查跑在**原文**上（判据内部
+    # 的分工，见 `check_naming` 的 docstring）。
+    l002_bad = ("typedef int32_t Status;\n"
+                "typedef struct XnThing {\n"
+                "    double a;\n"
+                "} XnThing;\n"
+                "#define BAD_MACRO 1\n")
+    l002_good = ("typedef int32_t XnStatus;\n"
+                 "typedef struct XnThing {\n"
+                 "    double a;  ///< 字段说明\n"
+                 "} XnThing;\n"
+                 "#define XN_GOOD_MACRO 1\n")
+    l002_got_bad = check_naming("a.h", l002_bad,
+                                strip_comments_and_strings(l002_bad))
+    l002_got_good = check_naming("a.h", l002_good,
+                                 strip_comments_and_strings(l002_good))
+    chk("L002 类型缺 `Xn` 前缀必判红",
+        [m for m in l002_got_bad if "缺 `Xn` 前缀" in m], 1)
+    chk("L002 成员缺尾随 `///<` 必判红",
+        [m for m in l002_got_bad if "缺尾随" in m], 1)
+    chk("L002 宏缺 `XN_` 前缀必判红",
+        [m for m in l002_got_bad if "缺 `XN_` 前缀" in m], 1)
+    chk_clean("L002 合规样本不得判红", l002_got_good)
+
     if bad:
         print(f"selftest FAILED: {bad} 条判据未达预期")
         return 1
-    print("selftest OK: L003/L004/L005/L010/L013 共 13 组正反例全部命中预期"
-          "（注释剥离 / operator new 豁免 / void 返回免 @return / 通配引用跳过）")
+    print("selftest OK: L003/L004/L005/L010/L013 共 13 组正反例 + "
+          "L001/L002 新增 8 组正反例（共 21 组）全部命中预期"
+          "（注释剥离 / operator new 豁免 / void 返回免 @return / 通配引用跳过 / "
+          "include 白名单与层升序 / 命名与成员 ///< ）")
     return 0
 
 

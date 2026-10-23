@@ -1,0 +1,36 @@
+# XN 输出基线（XK=ON 档 / W256）——「逐字节不变」类断言的机器检查
+#
+# ── 格式（7 段，缺一即判红；与 tools/deadopts-bless.txt 同形）───────────────
+#   OUTPUT | <对象> | <sha256> | <字节数> | <理由> | <轮次> | <负责人>
+#   <对象> := demo_stdout | nc:<filename>
+#   <sha256> := **归一化后**内容的 sha256（归一化规则见 tools/gates/output_baseline.py
+#               顶部「归一化规则」一节，共 5 条：N1..N5）
+#   <字节数> := **归一化后**的字节数
+#
+# ── 本档是什么 ───────────────────────────────────────────────────────────────
+#   XK=OFF 档（`output-baseline.txt`）采自**不链接几何内核**的构型；XK=ON 构型里
+#   demo **真的**跑起毛坯实体/残料模型/材料核算/过切校核 ⇒ stdout **合法地**
+#   多出内容 ⇒ 两档**不可共用**一份基线 ⇒ 故**分档登记**。
+#   ★ **几何内核来源登记**：各条目的「理由」段写明采基线时的 XK 版本与 commit id
+#     ⇒ 日后 stdout 漂移时**能判断漂移来源**（是 XK 变了，还是 XN 自己变了）。
+#   ★ **构型自检**：门禁运行时用 demo stdout 的 XK=OFF 真标记核对二进制的
+#     **实际**构型 ⇒ 拿 XK=OFF 的二进制来比本档 ⇒ **判红**（不会假绿）。
+#
+# ── 采集命令（机器生成，不手写）──────────────────────────────────────────────
+#   python3 tools/gates/output_baseline.py --demo <builddir>/bin/xn_demo \
+#       --config xk-on --write-baseline tools/gates/output-baseline-xk-on.txt
+#   ⇒ 该命令跑 xn_demo **两遍**（cwd = 系统临时目录 ⇒ 不改源码树），把 stdout 与
+#     `artifacts/nc/*.nc` 逐个归一化后取 sha256 写入本文件。
+#
+# ── 纪律 ─────────────────────────────────────────────────────────────────────
+#   ① **改基线必须同时改代码**（或说明为何改）：本文件是「行为保持型优化」的
+#      **唯一硬证据** ⇒ 随手改基线 = 亲手拆掉证据。
+#   ② **产物集合变化（多/少一个 .nc）即判红** ⇒ 那是**行为变化**，须显式重采。
+#   ③ 本文件**只由工具写出**，不手改。
+#   ④ **换 XK 版本必须重采本档**（并在「理由」段更新 XK 版本与 commit id）——
+#      否则几何侧的行为变化会被当成「XN 自己变了」。
+
+OUTPUT | demo_stdout | f4ad0ed975055e0c9dbfd5d4381d2bc7d58f80f0100ae9e7f4a43ac23aec70f1 | 11665 | demo 端到端 stdout（XK=ON 构型档；台账「逐字节不变」断言的判据对象）；几何内核来源 XK 0.12.0 commit 5802c0be43131d531ae13839f05098651fbcdab2 | W256 | 工具组
+OUTPUT | nc:xn_demo_full.nc | 798c2680a05abd30159862425e0178efc6546f9c0831f5aecbe6f9e2e8afb0f5 | 502 | demo 产出的 NC 程序（XK=ON 构型档；G8 的被测对象）；几何内核来源 XK 0.12.0 commit 5802c0be43131d531ae13839f05098651fbcdab2 | W256 | 工具组
+OUTPUT | nc:xn_demo_modal.nc | f1fd14876bb1088901309c28f000bacb7c66866a2c0266408abb309b94e3dfaf | 339 | demo 产出的 NC 程序（XK=ON 构型档；G8 的被测对象）；几何内核来源 XK 0.12.0 commit 5802c0be43131d531ae13839f05098651fbcdab2 | W256 | 工具组
+OUTPUT | nc:xn_demo_multistation.nc | afa19ffc7acfd14245b2ab19dc2053b4054cbce1b418f2739788a0a1b81a595d | 184 | demo 产出的 NC 程序（XK=ON 构型档；G8 的被测对象）；几何内核来源 XK 0.12.0 commit 5802c0be43131d531ae13839f05098651fbcdab2 | W256 | 工具组

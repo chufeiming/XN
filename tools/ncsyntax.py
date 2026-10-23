@@ -39,15 +39,37 @@
  *      注释；③ 标准化数值书写。归一化后的事件序列逐项相等即等价；不等价
  *      报**首个差异块**（含两侧行号与差异内容）。
  *------------------------------------------------------------------------------
- *  依赖:   Python 3.8+（仅标准库 argparse/json/os/re/sys/pathlib）
+ *  依赖:   Python 3.8+（仅标准库 argparse/json/os/re/shutil/subprocess/sys/pathlib）
  *  导出:   CLI：ncsyntax.py <file.nc>
  *          CLI：ncsyntax.py --compare <a.nc> <b.nc>
  *          CLI：ncsyntax.py --root <源码根>   （树内 NC 产物全量校验）
+ *          CLI：ncsyntax.py --root <源码根> --demo <xn_demo 二进制>
+ *                （**自己拿产物**：在仓库外的临时目录里跑一遍 demo ⇒ 产物落在
+ *                 `<临时目录>/artifacts/nc/` ⇒ 不依赖仓内残留）
+ *          CLI：ncsyntax.py --root <源码根> --nc-dir <产物目录>（CI 预产产物时用）
  *  不变量: 错误码只追加不改值；同一文件内输出顺序按行号升序；
- *          --root 模式先跑合成样例自测（自测不过 ⇒ 门禁判红，工具坏了就得红）
+ *          --root 模式先跑合成样例自测（自测不过 ⇒ 门禁判红，工具坏了就得红）；
+ *          **「本次校验 0 个产物」⇒ 退出码 3（非零）**，绝不静默绿（rev4）
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev4  （W272）**堵「0 产物 ⇒ 静默绿」**（洞①）：
+ *                   ① **产物来源接上**：`--demo <xn_demo 二进制>` ⇒ 本工具在
+ *                      **仓库外**的临时目录里跑一遍 demo ⇒ demo 的
+ *                      `FindRepoRoot()` 找不到仓库根 ⇒ 产物落在
+ *                      `<临时目录>/artifacts/nc/` ⇒ **本门禁自己拿到产物**，
+ *                      不再依赖仓内残留（`artifacts/` 被 `.gitignore:50` 排除、
+ *                      **不入库** ⇒ 新克隆上仓内**本来就没有**产物）。
+ *                      另加 `--nc-dir <产物目录>`（CI 预先产好产物时直接指路）。
+ *                   ② **判定语义**（纪律③，`cmake/XNGates.cmake:8-9`）：
+ *                      产物存在且校验通过 ⇒ 绿（并**逐个列出被校验的文件名**）；
+ *                      产物**取不到** ⇒ **退出码 3（非零）**，消息明写
+ *                      「产物生成步骤未接入/失败 ⇒ 本门禁本次未生效」。
+ *                      ⚠️ **绝不**出现「0 产物 ⇒ rc=0」。
+ *                   ③ **判据一字未改**：解析逻辑、错误码、扫描范围规则全部不动；
+ *                      改变的只是**产物从哪来**与**0 产物时的退出码**。
+ *                   ④ **三个来源取并集**：产物目录 ／ 产物生成 ／ 树扫描 ⇒
+ *                      比 rev3 的覆盖面**只增不减**（不回归）。
  *      2026-10-21  rev3  **让「真被扫到」自带证据 ＋ 订正自测计数**（W195 落地后由
  *                   负责人补；**判据一字未改**）：
  *                   ① **绿路径也逐个列出产物文件名** ⇒ 此前只有**有违规**时才打印
@@ -84,9 +106,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -712,6 +738,127 @@ def find_nc_files(root: Path) -> List[Path]:
     return sorted(set(out))
 
 
+# ── 产物获取（rev4 / W272：堵「0 产物 ⇒ 静默绿」）────────────────────────────
+#: **产物不可得**时的退出码（与 1＝「有违规」区分开）。
+#: 纪律③（`cmake/XNGates.cmake:8-9` 原文）：「任何"因为环境不具备而跳过"必须
+#: **显式 SKIPPED(非零)**，绝不静默通过」。
+RC_NO_ARTIFACT = 3
+
+#: 产物来源标签（绿路径逐条打印 ⇒ 「真被扫到」的证据自带在输出里）。
+SRC_TREE = "树扫描"
+SRC_NCDIR = "产物目录"
+SRC_DEMO = "产物生成"
+
+#: 一条产物：`(来源标签, 显示名, 绝对路径)`。
+Artifact = Tuple[str, str, Path]
+
+
+def _make_workdir_outside(root: Path) -> Path:
+    """造一个**在仓库外**的临时工作目录（demo 往里写产物）。
+
+    ⚠️ **为什么必须在仓库外**：真实 demo 的 `FindRepoRoot()` 从**当前工作目录**
+    向上找仓库根（三个标记：`CMakeLists.txt` ＋ `include/XN` ＋ `tools/ncsyntax.py`）
+    ⇒ 若工作目录在仓库内 ⇒ 产物被写回 `<仓库根>/artifacts/nc/` ⇒ 门禁会
+    **污染源码树**；且**判据对象**会随「谁跑的门禁」而变 ⇒ 不可复现。
+    """
+    tried: List[Path] = []
+    try:
+        tried.append(Path(tempfile.mkdtemp(prefix="xn_nc_art_")))
+    except OSError:
+        pass
+    try:
+        tried.append(Path(tempfile.mkdtemp(prefix="xn_nc_art_", dir="/tmp")))
+    except OSError:
+        pass
+    for cand in tried:
+        try:
+            cand.resolve().relative_to(root.resolve())
+        except ValueError:
+            return cand                       # 确认在仓库外 ⇒ 采用
+        shutil.rmtree(cand, ignore_errors=True)
+    raise RuntimeError("无法在**仓库外**造出临时工作目录（TMPDIR 落在仓库内？）"
+                       "⇒ demo 会把产物写回源码树 ⇒ 拒绝执行")
+
+
+def _run_demo_for_artifacts(demo: Path, root: Path) -> Tuple[List[Artifact], List[str], List[Path]]:
+    """在**仓库外**的临时目录里跑一遍 demo ⇒ (产物, 错误, 待清理目录)。
+
+    ★ 真实 demo 的落盘逻辑（`demo/xn_demo.cpp:288-296`）：`FindRepoRoot()` 找不到
+    仓库根 ⇒ 产物落在 `<当前工作目录>/artifacts/nc/` ⇒ 故**工作目录即产物目录**。
+    """
+    errors: List[str] = []
+    if not demo.is_file():
+        return [], [f"demo 二进制不存在：`{demo.as_posix()}` ⇒ 产物生成步骤未接入"], []
+    try:
+        work = _make_workdir_outside(root)
+    except RuntimeError as exc:
+        return [], [str(exc)], []
+    try:
+        proc = subprocess.run([str(demo)], cwd=str(work), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, check=False, timeout=600)
+    except OSError as exc:
+        shutil.rmtree(work, ignore_errors=True)
+        return [], [f"demo 启动失败：{exc} ⇒ 产物生成步骤失败"], []
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(work, ignore_errors=True)
+        return [], ["demo 运行超时（>600 s）⇒ 产物生成步骤失败"], []
+    nc_dir = work / "artifacts" / "nc"
+    files: List[Path] = []
+    if nc_dir.is_dir():
+        files = sorted(p for p in nc_dir.iterdir()
+                       if p.is_file() and p.name.endswith(".nc"))
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace")[:200]
+        shutil.rmtree(work, ignore_errors=True)
+        return [], [f"demo 返回 rc={proc.returncode} ⇒ 产物生成失败"
+                    f"（stderr 前 200 字：{err}）"], []
+    if not files:
+        shutil.rmtree(work, ignore_errors=True)
+        return [], ["demo 未产出任何 `.nc` 产物（期望 `<临时目录>/artifacts/nc/*.nc`）"
+                    "⇒ 产物生成步骤未产出产物"], []
+    items: List[Artifact] = [(SRC_DEMO, f"artifacts/nc/{p.name}", p) for p in files]
+    return items, errors, [work]
+
+
+def collect_artifacts(root: Path, demo: Optional[Path] = None,
+                      nc_dir: Optional[Path] = None
+                      ) -> Tuple[List[Artifact], List[str], List[Path]]:
+    """收集待校验的 NC 产物 ⇒ (产物列表, 错误列表, 待清理的临时目录)。
+
+    **三个来源取并集**（任一来源出错 ⇒ 记入错误列表 ⇒ 调用方判红）：
+      ① **产物目录**（`--nc-dir`）：CI 预先产好产物时直接指路。
+      ② **产物生成**（`--demo`）：在仓库外的临时目录里跑一遍 demo ⇒ 自己拿产物。
+      ③ **树扫描**（`--root`）：源码树内的 NC 产物（rev3 的历史行为，保持不变）。
+    ⚠️ **判据范围只增不减**：三个来源的并集 ⊇ rev3 的树扫描 ⇒ 不回归。
+    """
+    items: List[Artifact] = []
+    errors: List[str] = []
+    tmps: List[Path] = []
+
+    if nc_dir is not None:
+        d = Path(nc_dir)
+        if not d.is_dir():
+            errors.append(f"产物目录不存在：`{d.as_posix()}` ⇒ 产物生成步骤未接入")
+        else:
+            found = sorted(p for p in d.iterdir()
+                           if p.is_file() and p.name.endswith(".nc"))
+            for p in found:
+                items.append((SRC_NCDIR, f"{d.as_posix()}/{p.name}", p))
+            if not found:
+                errors.append(f"产物目录里没有任何 `.nc` 产物：`{d.as_posix()}`"
+                              " ⇒ 产物生成步骤未产出产物")
+
+    if demo is not None:
+        demo_items, demo_errors, demo_tmps = _run_demo_for_artifacts(Path(demo), root)
+        items += demo_items
+        errors += demo_errors
+        tmps += demo_tmps
+
+    for p in find_nc_files(root):
+        items.append((SRC_TREE, p.relative_to(root).as_posix(), p))
+    return items, errors, tmps
+
+
 # ── 自测（合成样例）───────────────────────────────────────────────────────────
 SELFTEST_CASES: Tuple[Tuple[str, str, Tuple[int, ...]], ...] = (
     ("合规样例无违规", "valid-basic.nc", ()),
@@ -774,14 +921,17 @@ def selftest(verbose: bool = True) -> int:
     #   ⚠️ 为什么必须有这条：判据"没被扫到"与"判据没咬住"**都表现为门禁绿**
     #   ⇒ ⇒ 必须证明**范围规则会咬**（去掉排除 ⇒ 收集数变多）。
     failed += selftest_scope(verbose=verbose)
+    # ★ rev4：**产物获取**自测（堵「0 产物 ⇒ 静默绿」那条洞）。
+    failed += selftest_artifacts(verbose=verbose)
     if failed:
         print(f"[selftest] FAIL：{failed} 项不通过")
         return 1
     # ★ rev3：**计数算式订正**（W195 指出「自报 9 项但实印 10 行 ok」）⇒
     #   6 条 `SELFTEST_CASES` ＋ 2 条等价性对照 ＋ `selftest_scope` 的 **2** 条
     #   （**分别**计数，此前被当成 1 条）＝ **10**。
-    print(f"[selftest] PASS：全部 {len(SELFTEST_CASES) + 4} 项通过"
-          f"（`selftest_scope` 的 2 条**分别**计数 ⇒ 与实印 ok 行数一致）")
+    print(f"[selftest] PASS：全部 {len(SELFTEST_CASES) + 4 + 6} 项通过"
+          f"（`selftest_scope` 的 2 条、`selftest_artifacts` 的 6 条**分别**计数"
+          f" ⇒ 与实印 ok 行数一致）")
     return 0
 
 
@@ -830,6 +980,131 @@ def selftest_scope(verbose: bool = True) -> int:
     return 1 if bad else 0
 
 
+# ── 产物获取自测（rev4 / W272）────────────────────────────────────────────────
+#: 合成 demo：**按真实 demo 的落盘逻辑**写产物（`demo/xn_demo.cpp:288-296`）：
+#: 找不到仓库根 ⇒ 产物落在 `<当前工作目录>/artifacts/nc/`。
+FAKE_DEMO_SRC = """\
+#!/usr/bin/env python3
+import os
+import sys
+mode = os.environ.get("XN_FAKE_DEMO_MODE", "ok")
+if mode == "fail":
+    sys.stderr.write("fake demo failed\\n")
+    sys.exit(3)
+d = os.path.join(os.getcwd(), "artifacts", "nc")
+os.makedirs(d, exist_ok=True)
+body = "O1 G21 G90\\nG0 X0 Y0\\nG1 X10 F100\\nM30\\n"
+open(os.path.join(d, "xn_demo_fake.nc"), "wb").write(body.encode("utf-8"))
+if mode == "nonc":
+    os.remove(os.path.join(d, "xn_demo_fake.nc"))
+sys.stdout.write("fake demo ok\\n")
+"""
+
+
+def _capture(fn, *args, **kwargs) -> Tuple[int, str]:
+    """跑 `fn` 并捕获 stdout ⇒ (返回码, 输出文本)。"""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = fn(*args, **kwargs)
+    return rc, buf.getvalue()
+
+
+def _make_fake_demo(base: Path) -> Path:
+    """造一个假 demo（可执行）⇒ 路径。"""
+    base.mkdir(parents=True, exist_ok=True)
+    p = base / "xn_demo_fake"
+    p.write_text(FAKE_DEMO_SRC, encoding="utf-8")
+    os.chmod(p, 0o755)
+    return p
+
+
+def selftest_artifacts(verbose: bool = True) -> int:
+    """**产物获取**自测（rev4 / W272）：钉住「0 产物 ⇒ 非零」两侧行为。
+
+    ★ **第 ① 条是本波洞①的阳性对照**：无产物、无 demo ⇒ **必须非零**
+      （rc=`RC_NO_ARTIFACT`）且消息明写「本门禁本次未生效」。
+    ⚠️ 与 `selftest_scope` 同样重要：判据"没被扫到"与"判据没咬住"**都表现为绿**。
+    """
+    bad = 0
+    with tempfile.TemporaryDirectory(prefix="xn_nc_art_st_") as td:
+        base = Path(td)
+
+        # ① **阳性对照**：空树 + 无 demo ⇒ 必须非零（绝不静默绿）
+        empty = base / "empty"
+        empty.mkdir()
+        rc, out = _capture(run_gate, empty)
+        if rc != RC_NO_ARTIFACT or "未生效" not in out:
+            bad += 1
+            print(f"[selftest] FAIL ① 空树无产物 ⇒ 须非零（rc={RC_NO_ARTIFACT}）"
+                  f"且明写「未生效」，实得 rc={rc}；输出：{out[:200]}")
+        elif verbose:
+            print(f"[selftest] ok   ① 空树无产物 ⇒ rc={rc}（非零）＋明写「未生效」"
+                  f"（洞① 的阳性对照）")
+
+        # ② 树内有产物 ⇒ 绿，且**逐个列出被校验的文件名**
+        withart = base / "withart"
+        (withart / "artifacts" / "nc").mkdir(parents=True)
+        (withart / "artifacts" / "nc" / "x.nc").write_text(
+            "O1 G21 G90\nG0 X0 Y0\nG1 X10 F100\nM30\n", encoding="utf-8")
+        rc, out = _capture(run_gate, withart)
+        if rc != 0 or "已校验" not in out or "x.nc" not in out:
+            bad += 1
+            print(f"[selftest] FAIL ② 树内有产物 ⇒ 须绿且列出文件名，实得 rc={rc}；"
+                  f"输出：{out[:200]}")
+        elif verbose:
+            print("[selftest] ok   ② 树内有产物 ⇒ 绿且逐个列出被校验的文件名")
+
+        # ③ `--demo` 产出产物 ⇒ 绿（**产物从哪来**已接上）
+        demo = _make_fake_demo(base / "bin")
+        rc, out = _capture(run_gate, empty, demo)
+        if rc != 0 or "产物生成" not in out:
+            bad += 1
+            print(f"[selftest] FAIL ③ --demo 产出产物 ⇒ 须绿，实得 rc={rc}；"
+                  f"输出：{out[:300]}")
+        elif verbose:
+            print("[selftest] ok   ③ --demo 产出产物 ⇒ 绿（产物来源已接上）")
+
+        # ④ `--demo` 失败 ⇒ 非零（且**不是** rc=0）
+        os.environ["XN_FAKE_DEMO_MODE"] = "fail"
+        try:
+            rc, out = _capture(run_gate, empty, demo)
+        finally:
+            os.environ.pop("XN_FAKE_DEMO_MODE", None)
+        if rc == 0 or "未生效" not in out:
+            bad += 1
+            print(f"[selftest] FAIL ④ --demo 失败 ⇒ 须非零且明写「未生效」，"
+                  f"实得 rc={rc}；输出：{out[:300]}")
+        elif verbose:
+            print(f"[selftest] ok   ④ --demo 失败 ⇒ rc={rc}（非零）")
+
+        # ⑤ `--demo` 跑通但不产 NC ⇒ 非零（**0 产物 ⇒ 绝不 rc=0**）
+        os.environ["XN_FAKE_DEMO_MODE"] = "nonc"
+        try:
+            rc, out = _capture(run_gate, empty, demo)
+        finally:
+            os.environ.pop("XN_FAKE_DEMO_MODE", None)
+        if rc != RC_NO_ARTIFACT:
+            bad += 1
+            print(f"[selftest] FAIL ⑤ --demo 不产 NC ⇒ 须 rc={RC_NO_ARTIFACT}，"
+                  f"实得 rc={rc}")
+        elif verbose:
+            print(f"[selftest] ok   ⑤ --demo 不产 NC ⇒ rc={rc}（非零，0 产物不放过）")
+
+        # ⑥ `--nc-dir` 指向含真违规的目录 ⇒ rc=1（**有违规**，与「未生效」区分）
+        ncdir = base / "ncdir"
+        ncdir.mkdir()
+        (ncdir / "bad.nc").write_text("N10 G21 G90\nG0 X0 Y0\nG1 X10 F100\nM30\n",
+                                      encoding="utf-8")
+        rc, out = _capture(run_gate, empty, None, ncdir)
+        if rc != 1:
+            bad += 1
+            print(f"[selftest] FAIL ⑥ --nc-dir 含真违规 ⇒ 须 rc=1（区别于未生效），"
+                  f"实得 rc={rc}")
+        elif verbose:
+            print("[selftest] ok   ⑥ --nc-dir 含真违规 ⇒ rc=1（与「未生效」区分）")
+    return 1 if bad else 0
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────────
 def run_file(path: Path, as_json: bool) -> int:
     viols = validate_file(path)
@@ -868,46 +1143,82 @@ def run_compare(a: Path, b: Path, as_json: bool) -> int:
     return 1
 
 
-def run_root(root: Path, as_json: bool) -> int:
-    """树模式：先跑自测（工具坏了就得红），再校验树内全部 NC 产物。"""
+def run_gate(root: Path, demo: Optional[Path] = None,
+             nc_dir: Optional[Path] = None, as_json: bool = False) -> int:
+    """主判据：取产物 ⇒ 校验 ⇒ 按纪律③给出**显式非零**。
+
+    ★ rev4（W272）：**「本次校验 0 个产物」不再是 rc=0** ⇒ 返回
+      `RC_NO_ARTIFACT`（3）并明写「产物生成步骤未接入/失败 ⇒ 本门禁本次未生效」。
+    """
+    items, errors, tmps = collect_artifacts(root, demo, nc_dir)
+    try:
+        if errors:
+            if as_json:
+                print(json.dumps({"tool": "ncsyntax", "mode": "root", "root": str(root),
+                                  "files": 0, "violation_count": 0, "violations": [],
+                                  "artifact_errors": errors,
+                                  "verdict": "NO_ARTIFACT"},
+                                 ensure_ascii=False, indent=2, sort_keys=True))
+                return RC_NO_ARTIFACT
+            for e in errors:
+                print(f"[ncsyntax] FAIL：{e}")
+            print("[ncsyntax] ⇒ **产物生成步骤未接入/失败 ⇒ 本门禁本次未生效**"
+                  "（纪律③：因环境不具备而跳过必须**显式非零**，绝不静默通过）")
+            return RC_NO_ARTIFACT
+        if not items:
+            if as_json:
+                print(json.dumps({"tool": "ncsyntax", "mode": "root", "root": str(root),
+                                  "files": 0, "violation_count": 0, "violations": [],
+                                  "artifact_errors": ["本次校验 0 个产物"],
+                                  "verdict": "NO_ARTIFACT"},
+                                 ensure_ascii=False, indent=2, sort_keys=True))
+                return RC_NO_ARTIFACT
+            print("[ncsyntax] FAIL：**本次校验 0 个产物** ⇒ 无对象可判，"
+                  "**不是**判据通过 ⇒ **产物生成步骤未接入/失败 ⇒ 本门禁本次未生效**"
+                  "（纪律③：绝不静默通过）")
+            return RC_NO_ARTIFACT
+        total = 0
+        report: List[Dict[str, object]] = []
+        for label, disp, p in items:
+            viols = validate_file(p)
+            total += len(viols)
+            for v in viols:
+                report.append({"file": disp, "source": label, "code": v.code,
+                               "name": CODES.get(v.code, "?"), "line": v.line,
+                               "reason": v.reason, "text": v.text})
+        if as_json:
+            print(json.dumps({"tool": "ncsyntax", "mode": "root", "root": str(root),
+                              "files": len(items), "violation_count": total,
+                              "artifacts": [{"source": lab, "file": d} for lab, d, _ in items],
+                              "violations": report},
+                             ensure_ascii=False, indent=2, sort_keys=True))
+            return 1 if total else 0
+        for item in report:
+            print(f"[code={item['code']} {item['name']}] {item['file']}:"
+                  f"{item['line']}: {item['reason']}")
+        if total:
+            print(f"[ncsyntax] FAIL：{len(items)} 个 NC 产物共 {total} 条违规")
+            return 1
+        # ★ rev3：**绿路径也逐个列出产物文件名** ⇒ 「真被扫到」的证据**自带**在输出里
+        #   （此前只有**有违规**时才打印文件名 ⇒ 绿路径下"被扫到了"这件事**不可见**
+        #   ⇒ 只能靠"数量 0→N"间接推断）。
+        print(f"[ncsyntax] PASS：{len(items)} 个 NC 产物 0 违规")
+        for label, disp, _p in items:
+            print(f"  已校验：[{label}] {disp}")
+        return 0
+    finally:
+        for d in tmps:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def run_root(root: Path, as_json: bool, demo: Optional[Path] = None,
+             nc_dir: Optional[Path] = None) -> int:
+    """树模式：先跑自测（工具坏了就得红），再校验全部 NC 产物。"""
     rc = selftest(verbose=not as_json)
     if rc != 0:
         print("[ncsyntax] FAIL：合成样例自测未过——校验器本身不可信，判红")
         return rc
-    files = find_nc_files(root)
-    total = 0
-    report: List[Dict[str, object]] = []
-    for p in files:
-        viols = validate_file(p)
-        total += len(viols)
-        for v in viols:
-            report.append({"file": str(p.relative_to(root)), "code": v.code,
-                           "name": CODES.get(v.code, "?"), "line": v.line,
-                           "reason": v.reason, "text": v.text})
-    if as_json:
-        print(json.dumps({"tool": "ncsyntax", "mode": "root", "root": str(root),
-                          "files": len(files), "violation_count": total,
-                          "violations": report},
-                         ensure_ascii=False, indent=2, sort_keys=True))
-        return 1 if total else 0
-    if not files:
-        print("[ncsyntax] 跳过：树内未发现 NC 产物 ⇒ **本次校验 0 个产物**"
-              "（这是**无对象可判**，**不是**判据通过；源码树内若无 NC 产物，"
-              "须由产物生成步骤接入才能对本门禁生效）")
-        return 0
-    for item in report:
-        print(f"[code={item['code']} {item['name']}] {item['file']}:"
-              f"{item['line']}: {item['reason']}")
-    if total:
-        print(f"[ncsyntax] FAIL：{len(files)} 个 NC 产物共 {total} 条违规")
-        return 1
-    # ★ rev3：**绿路径也逐个列出产物文件名** ⇒ 「真被扫到」的证据**自带**在输出里
-    #   （此前只有**有违规**时才打印文件名 ⇒ 绿路径下"被扫到了"这件事**不可见**
-    #   ⇒ 只能靠"数量 0→N"间接推断）。
-    print(f"[ncsyntax] PASS：{len(files)} 个 NC 产物 0 违规")
-    for p in files:
-        print(f"  已校验：{p.relative_to(root).as_posix()}")
-    return 0
+    return run_gate(root, demo, nc_dir, as_json)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -918,6 +1229,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     help="比对两份 NC 的语义等价性")
     ap.add_argument("--root", default=None,
                     help="源码根：校验树内全部 NC 产物（并先跑合成样例自测）")
+    ap.add_argument("--demo", default=None,
+                    help="xn_demo 二进制路径：在**仓库外**的临时目录里跑一遍它，"
+                         "产物落在 <临时目录>/artifacts/nc/ ⇒ 本门禁自己拿产物"
+                         "（rev4：不再依赖仓内残留）")
+    ap.add_argument("--nc-dir", default=None,
+                    help="产物目录：直接校验该目录下的 *.nc（CI 预先产好产物时用）")
     ap.add_argument("--json", action="store_true", help="以 JSON 输出结果")
     ap.add_argument("--selftest", action="store_true", help="只跑合成样例自测")
     args = ap.parse_args(argv)
@@ -930,7 +1247,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not root.is_dir():
             print(f"ERROR: 源码根 `{root}` 不存在", file=sys.stderr)
             return 2
-        return run_root(root, args.json)
+        demo = Path(args.demo).resolve() if args.demo else None
+        nc_dir = Path(args.nc_dir).resolve() if args.nc_dir else None
+        return run_root(root, args.json, demo, nc_dir)
 
     if args.compare:
         a, b = Path(args.compare[0]), Path(args.compare[1])

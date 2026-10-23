@@ -80,6 +80,23 @@
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev5  **W267：新增 D010「XK 引用按层」**（L4 几何运算面 P0 的
+ *                   配套门禁）。动机——`XK_IMPL_WHITELIST` 只查**头名**、**不查
+ *                   源层号** ⇒ L5/L6/L9/L12 今天就能直接 include XK 头并链接
+ *                   XK 符号，**无人拦** ⇒ "L4 是唯一被授权消费 XK 的层"此前只是
+ *                   一句口号 ⇒ L4 运算面一旦落地就会被绕过、变成又一层旁路。
+ *                   ⇒ ① 新增 `XK_ALLOWED_SRC_LAYERS`（**只有 L4**）＋ `check_
+ *                   target_form` 的按层判据（越层 ⇒ **D010 判红**，并给出可操作
+ *                   提示「几何能力请走 L4 运算面 `include/XN/GeomPrep/GeomOps.h`」）；
+ *                   ② `XK_IMPL_WHITELIST` 追加 `XK/Core/Thread.h`（L4 运算面装载
+ *                   期一次性关闭几何内核的并行档 ⇒ 确定性 P6）；
+ *                   ③ `--selftest` 补 **7 条函数级用例**（L5/L6/L9/L12 越层必判
+ *                   红 ＋ L4 已登记引用必放行 ＋ 公共头仍按 D001 判红）＋
+ *                   **2 条生产级用例**（真树上的越层边必被判红）＋ **1 条放行
+ *                   侧**（合规树里放一个合法的 L4 XK 引用 ⇒ 仍须 rc=0 ⇒ 证明
+ *                   新规则**不误伤**既有合法用法）。
+ *                   **判据范围未缩小**：D001 的 XK 白名单判据**一字未改**，
+ *                   D001–D009 的语义与编号**全部不动**（D010 是**纯追加**）。
  *      2026-10-21  rev4  **修 D006 的「假绿」**（W197 查实）：D006（XN→XK 单向）
  *                   的 XK 仓定位**只认** `root/../XK`（两仓同级的旧布局）⇒ 仓根
  *                   迁到 `<父>/123/XN` 后该路径不存在 ⇒ **静默跳过**，而报告
@@ -213,7 +230,21 @@ XK_IMPL_WHITELIST: set[str] = {
     "XK/Topo/Body.h",          # 拓扑体
     "XK/Topo/Iter.h",          # 拓扑迭代
     "XK/Topo/Topo.h",          # 拓扑抽象
+    "XK/Core/Thread.h",        # 线程与并行策略（W267：L4 运算面装载期一次性
+                                #   关闭几何内核的并行档 ⇒ 确定性 P6）
 }
+
+# ── XK 引用**按层**（rev5 新增，D010）──────────────────────────────────────
+# 00 篇 §2 硬约束："求交 / 布尔 / 偏移 / 截面 / 三角化 / BVH 一律走 XK"，
+# 且 L4 `GeomPrep` 是**唯一**被授权消费 XK 的层（几何准备层）。
+#
+# ★ **为什么必须按层判**（W267 查实）：`XK_IMPL_WHITELIST` 只管**头名**
+#   （哪些 XK 头可以被引用），**完全不看源层号** ⇒ L5 / L6 / L9 / L12 今天就能
+#   直接 include XK 头并链接 XK 符号，**无人拦** ⇒ "几何能力一律走 L4"这条
+#   架构规则此前只是一句口号（可被静默绕过 ⇒ 绕过后成为又一层旁路）。
+#   ⇒ 本表把"引用 XK 的**源层**"也纳入判据：**只有 L4 可引用**。
+#   ⚠️ **不设通配**：新增一个可引用 XK 的层，必须先在此登记理由。
+XK_ALLOWED_SRC_LAYERS: set[str] = {"GeomPrep"}
 
 # ── `src/` 私有头登记（rev3 新增）──────────────────────────────────────────
 # `src/**` 下有 4 个**层内私有**实现头，它们不对外暴露（公共头面是冻结的），
@@ -318,6 +349,7 @@ RULES = {
     "D007": "几何能力不得在 XN 内重造（须走 XK）",
     "D008": "策略族横向直连（21 篇 §5.4）：族之间不得直接 include 对方族头",
     "D009": "公共头不得依赖 C++ 标准库头（include/XN 只允许纯 C 形式头）",
+    "D010": "XK 引用按层：只有 L4 几何准备层（src/GeomPrep）可消费几何内核头",
 }
 
 
@@ -605,6 +637,19 @@ def check_target_form(src_rel: str, src_kind: str, src_layer_dir: str,
         return out
 
     if kind == "xk":
+        # ── D010：XK 引用**按层**（rev5，W267）────────────────────────────
+        # 公共头本来就**一律禁** XK（`XK_HEAD_WHITELIST` 是空集 ⇒ D001 判红），
+        # 本条管的是**实现侧**：**只有 L4（`src/GeomPrep`）** 可消费几何内核头。
+        # ⚠️ 判红时**不再补报 D001**（"未登记进白名单"）：越层的引用**不该**靠
+        #    登记白名单来解决（登记了也仍然越层）⇒ 只报**根因**（D010）。
+        if src_kind == "source" and src_layer_dir not in XK_ALLOWED_SRC_LAYERS:
+            out.append(("D010", f"`{src_rel}`（层 {src_layer_dir}）引用几何内核头 "
+                                f"`{inc_path}`——**只有 L4 几何准备层"
+                                "（`src/GeomPrep`）可消费 XK**（00 篇 §2：几何能力"
+                                "一律走 XK，L4 是唯一被授权消费 XK 的层）；"
+                                "几何能力请走 L4 运算面 "
+                                "`include/XN/GeomPrep/GeomOps.h`"))
+            return out
         wl = XK_HEAD_WHITELIST if src_kind == "header" else XK_IMPL_WHITELIST
         if inc_path not in wl:
             out.append(("D001", f"`{src_rel}` 引用 XK 头 `{inc_path}` 未登记"
@@ -821,7 +866,7 @@ def scan(root: str, strict: bool = False) -> int:
 
     _ALL = ("D001 路径白名单", "D002 层间只向下", "D003 同层不横向", "D004 IR 例外",
             "D005 Component 依赖面", "D006 XN→XK 单向", "D007 不重造几何",
-            "D008 族间不直连", "D009 公共头禁 C++ 标准库")
+            "D008 族间不直连", "D009 公共头禁 C++ 标准库", "D010 XK 引用按层")
     _ran = [n for n in _ALL if n.split()[0] not in skipped_rules]
     if not errors and not debt:
         print(" / ".join(_ran) + "：全部通过")
@@ -1037,6 +1082,23 @@ def selftest() -> int:
         ("src 引用纯 C 头 <stdint.h>", "source", "src/Core/Mem.cpp", "stdint.h", None),
         ("src 引用已登记的同层私有头", "source", "src/Sim/Sim.cpp",
          "Sim/CutKind.h", None),
+        # ── rev5：XK 引用**按层**（D010）──────────────────────────────────
+        # 越层引用 XK 头必须判红（L5/L6/L9/L12 均不可）；
+        # L4 引用**已登记**的 XK 头必须放行（既有合法用法不得误伤）。
+        ("L6 src 引用 XK 头 ⇒ D010", "source", "src/Strategy/Strategy.cpp",
+         "XK/Topo/Body.h", "D010"),
+        ("L9 src 引用 XK 头 ⇒ D010", "source", "src/Sim/Sim.cpp",
+         "XK/Topo/Body.h", "D010"),
+        ("L12 src 引用 XK 头 ⇒ D010", "source", "src/IO/Format.cpp",
+         "XK/Math/Tol.h", "D010"),
+        ("L5 src 引用 XK 头 ⇒ D010", "source", "src/Setup/Setup.cpp",
+         "XK/Topo/Body.h", "D010"),
+        ("L4 src 引用已登记的 XK 头（放行）", "source", "src/GeomPrep/GeomOps.cpp",
+         "XK/Topo/Body.h", None),
+        ("L4 src 引用另一张已登记的 XK 头（放行）", "source",
+         "src/GeomPrep/Stock.cpp", "XK/Model/Model.h", None),
+        ("公共头引用 XK 头 ⇒ D001（公共头本就不许碰 XK）", "header",
+         "include/XN/Core/Mem.h", "XK/Topo/Body.h", "D001"),
     ]
     for name, skind, srel, target, want in form_cases:
         got = check_target_form(srel, skind, layer_dir_of(srel), target)
@@ -1104,6 +1166,13 @@ def selftest_production() -> tuple[int, int]:
         ("生产级：族越出依赖面（引 Sim/Sim.h）⇒ D005",
          "include/XN/Strategy/W190FixtureFace.h",
          '#include "XN/Sim/Sim.h"\n', "D005"),
+        # ── rev5（W267）：XK 引用**按层**（D010）─────────────────────────
+        ("生产级：L6 src 引用 XK 头 ⇒ D010",
+         "src/Strategy/W267Fixture.cpp",
+         '#include "XK/Topo/Body.h"\n', "D010"),
+        ("生产级：L9 src 引用 XK 头 ⇒ D010",
+         "src/Sim/W267Fixture.cpp",
+         '#include "XK/Math/Tol.h"\n', "D010"),
     ]
     bad = 0
     for name, rel, content, want in cases:
@@ -1137,6 +1206,13 @@ def selftest_production() -> tuple[int, int]:
         os.makedirs(os.path.join(tmp, "include", "XN", "Core"), exist_ok=True)
         os.makedirs(os.path.join(tmp, "include", "XN", "Strategy"), exist_ok=True)
         os.makedirs(os.path.join(tmp, "src", "Core"), exist_ok=True)
+        # ★ rev5（W267）：**L4 可引用 XK**（D010 的放行侧）——这棵"合规树"里放一个
+        #   合法的 L4 XK 引用 ⇒ scan() 仍须 rc=0 ⇒ 证明 D010 **不误伤**既有合法
+        #   用法（否则新规则会把 L4 自己判红 ⇒ 门禁立刻不可用）。
+        os.makedirs(os.path.join(tmp, "src", "GeomPrep"), exist_ok=True)
+        with open(os.path.join(tmp, "src", "GeomPrep", "Ok.cpp"), "w",
+                  encoding="utf-8") as f:
+            f.write('#include "XK/Topo/Body.h"\n')
         with open(os.path.join(tmp, "include", "XN", "Core", "Ok.h"), "w",
                   encoding="utf-8") as f:
             f.write("#include <stdint.h>\n#include <stddef.h>\n")

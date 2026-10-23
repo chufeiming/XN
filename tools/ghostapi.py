@@ -41,6 +41,17 @@
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev2  **selftest 补文件发现路径**（W271 门禁覆盖面审计）：
+ *                   既有 12 组用例全部走 `_scan_text`（单文件扫描器）+
+ *                   `ghosts_from_refs`（纯比对），**从不调用 `collect()`** ⇒
+ *                   **文件发现路径**（`include/XN/**.h` + `src/**.cpp` 的枚举）
+ *                   **无护栏** ⇒ 扫描面写错 ⇒ "扫到 0 个头 ⇒ 0 违规 ⇒ 绿"，而
+ *                   自测照样绿（**双绿**洞）。
+ *                   ⇒ 补 **1 组**：临时目录里造最小树（1 个只有声明的头 +
+ *                   1 个没有对应实现的实现文件）⇒ 断言 `collect()` **恰好发现
+ *                   2 个文件**、**恰好 1 条幽灵**（且幽灵正是那个无实现的符号），
+ *                   并核对 `find_ghosts()` 的头/实现计数自洽。
+ *                   **主判据逻辑一字未改**（本轮只加 selftest 组）。
  *      2026-10-20  rev1  初版（门禁工具组：补齐 README 已登记未实现的幽灵 API 门禁）
 ==============================================================================
 """
@@ -51,6 +62,7 @@ import argparse
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -553,6 +565,60 @@ def _scan_text(text: str, path: str = "<selftest>") -> List[FuncRef]:
                           path)
 
 
+def _selftest_collect_group() -> list[str]:
+    """**文件发现路径**（真实 `collect()`）的自测（W271 门禁覆盖面审计）。
+
+    既有 12 组用例全部走 `_scan_text`（**单文件**扫描器）+ `ghosts_from_refs`
+    （**纯比对**），**从不调用 `collect()`** ⇒ **文件发现路径**
+    （`include/XN/**.h` 与 `src/**.cpp` 的枚举）**无护栏**：扫描面写错
+    （如把 `src/` 写成 `source/`、或把头目录写偏）⇒ "扫到 0 个头 ⇒ 0 违规 ⇒ 绿"，
+    而自测**照样绿**（双绿洞）。
+
+    本组在**临时目录**里造一棵最小树：1 个**只有声明**的头 + 1 个**没有对应
+    实现**的实现文件 ⇒ 断言 `collect()` 恰好发现 **2 个文件**，且**恰好 1 条
+    幽灵**（且幽灵正是头里那个无实现的符号）。
+
+    返回失败消息列表（空 = 全部命中预期）。
+    """
+    fails: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="xn_ghost_selftest_") as td:
+        root = Path(td)
+        (root / "include" / "XN" / "Core").mkdir(parents=True)
+        (root / "src" / "Core").mkdir(parents=True)
+        (root / "include" / "XN" / "Core" / "Ghost.h").write_text(
+            "#ifndef XN_GHOST_H\n#define XN_GHOST_H\n"
+            "void XnGhost_Missing(void);\n"
+            "#endif\n", encoding="utf-8")
+        # 实现文件里**没有** XnGhost_Missing 的实现（只有另一个符号）
+        (root / "src" / "Core" / "Other.cpp").write_text(
+            "void XnOther_Present(void) { }\n", encoding="utf-8")
+
+        decls, defs, files = collect(root)
+        ghosts = ghosts_from_refs(decls, defs)
+        if len(files) != 2:
+            fails.append(f"collect() 应恰好发现 2 个文件（1 头 + 1 实现），"
+                         f"实得 {len(files)} 个：{files}")
+        if len(ghosts) != 1:
+            fails.append(f"应有恰好 1 条幽灵，实得 {len(ghosts)} 条："
+                         f"{[g['symbol'] for g in ghosts]}")
+        else:
+            if ghosts[0]["symbol"] != "XnGhost_Missing":
+                fails.append(f"幽灵符号应为 XnGhost_Missing，"
+                             f"实得 {ghosts[0]['symbol']}")
+            if ghosts[0]["header"] != "include/XN/Core/Ghost.h":
+                fails.append(f"幽灵出处应为 include/XN/Core/Ghost.h，"
+                             f"实得 {ghosts[0]['header']}")
+        # 主判据 `find_ghosts()` 走**同一条** `collect()` 路径 ⇒ 统计必须自洽
+        viol, stats = find_ghosts(root)
+        if len(viol) != 1:
+            fails.append(f"find_ghosts() 应报 1 条幽灵，实得 {len(viol)} 条："
+                         f"{[v['symbol'] for v in viol]}")
+        if stats["headers"] != 1 or stats["sources"] != 1:
+            fails.append(f"统计应为 1 头 / 1 实现，实得 {stats['headers']} 头 / "
+                         f"{stats['sources']} 实现")
+    return fails
+
+
 def selftest() -> int:
     """合成用例自测：验证扫描器对五类合法情形的排除与两条对照的判红。"""
     failed = 0
@@ -567,10 +633,19 @@ def selftest() -> int:
             print(f"[selftest] FAIL {name}: 期望 {expect}，实得 {got}")
         else:
             print(f"[selftest] ok   {name}")
+    # ── rev2（W271）：**文件发现路径**（真实 `collect()`）────────────────────
+    collect_fails = _selftest_collect_group()
+    if collect_fails:
+        failed += len(collect_fails)
+        for f in collect_fails:
+            print(f"[selftest] FAIL {f}")
+    else:
+        print("[selftest] ok   collect() 文件发现路径：恰好 2 个文件 + 恰好 1 条幽灵")
     if failed:
-        print(f"[selftest] FAIL：{failed}/{len(SELFTEST_CASES)} 条用例不通过")
+        print(f"[selftest] FAIL：{failed}/{len(SELFTEST_CASES) + 1} 条用例不通过")
         return 1
-    print(f"[selftest] PASS：{len(SELFTEST_CASES)}/{len(SELFTEST_CASES)} 条用例通过")
+    print(f"[selftest] PASS：{len(SELFTEST_CASES)}/{len(SELFTEST_CASES)} 条"
+          f"扫描器用例 + 1 条文件发现路径用例通过")
     return 0
 
 

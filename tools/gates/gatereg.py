@@ -95,8 +95,10 @@ ROOT = _find_root(TOOL_DIR)
 # ── 期望清单格式 ──────────────────────────────────────────────────────────────
 # GATE    | <TEST 名> | <SCRIPT> | <理由> | <轮次> | <负责人>     （6 段）
 # BASELINE| <仓库相对路径> | <理由> | <轮次> | <负责人>              （5 段）
+# COUNT   | <门禁块数> | <GATE 条数> | <BASELINE 条数>          （4 段）
 GATE_SEGMENTS = 6
 BASELINE_SEGMENTS = 5
+COUNT_SEGMENTS = 4
 #: 期望清单里必须非空的三段（理由 / 轮次 / 负责人）——"裸条目进不来"
 MANDATORY_TAIL = ("理由", "轮次", "负责人")
 
@@ -242,7 +244,8 @@ class ExpectEntry:
     """期望清单里的一条记录。"""
 
     def __init__(self, kind: str, ident: str, script: str, reason: str,
-                 rnd: str, owner: str, line: int) -> None:
+                 rnd: str, owner: str, line: int,
+                 counts: Optional[Tuple[int, int, int]] = None) -> None:
         self.kind = kind
         self.ident = ident
         self.script = script
@@ -250,6 +253,8 @@ class ExpectEntry:
         self.round = rnd
         self.owner = owner
         self.line = line
+        #: 仅 `COUNT` 行有值：(门禁块数, GATE 条数, BASELINE 条数)
+        self.counts = counts
 
     def __repr__(self) -> str:                              # pragma: no cover
         return f"<Expect {self.kind}:{self.ident}>"
@@ -288,8 +293,24 @@ def parse_expect(text: str, path: Path) -> Tuple[List[ExpectEntry], List[str]]:
                               f"{'/'.join(MANDATORY_TAIL)}（三段缺一即拒收）")
                 continue
             entries.append(ExpectEntry("BASELINE", rel, "", reason, rnd, owner, ln))
+        elif rule == "COUNT":
+            # ★ W272：表头数字**机器可核**（不再写会过期的散文数字）。
+            if len(parts) != COUNT_SEGMENTS:
+                errors.append(f"{path.as_posix()}:{ln}: COUNT 行须 "
+                              f"{COUNT_SEGMENTS} 段（门禁块数|GATE 条数|"
+                              f"BASELINE 条数），实为 {len(parts)} 段")
+                continue
+            _, n_gates, n_list, n_bases = parts
+            try:
+                counts = (int(n_gates), int(n_list), int(n_bases))
+            except ValueError:
+                errors.append(f"{path.as_posix()}:{ln}: COUNT 行的三个数字必须是"
+                              f"整数（实为 `{n_gates}`/`{n_list}`/`{n_bases}`）")
+                continue
+            entries.append(ExpectEntry("COUNT", "COUNT", "", "", "", "", ln,
+                                        counts=counts))
         else:
-            errors.append(f"{path.as_posix()}:{ln}: 规则号须为 GATE/BASELINE，"
+            errors.append(f"{path.as_posix()}:{ln}: 规则号须为 GATE/BASELINE/COUNT，"
                           f"实为 `{rule}`")
     return entries, errors
 
@@ -355,12 +376,28 @@ def check(root: Path, gates_path: Path, expect_path: Path) -> Dict[str, object]:
 
     exp_gates = [e for e in expect if e.kind == "GATE"]
     exp_bases = [e for e in expect if e.kind == "BASELINE"]
+    exp_counts = [e for e in expect if e.kind == "COUNT"]
 
     # ② 块数一致
     if len(gates) != len(exp_gates):
         violations.append(f"门禁块数不符：`cmake/XNGates.cmake` 实有 "
                           f"{len(gates)} 个 `xn_add_gate(` 块，期望清单登记 "
                           f"{len(exp_gates)} 条 ⇒ 差 {len(gates) - len(exp_gates):+d}")
+    # ②' ★ W272：**表头数字机器可核**（COUNT 行）——不再写会过期的散文数字。
+    #   ⚠️ **ctest 项数不在此列**：它随构型变（dev 不注册 benchgate）⇒
+    #   「某次运行的 ctest 项数」由 `tools/gates/gateitems.py` 在**构型级**核对。
+    if len(exp_counts) != 1:
+        violations.append(f"期望清单里必须**恰好一条** `COUNT` 行（表头数字必须"
+                          f"机器可核），实为 {len(exp_counts)} 条")
+    else:
+        want = exp_counts[0].counts or (0, 0, 0)
+        got = (len(gates), len(exp_gates), len(exp_bases))
+        if want != got:
+            violations.append(f"**期望清单的 COUNT 行已过期**：声明 "
+                              f"门禁块={want[0]} / GATE 条={want[1]} / "
+                              f"BASELINE 条={want[2]}，实有 "
+                              f"{got[0]} / {got[1]} / {got[2]} ⇒ **判红**"
+                              f"（不许靠改判据求绿 ⇒ 请把 COUNT 行改成实有数）")
     # ③ 逐项比对
     actual_by_test = {g.test: g for g in gates if g.test}
     exp_by_test = {e.ident: e for e in exp_gates}
@@ -435,6 +472,7 @@ def check(root: Path, gates_path: Path, expect_path: Path) -> Dict[str, object]:
         "gate_count": len(gates),
         "expect_gate_count": len(exp_gates),
         "expect_baseline_count": len(exp_bases),
+        "expect_count_row": (exp_counts[0].counts if exp_counts else None),
     }
 
 
@@ -448,6 +486,12 @@ def report(res: Dict[str, object], as_json: bool) -> int:
     print(f"  实际门禁块数：{res.get('gate_count', 0)}"
           f"   期望清单登记：{res.get('expect_gate_count', 0)} 条门禁"
           f" + {res.get('expect_baseline_count', 0)} 条基线")
+    cr = res.get("expect_count_row")
+    if cr:
+        print(f"  期望清单 COUNT 行（机器可核）：门禁块={cr[0]} / GATE 条={cr[1]}"
+              f" / BASELINE 条={cr[2]}")
+    else:
+        print("  期望清单 COUNT 行：**缺失** ⇒ 表头数字不可机器核 ⇒ 判红")
     for g in res.get("gates", []):
         print(f"    - {g['test']:<34s} ← {g['script']:<24s}（第 {g['line']} 行）")
     for n in res.get("notes", []):
@@ -461,6 +505,29 @@ def report(res: Dict[str, object], as_json: bool) -> int:
     print(f"  合计违规：{res['violations']} 条 ⇒ "
           f"{'红' if res['violations'] else '绿'}")
     return 1 if res["violations"] else 0
+
+
+# ── selftest 夹具的版本口径（单一来源）──────────────────────────────────────
+# ★ W300：夹具的版本号**只声明一处**（`_ST_VERSION`），其余全部由它派生 ⇒
+#   ① 正例两侧恒等（基线版本演进时**不会假红**）；
+#   ⑦ 改名目标恒与「期望清单钉住的值」不同（**不会退化成恒等 ⇒ 不会假绿**）。
+#   夹具版本**以本仓 `CMakeLists.txt` 为准**（能定位到仓库时）⇒ 夹具永不与仓库漂移；
+#   仓外独立跑（`python3 tools/gates/gatereg.py --selftest`）时退回合成占位版本
+#   `0.0.0` —— 该值**不承载任何仓库事实**，只保证合成树内部自洽。
+def _detect_fixture_version() -> str:
+    """取夹具版本号：本仓 `project(... VERSION x.y.z)` 的值；取不到则用合成占位。"""
+    cm = ROOT / "CMakeLists.txt"
+    if cm.is_file():
+        m = re.search(r"project\s*\([^)]*?\bVERSION\s+([0-9]+\.[0-9]+\.[0-9]+)",
+                      cm.read_text(encoding="utf-8"), re.S)
+        if m:
+            return m.group(1)
+    return "0.0.0"
+
+
+_ST_VERSION = _detect_fixture_version()
+_ST_ABI_BASELINE = f"docs/ABI/XN_{_ST_VERSION}-abi.txt"
+_ST_BENCH_BASELINE = "docs/BENCH/baseline-medium.json"
 
 
 # ── selftest（判据自测：合成正反例，不碰主树）────────────────────────────────
@@ -481,24 +548,25 @@ xn_add_gate(
             --root "${CMAKE_CURRENT_SOURCE_DIR}/include/XN")
 """
 
-SELFTEST_CMAKE_LISTS = """\
+SELFTEST_CMAKE_LISTS = f"""\
 project(XN
-        VERSION 0.2.0
+        VERSION {_ST_VERSION}
         LANGUAGES CXX)
-set(XN_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
-set(XN_VERSION_MINOR ${PROJECT_VERSION_MINOR})
-set(XN_VERSION_PATCH ${PROJECT_VERSION_PATCH})
-set(XN_VERSION "${XN_VERSION_MAJOR}.${XN_VERSION_MINOR}.${XN_VERSION_PATCH}")
-set(XN_ABI_BASELINE "${CMAKE_CURRENT_SOURCE_DIR}/docs/ABI/XN_${XN_VERSION}-abi.txt")
-set(XN_BENCH_BASELINE "${CMAKE_CURRENT_SOURCE_DIR}/docs/BENCH/baseline-medium.json")
+set(XN_VERSION_MAJOR ${{PROJECT_VERSION_MAJOR}})
+set(XN_VERSION_MINOR ${{PROJECT_VERSION_MINOR}})
+set(XN_VERSION_PATCH ${{PROJECT_VERSION_PATCH}})
+set(XN_VERSION "${{XN_VERSION_MAJOR}}.${{XN_VERSION_MINOR}}.${{XN_VERSION_PATCH}}")
+set(XN_ABI_BASELINE "${{CMAKE_CURRENT_SOURCE_DIR}}/docs/ABI/XN_${{XN_VERSION}}-abi.txt")
+set(XN_BENCH_BASELINE "${{CMAKE_CURRENT_SOURCE_DIR}}/{_ST_BENCH_BASELINE}")
 """
 
-SELFTEST_EXPECT = """\
+SELFTEST_EXPECT = f"""\
 # XN 门禁注册表冻结清单（自测夹具）
 GATE | xn_gate_depscan | depscan.py | G4 依赖只向下 | W240 | 测试
 GATE | xn_gate_abi | abi.py | G5 ABI 快照冻结 | W240 | 测试
-BASELINE | docs/ABI/XN_0.2.0-abi.txt | G5 的 ABI 基线 | W240 | 测试
-BASELINE | docs/BENCH/baseline-medium.json | G6 的性能基线 | W240 | 测试
+BASELINE | {_ST_ABI_BASELINE} | G5 的 ABI 基线 | W240 | 测试
+BASELINE | {_ST_BENCH_BASELINE} | G6 的性能基线 | W240 | 测试
+COUNT | 2 | 2 | 2
 """
 
 
@@ -506,8 +574,8 @@ def _make_fixture(root: Path, *, gates_cmake: str = SELFTEST_GATES_CMAKE,
                   expect: str = SELFTEST_EXPECT,
                   cmake_lists: str = SELFTEST_CMAKE_LISTS,
                   scripts: Sequence[str] = ("depscan.py", "abi.py"),
-                  baselines: Sequence[str] = ("docs/ABI/XN_0.2.0-abi.txt",
-                                              "docs/BENCH/baseline-medium.json")
+                  baselines: Sequence[str] = (_ST_ABI_BASELINE,
+                                              _ST_BENCH_BASELINE)
                   ) -> Tuple[Path, Path]:
     """造一棵合成树（临时目录用）⇒ (gates 路径, expect 路径)。"""
     (root / "cmake").mkdir(parents=True, exist_ok=True)
@@ -527,12 +595,18 @@ def _make_fixture(root: Path, *, gates_cmake: str = SELFTEST_GATES_CMAKE,
 
 
 def selftest() -> int:
-    """用合成正反例钉住六条判据的两侧行为。
+    """用合成正反例钉住判据的两侧行为。
 
     **必须两侧都钉**：① 正例（注册表一致 ⇒ 绿）；② 期望清单少一条 ⇒ 红；
     ③ 期望清单多一条 ⇒ 红；④ 门禁脚本文件缺失 ⇒ 红；⑤ 基线文件缺失 ⇒ 红；
     ⑥ 从 cmake 文件里删掉一个注册块 ⇒ 红；⑦ 基线文件改名（变量指向新名）
-    ⇒ 红（这正是「G5 静默消失」那条洞）。
+    ⇒ 红（这正是「G5 静默消失」那条洞）；⑧ 期望清单格式坏 ⇒ 红；
+    ⑨ COUNT 行过期 ⇒ 红；⑩ COUNT 行缺失 ⇒ 红。
+
+    ★ W300：**每个「把夹具改坏」的变异都要过 `mut()` 这道关** ——
+    变异若退化成恒等（改坏之后与改坏之前逐字相同），那条反例其实**还是正例**
+    ⇒ 夹具**假绿**（判据没有牙却报绿）。本轮实况：⑦ 号反例把改名目标写死成
+    与期望清单**同值**的版本号 ⇒ 变异恒等 ⇒ 实得 0 条违规 ⇒ 夹具自毁。
     """
     bad = 0
 
@@ -543,6 +617,13 @@ def selftest() -> int:
         else:
             print(f"  selftest FAILED {name}：{detail}")
             bad += 1
+
+    def mut(before: str, after: str, what: str) -> str:
+        """★ W300：断言「变异**真的发生**了」—— 变异退化成恒等 ⇒ 反例变正例 ⇒ 假绿。"""
+        if before == after:
+            chk(f"变异有效性：{what} 的变异**未生效**", False,
+                "变异前后文本逐字相同 ⇒ 该反例已退化成正例（假绿）")
+        return after
 
     with tempfile.TemporaryDirectory(prefix="xn_gatereg_st_") as td:
         base = Path(td)
@@ -557,8 +638,10 @@ def selftest() -> int:
 
         # ② 期望清单少一条 ⇒ 红（实际多出一道**未登记**的门禁）
         r2 = base / "missing_expect"
-        expect2 = "\n".join(l for l in SELFTEST_EXPECT.split("\n")
-                            if "xn_gate_abi |" not in l)
+        expect2 = mut(SELFTEST_EXPECT,
+                       "\n".join(l for l in SELFTEST_EXPECT.split("\n")
+                                 if "xn_gate_abi |" not in l),
+                       "② 期望清单少一条")
         g2, e2 = _make_fixture(r2, expect=expect2)
         res2 = check(r2, g2, e2)
         chk("② 期望清单少一条 ⇒ 红（反例）",
@@ -568,8 +651,11 @@ def selftest() -> int:
 
         # ③ 期望清单多一条 ⇒ 红（实际**没有**这一道门禁 ⇒ 门禁不见了）
         r3 = base / "extra_expect"
-        expect3 = SELFTEST_EXPECT + (
-            "GATE | xn_gate_ghostapi | ghostapi.py | 多出来的一条 | W240 | 测试\n")
+        expect3 = mut(SELFTEST_EXPECT,
+                       SELFTEST_EXPECT + (
+                           "GATE | xn_gate_ghostapi | ghostapi.py | 多出来的一条 "
+                           "| W240 | 测试\n"),
+                       "③ 期望清单多一条")
         g3, e3 = _make_fixture(r3, expect=expect3)
         res3 = check(r3, g3, e3)
         chk("③ 期望清单多一条 ⇒ 红（反例）",
@@ -597,7 +683,9 @@ def selftest() -> int:
 
         # ⑥ 从 cmake 文件里删掉一个注册块 ⇒ 红（= 「门禁不见了」）
         r6 = base / "no_block"
-        cmake6 = SELFTEST_GATES_CMAKE.split("xn_add_gate(")[0]
+        cmake6 = mut(SELFTEST_GATES_CMAKE,
+                      SELFTEST_GATES_CMAKE.split("xn_add_gate(")[0],
+                      "⑥ 删掉一个注册块")
         g6, e6 = _make_fixture(r6, gates_cmake=cmake6)
         res6 = check(r6, g6, e6)
         chk("⑥ cmake 里删掉一个注册块 ⇒ 红（反例）",
@@ -606,10 +694,24 @@ def selftest() -> int:
             f"实得 {res6['violations']} 条违规：{res6['violation_list']}")
 
         # ⑦ 基线改名（CMake 变量指向新名，旧名文件仍在）⇒ 红
+        #  ★ W300：**改名目标由夹具常量派生**（`_ST_ABI_BASELINE` 追加 `-renamed`），
+        #    **不写死任何版本字面量** ⇒ 基线版本演进后本反例恒成立。
+        #    （原写法把改名目标写死成与期望清单**同值**的版本号 ⇒ 变异恒等
+        #      ⇒ 反例其实还是正例 ⇒ 夹具假绿；且版本一升夹具即自毁。）
+        #    改名后的文件**照样造出来** ⇒ 该反例只暴露「改名」这一条缺陷。
         r7 = base / "renamed_baseline"
-        cmake7 = SELFTEST_CMAKE_LISTS.replace(
-            "docs/ABI/XN_${XN_VERSION}-abi.txt", "docs/ABI/XN_0.3.0-abi.txt")
-        g7, e7 = _make_fixture(r7, cmake_lists=cmake7)
+        renamed_abi = f"{_ST_ABI_BASELINE}-renamed"
+        cmake7 = mut(
+            SELFTEST_CMAKE_LISTS,
+            re.sub(r"^set\(XN_ABI_BASELINE\s+.*$",
+                   lambda _m: ('set(XN_ABI_BASELINE '
+                               '"${CMAKE_CURRENT_SOURCE_DIR}/'
+                               + renamed_abi + '")'),
+                   SELFTEST_CMAKE_LISTS, count=1, flags=re.M),
+            "⑦ 基线改名")
+        g7, e7 = _make_fixture(r7, cmake_lists=cmake7,
+                               baselines=(_ST_ABI_BASELINE, _ST_BENCH_BASELINE,
+                                         renamed_abi))
         res7 = check(r7, g7, e7)
         chk("⑦ 基线被改名（变量指向新文件）⇒ 红（反例）",
             res7["violations"] > 0
@@ -618,9 +720,12 @@ def selftest() -> int:
 
         # ⑧ 期望清单自身格式坏（缺「负责人」）⇒ 红
         r8 = base / "bad_expect"
-        expect8 = SELFTEST_EXPECT.replace(
-            "GATE | xn_gate_abi | abi.py | G5 ABI 快照冻结 | W240 | 测试",
-            "GATE | xn_gate_abi | abi.py | G5 ABI 快照冻结 | W240 |")
+        expect8 = mut(SELFTEST_EXPECT,
+                       SELFTEST_EXPECT.replace(
+                           "GATE | xn_gate_abi | abi.py | G5 ABI 快照冻结 "
+                           "| W240 | 测试",
+                           "GATE | xn_gate_abi | abi.py | G5 ABI 快照冻结 | W240 |"),
+                       "⑧ 期望清单缺「负责人」")
         g8, e8 = _make_fixture(r8, expect=expect8)
         res8 = check(r8, g8, e8)
         chk("⑧ 期望清单缺「负责人」⇒ 红（反例）",
@@ -628,11 +733,37 @@ def selftest() -> int:
             and any("负责人" in v for v in res8["violation_list"]),
             f"实得 {res8['violations']} 条违规：{res8['violation_list']}")
 
+        # ⑨ ★ W272：**COUNT 行过期**（表头数字写成旧值）⇒ 红
+        r9 = base / "stale_count"
+        expect9 = mut(SELFTEST_EXPECT,
+                       SELFTEST_EXPECT.replace("COUNT | 2 | 2 | 2",
+                                               "COUNT | 22 | 23 | 2"),
+                       "⑨ COUNT 行过期")
+        g9, e9 = _make_fixture(r9, expect=expect9)
+        res9 = check(r9, g9, e9)
+        chk("⑨ COUNT 行过期 ⇒ 红（反例）",
+            res9["violations"] > 0
+            and any("COUNT 行已过期" in v for v in res9["violation_list"]),
+            f"实得 {res9['violations']} 条违规：{res9['violation_list']}")
+
+        # ⑩ ★ W272：**COUNT 行缺失** ⇒ 红（表头数字必须机器可核）
+        r10 = base / "no_count"
+        expect10 = mut(SELFTEST_EXPECT,
+                        "\n".join(l for l in SELFTEST_EXPECT.split("\n")
+                                  if not l.startswith("COUNT")),
+                        "⑩ COUNT 行缺失")
+        g10, e10 = _make_fixture(r10, expect=expect10)
+        res10 = check(r10, g10, e10)
+        chk("⑩ COUNT 行缺失 ⇒ 红（反例）",
+            res10["violations"] > 0
+            and any("COUNT" in v for v in res10["violation_list"]),
+            f"实得 {res10['violations']} 条违规：{res10['violation_list']}")
+
     if bad:
         print(f"selftest FAILED: {bad} 项失败")
         return 1
-    print("selftest OK: 门禁注册表判据 8 组正反例全部命中预期"
-          "（正例 1 + 反例 7）")
+    print("selftest OK: 门禁注册表判据 10 组正反例全部命中预期"
+          "（正例 1 + 反例 9）")
     return 0
 
 
