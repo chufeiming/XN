@@ -87,8 +87,10 @@
  *          Unit.IkFailureContract / Unit.IkBatchPathLongToolpathStackSafety /
  *          Unit.IkBatchPathBadPointContract
  *          （`RunNonFiniteInputRejected` / `RunIncrementalRotationStep` /
- *            `RunIncrementalTravelLimit` / `RunPreRotationZeroToolAxis` 是**用例
- *            内部的断言体**，非用例 ⇒ 不登记于 `TestMain.cpp` 的用例声明清单
+ *            `RunIncrementalTravelLimit` / `RunPreRotationZeroToolAxis` /
+ *            `RunSolvePathFacadeContract` /
+ *            `RunSolvePathFacadeFailureContract` 是**用例内部的断言体**，
+ *            非用例 ⇒ 不登记于 `TestMain.cpp` 的用例声明清单
  *            ——该清单是全仓共享文件）
  *  不变量: FK(IK(FK(q))) 的刀尖与刀轴与 FK(q) 一致（在 1e-9 容差内）；
  *          批量解算的逐刀位结果与逐点解算**逐位相同**（`memcmp` 比位模式），
@@ -96,9 +98,44 @@
  *          `XN_BAD_PARAM` 且出参逐字节未改写；**批量路径的逐元素版本头口径与
  *          单点路径一致**（旧尺寸 ⇒ `XN_BAD_PARAM` 且 `out`/`stat` 逐字节
  *          未改写；未预置（0）⇒ 沿用现状；相符 ⇒ 正常）
+ *          **公开门面 `XnIk_SolvePath` 的就地回填**（A/B/C 恒取链中**物理串联
+ *          序**的旋转关节角、≤3 个 ⇒ **不是** `joints[3..5]`；`jointValid`
+ *          置位）、**计数**（`nOk`/`nBad`/`nLocked`；`nOk+nBad` == 刀路长度；
+ *          `nBad>0` ⇒ `XN_MACH_LIMIT`）、**块内增量播种**（跨块长 32 的刀位与
+ *          逐点解**逐位相同**、块缝步长 ≤ 30°）
  *  线程:   单线程（测试工具；实体表为分区隔离，本用例单分区单线程）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev14 W3ik：为**批量 IK 入口 `XnIk_SolvePath`** 补**判据级**
+ *                    单元测试覆盖（**未新增用例名**、**未新建测试文件**、
+ *                    **未改 `tests/Framework/TestMain.cpp`**）。
+ *                    ★ **口径订正（负责人 2026-10-24 更正）**：HEAD 的
+ *                    `tests/Unit/TestIk.cpp` **早已在调** `XnIk_SolvePath`
+ *                    （`:1046` / `:1842` / `:2566` 三处 ＋ `:4965` 的
+ *                    `XnIk_SolvePathDetail`）⇒ ⇒ 本条路径的**功能覆盖一直有**，
+ *                    **从未被性能门禁测量过**；本波 bench 把 K-01 切到它 ⇒
+ *                    是**补性能门禁覆盖**，**不是**补功能覆盖。
+ *                    ★ **去重（对 HEAD 的既有调用点）**：逐条比对
+ *                    `git show HEAD:tests/Unit/TestIk.cpp` ⇒ 删掉**完全重复**的
+ *                    断言：① **计数**判据（`XN_OK` ＋ `nOk`/`nBad`/`nLocked`）
+ *                    HEAD 的 `:1046` 已在 **T-T** 上钉过 ⇒ 本组**只在 T-H** 上
+ *                    跑（T-H 在 HEAD 里**零覆盖**，且是 G6 的 K-01 本轮起度量的
+ *                    机型）；② `tolDeg = NaN` 的「返回码 ＋ 三计数未改写」HEAD 的
+ *                    `:2566` 已钉 ⇒ 本组那一格**只**判新增的「刀路**逐字节未改写**」
+ *                    （HEAD 的 ⑩b 根本没查刀路）。**语义相近但判据不同的全部保留**
+ *                    并在原地注明差异点。
+ *                    保留并新增的**判据级**覆盖（HEAD 一处都没有）：**就地回填**
+ *                    （A/B/C 恒取链中**物理串联序**的旋转关节角、≤3 个 ⇒
+ *                    **不是** `joints[3..5]`；`jointValid` 置位；**哨兵**证明
+ *                    「确实被改写」；A/B/C 落在对应旋转关节的**行程区间**内）、
+ *                    **块内增量播种**（跨块长 32 ⇒ 与逐点解**逐位相同**、块缝步长
+ *                    ≤ 30°）、**机械不可达 ⇒ `XN_MACH_LIMIT`**（走**公开门面**；
+ *                    HEAD 的坏点用例走**明细入口**）、**失败不改写出参**
+ *                    （`work` 帧**十二个**分量 × {NaN,+Inf,−Inf} ＋ `tolDeg` 的
+ *                    `±Inf` ＋ `prev[]` ＋ 版本头不符 ⇒ `XN_BAD_PARAM`，三计数
+ *                    哨兵未改写、**刀路逐字节未改写**）、**前置条件**
+ *                    （`tp==nullptr` ⇒ `XN_BAD_PARAM`；`opts` 与三个计数出参
+ *                    **可空**；空刀路 ⇒ `XN_OK` + 全 0）。
  *      2026-10-23  rev13 W257b：并入两段新断言体（**未新增用例名**、**未改
  *                    `tests/Framework/TestMain.cpp`**、**未新建测试文件**）——① 第 ⑩ 节：
  *                    **跨两块接缝**的可判别实例（67 点：块 0 ＝ (80,80)、块 1 ＝
@@ -743,6 +780,23 @@ void RunPreRotationZeroToolAxis(XnTestPartition& fx);
 ///       主支）⇒ 本组期望值已与该修复**同批**更新（见 `src/IK/Inverse.cpp` rev18
 ///       与本文件 rev9）。
 void RunMinTurnDpMultiCandidate(XnTestPartition& fx);
+
+/// W3ik：**批量 IK 公开门面 `XnIk_SolvePath`** 的**成功路径**契约断言体
+/// （由 `Unit.IkBatchPathLongToolpathStackSafety` 调用）。
+///
+/// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
+/// @note 独立成函数而非独立用例：理由同 `RunNonFiniteInputRejected`（用例声明清单
+///       是全仓共享文件 ⇒ 本组**不新增用例名**、**不新建测试文件**）。
+/// @note **为什么现在补**：G6 的 K-01 套件本轮起改测**批量入口**
+///       `XnIk_SolvePath` ⇒ 该路径**首次被门禁度量** ⇒ 必须「先正确、后快」。
+void RunSolvePathFacadeContract(XnTestPartition& fx);
+
+/// W3ik：**批量 IK 公开门面 `XnIk_SolvePath`** 的**失败契约 / 前置条件**断言体
+/// （由 `Unit.IkFailureContract` 调用）。
+///
+/// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
+/// @note 独立成函数而非独立用例：理由同 `RunNonFiniteInputRejected`。
+void RunSolvePathFacadeFailureContract(XnTestPartition& fx);
 
 /// 构造带**非零 β 与 G54 偏置**的 T-T 机床选项（与 `TableTableOpts()` **同链、
 /// 同姿态**：`wcs.frame` 留零 ⇒ 建机时归一为机床系 ⇒ 唯一变量是工件系的
@@ -1536,6 +1590,14 @@ XN_TEST(Unit, IkFailureContract)
      * `RunIncrementalTravelLimit`（不新增用例名、不新建测试文件）。 */
     RunIncrementalTravelLimit(fx);
 
+    /* ★ W3ik：**批量 IK 公开门面 `XnIk_SolvePath`** 的**失败契约 / 前置条件**——
+     *   `work` 帧**十二个**分量的非有限值（× {NaN, +Inf, −Inf}）、`tolDeg`、
+     *   `prev[]`、版本头不符 ⇒ `XN_BAD_PARAM`，且**三个计数出参哨兵未改写**、
+     *   **刀路逐字节未改写**；`tp == nullptr` ⇒ `XN_BAD_PARAM`；`opts` 与三个
+     *   计数出参**可空**；空刀路 ⇒ `XN_OK` + 全 0。断言体见文件末尾的
+     *   `RunSolvePathFacadeFailureContract`（**未新增用例名**）。 */
+    RunSolvePathFacadeFailureContract(fx);
+
     TeardownPartition(&fx);
 }
 
@@ -1866,6 +1928,13 @@ XN_TEST(Unit, IkBatchPathLongToolpathStackSafety)
      *   断言体独立成函数、**未新增用例名**（`TestMain.cpp` 的用例声明清单是全仓
      *   共享文件，不在本组路权内 ⇒ 同 `RunNonFiniteInputRejected` 的既有做法）。 */
     RunMinTurnDpMultiCandidate(fx);
+
+    /* ★ W3ik：**批量 IK 公开门面 `XnIk_SolvePath`** 的成功路径契约（就地回填 /
+     *   计数 / 机械不可达 ⇒ `XN_MACH_LIMIT` / 块内增量播种的连续性）——G6 的
+     *   K-01 套件本轮起改测**这条路径** ⇒ 它必须「先正确、后快」。
+     *   断言体见文件末尾的 `RunSolvePathFacadeContract`（**未新增用例名**、
+     *   **未新建测试文件**、**未改 `tests/Framework/TestMain.cpp`**）。 */
+    RunSolvePathFacadeContract(fx);
 
     XnArena_Destroy(arena);
     TeardownPartition(&fx);
@@ -4969,6 +5038,562 @@ XN_TEST(Unit, IkPathRealEntryMinTurn)
 
     XnArena_Destroy(arena);
     TeardownPartition(&fx);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  W3ik：批量 IK **公开门面** `XnIk_SolvePath` 的契约
+// ═══════════════════════════════════════════════════════════════════════════
+//
+//  **为什么现在补这一组**：G6 的 `K-01` 套件本轮起改测**批量入口**
+//  `XnIk_SolvePath`（`bench/BenchMain.cpp` 的 `SuiteK01`）⇒ 门禁**首次度量**
+//  这条路径 ⇒ ⇒ 它必须「**先正确、后快**」⇒ ⇒ 本组把公共头
+//  `include/XN/IK/IK.h` 的 `XnIk_SolvePath` 契约**逐条**钉住。
+//
+//  **契约锚点**（`include/XN/IK/IK.h`，行号为导航、**函数名为锚**）：
+//  · `IK.h:200`     @brief「批量求解整条刀路（**就地回填** Move 的 A/B/C 与
+//                    jointValid）」
+//  · `IK.h:202`     `tp` 刀路（**可写**；本函数就地修改 `joint*` 字段）
+//  · `IK.h:204-207` `nOk` / `nBad` / `nLocked` 三个计数出参**可空**
+//  · `IK.h:208-210` `nBad > 0` ⇒ 返回 `XN_MACH_LIMIT`（⚠️ 该码**同时覆盖**
+//                    「不可达」与「超限」⇒ 宿主侧**分不开** ⇒ **只可断言
+//                    「返回码 + 计数」**，**不可断言「原本几何不可达」**）
+//  · `IK.h:211-213` `jointValid = 0` 的 Move 表示该刀位未解出 ⇒ 下游必须回退
+//                    到固定姿态而**不得沿用上一组角度**（那会造成跳变）
+//  · `IK.h:214-218` 非有限浮点入参（`tolDeg` ＋ `work` 帧**十二个**分量）⇒
+//                    `XN_BAD_PARAM`，且**失败路径不改写** `nOk` / `nBad` /
+//                    `nLocked`、**刀路不被就地回填**
+//  · `IK.h:219-221` **A/B/C 取「链中按物理串联序排列的旋转关节」**（≤3 个），
+//                    **不是** `joints[3..5]`
+//
+//  **本组的三个纪律**：
+//  ① **探针优先于读码**：所有期望值取自**实测**（离屏探针
+//     `build/_lead/w3ik/probe*.cpp` 的读数登记在下面的 `XN_NOTE` 里），
+//     不是从实现里"读"出来的推理。
+//  ② **逐位而非近似**：解的比较一律 `memcmp` 比**位模式**（十进制打印会丢低位
+//     ⇒ 只能证"接近"，不能证"相同"）。
+//  ③ **不预设**：`nOk` / `nBad` / `nLocked` 的具体值由实测给出。
+
+/// 回填**前**的哨兵角（度）：刻意的**非零**且**越界**值 ⇒
+/// 「回填确实发生」可被**直接**观察（若用 0，则「解出的角恰为 0」与
+/// 「根本没写」**不可区分**——T-H 机型第 0 刀位的两个旋转角**恰好都是 0**）。
+constexpr double kW3ikAbcSentinel = -12345.0;
+
+/// 块缝处的**步长上限**（度）：旋转关节行程是 ±120° ⇒ 取行程的 1/4。
+/// **为什么需要它**：批量入口按**块长 32** 分块（`SolvePathCore` 的
+/// `kMinTurnBlock`）⇒ 若块内的**增量播种**（`eff.prev` 跨块推进）坏了，
+/// 块缝处会**换支** ⇒ 步长跳到**关节行程量级**（≥ 数十度）⇒ ⇒ 该上限
+/// （30° ≪ 120°）足以判红，而正常实例的**实测**块缝步长是**个位数**度。
+constexpr double kW3ikSeamStepMaxDeg = 30.0;
+
+/// W3ik：在**一台**已建好的机床上，跑一遍批量门面的**成功路径**契约。
+///
+/// @param mach 机床句柄。
+/// @param tag  机型标签（仅用于 `XN_NOTE` 的可读输出）。
+/// @param judgeCounts 是否把**计数**（`XN_OK` / `nOk` / `nBad` / `nLocked` /
+///        `nOk+nBad == 刀路长度`）也作为**判据**再钉一遍。
+/// @note 独立成函数而非独立用例：见文件头「导出」段的登记。
+/// @note ★ **去重纪律（对 HEAD 的既有 4 处调用点）**：`HEAD:tests/Unit/TestIk.cpp`
+///       的 `:1046`（**T-T**、5 条 Move）**已钉**「正常批量解算 ⇒ `XN_OK` ＋
+///       `nOk == 5` ＋ `nBad == 0` ＋ `nLocked == 0`」⇒ ⇒ **T-T 上本组不再重复**
+///       这几条计数判据（只留**前置守卫**）；**计数判据只在 T-H 上跑**（T-H 在
+///       HEAD 里**零覆盖**，且是 G6 的 K-01 本轮起度量的机型）。
+///       其余判据（逐条回填 / 哨兵改写 / 行程区间 / 逐点逐位 / 块缝连续性）
+///       HEAD **一处都没有**（`:1847-1852` 只比**末点**的 `jointValid`/`a`/`b`）。
+void W3ikFacadeSuccessOn(XnHandle mach, const char* tag, bool judgeCounts)
+{
+    /* ── 链信息：从机床模型**取**，不写死（写死会在链定义变动时静默失配）── */
+    XnMachine mi;
+    memset(&mi, 0, sizeof(mi));
+    XN_CHECK_STATUS(XnMachine_Ask(mach, &mi));
+    const int32_t nJoints = mi.chain.nJoints;
+    int32_t ridx[3] = { -1, -1, -1 };
+    int32_t nRot = 0;
+    for (int32_t j = 0; j < nJoints; ++j) {
+        const XnJointType jt = mi.chain.joints[j].type;
+        if (jt == XN_JOINT_ROTARY || jt == XN_JOINT_MILLAR) {
+            if (nRot < 3) {
+                ridx[nRot] = j;
+            }
+            ++nRot;
+        }
+    }
+    XN_REQUIRE_TRUE(nRot >= 2);
+    XN_REQUIRE_TRUE(nRot <= 3);          // `a/b/c` 最多承载 3 个旋转关节
+
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+    XN_REQUIRE_TRUE(arena != nullptr);
+
+    /* ── 造刀路：40 条 Move（**跨过块长 32** ⇒ 第 32/33 刀位落在块缝两侧）── */
+    const int32_t n = 40;
+    XnToolpath* tp = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+    XN_REQUIRE_TRUE(tp != nullptr);
+    XN_CHECK_STATUS(XnToolpath_Reserve(tp, n));
+    for (int32_t i = 0; i < n; ++i) {
+        XnVec3 tip;
+        XnAxis axis;
+        MakeReachablePose(mach, i, &tip, &axis);
+        XnMove mv = MakeFeedMove(tip, axis);
+        /* 回填**前**的哨兵（IR 写入门不校验 `a/b/c`：`jointValid == 0` 时
+         * 只要求 `pt`/`center`/`feed`/`rpm`/`rpmMax`/`radius` 有限）。 */
+        mv.a = kW3ikAbcSentinel;
+        mv.b = kW3ikAbcSentinel;
+        mv.c = kW3ikAbcSentinel;
+        XN_CHECK_STATUS(XnToolpath_Push(tp, &mv));
+    }
+    XN_CHECK_EQ(XnToolpath_Count(tp), n);
+
+    /* ── 批量解算（**公开门面** `XnIk_SolvePath`）─────────────────────── */
+    const XnIkOpts opts = BaseIkOpts();
+    int32_t nOk = -1;
+    int32_t nBad = -1;
+    int32_t nLocked = -1;
+    const XnStatus st = XnIk_SolvePath(mach, tp, &opts, &nOk, &nBad, &nLocked);
+    /* 返回码与计数：**T-H 上才作判据**（HEAD 的 `:1046` 已在 **T-T** 上钉过
+     * 同一组，见本函数头注）；T-T 上只作**前置守卫**（后续判据依赖它）。 */
+    XN_REQUIRE_TRUE(st == XN_OK);
+    if (judgeCounts) {
+        XN_CHECK_STATUS(st);
+        XN_CHECK_EQ(nOk, n);
+        XN_CHECK_EQ(nBad, 0);
+        XN_CHECK_EQ(nLocked, 0);
+        XN_CHECK_EQ(nOk + nBad, n);      // 解出 + 坏点 == 刀路长度
+    }
+
+    /* ── 逐条读回**就地回填**（`IK.h:200` / `:211-213` / `:219-221`）──── */
+    double prev[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    double lastAbc[3] = { 0.0, 0.0, 0.0 };
+    XnIkOpts one = opts;
+    one.nPrev = nJoints;                 // `prev` 有效（首刀位取 0）
+    int32_t nValid = 0;                  // `jointValid == 1` 的刀位数
+    int32_t nAbcWritten = 0;             // A/B/C 与哨兵**不同**的刀位数
+    int32_t nOutOfRange = 0;             // A/B/C 越出关节行程限位的刀位数
+    int32_t nMismatch = 0;               // 批量 vs 逐点**不一致**的刀位数
+    int32_t firstMismatch = -1;
+    double maxStep = 0.0;                // 相邻刀位 |ΔA|+|ΔB|+… 的最大值
+    int32_t maxStepAt = -1;
+    double seamStep = 0.0;               // 跨块缝（31→32→33）的最大步长
+    for (int32_t i = 0; i < n; ++i) {
+        const XnMove* mv = nullptr;
+        XN_CHECK_STATUS(XnToolpath_At(tp, i, &mv));
+        const double abc[3] = { mv->a, mv->b, mv->c };
+
+        /* ① `jointValid` 置位（该字段**只有**回填路径会写） */
+        if (mv->jointValid == 1) {
+            ++nValid;
+        }
+
+        /* ② **确实被改写**：A/B/C 不再是回填前的哨兵 */
+        if (abc[0] != kW3ikAbcSentinel && abc[1] != kW3ikAbcSentinel &&
+            abc[2] != kW3ikAbcSentinel) {
+            ++nAbcWritten;
+        }
+
+        /* ③ **落在合法范围**：A/B/C 恒取对应**旋转关节**的行程区间；
+         *    旋转关节不足 3 个时，多余槽位恒 0（`BackfillAbc`）。 */
+        for (int32_t r = 0; r < 3; ++r) {
+            if (r >= nRot) {
+                if (abc[r] != 0.0) {
+                    ++nOutOfRange;
+                }
+                continue;
+            }
+            const XnJoint& jt = mi.chain.joints[ridx[r]];
+            if (abc[r] < jt.minT || abc[r] > jt.maxT) {
+                ++nOutOfRange;
+            }
+        }
+
+        /* ④ **逐点解**（滚动 `prev`）与批量回填**逐位相同** ⇒ 钉住
+         *    「块内增量播种」不改变解（分块边界**不是**贪心断点）。 */
+        for (int32_t j = 0; j < 6; ++j) {
+            one.prev[j] = prev[j];
+        }
+        XnIkResult oneRes;
+        memset(&oneRes, 0, sizeof(oneRes));
+        oneRes.structSize = static_cast<int32_t>(sizeof(XnIkResult));
+        const XnStatus ost = XnIk_Solve(mach, &mv->pt, &mv->axis, &one, &oneRes);
+        if (ost != XN_OK) {
+            ++nMismatch;
+            if (firstMismatch < 0) {
+                firstMismatch = i;
+            }
+            continue;
+        }
+        const double want[3] = { oneRes.joints[ridx[0]],
+                                 (nRot > 1) ? oneRes.joints[ridx[1]] : 0.0,
+                                 (nRot > 2) ? oneRes.joints[ridx[2]] : 0.0 };
+        if (memcmp(want, abc, sizeof(want)) != 0) {
+            ++nMismatch;
+            if (firstMismatch < 0) {
+                firstMismatch = i;
+            }
+        }
+        memcpy(prev, oneRes.joints, sizeof(prev));
+
+        /* ⑤ **连续性**：相邻刀位的步长；块缝处（31→32 与 32→33）不得跳变。 */
+        if (i > 0) {
+            double step = 0.0;
+            for (int32_t r = 0; r < nRot; ++r) {
+                step += fabs(Wrap180(abc[r] - lastAbc[r]));
+            }
+            if (step > maxStep) {
+                maxStep = step;
+                maxStepAt = i;
+            }
+            if (i == kIkBlockSize || i == kIkBlockSize + 1) {
+                if (step > seamStep) {
+                    seamStep = step;
+                }
+            }
+        }
+        for (int32_t r = 0; r < 3; ++r) {
+            lastAbc[r] = abc[r];
+        }
+    }
+
+    XN_CHECK_EQ(nValid, n);               // 全部刀位都被解出并置位
+    XN_CHECK_EQ(nAbcWritten, n);          // 全部刀位的 A/B/C 都与哨兵不同
+    XN_CHECK_EQ(nOutOfRange, 0);          // 全部落在对应旋转关节的行程内
+    XN_CHECK_EQ(nMismatch, 0);            // 批量 == 逐点（**逐位**）
+    XN_CHECK_EQ(firstMismatch, -1);
+    XN_CHECK_TRUE(seamStep <= kW3ikSeamStepMaxDeg);   // 块缝不跳变
+
+    XN_NOTE("W3ik[%s] 批量门面：nOk=%d nBad=%d nLocked=%d；回填置位=%d 改写=%d 越界=%d；"
+            "批量≠逐点=%d；块缝步长=%.6f 度（上限 %.1f）；全程最大步长=%.6f 度 @第 %d 刀位",
+            tag, (int)nOk, (int)nBad, (int)nLocked, (int)nValid, (int)nAbcWritten,
+            (int)nOutOfRange, (int)nMismatch, seamStep, kW3ikSeamStepMaxDeg, maxStep,
+            (int)maxStepAt);
+
+    XnArena_Destroy(arena);
+}
+
+/// W3ik：批量门面的**坏点契约**（机械不可达 ⇒ `nBad > 0` 且返回 `XN_MACH_LIMIT`）。
+///
+/// @param mach 机床句柄。
+/// @param tag  机型标签（仅用于 `XN_NOTE` 的可读输出）。
+/// @note ★ **不重复 HEAD 已有覆盖**：HEAD 的 `Unit.IkBatchPathBadPointContract`
+///       走的是**明细入口** `XnIkXf_SolvePath` ⇒ **公开门面 `XnIk_SolvePath` 的
+///       坏点路径在 HEAD 里零覆盖** ⇒ 本组走门面。
+/// @note ⚠️ `IK.h:208-210`：该码**同时覆盖**「不可达」与「超限」⇒ 宿主侧**分不开**
+///       ⇒ **只可断言「返回码 + 计数」**，**不可断言「原本几何不可达」**。
+void W3ikFacadeBadPointOn(XnHandle mach, const char* tag)
+{
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+    XN_REQUIRE_TRUE(arena != nullptr);
+
+    const int32_t nb = 5;
+    const int32_t badIdx = 2;
+    XnToolpath* tp2 = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tp2));
+    XN_REQUIRE_TRUE(tp2 != nullptr);
+    XN_CHECK_STATUS(XnToolpath_Reserve(tp2, nb));
+    for (int32_t i = 0; i < nb; ++i) {
+        XnMove mv;
+        if (i == badIdx) {
+            /* 刀尖远超行程（X 轴限 ±500 mm）⇒ 机构不可达 */
+            mv = MakeFeedMove(XnVec3{ 100000.0, 0.0, 0.0 }, XnVec3{ 0.0, 0.0, 1.0 });
+        } else {
+            XnVec3 tip;
+            XnAxis axis;
+            MakeReachablePose(mach, i, &tip, &axis);
+            mv = MakeFeedMove(tip, axis);
+        }
+        mv.a = kW3ikAbcSentinel;
+        mv.b = kW3ikAbcSentinel;
+        mv.c = kW3ikAbcSentinel;
+        XN_CHECK_STATUS(XnToolpath_Push(tp2, &mv));
+    }
+    const XnIkOpts opts = BaseIkOpts();
+    int32_t bOk = -1;
+    int32_t bBad = -1;
+    int32_t bLocked = -1;
+    const XnStatus bst = XnIk_SolvePath(mach, tp2, &opts, &bOk, &bBad, &bLocked);
+    XN_CHECK_STATUS_EQ(bst, XN_MACH_LIMIT);
+    XN_CHECK_EQ(bOk, nb - 1);
+    XN_CHECK_EQ(bBad, 1);
+    XN_CHECK_EQ(bLocked, 0);
+    XN_CHECK_EQ(bOk + bBad, nb);
+    /* 坏点：`jointValid = 0`（`IK.h:211-213`），且**不得沿用上一组角度**。 */
+    const XnMove* bad = nullptr;
+    XN_CHECK_STATUS(XnToolpath_At(tp2, badIdx, &bad));
+    XN_REQUIRE_TRUE(bad != nullptr);
+    XN_CHECK_EQ(bad->jointValid, 0);
+    const XnMove* prevGood = nullptr;
+    XN_CHECK_STATUS(XnToolpath_At(tp2, badIdx - 1, &prevGood));
+    XN_REQUIRE_TRUE(prevGood != nullptr);
+    XN_CHECK_TRUE(bad->a != prevGood->a || bad->b != prevGood->b);
+    /* 好点：已回填（`jointValid` 置位且 A/B/C 不再是哨兵）。 */
+    const XnMove* good = nullptr;
+    XN_CHECK_STATUS(XnToolpath_At(tp2, 0, &good));
+    XN_REQUIRE_TRUE(good != nullptr);
+    XN_CHECK_EQ(good->jointValid, 1);
+    XN_CHECK_TRUE(good->a != kW3ikAbcSentinel);
+    XN_NOTE("W3ik[%s] 坏点契约：XN_MACH_LIMIT；nOk=%d nBad=%d nLocked=%d；"
+            "坏点 jointValid=%d、A/B/C=%.1f/%.1f/%.1f（前一刀位=%.6f/%.6f）",
+            tag, (int)bOk, (int)bBad, (int)bLocked, (int)bad->jointValid,
+            bad->a, bad->b, bad->c, prevGood->a, prevGood->b);
+
+    XnArena_Destroy(arena);
+}
+///
+/// W3ik：批量门面的**失败契约**单条断言（喂坏值 ⇒ `XN_BAD_PARAM`）。
+///
+/// @param mach 机床句柄。
+/// @param opts  喂进去的选项（**已由调用方改成坏值**）。
+/// @param tp    刀路（`a/b/c` 已预置哨兵）。
+/// @param snap  刀路**回填前**的逐字节快照。
+/// @param n     刀路长度。
+/// @param tag   失败原因分组的标签（仅用于 `XN_NOTE`）。
+/// @param sample 本次喂入的**具体坏值**名（仅用于 `XN_NOTE`；同一分组的
+///               喂值顺序是**确定的** ⇒ 逐条备注可反查是哪一个槽位）。
+/// @param checkStatusAndCounts 是否把「返回码 + 三个计数出参」也作为**判据**。
+///        ★ **去重**：HEAD 的 `:2566` 已在 **T-T** 上钉过「`tolDeg = NaN` ⇒
+///        `XN_BAD_PARAM` ＋ 三个计数哨兵未改写」⇒ ⇒ `tolDeg = NaN` 这一格
+///        传 `false` ⇒ **只**判**本组新增**的那一条（刀路**逐字节未改写**；
+///        HEAD 的 ⑩b **根本没查刀路**，只有明细入口的 ⑩a 查了）。
+void W3ikExpectRejected(XnHandle mach, const XnIkOpts& opts, XnToolpath* tp,
+                         const XnMove* snap, int32_t n, const char* tag,
+                         const char* sample, bool checkStatusAndCounts)
+{
+    int32_t nOk = kOutSentinelI32;
+    int32_t nBad = kOutSentinelI32;
+    int32_t nLocked = kOutSentinelI32;
+    const XnStatus st = XnIk_SolvePath(mach, tp, &opts, &nOk, &nBad, &nLocked);
+    if (checkStatusAndCounts) {
+        XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+        /* 三个计数出参**逐个**未被改写（`IK.h:214-218`）。 */
+        XN_CHECK_EQ(static_cast<long long>(nOk), static_cast<long long>(kOutSentinelI32));
+        XN_CHECK_EQ(static_cast<long long>(nBad), static_cast<long long>(kOutSentinelI32));
+        XN_CHECK_EQ(static_cast<long long>(nLocked), static_cast<long long>(kOutSentinelI32));
+    }
+    /* 刀路**逐字节未改写**（`IK.h:214-218`：失败路径**刀路不被就地回填**）。 */
+    int32_t changed = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        const XnMove* mv = nullptr;
+        if (XnToolpath_At(tp, i, &mv) != XN_OK) {
+            ++changed;
+            continue;
+        }
+        if (memcmp(mv, &snap[i], sizeof(XnMove)) != 0) {
+            ++changed;
+        }
+    }
+    XN_CHECK_EQ(changed, 0);
+    XN_NOTE("W3ik 失败契约[%s / %s]：%s；刀路改动条数=%d", tag, sample,
+            checkStatusAndCounts ? "XN_BAD_PARAM ＋ 三计数哨兵未改写（已判）"
+                                  : "XN_BAD_PARAM ＋ 三计数哨兵未改写（HEAD 已钉 ⇒ 本组不重复判）",
+            (int)changed);
+}
+
+/// W3ik：批量门面 `XnIk_SolvePath` 的**成功路径**契约（由
+/// `Unit.IkBatchPathLongToolpathStackSafety` 调用）。
+///
+/// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
+/// @note **两台机型**都跑**就地回填**判据：① T-T（双摆台，旋转关节在链首 ⇒
+///       `ridx = [0,1]`）；② **T-H（台转 + 头摆，STRADDLE 布局）**——旋转关节
+///       **夹在平移块中间** ⇒ `ridx = [0,4]` ⇒ `joints[3]` 是**平移的毫米值**
+///       ⇒ 这一台才是 `IK.h:219-221`（「A/B/C 取物理串联序的旋转关节，**不是**
+///       `joints[3..5]`」）的**鉴别性**实例（另一台用错了也未必看得出来）。
+///       T-H 与 `bench/BenchMain.cpp` 的 K-01 机型**同构** ⇒ 门禁量的就是这台。
+/// @note ★ **计数判据只在 T-H 上跑**：HEAD 的 `:1046` 已在 **T-T** 上钉过同一组
+///       计数 ⇒ T-T 上不重复（详见 `W3ikFacadeSuccessOn` 的头注）。
+void RunSolvePathFacadeContract(XnTestPartition& fx)
+{
+    XnMachineOpts mTT = TableTableOpts();
+    XnHandle machTT = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &mTT, &machTT));
+    W3ikFacadeSuccessOn(machTT, "T-T/TABLE_TABLE", /* judgeCounts */ false);
+
+    XnMachineOpts mTH = TableHeadStraddleOpts();
+    XnHandle machTH = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &mTH, &machTH));
+    W3ikFacadeSuccessOn(machTH, "T-H/TABLE_HEAD", /* judgeCounts */ true);
+    /* 坏点契约（公开门面）：HEAD 的坏点用例走**明细入口** ⇒ 门面的坏点路径零覆盖。 */
+    W3ikFacadeBadPointOn(machTH, "T-H/TABLE_HEAD");
+}
+
+/// W3ik：批量门面 `XnIk_SolvePath` 的**失败契约 / 前置条件**（由
+/// `Unit.IkFailureContract` 调用）。
+///
+/// @param fx 测试夹具（上下文 + 分区；**不**建也不拆——夹具归调用方所有）。
+void RunSolvePathFacadeFailureContract(XnTestPartition& fx)
+{
+    XnMachineOpts m = TableTableOpts();
+    XnHandle mach = XN_HANDLE_NULL;
+    XN_CHECK_STATUS(XnMachine_Create(fx.id, &m, &mach));
+
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+    XN_REQUIRE_TRUE(arena != nullptr);
+
+    /* 刀路：4 条可达 Move；`a/b/c` 预置**哨兵** ⇒ 「刀路逐字节未改写」可被观察。 */
+    const int32_t n = 4;
+    XnToolpath* tp = nullptr;
+    XN_CHECK_STATUS(XnToolpath_Create(arena, &tp));
+    XN_REQUIRE_TRUE(tp != nullptr);
+    XN_CHECK_STATUS(XnToolpath_Reserve(tp, n));
+    for (int32_t i = 0; i < n; ++i) {
+        XnVec3 tip;
+        XnAxis axis;
+        MakeReachablePose(mach, i, &tip, &axis);
+        XnMove mv = MakeFeedMove(tip, axis);
+        mv.a = kW3ikAbcSentinel;
+        mv.b = kW3ikAbcSentinel;
+        mv.c = kW3ikAbcSentinel;
+        XN_CHECK_STATUS(XnToolpath_Push(tp, &mv));
+    }
+    XN_CHECK_EQ(XnToolpath_Count(tp), n);
+
+    /* 刀路的**回填前**快照（逐字节）⇒ 失败后可逐字节比对。 */
+    XnMove* snap = nullptr;
+    XN_CHECK_STATUS(XN_ARENA_NEW(arena, XnMove, n, &snap));
+    XN_REQUIRE_TRUE(snap != nullptr);
+    for (int32_t i = 0; i < n; ++i) {
+        const XnMove* mv = nullptr;
+        XN_CHECK_STATUS(XnToolpath_At(tp, i, &mv));
+        memcpy(&snap[i], mv, sizeof(XnMove));
+    }
+
+    /* ── ① `work` 帧的**十二个**分量：任一非有限 ⇒ `XN_BAD_PARAM` ──────
+     *   `XnFrame` ＝ 4 个 `XnVec3` ＝ **十二个** double（`Math/Pos.h`）⇒
+     *   可当作 `double[12]` **逐槽位**注入（**不写死槽位序** ⇒ 槽位 0..11
+     *   覆盖 `origin`/`z`/`x`/`y` 各三分量）。 */
+    {
+        const NonFiniteSample samples[3] = {
+            { "NaN", std::nan("") },
+            { "+Inf", HUGE_VAL },
+            { "-Inf", -HUGE_VAL }
+        };
+        for (int32_t slot = 0; slot < 12; ++slot) {
+            for (int32_t s = 0; s < 3; ++s) {
+                XnIkOpts bad = BaseIkOpts();
+                /* 一个**已给出**的工件系（`work.z` 非零 ⇒ 非「未给」） */
+                bad.work.origin = XnVec3{ 0.0, 0.0, 0.0 };
+                bad.work.z = XnVec3{ 0.0, 0.0, 1.0 };
+                bad.work.x = XnVec3{ 1.0, 0.0, 0.0 };
+                bad.work.y = XnVec3{ 0.0, 1.0, 0.0 };
+                double raw[12];
+                memcpy(raw, &bad.work, sizeof(raw));
+                raw[slot] = samples[s].value;
+                memcpy(&bad.work, raw, sizeof(raw));
+                W3ikExpectRejected(mach, bad, tp, snap, n, "work 帧分量非有限",
+                                   samples[s].name, /* checkStatusAndCounts */ true);
+            }
+        }
+    }
+
+    /* ── ② `tolDeg` 非有限（NaN / ±Inf）⇒ `XN_BAD_PARAM` ────────────── */
+    {
+        const NonFiniteSample samples[3] = {
+            { "NaN", std::nan("") },
+            { "+Inf", HUGE_VAL },
+            { "-Inf", -HUGE_VAL }
+        };
+        for (int32_t s = 0; s < 3; ++s) {
+            XnIkOpts bad = BaseIkOpts();
+            bad.tolDeg = samples[s].value;
+            /* ★ **去重**：HEAD 的 `:2566` 已在 **T-T** 上钉过「`tolDeg = NaN` ⇒
+             *   `XN_BAD_PARAM` ＋ 三个计数哨兵未改写」⇒ ⇒ **NaN 这一格只判本组
+             *   新增的那一条**（刀路**逐字节未改写** —— HEAD 的 ⑩b 根本没查刀路，
+             *   只有明细入口的 ⑩a 查了）；`±Inf` 两格 HEAD **零覆盖** ⇒ 三条全判。 */
+            const bool headAlreadyCovers = (s == 0);      // ← NaN
+            W3ikExpectRejected(mach, bad, tp, snap, n, "tolDeg 非有限", samples[s].name,
+                               !headAlreadyCovers);
+        }
+    }
+
+    /* ── ③ `prev[]` 非有限（`nPrev == nJoints` ⇒ 真被读）⇒ `XN_BAD_PARAM` ──
+     *   ⚠️ 公共头的 `XnIk_SolvePath` @note **只列了** `tolDeg` 与 `work` 帧
+     *   十二个分量；`prev[]` 属 D-94「**不读 ⇒ 不判**」的**被读数组**路径
+     *   （`SolvePathCore` 的 `PrevFinite`）⇒ 本段钉的是**实测行为**。 */
+    {
+        const NonFiniteSample samples[3] = {
+            { "NaN", std::nan("") },
+            { "+Inf", HUGE_VAL },
+            { "-Inf", -HUGE_VAL }
+        };
+        for (int32_t s = 0; s < 3; ++s) {
+            XnIkOpts bad = BaseIkOpts();
+            bad.nPrev = 5;                 // == T-T 链的关节数 ⇒ `prev` 真被读
+            for (int32_t j = 0; j < 6; ++j) {
+                bad.prev[j] = 0.0;
+            }
+            bad.prev[0] = samples[s].value;
+            W3ikExpectRejected(mach, bad, tp, snap, n, "prev[] 非有限", samples[s].name,
+                               /* checkStatusAndCounts */ true);
+        }
+    }
+
+    /* ── ④ 版本头不符（`opts->structSize`）⇒ `XN_BAD_PARAM` ──────────── */
+    {
+        XnIkOpts bad = BaseIkOpts();
+        bad.structSize = static_cast<int32_t>(sizeof(XnIkOpts)) - 4;
+        W3ikExpectRejected(mach, bad, tp, snap, n, "opts 版本头不符", "structSize-4",
+                           /* checkStatusAndCounts */ true);
+    }
+
+    /* ── ⑤ `tp == nullptr` ⇒ `XN_BAD_PARAM`（三计数出参未改写）────────── */
+    {
+        int32_t nOk = kOutSentinelI32;
+        int32_t nBad = kOutSentinelI32;
+        int32_t nLocked = kOutSentinelI32;
+        XN_CHECK_STATUS_EQ(XnIk_SolvePath(mach, nullptr, nullptr, &nOk, &nBad, &nLocked),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(static_cast<long long>(nOk), static_cast<long long>(kOutSentinelI32));
+        XN_CHECK_EQ(static_cast<long long>(nBad), static_cast<long long>(kOutSentinelI32));
+        XN_CHECK_EQ(static_cast<long long>(nLocked), static_cast<long long>(kOutSentinelI32));
+    }
+
+    /* ── ⑥ `opts` 与三个计数出参**可空** ⇒ 正常解算并回填 ────────────── */
+    {
+        XnToolpath* tp2 = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tp2));
+        XN_REQUIRE_TRUE(tp2 != nullptr);
+        XN_CHECK_STATUS(XnToolpath_Reserve(tp2, n));
+        for (int32_t i = 0; i < n; ++i) {
+            XnVec3 tip;
+            XnAxis axis;
+            MakeReachablePose(mach, i, &tip, &axis);
+            XnMove mv = MakeFeedMove(tip, axis);
+            mv.a = kW3ikAbcSentinel;
+            mv.b = kW3ikAbcSentinel;
+            mv.c = kW3ikAbcSentinel;
+            XN_CHECK_STATUS(XnToolpath_Push(tp2, &mv));
+        }
+        const XnStatus st = XnIk_SolvePath(mach, tp2, nullptr, nullptr, nullptr, nullptr);
+        XN_CHECK_STATUS(st);
+        int32_t nFilled = 0;
+        for (int32_t i = 0; i < n; ++i) {
+            const XnMove* mv = nullptr;
+            XN_CHECK_STATUS(XnToolpath_At(tp2, i, &mv));
+            if (mv->jointValid == 1 && mv->a != kW3ikAbcSentinel &&
+                mv->b != kW3ikAbcSentinel) {
+                ++nFilled;
+            }
+        }
+        XN_CHECK_EQ(nFilled, n);
+        XN_NOTE("W3ik 可空出参：opts=nullptr 且三计数=nullptr ⇒ XN_OK；回填 %d/%d 条",
+                (int)nFilled, (int)n);
+    }
+
+    /* ── ⑦ 空刀路（0 条 Move）⇒ `XN_OK` ＋ 三个计数全 0 ──────────────── */
+    {
+        XnToolpath* tp3 = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tp3));
+        XN_REQUIRE_TRUE(tp3 != nullptr);
+        int32_t nOk = -1;
+        int32_t nBad = -1;
+        int32_t nLocked = -1;
+        XN_CHECK_STATUS(XnIk_SolvePath(mach, tp3, nullptr, &nOk, &nBad, &nLocked));
+        XN_CHECK_EQ(nOk, 0);
+        XN_CHECK_EQ(nBad, 0);
+        XN_CHECK_EQ(nLocked, 0);
+    }
+
+    XnArena_Destroy(arena);
 }
 
 }  // namespace
