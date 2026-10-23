@@ -136,6 +136,7 @@
  *  线程:   单线程（测试工具；方言注册表是引擎级共享，本用例只注册一个专用名字）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev23 **W300 单①：伴随逐档 WCS 对账表**（D-261 ③① 的「丙」案 ＋ 裁决⑤）——并入既有用例
  *      2026-10-22  rev22 **W224：文本缓冲的**分配足迹**钉死**（容量策略回归判据）——并入既有用例
  *      2026-10-22  rev21 **W219：块摘要存储的**分配足迹**钉死**（容量策略回归判据）——并入既有用例
  *      2026-10-22  rev20 **W216：词条计数的边界口径**（计数与渲染**同源**）——并入既有用例
@@ -205,6 +206,23 @@
 //
 //  **不指向别的文件**：本段是**同一文件内**的细节正本（"集中文档"方案已否）。
 // ─────────────────────────────────────────────────────────────────────────────
+//
+// **rev23 / 2026-10-23** —— 残补（该条**独有**的事实；**原措辞逐字保留**）：
+//   2026-10-23  rev23 **W300 单①：伴随逐档 WCS 对账表**（D-261 ③① 的「丙」案 ＋ 裁决⑤）——并入既有用例
+//   `Unit.PostNcOutput`（**未新增用例名**；清单在 `tests/Framework/TestMain.cpp`），
+//   补 ㉓ 段十组判据：㉓.1/㉓.2 **多工位逐档**（表里的字面量与 **NC 里实际写出的
+//   那一行****逐字一致**、同序；工位号 ＝ `XN_LINK_STATION` 标记出现序）；
+//   ㉓.3 **阴性对照**（宿主**未**设 `wcsShift` ⇒ `xnShiftKnown == 0` ⇒ **不是**
+//   「已知的 0」，且**不得**推出「控制器侧该档偏置必须为零」⇒ **不得**用 0 冒充
+//   已知）；㉓.4 宿主**设了**偏置 ⇒ 槽**有值** ＋ 判定切成「必须为零」/
+//   「多工位 ＋ 偏置已烘入 ⇒ **所有档**都要求为零 ⇒ **至多一档能对上**」；
+//   ㉓.5 **非法 `wcsIndex`**（多工位 ＋ `<= 0` / slot ≥ 1）⇒ `XN_BAD_PARAM` ＋
+//   **出参哨兵逐字节未改写**；㉓.6 **判定值域**（稠密 0..5 ＋ **通用值 0 必须
+//   可达** ⇒ 宿主**不能**由「非 0」推出「已验证」⇒ 值域内**无任何一项**能被读成
+//   「已验证」）；㉓.7 **容量不足** ⇒ `XN_OVERFLOW` ＋ **需求数** ＋ 数组**逐字节
+//   未改写**；㉓.8 **确定性**（P6）；㉓.9 对账表入口**不发诊断**；㉓.10 **单工位**
+//   两支（已声明 ⇒ 一行、工位号 = **-1**；未声明 ⇒ **一行**、`declared = 0`、
+//   字面量**空串** ⇒ **不**给 0 行）。**既有断言一条未改**。
 //
 // **rev22 / 2026-10-22** —— 残补（该条**独有**的事实；**原措辞逐字保留**）：
 //   2026-10-22  rev22 **W224：文本缓冲的**分配足迹**钉死**（容量策略回归判据）——
@@ -5976,6 +5994,238 @@ XN_TEST(Unit, PostNcOutput)
             XN_REQUIRE_TRUE(r2.text != nullptr);
             XN_CHECK_EQ(memcmp(r1.text, r2.text, static_cast<size_t>(r1.bytes)), 0);
             XN_NOTE("W183 wcs-warn：同输入连跑两次 ⇒ 诊断条数/文本与 NC 均**逐字节相同**");
+        }
+    }
+
+    /* ── ㉓ **伴随逐档 WCS 对账表**（W300 单①；D-261 ③① 的「丙」案 ＋ 裁决⑤）──
+     *
+     * **为什么要有它**（**结构性根因**，不是猜测）：`XnPostOpts.wcsShift[3]`（程序级）
+     * 与 `XnMachine.wcs.shift[3]`（机器级）**都是单值**，而门面把**同一个**
+     * `wcsShift` **无条件加到每一条 Move 上**（**不按工位分流**）⇒ ⇒ **多工位下不
+     * 存在「每档应有的偏置」这个量** ⇒ ⇒ 正确性要求「控制器该档偏置 = −S」对
+     * **所有**档同时成立 ⇒ ⇒ 真正的多装夹场景（各装夹偏置不同）下**至多一个工位能
+     * 对上** ⇒ ⇒ **宿主配错在 XN 侧不可见** ⇒ 本入口把 XN 侧的事实**摊开**给宿主。
+     *
+     * **判据**：
+     * ① **多工位逐档**：表里的字面量与 **NC 里实际写出的那一行****逐字一致**（同序）；
+     * ② **工位号 ＝ `XN_LINK_STATION` 标记出现序**；
+     * ③ **阴性对照**：宿主**未**设 `wcsShift` ⇒ 偏置槽 `xnShiftKnown == 0`
+     *    （**不是**「已知的 0」）⇒ 且**不得**推出「控制器侧该档偏置必须为零」；
+     * ④ 宿主**设了** `wcsShift` ⇒ `xnShiftKnown == 1` ＋ 数值逐分量相同 ＋ 判定
+     *    切成「控制器侧该档偏置**必须为零**」（单工位）/「多工位 ＋ 偏置已烘入 ⇒
+     *    **所有档**都要求为零 ⇒ **至多一档能对上**」（多工位）；
+     * ⑤ **非法 `wcsIndex`**（多工位 ＋ `<= 0` / 解析到 slot ≥ 1）⇒ `XN_BAD_PARAM`
+     *    ＋ **出参哨兵逐字节未改写**；
+     * ⑥ **判定值域**：**稠密 0..5** ＋ **通用值 0 必须可达**（宿主**不能**从
+     *    「非 0」推出「已判／已验证」）⇒ 且**值域内无任何一项**能被读成「已验证」；
+     * ⑦ **容量不足** ⇒ `XN_OVERFLOW` ＋ 写出**需求数** ＋ 数组**逐字节未改写**；
+     * ⑧ **确定性**（P6）：同一输入连跑两次 ⇒ 表**逐字节相同**；
+     * ⑨ **对账表入口不发诊断**（它是**只读**的；WARN 由写出路径发）；
+     * ⑩ **单工位**两支：已声明 ⇒ 一行（档位 = `wcsIndex` 选中的那一档、工位号
+     *    = **-1**，因为该刀路**无**工位标记）；未声明 ⇒ **一行**（`declared = 0`、
+     *    字面量**空串**）——**不给 0 行**（0 行 ⇒ 宿主**无从知道**还有这一档要核对）。
+     */
+    {
+        /* ── ㉓.1 / ㉓.2 **多工位逐档**：字面量与 NC 实际写出的**逐字一致** ──── */
+        XnToolpath* tpM = nullptr;
+        XN_CHECK_STATUS(XnToolpath_Create(arena, &tpM));
+        XN_REQUIRE_TRUE(tpM != nullptr);
+        XnMove q0 = MakeMove(XN_MOVE_RAPID, 0.0, 0.0, 0.0, 0.0, 1);
+        q0.link = XN_LINK_STATION;                       // 工位 0 ⇒ 第 0 档（G54）
+        XnMove q1 = MakeMove(XN_MOVE_FEED, 10.0, 0.0, 0.0, 800.0, 1);
+        XnMove q2 = MakeMove(XN_MOVE_FEED, 20.0, 0.0, 0.0, 800.0, 1);
+        q2.link = XN_LINK_STATION;                       // 工位 1 ⇒ 第 1 档（G55）
+        XnMove q3 = MakeMove(XN_MOVE_FEED, 30.0, 0.0, 0.0, 800.0, 1);
+        XN_CHECK_STATUS(XnToolpath_Push(tpM, &q0));
+        XN_CHECK_STATUS(XnToolpath_Push(tpM, &q1));
+        XN_CHECK_STATUS(XnToolpath_Push(tpM, &q2));
+        XN_CHECK_STATUS(XnToolpath_Push(tpM, &q3));
+
+        XnPostOpts oM = MakePostOpts();
+        oM.wcsIndex = 1;                                 // 多工位 ⇒ 必须解析为 slot 0
+        XnPostResult rM;
+        memset(&rM, 0, sizeof(rM));
+        rM.structSize = static_cast<int32_t>(sizeof(XnPostResult));
+        XN_CHECK_STATUS(XnPost_Run(XN_HANDLE_NULL, tpM, &oM, arena, &rM));
+        XN_REQUIRE_TRUE(rM.text != nullptr);
+
+        XnPostWcsRow rows[8];
+        memset(rows, 0, sizeof(rows));
+        int32_t nRows = 0;
+        XN_CHECK_STATUS(XnPost_WcsReconcile(XN_HANDLE_NULL, tpM, &oM, rows, 8, &nRows));
+        XN_REQUIRE_TRUE(nRows == 2);
+        XN_CHECK_EQ(nRows, 2);                           // **两个工位 ⇒ 两行**
+        /* **工位号 ＝ 标记出现序**；档位序号与工位号同序（工位 k ⇒ 第 k 档）。 */
+        XN_CHECK_EQ(rows[0].slot, 0);
+        XN_CHECK_EQ(rows[0].station, 0);
+        XN_CHECK_EQ(rows[1].slot, 1);
+        XN_CHECK_EQ(rows[1].station, 1);
+        XN_CHECK_EQ(rows[0].declared, 1);
+        XN_CHECK_EQ(rows[1].declared, 1);
+        /* **字面量与 NC 里实际写出的那一行逐字一致**（`FindNcLine` 是**整行**比较
+         * ⇒ 这里断言的是"NC 那一行 == 表里那一个字符串"，**逐字节**）。 */
+        XN_REQUIRE_TRUE(rows[0].literal != nullptr);
+        XN_REQUIRE_TRUE(rows[1].literal != nullptr);
+        XN_CHECK_EQ(strcmp(rows[0].literal, "G54"), 0);
+        XN_CHECK_EQ(strcmp(rows[1].literal, "G55"), 0);
+        const int32_t g54Line = FindNcLine(rM.text, rows[0].literal);
+        const int32_t g55Line = FindNcLine(rM.text, rows[1].literal);
+        XN_REQUIRE_TRUE(g54Line > 0);
+        XN_REQUIRE_TRUE(g55Line > 0);
+        XN_CHECK_TRUE(g54Line < g55Line);                // 顺序与表**同序**
+        /* **两档 ⇒ 程序头不写基准 WCS 行**（多工位的既有契约）⇒ 表里的两行
+         * **就是** NC 里仅有的两行 G54 族切换行。 */
+        XN_CHECK_TRUE(FindNcLine(rM.text, "G56") < 0);
+        XN_CHECK_TRUE(FindNcLine(rM.text, "G57") < 0);
+
+        /* ── ㉓.3 **阴性对照**：宿主**未**设 `wcsShift` ⇒ 偏置槽「未知」**不是 0** ─ */
+        XN_CHECK_EQ(rows[0].xnShiftKnown, 0);           // **不是**「已知的 0」
+        XN_CHECK_EQ(rows[1].xnShiftKnown, 0);
+        /* 控制器侧偏置 `C_k` **恒不可知** ⇒ 该槽**恒**标「未知」。 */
+        XN_CHECK_EQ(rows[0].ctrlShiftKnown, 0);
+        XN_CHECK_EQ(rows[1].ctrlShiftKnown, 0);
+        /* ★ **不得**把「宿主没给偏置」读成「控制器侧该档偏置必须为零」——那正是
+         * **假安全**（真装夹的偏置正是控制器侧那一档要带的）。 */
+        XN_CHECK_TRUE(rows[0].verdict != XN_POST_WCS_CTRL_OFFSET_MUST_BE_ZERO);
+        XN_CHECK_TRUE(rows[1].verdict != XN_POST_WCS_CTRL_OFFSET_MUST_BE_ZERO);
+        XN_CHECK_EQ(rows[0].verdict, XN_POST_WCS_MULTI_SLOT_SHIFT_PROGRAM_LEVEL);
+
+        /* ── ㉓.4 **宿主给了偏置** ⇒ 偏置槽**有值** ＋ 判定切成「必须为零」 ───── */
+        XnPostWcsRow hRows[8];
+        memset(hRows, 0, sizeof(hRows));
+        int32_t nHRows = 0;
+        XnPostOpts oH = MakePostOpts();
+        oH.wcsIndex = 1;
+        oH.wcsShift[0] = 10.0;
+        oH.wcsShift[1] = 0.0;
+        oH.wcsShift[2] = -5.0;
+        XN_CHECK_STATUS(XnPost_WcsReconcile(XN_HANDLE_NULL, tpM, &oH, hRows, 8, &nHRows));
+        XN_CHECK_EQ(nHRows, 2);
+        XN_CHECK_EQ(hRows[0].xnShiftKnown, 1);           // 偏置槽**有值**
+        XN_CHECK_NEAR(hRows[0].xnShift[0], 10.0, 0.0, "偏置是逐分量复制的常量 ⇒ 零容差");
+        XN_CHECK_NEAR(hRows[0].xnShift[1], 0.0, 0.0, "偏置是逐分量复制的常量 ⇒ 零容差");
+        XN_CHECK_NEAR(hRows[0].xnShift[2], -5.0, 0.0, "偏置是逐分量复制的常量 ⇒ 零容差");
+        XN_CHECK_NEAR(hRows[1].xnShift[0], 10.0, 0.0, "偏置是**程序级单值** ⇒ 两档同值");
+        /* **多工位 ＋ 偏置已烘入** ⇒ **所有档**都要求控制器侧为零 ⇒ **至多一档能
+         * 对上**（这一条就是「宿主配错」被**摊开**后的样子）。 */
+        XN_CHECK_EQ(hRows[0].verdict, XN_POST_WCS_MULTI_SLOT_SHIFT_BAKED);
+        XN_CHECK_EQ(hRows[1].verdict, XN_POST_WCS_MULTI_SLOT_SHIFT_BAKED);
+
+        /* ── ㉓.5 **非法 `wcsIndex`**（多工位）⇒ `XN_BAD_PARAM` ＋ 哨兵未改写 ── */
+        {
+            XnPostWcsRow sent[8];
+            memset(sent, 0x5A, sizeof(sent));
+            int32_t nSent = 0x5A5A;
+            for (int32_t k = 0; k < 2; ++k) {
+                XnPostOpts ob = MakePostOpts();
+                ob.wcsIndex = (k == 0) ? 0 : 2;          // `<= 0` / 解析到 slot ≥ 1
+                const XnStatus st =
+                    XnPost_WcsReconcile(XN_HANDLE_NULL, tpM, &ob, sent, 8, &nSent);
+                XN_CHECK_STATUS_EQ(st, XN_BAD_PARAM);
+                /* **出参哨兵逐字节未改写**（两段式失败契约）。 */
+                XnPostWcsRow check[8];
+                memset(check, 0x5A, sizeof(check));
+                XN_CHECK_EQ(memcmp(sent, check, sizeof(sent)), 0);
+                XN_CHECK_EQ(nSent, 0x5A5A);
+            }
+            XN_NOTE("W300 WCS 对账表：多工位 ＋ 非法 `wcsIndex` ⇒ XN_BAD_PARAM ＋ "
+                    "对账表与需求数**逐字节未改写**");
+        }
+
+        /* ── ㉓.6 **判定值域**：稠密 0..5 ＋ **通用值 0 必须可达** ───────────── */
+        XN_CHECK_EQ(static_cast<int32_t>(XN_POST_WCS_HOST_CHECK_REQUIRED), 0);
+        XN_CHECK_EQ(static_cast<int32_t>(XN_POST_WCS_CTRL_OFFSET_MUST_BE_ZERO), 1);
+        XN_CHECK_EQ(static_cast<int32_t>(XN_POST_WCS_CTRL_OFFSET_UNKNOWN), 2);
+        XN_CHECK_EQ(static_cast<int32_t>(XN_POST_WCS_NOT_DECLARED), 3);
+        XN_CHECK_EQ(static_cast<int32_t>(XN_POST_WCS_MULTI_SLOT_SHIFT_BAKED), 4);
+        XN_CHECK_EQ(static_cast<int32_t>(XN_POST_WCS_MULTI_SLOT_SHIFT_PROGRAM_LEVEL), 5);
+        /* ★ **通用值 0 必须可达**：否则宿主可以由「非 0」推出「已判／已验证」⇒
+         * **假凭证**。这里由「单工位 ＋ 已声明 ＋ 宿主**未**给偏置」触发。 */
+        {
+            XnPostWcsRow gRows[4];
+            memset(gRows, 0, sizeof(gRows));
+            int32_t nGRows = 0;
+            XnPostOpts oG = MakePostOpts();
+            oG.wcsIndex = 1;
+            XN_CHECK_STATUS(XnPost_WcsReconcile(XN_HANDLE_NULL, tp, &oG, gRows, 4, &nGRows));
+            XN_CHECK_EQ(nGRows, 1);
+            XN_CHECK_EQ(gRows[0].verdict, XN_POST_WCS_HOST_CHECK_REQUIRED);
+            XN_CHECK_EQ(gRows[0].xnShiftKnown, 0);
+        }
+
+        /* ── ㉓.7 **容量不足** ⇒ `XN_OVERFLOW` ＋ **需求数** ＋ 数组未改写 ───── */
+        {
+            XnPostWcsRow small[1];
+            memset(small, 0x5A, sizeof(small));
+            int32_t nSmall = 0x5A5A;
+            const XnStatus st =
+                XnPost_WcsReconcile(XN_HANDLE_NULL, tpM, &oM, small, 1, &nSmall);
+            XN_CHECK_STATUS_EQ(st, XN_OVERFLOW);
+            XN_CHECK_EQ(nSmall, 2);                      // **需求数**（两工位 ⇒ 两行）
+            XnPostWcsRow check1[1];
+            memset(check1, 0x5A, sizeof(check1));
+            XN_CHECK_EQ(memcmp(small, check1, sizeof(small)), 0);
+        }
+
+        /* ── ㉓.8 **确定性**（P6）：同一输入连跑两次 ⇒ 表**逐字节相同** ───────── */
+        {
+            XnPostWcsRow a1[8];
+            XnPostWcsRow a2[8];
+            memset(a1, 0, sizeof(a1));
+            memset(a2, 0, sizeof(a2));
+            int32_t n1 = 0;
+            int32_t n2 = 0;
+            XN_CHECK_STATUS(XnPost_WcsReconcile(XN_HANDLE_NULL, tpM, &oM, a1, 8, &n1));
+            XN_CHECK_STATUS(XnPost_WcsReconcile(XN_HANDLE_NULL, tpM, &oM, a2, 8, &n2));
+            XN_CHECK_EQ(n1, n2);
+            XN_CHECK_EQ(memcmp(a1, a2, sizeof(a1)), 0);   // **逐字节相同**
+        }
+
+        /* ── ㉓.9 **对账表入口不发诊断**（只读；WARN 由写出路径发）──────────── */
+        {
+            XnDiagRecord recs[8];
+            int32_t nRec = 0;
+            int32_t nDrop = 0;
+            XnDiag_Clear();
+            XnPostWcsRow dRows[4];
+            memset(dRows, 0, sizeof(dRows));
+            int32_t nDRows = 0;
+            XnPostOpts oD = MakePostOpts();
+            oD.wcsIndex = 1;
+            oD.wcsShift[0] = 10.0;                       // 非零 ⇒ **写出路径**会发 WARN
+            XN_CHECK_STATUS(XnPost_WcsReconcile(XN_HANDLE_NULL, tp, &oD, dRows, 4, &nDRows));
+            XN_CHECK_STATUS(XnDiag_Read(recs, 8, &nRec, &nDrop));
+            XN_CHECK_EQ(nRec, 0);                        // **零**诊断（纯旁路输出）
+        }
+
+        /* ── ㉓.10 **单工位**两支：已声明 ⇒ 一行；未声明 ⇒ **一行**（不给 0 行）─ */
+        {
+            XnPostWcsRow sRows[4];
+            memset(sRows, 0, sizeof(sRows));
+            int32_t nSRows = 0;
+            XnPostOpts oS = MakePostOpts();
+            oS.wcsIndex = 1;                             // ⇒ G54
+            XN_CHECK_STATUS(XnPost_WcsReconcile(XN_HANDLE_NULL, tp, &oS, sRows, 4, &nSRows));
+            XN_CHECK_EQ(nSRows, 1);
+            XN_CHECK_EQ(sRows[0].slot, 0);
+            XN_CHECK_EQ(sRows[0].station, -1);           // 该刀路**无**工位标记
+            XN_CHECK_EQ(sRows[0].declared, 1);
+            XN_REQUIRE_TRUE(sRows[0].literal != nullptr);
+            XN_CHECK_EQ(strcmp(sRows[0].literal, "G54"), 0);
+
+            XnPostWcsRow nRows2[4];
+            memset(nRows2, 0, sizeof(nRows2));
+            int32_t nNRows = 0;
+            XnPostOpts oN = MakePostOpts();
+            oN.wcsIndex = 0;                             // "用机床默认" ⇒ **不声明**
+            XN_CHECK_STATUS(XnPost_WcsReconcile(XN_HANDLE_NULL, tp, &oN, nRows2, 4, &nNRows));
+            XN_CHECK_EQ(nNRows, 1);                      // **不**给 0 行
+            XN_CHECK_EQ(nRows2[0].slot, -1);
+            XN_CHECK_EQ(nRows2[0].station, -1);
+            XN_CHECK_EQ(nRows2[0].declared, 0);
+            XN_REQUIRE_TRUE(nRows2[0].literal != nullptr);
+            XN_CHECK_EQ(strcmp(nRows2[0].literal, ""), 0);   // **空串**（不臆造字面量）
+            XN_CHECK_EQ(nRows2[0].verdict, XN_POST_WCS_NOT_DECLARED);
         }
     }
 

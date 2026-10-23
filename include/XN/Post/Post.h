@@ -48,13 +48,23 @@
  *  依赖:   core/status、core/handle、core/mem、math/pos、machine/machine、
  *           motion/toolpath
  *  导出:   XnDialect、XnPostFault、XnPostEvent、XnPostOpts、XnPostResult、
- *          XnPost_Run、XnPost_RunWithBlockInfo、XnPost_RegisterDialect、
- *          XnPost_LoadMacro
+ *          XnPostWcsVerdict、XnPostWcsRow、XnPost_Run、XnPost_RunWithBlockInfo、
+ *          XnPost_RegisterDialect、XnPost_LoadMacro、XnPost_WcsReconcile
  *  不变量: 输出块数 >= Move 数；模态压缩后程序与未压缩程序语义等价；
  *          所有已声明方言均须产出可被目标控制器解析的代码
  *  线程:   ctx-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev6  **W300 单①：伴随逐档 WCS 对账表**（D-261 ③① 的「丙」案
+ *                    ＋ 裁决⑤）：**追加** `XnPostWcsVerdict` / `XnPostWcsRow` /
+ *                    `XnPost_WcsReconcile`——**只读**的逐档对账表（XN **实际写出**的
+ *                    档位字面量 ＋ **该刀位属第几工位** ＋ **XN 自己知道的偏置**）
+ *                    ⇒ 把「宿主配错」从**不可见**变成**可对账** ⇒ **零行为变更**
+ *                    （不改 NC 文本、不改坐标、不写偏置、不发 `G10` 类命令）；
+ *                    **判定值域刻意没有「一致／已校验通过」**（`C_k` 恒不可知 ⇒
+ *                    给了「一致」值就是**假凭证**）⇒ 值 0 的措辞是「仍须宿主逐档
+ *                    核对」⇒ **值域内无任何一项能被读成「已验证」**；**纯追加** ⇒
+ *                    既有结构体与枚举**一个字节未改**。
  *      2026-10-21  rev5  **门面层的逐块元数据可观测面**（W138 / D-158 ②）：**追加**
  *                    `XnPost_RunWithBlockInfo`——**同一份产出**（既有 `XnPost_Run`
  *                    **一个字节未改**）+ **逐块元数据**（事件 / 标志 / 输出字数）
@@ -235,6 +245,59 @@ typedef struct XnPostResult {
     int64_t     bytes;      ///< `text` 字节数（不含结尾 NUL）
 } XnPostResult;
 
+/// 逐档 WCS 对账的**判定**（**值域内没有任何一项能被读成「已验证」**）[STABLE]
+///
+/// @note **为什么值域里刻意没有「一致／已校验通过」这一项**（台账 D-261 ③① 裁决⑤
+///       采纳的组员偏离）：控制器侧每档偏置 `C_k` **恒不可知**（本仓**无权威控制器
+///       文本**）⇒ 若给一个「一致」值，宿主极可能读成「**XN 已校验通过**」⇒
+///       **误读风险从「宿主配错」升级为「宿主拿假凭证放行」⇒ 比没有更危险** ⇒ ⇒
+///       值 0 改用**措辞即「仍须宿主逐档核对」**的写法 ⇒ **值域里没有任何一项能被
+///       读成「已验证」**。
+/// @note **同款纪律可援引**：`XnGougeStationResult.judged`（「0 = **未判** ⇒
+///       **不得**读成『干净』」）——本枚举是**同一条纪律**在 WCS 侧的重演。
+typedef enum XnPostWcsVerdict {
+    XN_POST_WCS_HOST_CHECK_REQUIRED = 0, ///< 「仍须宿主逐档核对」——**通用兜底**；
+                                          ///<   **不得**读成「已校验通过」/「一致」
+    XN_POST_WCS_CTRL_OFFSET_MUST_BE_ZERO = 1, ///< XN 已把**非零**偏置烘进坐标 ⇒
+                                          ///<   **控制器侧该档偏置必须为零**
+    XN_POST_WCS_CTRL_OFFSET_UNKNOWN = 2, ///< 控制器侧该档偏置**不可知**（**不是 0**）
+                                         ///<   ⇒ 须宿主按装夹自行核对
+    XN_POST_WCS_NOT_DECLARED = 3, ///< 程序**未声明**该档坐标系 ⇒ 由**机床当前激活**
+                                  ///<   的坐标系决定 ⇒ 须宿主核对
+    XN_POST_WCS_MULTI_SLOT_SHIFT_BAKED = 4, ///< **多工位** ＋ 非零偏置已烘入 ⇒
+                                  ///<   **所有档**都要求控制器侧偏置为零 ⇒
+                                  ///<   **至多一档能对上**
+    XN_POST_WCS_MULTI_SLOT_SHIFT_PROGRAM_LEVEL = 5 ///< **多工位** ＋ 偏置**只有
+                                  ///<   程序级/机床级单值** ⇒ 各档**不可分辨**
+                                  ///<   ⇒ 须逐档核对
+} XnPostWcsVerdict;
+
+/// 逐档 WCS 对账表的**一行**（**只含 XN 侧事实**；**不含**任何宿主观测值）[STABLE]
+///
+/// @note **三类事实**：① XN **实际写出**的档位字面量；② 该刀位属**第几工位**；
+///       ③ XN **自己知道**的偏置 ⇒ 宿主拿它与**控制器侧配置**逐档核对 ⇒ 把
+///       「宿主配错」从**不可见**变成**可对账**。
+/// @note **控制器侧偏置 `C_k` 恒不可知** ⇒ `ctrlShiftKnown` **恒为 0**、
+///       `ctrlShift[3]` **恒无意义** ⇒ **不得**读成 0 ⇒ **严禁臆造数值**。
+typedef struct XnPostWcsRow {
+    int32_t         structSize;     ///< 必须为 `sizeof(XnPostWcsRow)`
+    int32_t         slot;           ///< 族内档位序号（0 = G54 … 5 = G59）；
+                                    ///<   **-1 = 无档位**（程序未声明坐标系）
+    int32_t         station;        ///< 工位号（0 起；= `XN_LINK_STATION` 标记出现序）；
+                                    ///<   **-1 = 该程序无工位标记**（工位不适用）
+    int32_t         declared;       ///< 1 = 该档的坐标系选择命令**已写进 NC**；0 = 未写
+    const char*     literal;        ///< XN **实际写出**的档位字面量（借用视图；如 `"G54"`）；
+                                    ///<   `declared == 0` ⇒ **空串**（不臆造字面量）
+    XnPostWcsVerdict verdict;       ///< 判定（**值域内无任何一项**能被读成「已验证」）
+    int32_t         xnShiftKnown;   ///< 1 = `xnShift` 有意义；0 = **未知**（**不得**读成 0）
+                                    ///<   （宿主**未提供**偏置 ⇒ 零向量与「未设」**不可
+                                    ///<   区分** ⇒ XN **不**把零当作已知值）
+    double          xnShift[3];     ///< XN **已知**偏置（mm；**烘进坐标**的那一个）；
+                                    ///<   `xnShiftKnown == 0` ⇒ 本槽**无意义**
+    int32_t         ctrlShiftKnown; ///< **恒 0**（控制器侧偏置 `C_k` **恒不可知**）
+    double          ctrlShift[3];   ///< **保留槽**（恒无意义；**不得**读成 0）
+} XnPostWcsRow;
+
 /**
  * @brief 把刀路翻译为目标控制器的 NC 代码。[STABLE]
  * @param[in]  mach   机床句柄（可空 = 不做 IK 与限位；此时 `opts.machine` 也应为空）。
@@ -332,6 +395,51 @@ XnStatus XnPost_RegisterDialect(const char* name, const void* table);
  *       不应是硬依赖（ADR-7 的直接体现）。
  */
 XnStatus XnPost_LoadMacro(const char* path);
+
+/**
+ * @brief 产出「伴随逐档 WCS 对账表」——**只读**、**零行为变更**。[STABLE]
+ *
+ * **这是什么**：把 **XN 实际写出去的** G54…G59 档位字面量、**该刀位属第几工位**、
+ * **XN 自己知道的偏置**逐档列出来 ⇒ 宿主与**控制器侧配置**逐档核对 ⇒ 把
+ * 「宿主配错」从**不可见**变成**可对账**。
+ *
+ * **为什么需要它**（**结构性根因，不是猜测**）：`XnPostOpts.wcsShift[3]`（程序级）
+ * 与 `XnMachine.wcs.shift[3]`（机器级）**都是单值**，而门面把**同一个**
+ * `wcsShift` **无条件加到每一条 Move 上**（**不按工位分流**）⇒ ⇒ **多工位下不
+ * 存在「每档应有的偏置」这个量** ⇒ ⇒ 正确性要求「控制器该档偏置 = −S」对
+ * **所有**档同时成立 ⇒ ⇒ 真正的多装夹场景（各装夹偏置不同）下**至多一个工位能
+ * 对上** ⇒ ⇒ **宿主配错在 XN 侧不可见** ⇒ 本入口把 XN 侧的事实**摊开**给宿主。
+ *
+ * @param[in]  mach 机床句柄（可空 = 不做 IK 与限位；此时 `opts->machine` 也应为空）。
+ * @param[in]  tp   刀路（只读）。
+ * @param[in]  opts 后处理选项（`opts->structSize` 必须为 `sizeof(XnPostOpts)`）。
+ * @param[out] out  对账表（**调用方预分配**；`cap` 个 `XnPostWcsRow`；可空 = 只取
+ *                   需求数）。
+ * @param[in]  cap  `out` 的元素个数（>= 0；0 = 只要需求数）。
+ * @param[out] nOut 接收行数（容量不足时接收**需求数**）。
+ * @return XnStatus 成功返回 `XN_OK`。
+ * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或**多工位下
+ *         `opts->wcsIndex` **未解析为 slot 0**（`<= 0` 或解析到 slot >= 1）⇒
+ *         **不裁剪、不投影、不静默忽略用户的声明**（**绝不自动修正运动**）；
+ *         **或**门面侧与机床侧的工件坐标系偏置**同时非零**（「二选一」守卫）。
+ * @retval XN_POST_DIALECT_UNKNOWN 方言不可表达该档位（缺能力位 / 缺字面量 /
+ *         工位数超出 G54 族档数）。
+ * @retval XN_OVERFLOW `cap` 不足 ⇒ `*nOut` 写出**需求数**，对账表数组
+ *         **逐字节未改写**（**不截断**）。
+ * @note **零行为变更**：本入口**不产出 NC 文本**、不改坐标、不写偏置、不发
+ *       `G10` 类命令 ⇒ 既有产出**逐字节不变**。
+ * @note **只产出「XN 侧事实」**：**不接受**宿主给的 per-slot 期望偏置、**不做**
+ *       「一致／不一致」判定 ⇒ `C_k` **恒不可知** ⇒ 判定值域里**没有**任何一项
+ *       能被读成「已校验通过」（见 `XnPostWcsVerdict` 的说明）。
+ * @note **字面量与 NC 逐字一致**：本入口与写出路径**共用**同一份收窄代码 ⇒
+ *       对账表里的字面量就是 NC 里写出的那一个（**构造性保证**，非「约定一致」）。
+ * @note **失败路径不改写调用方出参**：除 `XN_OVERFLOW`（写需求数）外，任何失败
+ *       都**不改写** `out` 与 `*nOut` ⇒ 调用方**看得见哨兵未被改写**。
+ * @note **确定性（P6）**：行按**档位序号升序**输出；同一输入两次 ⇒ 对账表
+ *       **逐字节相同**。
+ */
+XnStatus XnPost_WcsReconcile(XnHandle mach, const XnToolpath* tp, const XnPostOpts* opts,
+                              XnPostWcsRow* out, int32_t cap, int32_t* nOut);
 
 #ifdef __cplusplus
 } /* extern "C" */
