@@ -7,6 +7,14 @@
 > XN ABI 基线 `0.2.0`（`docs/ABI/XN_0.2.0-abi.txt`）。
 > **证据口径**：每条结论附 `文件:行号` 或完整签名；查不到证据的一律在
 > 文末「⑦ 查不到证据的结论」明列，不以推测充数。
+>
+> ★ **W297 订正（2026-10-23；上面两行原样保留作考古线索）**：**「XN ABI 基线 `0.2.0`
+> （`docs/ABI/XN_0.2.0-abi.txt`）」的版本号与文件路径均已过期** ——
+> XN 版本已递增、ABI 基线已**重拍并改名** ⇒ **路径含版本 ⇒ 必然随版本变 ⇒ 不写死**
+> （与本节下方「版本字面量一律以实测为准」同纪律）。
+> 现行基线路径由 `CMakeLists.txt` 的 `XN_ABI_BASELINE`（`docs/ABI/XN_<version>-abi.txt`）
+> **拼出**、`tools/abi.py` 的版本串亦**从 `CMakeLists.txt` 派生** ⇒ **以实测为准**；
+> 复算命令见 §⑧ 订正块。
 
 > ⚠️ **★ 快照订正声明（2026-10-23，D-260 / D-261）**
 >
@@ -18,6 +26,7 @@
 > |---|---|---|---|
 > | ① | 摘要 ④ / ⑥：构建侧有硬缺口、XK 库**不可直接消费**（无 `install`/`export`/别名） | **已过期** —— XK 侧**已产出可安装的 CMake 包** | 下方「摘要订正」块 |
 > | ② | 摘要 ⑦：**38** 个 `XN_NOT_IMPLEMENTED` 返回点 | 实测 **27** 处 | 下方「摘要订正」块 |
+> | ② ★ **W297 订正（2026-10-23）** | ↑ ② 行的「实测 **27** 处」**已再过期** | ★ **今日实测 = 39**（直返点口径 `return XN_NOT_IMPLEMENTED`；分布 GeomPrep 13 / Strategy 13 / Sim 8 / Setup 5）⇒ ⇒ **返回点条数一律以实测为准 ＋ 复算命令**（见 §2.1 订正块） | 本波 §2.1 订正块 ＋ 摘要订正块内的 W297 再订正 |
 > | ③ | §6.1：三行入口的 `文件:行号` | 已漂移 | §6.1 订正块 |
 > | ④ | §6.1 的**前提**（#27「族注册表缺该键」、#12「L6 策略分派机制」） | **已被重新裁定**（D-261 ③②） | §6.1 订正块 |
 > | ⑤ | §6 阶段 0（XK 侧包 + XN 侧 CMake）、阶段 1（外部引用桥 + 有效容差） | **均已完成** | §6 阶段 0/1 订正块 |
@@ -59,6 +68,16 @@
    ⚠ 另：调研期间**并行工作组同期落码**，四门禁的基线数会漂（见 4.3）；
    本报告所有基线数字均以 ⑧ 节命令**复跑为准**。
 
+> ★ **W297 订正（2026-10-23；上面第 ⑤ 条原样保留作考古线索）**：第 ⑤ 条里的
+> **「唯一实锤缺口是 XK 未设 `-ffp-contract=off`」已过期 ⇒ 该缺口已闭合** ——
+> XK 侧 `CMakeLists.txt` **已补** `add_compile_options(-ffp-contract=off)`
+> （目录级全局旗、位于第一个 `add_library` 之前 ⇒ 覆盖 XK 全部 TU；
+> MSVC 分支用等价旗 `/fp:strict`）。
+> **复算命令**：`grep -n 'ffp-contract' /mnt/e/MiniMax/XK/CMakeLists.txt`。
+> ⇒ ★ **第 ⑤ 条的其余部分（`sincos`／随机数／`unordered_*`／块私有缓冲）本波未复核**
+> （XK 仓本波只被授权读 `CMakeLists.txt` 与版本行）⇒ **仍属 2026-10-20 快照**。
+> ⇒ **第 ④⑥⑦ 三条的过期订正见下方「摘要订正」块与其中的 W297 再订正。**
+
 > ⚠️ **摘要订正（2026-10-23，D-260 / D-261；上面第 ④⑥⑦ 三条原样保留作考古线索）**
 >
 > **④「构建侧有一个硬缺口」与 ⑥「XK 库当前不可直接消费（无 install/export/别名）」⇒ 均已过期。**
@@ -88,6 +107,12 @@
 >   **不要**与返回点数混用。
 > - ⇒ ★ **但「③ 与 XK 无关、应立即单独派工」这三条**（#12 策略分派、#27 族注册表、
 >   #39 探测回调契约）**的处置已变** ⇒ 见 **§6.1 订正块**（D-261 ③②③）。
+>
+> - ★ **W297 再订正（2026-10-23）**：**上面那个「27」本身也已过期** ——
+>   今日实测 **`return XN_NOT_IMPLEMENTED` 直返点 = 39**（分布：`src/GeomPrep/` **13**
+>   ／ `src/Strategy/` **13**＝`families/` 12 ＋ `Strategy.cpp` 1 ／ `src/Sim/` **8**
+>   ／ `src/Setup/` **5**）⇒ ⇒ **本文所有「返回点数」一律以实测为准 ＋ 复算命令**
+>   （命令与分布表见 **§2.1 订正块**）—— **不写死条数**（会随落码实时漂移）。
 
 ---
 
@@ -225,6 +250,26 @@ grep -rn 'XN_NOT_IMPLEMENTED' src --include=*.cpp | grep 'return' | wc -l
   整体位移）。本表的**编号 #1~#39 保持稳定**（含已撤销的 #11），以便 ⑥ 节的交叉引用
   不失效；**行号以 ⑧ 节的可复现命令为准**，复跑时行号可能已变。
 
+> ⚠️ **W297 订正（2026-10-23；上文原样保留作考古线索）**：上面 **「37 处直接返回 ＋
+> 1 处透传 ＝ 合计 38 个返回点」**、**「分布 L4 GeomPrep 10 / L12 Setup 8 /
+> L10 Sim 7 / L6 Strategy 13」**、以及本节两条命令的注释数（`109` / `38`）
+> **均已过期** ⇒ 今日实测如下：
+>
+> | 项 | 实测（2026-10-23，WSL） | 复算命令 |
+> |---|---|---|
+> | **直返点总数**（`return XN_NOT_IMPLEMENTED`） | **39** | `grep -rn 'return XN_NOT_IMPLEMENTED' src --include=*.cpp \| wc -l` |
+> | 分布（按层目录） | **GeomPrep 13 / Strategy 13 / Sim 8 / Setup 5** | `grep -rn 'return XN_NOT_IMPLEMENTED' src --include=*.cpp \| sed 's\|^src/\([^/]*\)/.*\|\1\|' \| sort \| uniq -c \| sort -rn` |
+> | 其中 Strategy | `families/` **12** ＋ `Strategy.cpp` **1** ＝ **13** | `grep -rn 'return XN_NOT_IMPLEMENTED' src --include=*.cpp \| cut -d: -f1 \| sort \| uniq -c \| sort -rn` |
+> | 透传点（`return stRem;`，其值**可能**为 `XN_NOT_IMPLEMENTED`） | **2**（`src/Sim/Sim.cpp`、`src/Sim/SimStations.cpp`） | `grep -rn 'return stRem' src --include=*.cpp` |
+> | 全文提及数（含头注/注释，**非**返回点） | **166** | `grep -rn 'XN_NOT_IMPLEMENTED' src include --include=*.cpp --include=*.h \| wc -l` |
+>
+> - ★ **三个数字是三个不同的数，不要混用**：**直返点数**（39）／**透传点数**（2）／
+>   **全文提及数**（166，含 7 行 `/// @return … XN_NOT_IMPLEMENTED` 的**文档注释**）。
+> - ★ **口径提示**：旧命令 `grep 'XN_NOT_IMPLEMENTED' \| grep 'return' \| wc -l`
+>   会把**文档注释行**也算进去（今日 = **47**）⇒ **本仓唯一的权威口径是
+>   「`return XN_NOT_IMPLEMENTED` 直返点」**（本块表格第 1 行的命令）。
+> - ⇒ ★ **本文所有返回点条数一律以实测为准 ＋ 上表复算命令** —— **不写死**。
+
 ### 2.2 逐条清单
 
 | # | 位置 | 层 | 公共入口签名 | 缺什么 | 接入后解锁 |
@@ -303,6 +348,24 @@ grep -rn 'XN_NOT_IMPLEMENTED' src --include=*.cpp | grep 'return' | wc -l
 **核对**：A 23 + B1 3 + B2 12 = **38** ✓（与 2.1 总数一致；#11 已撤销）。
 其中 A 的 23 条含 3 条文件内静态辅助 ⇒ **公共入口：A 20 + B 15 = 35** ✓。
 
+> ⚠️ **W297 订正（2026-10-23；上文原样保留作考古线索）**：上面那句
+> **「A 23 + B1 3 + B2 12 = 38 ✓（与 2.1 总数一致）」**的**后半句「与 2.1 总数一致」
+> 已不成立** —— **两个 38 本就是不同轴**，今日实测二者**不相等**：
+> - **§2.1 的总数** = 「`XN_NOT_IMPLEMENTED` **返回点**数」⇒ 今日实测 **39**（见 §2.1 订正块）；
+> - **本节的 38** = 「§2.2 **编号清单**的行数」（#1~#39 去掉已撤销的 #11）⇒
+>   这是**清单规模**，**不是**返回点计数。
+>
+> ⇒ ★ **39 ≠ 38 是正常的（不是笔误）**：清单是 2026-10-20 的**枚举快照**，
+> 而返回点数**随落码实时漂移** ⇒ **两者都须以实测为准**。
+> ⇒ ★ **A/B 归类（23 / 3 / 12）是清单快照的归类** ⇒ 其**各条**的今日状态**已漂移**
+> （§6 阶段 1 订正块已确认 **#1 `XnPrep_AskTol`**、§2.2 订正块已确认
+> **#16 `XnStockQuery_Reach`** 已转为真实实现）⇒ ⇒ **「公共入口 35」是快照数，不是今日数**。
+> - **复算命令**：
+>   ```
+>   awk '/^### 2\.2/,/^### 2\.3/' docs/XK接入评估.md | grep -c '^| [0-9]'   # §2.2 清单行数（今日 38，不含已撤销的 #11 行）
+>   grep -rn 'return XN_NOT_IMPLEMENTED' src --include=*.cpp | wc -l   # 今日 39
+>   ```
+
 > ⚠️ **已订正（2026-10-23，W272；上段原样保留作考古线索）**：上段把 **#16** 列为
 > **B2**「XK 给了能力，但 XN 侧还缺映射/表示层」⇒ **#16 留在 B2 的「真正缺什么」已过期**：
 > **其算法侧已实现且不必等 XK**（`XnUnreach.at` → `locateColumn`，O(1)，纯 XN 侧）
@@ -360,6 +423,22 @@ XN 的公共头**没有任何一个字段是"几何类型"**。所有几何引�
 ⇒ **接入点在设计层是完备的**（宏已接好、公共头已几何无关、桥接实体类别已预留），
 **缺的只是「让 XK 真的能被找到并链上」**（见 ④）。
 
+> ⚠️ **W297 订正（2026-10-23；上表原样保留作考古线索）**：上表**两行已过期**
+> （「构建期开关」「链接目标」；第三行「编译期宏」**仍成立**）——
+> **接入点不再是「缺的」**：它**早已接通**。
+>
+> | 表行 | 原写（**保留**） | 今日实测（**以实测为准**） | 复算命令 |
+> |---|---|---|---|
+> | 构建期开关 | `option(XN_WITH_XK "…" ON)` —— **默认 ON** | **默认已改 `OFF`**（D-45 纪律）⇒ 「默认 ON」**已过期**。★ **归属提交以实测为准**：`git log --oneline -S'option(XN_WITH_XK' -- CMakeLists.txt` ⇒ 改 `ON`→`OFF` 的是 **`5198a30`**（D-45 同批） | `grep -n 'option(XN_WITH_XK' CMakeLists.txt` |
+> | 链接目标 | 仅 `XK::xk_core` 一个 | **`XK::xk_core` ＋ `XK::xk_mesh`** ⇒ 「仅一个」**已过期**（网格能力已链入；同属 `5198a30`） | `grep -n 'target_link_libraries(xn_geomprep' CMakeLists.txt` |
+> | 编译期宏 | `target_compile_definitions(xn_geomprep PUBLIC XN_HAVE_XK=1)` | **仍成立**（未变） | `grep -n 'XN_HAVE_XK=1' CMakeLists.txt` |
+>
+> - ⇒ ★ **「默认 ON ＋ 找不到就静默降级」的历史组合已被 D-45 拆除**：
+>   默认 **`OFF`**（要接必须显式 `-DXN_WITH_XK=ON`）＋ `ON` 而找不到 XK 时**硬失败**
+>   （见 §4.1 的 **G4 订正行**）⇒ ⇒ **本表首行与 §4.1 的 G4 判词现已互相一致**
+>   （原文两处互相打架，本波一并消解）。
+> - ⇒ **行号会漂**（今日实测：`CMakeLists.txt:44` / `:419`）⇒ **一律以命令输出为准**。
+
 ### 3.3 需要新增的契约面（**唯一一处**）
 
 若要把「外部引用」的解引用能力暴露成公共 API（例如
@@ -374,6 +453,21 @@ XN 的公共头**没有任何一个字段是"几何类型"**。所有几何引�
 不产生任何**既有条目变更**。按 AGENTS.md §3.5「只追加不重排」，这属**合规**变更。
 基线 `0.1.0` **尚未发布** ⇒ 此刻追加**零成本**。
 
+> ⚠️ **W297 订正（2026-10-23；上文原样保留作考古线索）**：上句**已过期** ——
+> **XN 版本已递增、ABI 基线已发布并重拍** ⇒ **「零成本」的前提（基线未发布）不再成立**：
+> - **实测**：`CMakeLists.txt` 的 `project(XN … VERSION …)` 现为 **`0.3.0`**；
+>   基线文件 **`docs/ABI/XN_0.3.0-abi.txt`** **已存在**（抬头 `version: 0.3.0`）
+>   ⇒ ⇒ **基线已发布**，追加公共声明**不再零成本**（须走 api-review 流程更新基线）。
+> - ⇒ ★ **版本号与基线文件名一律不写死**（路径含版本 ⇒ 必然随版本变）：
+>   基线路径由 `CMakeLists.txt` 的 `XN_ABI_BASELINE`（`docs/ABI/XN_<version>-abi.txt`）
+>   拼出、`tools/abi.py` 的版本串**从 `CMakeLists.txt` 派生** ⇒ **以实测为准**。
+> - **复算命令**（**版本无关**）：
+>   ```
+>   grep -n 'project(XN' -A2 CMakeLists.txt          # 版本串
+>   ls docs/ABI/                                     # 现行基线文件名
+>   python3 tools/abi.py --root . --check --baseline "$(ls docs/ABI/XN_*-abi.txt)"
+>   ```
+
 ### 3.4 对 ABI 冻结的最终判断
 
 > **不要求解冻。** 接入 XK 的 ABI 增量 = 「可选的新增公共声明」，
@@ -384,6 +478,26 @@ XN 的公共头**没有任何一个字段是"几何类型"**。所有几何引�
 > XN 公共头，那就必须解冻（且会把 XK 的 ABI 传染进 XN）。**强烈建议不走这条路**——
 > 保持「公共头只放 `XnHandle`、XK 头只在 `src/**` 里 include」，
 > 这样 D001 白名单也保持空集（见 ④）。
+
+> ⚠️ **W297 订正（2026-10-23；上文原样保留作考古线索）**：上段那个
+> **「既有 1302 条契约（`63 个公共头 / 1302 条契约`）」已过期** —— **裸数必然随落码漂**
+> ⇒ 按本文 `:31-34` 自己的纪律（「**不写死**」/以实测为准）改为「**以实测为准 ＋ 复算命令**」：
+>
+> - **今日实测**（2026-10-23，WSL）：**65 个公共头 / 1372 条契约**
+>   （分段：`[MACRO] 136` ＋ `[ENUM] 648` ＋ `[STRUCT] 228` ＋ `[TYPEDEF] 14` ＋ `[FUNC] 346`），
+>   且**工作树与基线零漂移**（`abi.py --check` ⇒ `ABI OK（门禁 G5：无漂移）`）。
+>   ⇒ **这个数会变** ⇒ **下表不写死**，只给**复算命令**：
+>
+> | 项 | 事实源 | 复算命令 |
+> |---|---|---|
+> | 公共头数 | 现行基线抬头 `headers:` 行 | `grep '^headers:' docs/ABI/XN_*-abi.txt` |
+> | 契约条数 | 现行基线各段标题 `[MACRO] n` / `[ENUM] n` / … | `awk '/^\[/{gsub(/\]/,"",$2); s+=$2} END{print "契约总数="s}' docs/ABI/XN_*-abi.txt` |
+> | 是否漂移 | 门禁 G5 | `python3 tools/abi.py --root . --check --baseline "$(ls docs/ABI/XN_*-abi.txt)"` |
+>
+> - ★ **路径含版本 ⇒ 不写死**：基线文件名随 `CMakeLists.txt` 的 `project(XN … VERSION …)`
+>   递增 ⇒ 上表命令一律用 **`docs/ABI/XN_*-abi.txt` 通配**（版本无关、跨版本可跑）。
+> - ⇒ ★ **「既有 N 条契约一条都不需要改」这句话的**结构性结论仍成立**
+>   （追加式变更 ⇒ 既有条目不改），**只有那个裸数过期**。
 
 ---
 
@@ -408,6 +522,19 @@ if(XN_WITH_XK)
 endif()
 ```
 
+> ⚠️ **W297 订正（2026-10-23；上面的代码块原样保留作考古线索）**：该代码块是
+> **2026-10-20 的快照**，**四处已过期** ⇒ 今日实测（`CMakeLists.txt`）：
+> ① `option(XN_WITH_XK …)` 的默认值 **ON ⇒ OFF**；② `target_link_libraries` **加上了
+> `XK::xk_mesh`**；③ `else()` 分支由 `message(WARNING)` **改为 `message(FATAL_ERROR)`**
+> （D-45：拒绝静默降级）；④ 整块的**行号已漂**（今日实测 `CMakeLists.txt:44` /
+> `:415-432`，不再是 `:31` / `:326-338`）。
+> **复算命令**：
+> ```
+> grep -n 'option(XN_WITH_XK' CMakeLists.txt
+> grep -n 'target_link_libraries(xn_geomprep' CMakeLists.txt
+> sed -n '415,432p' CMakeLists.txt
+> ```
+
 **开关接好了，但当前必然落空。** 实测与缺口：
 
 | # | 缺口 | 证据 | 后果 |
@@ -418,6 +545,24 @@ endif()
 | **G4** | `else()` 分支是 `message(WARNING)`，**不是 `FATAL_ERROR`** | `CMakeLists.txt:333-336` | ⚠ **静默降级**：默认 `ON` 却可能配成"无几何"，构建照样成功，全部几何入口静默返回 `XN_NOT_IMPLEMENTED` ⇒ 违反 AGENTS.md「覆盖披露上到门面」 |
 | **G5** | XK 的 `project(XK VERSION 0.4.0)` 与 `XK.h` 的 `XK_VERSION_MINOR 11`（0.11.0）**不一致** | `XK/CMakeLists.txt:11` vs `XK/include/XK/XK.h:132` | 版本对账失真；`${XK_VERSION}` 打印出来的数是错的 |
 | **G6** | XK **未设 `-ffp-contract=off`** | `XK/CMakeLists.txt:319,327` 的旗只有 `-Wall -Wextra -Werror -fno-exceptions -fno-rtti`(+Wpedantic) | 见 ⑤ |
+
+> ⚠️ **W297 订正（2026-10-23；上表原样保留作考古线索）**：上表 **G1/G2/G3/G4/G5/G6
+> 六条缺口，今日实测已全部闭合或过期** ⇒ **正文表与抬头订正块现已一致**
+> （原文两处打架的地方，本波一并消解）。逐条订正如下：
+>
+> | # | 原判（**保留**） | 今日实测（**以实测为准**） | 复算命令 |
+> |---|---|---|---|
+> | **G1** | XK 没有 `install()`/`export()` ⇒ `find_package(XK CONFIG)` **永远失败** | **已闭合**：XK 侧**已产出可安装的 CMake 包**（`install(TARGETS … EXPORT XKTargets)` ＋ `install(EXPORT XKTargets … NAMESPACE XK::)` ＋ `XKConfig.cmake`）⇒ 「永远失败」**已过期** | `grep -n 'install.TARGETS\|install.EXPORT\|NAMESPACE XK::\|XKConfig.cmake' <XK 仓>/CMakeLists.txt` |
+> | **G2** | XK 没有 `XK::` 命名空间别名 ⇒ 目标不存在 | **已闭合**：XK 侧**已产出 `XK::` 别名**（`XK::xk_core` / `XK::xk_mesh` / `XK::xk_io`）⇒ 「目标不存在」**已过期** | `grep -n 'XK::xk_core\|XK::xk_mesh\|XK::xk_io' <XK 仓>/CMakeLists.txt` |
+> | **G3** | 只链 `XK::xk_core`，网格能力在 `xk_mesh` ⇒ 须再链 `xk_mesh` | **已闭合**：XN 侧**已链两者**（`XK::xk_core XK::xk_mesh`）⇒ 缺口**已过期** | `grep -n 'target_link_libraries.xn_geomprep' CMakeLists.txt` |
+> | **G4** | `else()` 是 `message(WARNING)` ⇒ ⚠ **静默降级** | **已闭合**：`else()` 现为 **`message(FATAL_ERROR "XN: XN_WITH_XK=ON 但未找到几何内核 XK —— 拒绝静默降级（D-45）。…")`** ⇒ 「静默降级」**已过期**（默认亦已改 `OFF`，见 §3.2 订正块） | `sed -n '415,432p' CMakeLists.txt` |
+> | **G5** | XK 的 `project(XK VERSION 0.4.0)` 与 `XK.h` 的 `XK_VERSION_MINOR 11` **不一致** | **已闭合**：XK 的 `project(XK VERSION …)` 与 `XK.h` 的 `XK_VERSION_MAJOR/MINOR/PATCH` **今日一致** ⇒ 「版本对账失真」**已过期**。★ **版本号不写死**（随 XK 演进漂移） | `grep -n 'project.XK VERSION' <XK 仓>/CMakeLists.txt` ／ `grep -n 'XK_VERSION_MAJOR\|XK_VERSION_MINOR\|XK_VERSION_PATCH' <XK 仓>/include/XK/XK.h` |
+> | **G6** | XK **未设 `-ffp-contract=off`** | **已闭合**：XK 侧**已全局补上** `add_compile_options(-ffp-contract=off)`（MSVC 分支用 `/fp:strict`）⇒ **见 §5.1 的 F-5 订正行** | `grep -n 'ffp-contract' <XK 仓>/CMakeLists.txt` |
+>
+> - ★ **`<XK 仓>` = `/mnt/e/MiniMax/XK`**（XK 仓是 `123/` 的**上一层**，不是 XN 的同级）。
+> - ⇒ ★ **本波把「正文表」与「抬头订正块」对齐**：抬头已承认 G1/G2 已过期（①），
+>   但正文表仍写「永远失败 / 目标不存在」⇒ **本波以 ★ 订正行补齐**，
+>   **原文六行一字未改**（保留作考古线索）。
 
 ### 4.2 XK 仓的构建方式（实测）
 
@@ -437,6 +582,17 @@ endif()
 - GoogleTest 走 `FetchContent` 联网拉取（`XK/CMakeLists.txt:56-61`）⇒ 离线环境须
   `-DXK_WITH_GTEST=OFF`（实测本次即如此关闭）。
 
+> ⚠️ **W297 订正（2026-10-23；上文原样保留作考古线索）**：本节是 **2026-10-20 的探针快照**，
+> 其中两处**已过期**：
+> - **「`project(XK VERSION 0.4.0 LANGUAGES CXX)`」已过期** ⇒ XK 版本持续演进
+>   ⇒ ★ **版本号不写死**（与本文 `:31-34` 同纪律）；复算：
+>   `grep -n 'project.XK VERSION' <XK 仓>/CMakeLists.txt`。
+> - **「无 `XKConfig.cmake`、无 `XK::` 别名（与 G1/G2 一致）」已过期** ⇒ XK 侧**已产出**
+>   可安装的 CMake 包与 `XK::` 别名（见 §4.1 的 G1/G2 订正行）⇒ **本行与 G1/G2 的原判
+>   同属 2026-10-20 快照**，今日以 §4.1 订正行为准。
+> - ⇒ ★ **本节其余内容（构建方式、`FetchContent` 需联网、产物名）本波未复核**
+>   （XK 仓本波只被授权读 `CMakeLists.txt` 与版本行）⇒ **不作为今日事实源**。
+
 ### 4.3 门禁在 `XN_WITH_XK=ON` 下的预判
 
 **当前基线实测**（`XN_WITH_XK=OFF`）：
@@ -447,6 +603,19 @@ endif()
 | `plancheck.py` | 0 违规 / 2 告警（L016 软阈：Strategy 头 13 个、families 源 11 个超软阈） |
 | `lint.py` | 0 违规 + 9 豁免复现（**注**：调研早期实测为 1 违规——`src/Setup/Setup.cpp:481` 注释引用未定义标识符 `XnPlan_CondHolds`——同期被并行工作组修掉；**与 XK 无关**） |
 | `abi.py --check` | OK，63 头 / **1302** 条契约无漂移 |
+
+> ⚠️ **W297 订正（2026-10-23；上表原样保留作考古线索）**：上表 `abi.py --check` 行的
+> **「63 头 / 1302 条契约」已过期** —— 裸数必然随落码漂 ⇒ 改为「**以实测为准 ＋ 复算命令**」：
+> - **今日实测**（2026-10-23，WSL）：**65 个公共头 / 1372 条契约**，**无漂移**
+>   （`abi.py --check` ⇒ `ABI OK（门禁 G5：无漂移，对基线 docs/ABI/XN_0.3.0-abi.txt）`）。
+> - **复算命令**（**版本无关**，基线文件名用通配）：
+>   ```
+>   grep '^headers:' docs/ABI/XN_*-abi.txt
+>   awk '/^\[/{gsub(/\]/,"",$2); s+=$2} END{print "契约总数="s}' docs/ABI/XN_*-abi.txt
+>   python3 tools/abi.py --root . --check --baseline "$(ls docs/ABI/XN_*-abi.txt)"
+>   ```
+> - ★ **上表其余三行（`depscan`/`plancheck`/`lint`）本波未复核** ⇒ 仍属快照数，
+>   **一律以 §⑧ 复跑为准**。
 
 ⚠ **基线会漂**：调研期间 `src/` 源文件数由 152 增至 154（并行工作组落码），
 `lint.py` 违规数由 1 变 0。⇒ **表中的数字是 2026-10-20 某一时刻的快照**，
@@ -487,8 +656,26 @@ endif()
 | 失败可复现 | — | 失败下标**取最小者**：`Thread.cpp:466` 注释「失败下标（取最小者，结果可复现）」，实现为 CAS-min 循环 `Thread.cpp:482-493` | ✅ 可复现 |
 | 分块合并纪律 | — | XK 的做法是**块私有缓冲 + 按块序合并**，头注明写「输出与串行逐位一致（无原子累加、无共享 push_back）」 | ✅ 合规，**XN 应照抄此模式** |
 | `-ffp-contract=off` | **强制**（ADR-9，`txt/XN/00_总纲与架构设计.md:167`） | XK 的 `CMakeLists.txt:319,327` 旗串为 `-Wall -Wextra -Werror -fno-exceptions -fno-rtti`(+Wpedantic)，**无 `-ffp-contract=off`**；`grep -rn 'ffp-contract' txt/XK/*.md` → **0 命中** | ❌ **缺口（唯一实锤）** |
+| `-ffp-contract=off` ★ **W297 订正（2026-10-23）** | **强制**（同上行铁律） | ★ **原判已过期**：XK 侧 `CMakeLists.txt` **已补** `add_compile_options(-ffp-contract=off)`（**目录级全局旗**，位于**第一个 `add_library` 之前** ⇒ 覆盖 xk_core / xk_mesh / xk_io 与全部测试、基准 TU；MSVC 分支用等价旗 `/fp:strict`）⇒ ⇒ **缺口已闭合**。**复算命令**：`grep -n 'ffp-contract' <XK 仓>/CMakeLists.txt`（`<XK 仓>` = `/mnt/e/MiniMax/XK`） | ✅ **已闭合**（原「❌ 缺口（唯一实锤）」**已过期**） |
+
+> ⚠️ **W297 订正（2026-10-23；上表原样保留作考古线索）**：上表**最后一行是本波唯一
+> 改判的判定** ⇒ **§5.1 的 `-ffp-contract=off` 缺口从「❌ 唯一实锤」变为「✅ 已闭合」**。
+> ★ **同时**：本表**其余各行的 XK 仓内证据（`sincos`／随机数／`unordered_*`／排序／
+> 原子浮点／`XkParallel_For`／失败取最小者／块私有缓冲）本波未复核**
+> （XK 仓本波只被授权读 `CMakeLists.txt` 与版本行）⇒ **它们仍属 2026-10-20 快照**，
+> **不作为今日事实源**。
 
 ### 5.2 `-ffp-contract=off` 缺口的实际后果
+
+> ⚠️ **W297 订正（2026-10-23；本节原样保留作考古线索）**：**本节所述的「缺口」已闭合**
+> ⇒ 标题里的「缺口」在今日**不再成立**（§5.1 订正行已改判 ✅）。本节保留作为
+> **「为什么这个旗必须由 XK 侧自己加」**的论证（该论证**依然有效**：
+> XK 是独立静态库 ⇒ **下游项目管不到 XK 的 TU** ⇒ 该旗只能加在 XK 仓自己身上）。
+> ⇒ ★ **下方「修法 (a)」已完成**（XK 侧 `CMakeLists.txt` 已含
+> `add_compile_options(-ffp-contract=off)`）⇒ ⇒ **(a) 已满足，(b) 降级为可选加固**。
+> **复算命令**：`grep -n 'ffp-contract' <XK 仓>/CMakeLists.txt`。
+> ★ **本节其余内容（XK 侧源码行号、`XK/txt/XK/*.md` 的断言出处）本波未复核**
+> （XK 仓本波只被授权读 `CMakeLists.txt` 与版本行）⇒ **不作为今日事实源**。
 
 - XN 自己**有**这个旗：`cmake/XNPlatform.cmake:126` 的 `add_compile_options(-ffp-contract=off)`。
 - 但 **XK 是独立的静态库**，其 `.o` 用 XK 自己的旗编译 ⇒
@@ -520,7 +707,14 @@ endif()
 ### 5.4 结论
 
 > **接入 XK 后，XN 的 P6 确定性断言**（并行结果与串行逐位一致）**仍成立，但需附加 5 条约定**。
-> 前提是 §5.2 的 `-ffp-contract=off` 被补齐——**否则该断言只在单机单产物下成立**。
+> ~~前提是 §5.2 的 `-ffp-contract=off` 被补齐——**否则该断言只在单机单产物下成立**。~~
+> ★ **W297 订正（2026-10-23）**：上面那句**前提已失效** ⇒ **以删除线保留作考古线索**：
+> **该前提**（§5.2 的 `-ffp-contract=off` 被补齐）**已满足** —— XK 侧 `CMakeLists.txt`
+> 已含 `add_compile_options(-ffp-contract=off)`（**目录级全局旗**，位于第一个
+> `add_library` 之前 ⇒ 覆盖 XK 全部 TU）⇒ ⇒ **本节结论不再带前提**。
+> **复算命令**：`grep -n 'ffp-contract' <XK 仓>/CMakeLists.txt`（`<XK 仓>` = `/mnt/e/MiniMax/XK`）。
+> ★ **下方 5 条约定的其余各条（XK 侧源码行号、`XK/include/XK/**` 的契约行）本波未复核**
+> （XK 仓本波只被授权读 `CMakeLists.txt` 与版本行）⇒ **不作为今日事实源**。
 
 **附加约定（建议写进 XN 的 `txt/XN/23_项目决策记录.md`）**：
 
@@ -573,6 +767,19 @@ endif()
 >   （并行工作组持续落码所致，见摘要订正块）。
 > - ⇒ ★ **上表的「风险」里「G4 改 FATAL_ERROR 会让当前所有未装 XK 的构建直接失败」已不成立**
 >   —— XK 已是可安装包 ⇒ 「唯一的外部依赖」解除 ⇒ **接入排期的关键路径不再是阶段 0**。
+
+> ⚠️ **W297 订正（2026-10-23；上表与上一订正块原样保留作考古线索）**：
+> - ★ **上表「XK 侧改动」的 ④「补 `-ffp-contract=off`（5.2(a)）」⇒ 已完成**
+>   （XK 侧 `CMakeLists.txt` 已含 `add_compile_options(-ffp-contract=off)`，
+>   目录级全局旗、位于第一个 `add_library` 之前 ⇒ 覆盖 XK 全部 TU）；
+>   **复算命令**：`grep -n 'ffp-contract' <XK 仓>/CMakeLists.txt`。
+>   ⇒ ⇒ **阶段 0 的 XK 侧四项（①装包 ②别名 ③版本一致 ④`ffp-contract`）今日实测全部落地**。
+> - ★ **上一订正块里的版本字面量 `0.12.0`（两处）也已过期** ⇒ ★ **版本号不写死**
+>   （与本文 `:31-34` 同纪律）⇒ **一律以实测为准**：
+>   `grep -n 'project.XK VERSION' <XK 仓>/CMakeLists.txt`
+>   ＋ XN 侧配置时打印的「XN: 已接入几何内核 XK **<版本>**」。
+> - ★ **上一订正块说的「返回点条数……今日实测 27」也已过期** ⇒ 今日实测 **39**
+>   （见 §2.1 订正块）⇒ ⇒ **阶段 0 验收判据 ③ 仍「不适用」**（条数随落码漂 ⇒ 不作判据）。
 
 ### 阶段 1：外部引用桥 + 有效容差（**打通"引用"这条链**）
 
@@ -748,6 +955,20 @@ cd /mnt/e/MiniMax/123/XN
 python3 tools/depscan.py ; python3 tools/plancheck.py
 python3 tools/lint.py ; python3 tools/abi.py --check --baseline docs/ABI/XN_0.2.0-abi.txt
 ```
+
+> ⚠️ **W297 订正（2026-10-23；上面的命令块原样保留作考古线索）**：本节命令块里有
+> **三处已不可跑/已失准** ⇒ 今日实测给出**版本无关**的现役命令：
+>
+> | 原命令 | 问题 | 现役命令（**版本无关**） |
+> |---|---|---|
+> | `grep -rn 'XN_NOT_IMPLEMENTED' src --include=*.cpp \| grep 'return' \| wc -l` | 会把**文档注释行**算进去（今日 = 47），非权威口径 | `grep -rn 'return XN_NOT_IMPLEMENTED' src --include=*.cpp \| wc -l`（今日 = **39**） |
+> | `grep -rn 'ffp-contract' txt/XK/*.md CMakeLists.txt \| wc -l`（注释「← 缺口」） | **缺口已闭合** ⇒ 今日在 XK 仓 `CMakeLists.txt` **有**命中 | `grep -n 'ffp-contract' /mnt/e/MiniMax/XK/CMakeLists.txt`（今日 **有**命中 ⇒ ✅） |
+> | `python3 tools/abi.py --check --baseline docs/ABI/XN_0.2.0-abi.txt` | **基线文件已改名**（版本随 `CMakeLists.txt` 递增）⇒ 该路径**已不存在**，命令**跑不通** | `python3 tools/abi.py --root . --check --baseline "$(ls docs/ABI/XN_*-abi.txt)"` |
+>
+> - ★ **本文所有「会漂的数字」（返回点数 / 契约数 / 公共头数 / 版本号）一律以实测为准
+>   ＋ 上表命令复算** —— **不写死**。
+> - ★ **本波实测**：ABI 基线 = `docs/ABI/XN_0.3.0-abi.txt`（**65 个公共头 / 1372 条契约**，
+>   工作树零漂移）；XK 版本 = **以实测为准**（`grep -n 'project.XK VERSION' /mnt/e/MiniMax/XK/CMakeLists.txt`）。
 
 > ⚠️ **路径订正（2026-10-22，D-215；原路径保留作考古线索）**：本节原写
 > `cd /mnt/e/MiniMax/XN`，该路径在**本仓迁到 `123/` 之下后已不存在** ⇒ 「可复现」
