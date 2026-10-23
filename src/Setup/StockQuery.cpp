@@ -24,8 +24,7 @@
  *        ① `XnStockModel_Create`（实体/网格/无毛坯三种毛坯）：缺 **XK 的
  *           包围盒查询**（盒与棒已真实实现）；② `XnStockQuery_Corner`：
  *           "最小口袋半径"与"前一刀未到"属**边界曲线**那半边表示（06 篇 §4.2）；
- *           ③ `XnStockQuery_Reach`：须"面 → 列"的几何映射（XK 侧）；④
- *           `XnStockQuery_LayerContour`：分层体素 + RLE（内部结构未冻结）。
+ *           ③ `XnStockQuery_LayerContour`：分层体素 + RLE（内部结构未冻结）。
  *      **不受降级影响**：其余全部入口（清单见下方"导出"）均**真实实现**。
  *
  *      **派生壁（rev8 / W141）**：`XnStockQuery_WallDist` / `XnStockQuery_Boundary`
@@ -50,6 +49,18 @@
  *      （**只写 F**，材料账与体积账一概不动）。
  *      ⚠️ **零消费者**：`SetFloor` 在本波**无生产调用方**（消费路径是机测量
  *      回写，下一波接线）⇒ **不是"功能已交付"**。
+ *
+ *      **可达性判定已真实实现（rev11 / W272）**：`XnStockQuery_Reach` 由**诚实桩**
+ *      改为**真实现**——桩的原因（"须『特征 → 列』的几何映射（XK 侧）"）**复核
+ *      后不成立**：不可达报告的每条特征都带**位置代表点 `at`**
+ *      （`XN/GeomPrep/GeomSet.h:88`），而"点 → 列"是**列高度场内部**的换算
+ *      （`locateColumn`，O(1)，**纯 XN 侧**、**不依赖 XK**）⇒ 映射**可得**。
+ *      **判据**：该列**残料帽厚度落在窗口** `[tMin, tMax]`（`<= 0` = 不限）**且**
+ *      **F 场台阶估计器**给出的保守自由半径下界 `r_est >= toolR` ⇒ 可达；
+ *      **保守带**（`r_est < toolR <= r_est + cellXY`）⇒ 判**不可达**。
+ *      **出参 `minPocketR` 仍报 T 场的量**（语义不动）⇒ **与判据用的 F 场值
+ *      不是同一个数**（公共头 `:526-530` 的登记）。⚠️ **零消费者**：仓内**无
+ *      生产调用方**（清根族本身仍是几何桩）⇒ **为未来铺路**，非"已交付"。
  *
  *      **契约缺口登记（现象 → 依据 → 处置 → 待裁）**：
  *
@@ -177,6 +188,51 @@
  *         **待裁**——若将来要求"视图严格随模型"，须在 20 篇立项时给残料模型**内部
  *         私有布局**加一个派生壁缓存区（**不动公共头** ⇒ 不触发 D-153 ③），或把
  *         `XnStockQuery_Boundary` 改成**两段式**（调用方提供缓冲）。
+ *
+ *      ⑬ **可达性判据的口径（P6 保守带 + F 场台阶估计器）**（rev11，W272）：现象
+ *         ——公共头 `XN/Setup/StockQuery.h:514-529` 把 P6 判据**文档化**了，却明
+ *         写"**本波不实现**"：① `r_est` = 自由半径的**下界估计**、`r_ub =
+ *         r_est + cellXY` = 其**上界**（带宽 = 1 格 = 0.25mm）⇒ 判**角区/未清**：
+ *         `r_ub < prevToolR`（前刀**确定**进不去）；判**已清**：`r_est ≥
+ *         prevToolR`（前刀**确定**进得去）；**保守带内**（`r_est < prevToolR ≤
+ *         r_ub`）⇒ 两个方向的充分条件**都不成立** ⇒ 判**不可清**（**宁可漏清不可
+ *         过切**）；② 且 `minPocketR`（**T 场**：找**更高**的邻居）**不可**用于
+ *         P6 判据（帽会把自己的角藏起来 ⇒ 半径估计被抬到射线步进上限）⇒ P6 须
+ *         另用 **F 场台阶估计器**（任一 `F` 变化即算台阶）。
+ *         处置——本波**实现**该判据（`XnStockQuery_Reach`）：`r_est` 取 **F 场
+ *         台阶估计器**（`fFieldStepRadius`），`reachable = (r_est ≥ toolR)`（带内
+ *         自然落在 0 侧 ⇒ **保守带被体现**）；**出参 `minPocketR` 仍报 T 场的量**
+ *         （与 `XnStockQuery_Probe` 同口径，**语义一字未动**）⇒ **两者不是同一个
+ *         数，不许混用**。**零新增存储**（现算，不挂模型）、**零 XK 依赖**、
+ *         **确定性**（8 条固定方向 + 索引升序步进；无哈希序、无 `sincos`）。
+ *         **窗口语义**——公共头 `:230-232` 明写 `tMin`/`tMax`"（mm；<= 0 = 不限）"
+ *         ⇒ **不限的一侧不参与判据**；窗口倒置（两个有效界都激活且
+ *         `tMin > tMax`）⇒ `XN_BAD_PARAM`（与 `Corner` 的 `:486` 同款）。
+ *      ⑭ **可达性半径估计的偏置方向（rev12，W283）**：现象——独立验收组 W278 用
+ *         **自建探针**（不复用本实现的断言）查出一条**过切方向**的缺陷：本实现的
+ *         半径估计**两个分支偏置方向相反**（**命中分支**取 `(hit−0.5)·cellXY`
+ *         ⇒ **偏小**、安全；**无命中分支**取 `sOut·cellXY` ⇒ 到最后一格外沿 ⇒
+ *         **偏大**、不安全）⇒ 在**无台阶命中**的场景里 `r_est` **比真值大**
+ *         ⇒ 把**物理塞不进的刀**判成进得去 ⇒ **过切方向**（本仓铁律：漏报 =
+ *         过切侧，D-98）；叠加**特征点的亚格位置被丢弃**（旧实现恒按**列心**量
+ *         ⇒ 误差可达 **1 格**）。
+ *         处置——① 估计器改为**自特征点起算**（`fFieldStepRadiusAt`，吃**列内
+ *         偏移** `uX`/`uY`）；② **两分支同用一条口径**（"自特征点到该墙/该边界
+ *         的距离"）⇒ **命中分支** = 该墙的**精确**距离、**无命中分支** = 该边界
+ *         的**精确**距离 ⇒ **两分支都不再向上偏**；③ **对角方向**取**角点**到特征点
+ *         的距离（对角台阶的两张朝向特征点的墙面，其最近点都是那个角点）⇒ 与轴向
+ *         **同口径**（都是该墙的精确距离）。
+ *         ⇒ 三者合起来：`r_est` **不大于**真值 ⇒ 判据 `r_est ≥ toolR` 是**充分
+ *         条件** ⇒ **宁可漏清不可过切**。**公共头**四处契约文字**同步订正**
+ *         （**只改注释** ⇒ 零 ABI）。
+ *         **加严项（非回归契约）**——`toolR < 0` 判 `reachable = 1` 是**假安全**
+ *         （负半径 ⇒ `r_est ≥ toolR` **恒真** ⇒ 恒判可达 ⇒ 过切方向）⇒ 本波
+ *         **加 `XN_BAD_PARAM` 守卫**（**只报错不修正**：不夹 0、不换缺省；失败时
+ *         `*n` 与 `buf` **逐字节未改写**）。
+ *         **残余局限（如实登记）**——半径估计只扫**本列所在行/列**（＋对角）的
+ *         台阶 ⇒ **只存在于别的行/列**的墙**可能扫不到** ⇒ 该处 `r_est` **可能
+ *         大于**真值 ⇒ **残余过切路径**（**本波未修**，见波次报告；彻底修需
+ *         全局"网格线活跃度"扫描 ⇒ 工作量与口径变更**已提请负责人裁决**）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、math/pos、geomprep/stock（毛坯自洽性
  *          校验）、setup/setup（`XnStockModel` 摘要类型）、setup/stockquery（本层头）
@@ -201,10 +257,52 @@
  *          **派生壁是现算的**：壁集与壁距**只由当前列高度场决定** ⇒ 同一模型
  *          必给出同一份壁集（索引升序遍历）；模型**就地变更**后**必**重算
  *          （视图**永不陈旧**）
+ *          **可达性判定是确定且保守的**：同一残料状态 + 同一查询 ⇒ 逐条判定
+ *          **逐位相同**；判据取**充分条件方向**（`r_est ≥ toolR` 才判可达）⇒
+ *          **宁可漏清不可过切**（见说明 ⑬）
  *  线程:   partition-confined（残料模型是 Arena 借用视图，随调用方 Arena 存活）；
  *          派生壁暂存区**线程局部**（分区间互不干扰）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev12 W283：**可达性半径估计的偏置方向修正（过切方向）**
+ *                    ＋ **公共头四处契约文字订正**（**只改注释** ⇒ 零 ABI）。
+ *                    ① **缺陷**（W278 自建探针实测）：旧实现两个分支**偏置方向
+ *                    相反**——命中分支 `(hit−0.5)·cellXY`（**偏小**，安全）、无命中
+ *                    分支 `sOut·cellXY`（**偏大**，不安全）⇒ 无台阶命中时 `r_est`
+ *                    **比真值大** ⇒ **物理塞不进的刀被判成进得去** ⇒ **过切方向**；
+ *                    叠加**特征点亚格位置被丢弃**（恒按列心量 ⇒ 误差可达 1 格）。
+ *                    ② **修法**：`fFieldStepRadius` ⇒ `fFieldStepRadiusAt`
+ *                    （**自特征点起算**，吃列内偏移 `uX`/`uY`），**两分支同用一条
+ *                    口径**（到该墙/该边界的精确距离），**对角方向**取**角点**到
+ *                    特征点的距离 ⇒ `r_est` **不大于**真值 ⇒ 判据
+ *                    `r_est ≥ toolR` 仍是**充分条件** ⇒ **宁可漏清不可过切**。
+ *                    ③ **加严（非回归契约）**：`toolR < 0` ⇒ `XN_BAD_PARAM`
+ *                    （负半径 ⇒ 半径条件恒真 ⇒ 恒判可达 ⇒ 过切方向）；**只报错不
+ *                    修正**，失败时 `*n` 与 `buf` **逐字节未改写**。
+ *                    ④ **零 ABI**：公共头**只改注释/契约文字**（结构体布局、导出
+ *                    函数**一字未动**）⇒ ABI 快照**逐位相同**。
+ *                    ⚠️ **残余局限（如实登记）**：估计只扫本列所在行/列（＋对角）
+ *                    ⇒ 只存在于别的行/列的墙**可能扫不到** ⇒ 该处 `r_est` **可能
+ *                    大于**真值（**残余过切路径**，本波未修，已提请裁决）。
+ *      2026-10-23  rev11 W272：**`XnStockQuery_Reach` 由诚实桩改为真实实现**
+ *                    （**纯行为变更**：公共头**一字未动** ⇒ 零 ABI 漂移）。
+ *                    桩的原因（"须『特征 → 列』的几何映射（XK 侧）"）**复核后不
+ *                    成立**：不可达报告的每条特征都带**位置代表点 `at`**，而
+ *                    "点 → 列"是**列高度场内部**的换算（`locateColumn`，O(1)，
+ *                    **纯 XN 侧**、**不依赖 XK**）⇒ 映射**可得**。
+ *                    **新增** `fFieldStepRadius`（**F 场台阶估计器**）：任一 `F`
+ *                    变化即算台阶，8 条固定方向 + 索引升序步进 ⇒ **确定性**、
+ *                    **零新增存储**（现算、不挂模型）、**零 XK 依赖**、无 `sincos`。
+ *                    **判据**（充分条件方向 ⇒ 宁可漏清不可过切）：
+ *                    `reachable = (帽厚 ∈ [tMin, tMax]) && (r_est ≥ toolR)`，
+ *                    其中 `r_est` 取 F 场值（**保守带** `r_ub = r_est + cellXY`
+ *                    内 ⇒ 判**不可达**）；**出参 `minPocketR` 仍报 T 场的量**
+ *                    （语义不动 ⇒ 与判据值**不是同一个数**）。
+ *                    **失败契约**：除 `XN_OVERFLOW`（写出需求数）外，一切失败
+ *                    **不写** `*n` 与 `buf`；**空输入 ⇒ `XN_OK` + `*n == 0`**
+ *                    （公共头 `:545-551` 承诺的"无结果即空结果"**兑现**）。
+ *                    ⚠️ **零消费者**：仓内**无生产调用方** ⇒ **为未来铺路**，
+ *                    **不是"功能已交付"**。
  *      2026-10-22  rev10 W223：**残料自由半径射线扫描的"界判外提"**（`freeRadius
  *                    LowerBound`）——**算法工作量不变**（同 8 条射线、同 `kMaxRaySteps`
  *                    步上限），变的是**每步做的事**：① **出界步 `sOut` 在进循环前
@@ -447,6 +545,24 @@ bool cornerQueryFinite(const XnStockCornerQuery* q)
 bool reachQueryFinite(const XnStockReachQuery* q)
 {
     return pointFinite(q->tMin, q->tMax) && std::isfinite(q->toolR);
+}
+
+/// 判定残料帽厚度是否落在**残料帽厚度窗口**内（`tMin <= 0` ⇒ 下界不限、
+/// `tMax <= 0` ⇒ 上界不限）
+///
+/// @note 公共头 `XN/Setup/StockQuery.h:231-232` 明写两个界"（mm；<= 0 = 不限）"
+///       ⇒ **不限的一侧不参与判据**（不是"界 = 0"、也不是"窗口为空"）。
+/// @note 与 `XnStockQuery_Corner` 的窗口判据**同款**（角区判据的第一条：残料帽
+///       厚度落在 `[tMin, tMax]`）；"不限"语义按**本入口自己的查询结构体**读。
+bool capThkInWindow(double capThk, double tMin, double tMax)
+{
+    if (tMin > 0.0 && capThk < tMin) {
+        return false;                           // 低于下界（窗口无下界时不判）
+    }
+    if (tMax > 0.0 && capThk > tMax) {
+        return false;                           // 高于上界（窗口无上界时不判）
+    }
+    return true;
 }
 
 /// 判定"区域查询"结构体的浮点字段（盒域两角）是否全部有限（**第三类浮点入参**）
@@ -731,6 +847,121 @@ double freeRadiusLowerBound(const XnStockModelInternal* m, int32_t i, int32_t j)
     return best;
 }
 
+/// **F 场台阶估计器（按特征点求）**：到最近「本地已加工基准面 `F` 发生变化」的台阶的
+/// 横向距离（mm）——**自特征点在格内的实际位置起算**
+///
+/// @param[in] uX 特征点在**所在列内**的 X 偏移（mm；`[0, cellXY]`）
+/// @param[in] uY 特征点在**所在列内**的 Y 偏移（mm；`[0, cellXY]`）
+///
+/// @note **为什么不用 `freeRadiusLowerBound`（T 场）**：公共头
+///       `XN/Setup/StockQuery.h:530-536` 明写「`minPocketR` **不可**直接用于 P6
+///       判据」——它走 **T 场**（找**更高**的邻居）⇒ **帽会把自己的角藏起来**
+///       （帽列的邻居都比它低 ⇒ 找不到更高邻居 ⇒ 半径估计被抬到射线步进上限）
+///       ⇒ ⇒ P6 必须另用 **F 场台阶估计器**（**任一 `F` 变化即算台阶**）。
+///       本函数即该估计器：逐方向射线步进，取**最近台阶**距离的最小值。
+/// @note **算法与 `freeRadiusLowerBound` 同构**（同 8 条方向、同 `kMaxRaySteps`
+///       步上限、同"出界步外提"与"常量步长推进"）⇒ **确定性**（方向序固定、
+///       步序升序、无哈希序、无 `sincos`）⇒ 同输入两次调用**逐位相同**。
+/// @note **只读列场已有数据**（`floorZ`）⇒ **零新增存储**、**零 XK 依赖**。
+///
+/// @note **【rev12 / W283：两分支偏置同向 + 亚格位置不再被丢弃】** 本波修的是
+///       **过切方向**的缺陷：旧实现**命中分支**取 `(hit − 0.5)·cellXY`（**偏小**
+///       ⇒ 安全）、**无命中分支**取 `sOut·cellXY`（到最后一格外沿 ⇒ **偏大** ⇒
+///       不安全）⇒ **两分支偏置方向相反** ⇒ 无台阶命中的场景里 `r_est` **比真值大**
+///       ⇒ 把**物理塞不进的刀**判成进得去 ⇒ **过切方向**。修法（**两条**）：
+///       ① **起算点改为特征点**（`uX`/`uY` 参与计算）⇒ 特征点在格内的位置**不再
+///       被丢弃**（旧实现恒按**列心**量 ⇒ 误差可达 **1 格**）；
+///       ② **两分支同用一条口径**（"自特征点到该墙/该边界的距离"）⇒ **命中分支**
+///       = 该墙的**精确**距离、**无命中分支** = 该边界的**精确**距离 ⇒
+///       **两分支都不再向上偏**（旧无命中分支的向上偏已消除）⇒ 与 P6 的**保守带**
+///       （`r_ub = r_est + cellXY`）配套 ⇒ **宁可漏清不可过切**。
+/// @note **距离口径（逐条）**：设该方向第 `s` 步遇台阶（无台阶则 `s` = 出界步）：
+///       正向（`+X`/`+Y`）的墙在 `s·cellXY` 处 ⇒ 距离 `s·cellXY − u`；
+///       反向（`−X`/`−Y`）的墙在 `(s−1)·cellXY` 处 ⇒ 距离 `(s−1)·cellXY + u`。
+///       **轴向**取该距离本身（特征点与墙面**共线** ⇒ 它就是墙面的精确距离）；
+///       **对角**取**角点**到特征点的距离 `√(dx² + dy²)`（对角台阶的两张朝向
+///       特征点的墙面，其**最近点都是那个角点** ⇒ 这就是该台阶的精确距离）。
+double fFieldStepRadiusAt(const XnStockModelInternal* m, int32_t i, int32_t j,
+                          double uX, double uY)
+{
+    static const int32_t kDi[8] = {1, -1, 0, 0, 1, 1, -1, -1};
+    static const int32_t kDj[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+    const int32_t nx = m->nx;
+    const int32_t ny = m->ny;
+    const XnStockColumn* col0 = m->col + static_cast<int64_t>(j) *
+                                            static_cast<int64_t>(nx) +
+                                            static_cast<int64_t>(i);
+    const double f0 = col0->floorZ;             // 本列的本地已加工基准面 F
+    // 四个方向轴上的**出界步数**（该轴不参与的方向不赋值）
+    const int32_t sXPos = nx - i;               // +X：第 `nx − i` 步出界
+    const int32_t sXNeg = i + 1;                // −X：第 `i + 1` 步出界
+    const int32_t sYPos = ny - j;               // +Y：第 `ny − j` 步出界
+    const int32_t sYNeg = j + 1;                // −Y：第 `j + 1` 步出界
+    double best = kMaxRaySteps * m->cellXY;
+    for (int32_t d = 0; d < 8; ++d) {
+        const int32_t di = kDi[d];
+        const int32_t dj = kDj[d];
+        // 该方向的**出界步** `sOut`（0 = 该轴尚未参与）与**列数组步长**
+        // `stride`（以列为单位；对角方向 = 两个轴的步长之和）
+        int32_t sOut = 0;
+        int32_t stride = 0;
+        if (di > 0) {
+            sOut = sXPos; stride = 1;
+        } else if (di < 0) {
+            sOut = sXNeg; stride = -1;
+        }
+        if (dj > 0) {
+            if (sOut == 0 || sYPos < sOut) { sOut = sYPos; }
+            stride += nx;
+        } else if (dj < 0) {
+            if (sOut == 0 || sYNeg < sOut) { sOut = sYNeg; }
+            stride -= nx;
+        }
+        // 循环内只需查**在界内**且**不超步长上限**的那些步
+        const int32_t sMax = (sOut - 1 < kMaxRaySteps) ? (sOut - 1) : kMaxRaySteps;
+        const XnStockColumn* p = col0;
+        int32_t hit = 0;
+        for (int32_t s = 1; s <= sMax; ++s) {
+            p += stride;                       // 先推进 ⇒ 解引用必在界内
+            if (p->floorZ != f0) { hit = s; break; }   // **任一 F 变化即算台阶**
+        }
+        // **有效步数**：命中台阶 ⇒ 台阶所在步；无命中 ⇒ **出界步**（该方向已无
+        // 台阶 ⇒ 约束只剩**模型边界**）。出界步超过步长上限时该距离必 ≥ 初始
+        // 上限 ⇒ 估计值自然**饱和在步长上限**上（与旧实现的收口**同义**）。
+        const int32_t sStep = (hit > 0) ? hit : sOut;
+        // 自**特征点**到该台阶（或模型边界）的横向距离（mm）：
+        //   正向（`+X`/`+Y`）的墙在 `s·cellXY` 处 ⇒ `s·cellXY − u`；
+        //   反向（`−X`/`−Y`）的墙在 `(s−1)·cellXY` 处 ⇒ `(s−1)·cellXY + u`。
+        double dX = 0.0;
+        double dY = 0.0;
+        if (di > 0) {
+            dX = static_cast<double>(sStep) * m->cellXY - uX;
+        } else if (di < 0) {
+            dX = static_cast<double>(sStep - 1) * m->cellXY + uX;
+        }
+        if (dj > 0) {
+            dY = static_cast<double>(sStep) * m->cellXY - uY;
+        } else if (dj < 0) {
+            dY = static_cast<double>(sStep - 1) * m->cellXY + uY;
+        }
+        // **轴向**：取该轴的距离（特征点与墙面共线 ⇒ 它就是墙面的精确距离）；
+        // **对角**：取**角点**到特征点的距离 `√(dx² + dy²)`——对角台阶的两张
+        // 朝向特征点的墙面，其**最近点都是那个角点** ⇒ 这就是该台阶的精确距离
+        // （取两条轴向距离的**较小者**会**过度保守**：特征点恰在网格线上时该值
+        // 会被压成 0，而墙其实还在另一个轴向方向上）。
+        // ⚠️ 用 `sqrt(dx² + dy²)` 而非 `hypot`：平方和开方是 **IEEE 逐位可复现**
+        // 的（`hypot` 的最后一位随 libm 实现而异）⇒ P6 逐位可复现优先。
+        double reach = 0.0;
+        if (di != 0 && dj != 0) {
+            reach = std::sqrt(dX * dX + dY * dY);
+        } else {
+            reach = (di != 0) ? dX : dY;
+        }
+        if (reach < best) { best = reach; }
+    }
+    return best;
+}
+
 /// 全局点 → 列下标；点在模型外时返回 0
 ///
 /// @note **非有限坐标判为"不可定位"**（返回 false）——**不靠
@@ -756,6 +987,33 @@ bool locateColumn(const XnStockModelInternal* m, double x, double y,
     *outI = static_cast<int32_t>(fi);
     *outJ = static_cast<int32_t>(fj);
     return true;
+}
+
+/// 坐标 → **所在列内的偏移**（mm；落在 `[0, cellXY]`）
+///
+/// @param[in] origin 网格起点（工件系 mm；与列下标换算**同一个** `bbMin` 分量）
+/// @param[in] k      列下标（**调用方须已确认在界内**）
+/// @param[in] cell   网格边长（mm）
+/// @param[in] v      特征坐标（工件系 mm）
+///
+/// @note **为什么要有这个函数（rev12 / W283）**：旧实现**只取列下标**、恒按
+///       **列心**量距离 ⇒ 特征点在格内的位置被**丢弃** ⇒ 估计值与真值可差
+///       **1 格**。本函数把**亚格位置**交回估计器 ⇒ 特征点越靠近台阶，估计值
+///       越小 ⇒ **保守方向**。
+/// @note **夹取的理由**：列下标由 `floor((v − origin) / cell)` 取得，而这里的
+///       减法是 `v − (origin + k·cell)` ⇒ 两次运算的舍入**可能差一个 ULP**
+///       ⇒ 偏移可能略微越出 `[0, cell]` ⇒ 夹到闭区间（**只影响 ULP 量级**）。
+///       非有限输入（`NaN`）落到下界 0（**调用方已先行校验**有限性）。
+double cellOffset(double origin, int32_t k, double cell, double v)
+{
+    const double u = v - (origin + static_cast<double>(k) * cell);
+    if (!(u > 0.0)) {
+        return 0.0;                                // 负值 / NaN ⇒ 夹到 0
+    }
+    if (u > cell) {
+        return cell;                               // 越上界 ⇒ 夹到 `cell`
+    }
+    return u;
 }
 
 /// 取列指针（**调用方须已确认下标在界内**）
@@ -1565,31 +1823,158 @@ XnStatus XnStockQuery_Corner(const XnStockModel* model,
 
 // ── 角区可达性判定（按刀具半径重算）────────────────────────────────────────
 //
-// **降级点**：要逐条重算不可达报告里的每个特征，须"特征 → 列"的几何映射
-// （不可达特征带面下标与位置），本实现给不出 ⇒ 降级。
+// **【rev11 / W272：由诚实桩改为真实实现】**——桩的原因是"须『特征 → 列』的
+// 几何映射（XK 侧）"；**复核后该前提不成立**：不可达报告的每条特征都带**位置
+// 代表点 `at`**（`XN/GeomPrep/GeomSet.h:88`，零件系 mm），而"点 → 列"是**列
+// 高度场内部**的换算（`locateColumn`，O(1)，**纯 XN 侧**、**不依赖 XK**）⇒
+// 映射**可得** ⇒ 本入口**真实现**。
 //
-// 接上 XK 后要做的事：按 `toolR` 逐条重算特征的内切圆半径 ⇒ `reachable`；
-// 半径达标但厚度落在 `[tMin, tMax]` 的特征才是清根目标（资格判定另由
-// `XnStockQuery_FaceMachined` 承担）。
+// **语义（逐条对齐公共头 `XN/Setup/StockQuery.h:545-579` 的 @note）**：
+//   ① **不可达必须按本刀重算**（`:569-572`）——本入口以 `toolR` **逐条重算**，
+//      **不采信**原报告里的既有可达性结论；`XnUnreach` 在本入口**只提供位置
+//      代表点 `at`**（"特征 → 列"）。
+//   ② **`reachable` 只回答"进不进得去"，不回答"该不该切"**（`:573-574`）⇒
+//      **已加工面标记（`XnStockQuery_FaceMachined`）不掺进本判据**。
+//   ③ **残料帽厚度窗口**（`:230-232`）：`tMin` = 窗口下界、`tMax` = 窗口上界，
+//      两者"<= 0 = 不限"；**只有帽厚落在窗口内的列参与可达性判定**。
+//
+// **判据（充分条件方向 ⇒ 宁可漏清不可过切）**：记 `r_est` = **自特征点在格内的
+// 实际位置起算**的**保守自由半径下界**（口径见公共头 `:514-529` 的 P6 登记与
+// `fFieldStepRadiusAt` 的 @note）、`r_ub = r_est + cellXY` = 其保守上界（带宽 =
+// 1 格）：
+//   - `r_est >= toolR` ⇒ 刀具**确定**进得去 ⇒ `reachable = 1`（充分条件）；
+//   - `r_ub  < toolR` ⇒ 刀具**确定**进不去 ⇒ `reachable = 0`；
+//   - **保守带内**（`r_est < toolR <= r_ub`）⇒ 两个方向的充分条件**都不成立**
+//     ⇒ `reachable = 0`（不产生清根刀路 ⇒ **宁可漏清不可过切**）。
+// ⇒ 三条合起来就是 **`reachable = (r_est >= toolR)`**（带内自然落在 0 侧 ⇒
+// **保守带被体现**）。
+//
+// **为什么 `r_est` 走 F 场而不是 T 场**：公共头 `:530-536` 明写「`minPocketR`
+// **不可**直接用于 P6 判据」（它走 **T 场** ⇒ **帽会把自己的角藏起来** ⇒ 帽列
+// 找不到更高邻居 ⇒ 半径估计被抬到射线步进上限）⇒ P6 必须另用 **F 场台阶
+// 估计器**（任一 `F` 变化即算台阶）⇒ 本入口的 `r_est` = `fFieldStepRadiusAt`。
+// ⇒ **出参 `minPocketR` 仍报 T 场的量**（与 `XnStockQuery_Probe` 同口径，**语义
+// 一字未动**）⇒ **两者不是同一个数，不许混用**。
+//
+// **【两段式失败契约】**——除 `XN_OVERFLOW` 外的一切失败**不写** `*n` 与 `buf`：
+// 空指针 / `cap < 0` / `buf == NULL && cap > 0` / 浮点入参非有限 / **负 `toolR`**
+// / 窗口倒置 ⇒ `XN_BAD_PARAM`；`cap` 不足 ⇒ `XN_OVERFLOW` 且 `*n` 写出**需求
+// 条数**。**空输入（`unreach == NULL` 或 `nUnreach == 0`）⇒ `XN_OK` + `*n == 0`**
+// （公共头 `:545-551` 承诺的"无结果即空结果"**在本入口兑现**）。
+//
+// @note **形参名刻意不叫 `query`**：本文件里 `query` 已被 `XnStockQuery_Corner`
+//       的 `XnStockCornerQuery* query` 占用；死选项门禁按"**变量名 → 类型**"归属
+//       字段读点（同名变量取**首次声明**的类型）⇒ 沿用 `query` 会把本入口对
+//       `XnStockReachQuery` 字段的读**误归**给 `XnStockCornerQuery` ⇒ 换成
+//       `reachQuery` 即可让归属**如实**（本入口**真读**了全部五个字段）。
 XnStatus XnStockQuery_Reach(const XnStockModel* model,
-                             const XnStockReachQuery* query, XnStockReach* buf,
+                             const XnStockReachQuery* reachQuery, XnStockReach* buf,
                              int32_t cap, int32_t* n)
 {
-    if (model == nullptr || query == nullptr || n == nullptr || cap < 0) {
+    if (model == nullptr || reachQuery == nullptr || n == nullptr || cap < 0) {
         return XN_BAD_PARAM;
     }
     if (buf == nullptr && cap > 0) {
         return XN_BAD_PARAM;
     }
-    if (!reachQueryFinite(query)) {
+    if (reachQuery->structSize != static_cast<int32_t>(sizeof(XnStockReachQuery))) {
+        return XN_BAD_PARAM;                    // 版本化打头：尺寸须精确匹配
+    }
+    if (!reachQueryFinite(reachQuery)) {
         // 刀具半径/窗口字段非有限（**第三类浮点入参**，D-94）：`NaN` 让"按本刀
         // 重算可达性"**静默失真** ⇒ **清根资格判定错误**。
         // 校验置于**任何落笔之前** ⇒ 失败时 `*n` 与 `buf` 逐字节未改写。
         return XN_BAD_PARAM;
     }
-    (void)query;
-    (void)buf;
-    return XN_NOT_IMPLEMENTED;                   // 缺"特征 → 列"的几何映射
+    if (reachQuery->nUnreach < 0) {
+        // 公共头 `:226` 明写"`unreach` 数组长度（>= 0）"⇒ 负长度是**越契约**。
+        return XN_BAD_PARAM;
+    }
+    if (reachQuery->toolR < 0.0) {
+        // **负刀具半径 = 越契约**（rev12 / W283 **加严**项，**非回归契约**）：
+        // 负半径让判据 `r_est ≥ toolR` **恒真** ⇒ **恒判可达** ⇒ 把**物理塞不进
+        // 的刀**判成进得去 ⇒ **过切方向**（本仓铁律：漏报 = 过切侧，D-98）。
+        // **只报错、绝不修正**（不夹 0、不换缺省）；置于**任何落笔之前** ⇒ 失败时
+        // `*n` 与 `buf` **逐字节未改写**。
+        return XN_BAD_PARAM;
+    }
+    if (reachQuery->tMin > 0.0 && reachQuery->tMax > 0.0 &&
+        reachQuery->tMin > reachQuery->tMax) {
+        // **窗口倒置**：与 `XnStockQuery_Corner` 的口径**同款**（公共头 `:486`
+        // "或 `tMin` > `tMax`"）⇒ `XN_BAD_PARAM`，出参逐字节未改写。
+        // ⚠️ 判据只对**两个有效界都激活**的情形生效——公共头 `:231-232` 明写两个
+        // 界"<= 0 = 不限"⇒ `tMax <= 0` 时**上界不限**（窗口 = `[tMin, ∞)`），
+        // 此时 `tMin > tMax` **不是**倒置而是**合法输入**（否则"只要下界"的
+        // 调用方无法表达自己的意图 ⇒ 与公共头自相矛盾）。
+        return XN_BAD_PARAM;
+    }
+    if (!modelBoxMinFinite(model)) {
+        // 残料模型的包围盒下界角非有限（**第三类浮点入参**，D-94 / 说明 ⑩）：
+        // 本入口真读到 `bbMin.x`/`bbMin.y`（列下标换算）与 `bbMin.z`（判"还有
+        // 没有料"）⇒ 非有限 ⇒ 派生几何恒为 `NaN` ⇒ 静默答"模型之外 ⇒ 不可达"
+        // ⇒ 校验置于**任何落笔之前** ⇒ 失败时 `*n` 与 `buf` 逐字节未改写。
+        return XN_BAD_PARAM;
+    }
+    const XnStockModelInternal* internal = nullptr;
+    const XnStatus stModel = checkModel(model, &internal);
+    if (stModel != XN_OK) {
+        return stModel;                         // 不是本实现创建的模型
+    }
+    if (reachQuery->unreach == nullptr || reachQuery->nUnreach == 0) {
+        // **无不可达项 = 正常结果**（公共头 `:545-551` 承诺的"无结果即空结果"）
+        // ⇒ `XN_OK` + `*n == 0`，**不是**"永远失败"。
+        *n = 0;
+        return XN_OK;
+    }
+    const int32_t need = reachQuery->nUnreach;    // 需求条数 = 输入条数
+    if (cap < need) {
+        *n = need;                               // `XN_OVERFLOW` 必须写出需求数
+        return XN_OVERFLOW;                      // `buf` 内容**不得依赖**（未写）
+    }
+    for (int32_t k = 0; k < need; ++k) {
+        const XnUnreach& feat = reachQuery->unreach[k];
+        XnStockReach rec;
+        rec.index = k;                           // 原样回填输入下标
+        rec.reachable = 0;
+        rec.hasResidual = 0;
+        rec.pad0 = 0;
+        rec.maxThk = 0.0;
+        rec.minPocketR = 0.0;
+        int32_t i = 0;
+        int32_t j = 0;
+        // 特征代表点 → 列（O(1)）。点落在毛坯包围盒外（或坐标非有限）⇒
+        // `locateColumn` 返 false ⇒ **该条判不可达**（保守）且**不读越界**。
+        if (locateColumn(internal, feat.at.x, feat.at.y, &i, &j)) {
+            const XnStockColumn* col = columnAt(internal, i, j);
+            const double capThk = col->topZ - col->floorZ;   // 残料帽厚（T − F）
+            // "还有没有料"＝**列顶高于毛坯底面**（与 `Probe`/`Region` 同口径）
+            rec.hasResidual = (col->topZ > model->bbMin.z) ? 1 : 0;
+            rec.maxThk = capThk;
+            rec.minPocketR = freeRadiusLowerBound(internal, i, j);   // **T 场**
+            // **窗口**：只有帽厚落在 `[tMin, tMax]` 内的列**参与**可达性判定
+            // （窗口外的列 ⇒ 不参与 ⇒ `reachable` 保持 0；`hasResidual` 与
+            // `maxThk` 仍按**实际值**回填）。
+            if (capThkInWindow(capThk, reachQuery->tMin, reachQuery->tMax)) {
+                // **自特征点起算**（rev12 / W283）：特征点在**所在列内**的偏移
+                // （亚格位置）**参与**半径估计 ⇒ 特征点越靠近台阶 ⇒ 估计值越小
+                // ⇒ **保守方向**（旧实现恒按**列心**量 ⇒ 位置被丢弃）。
+                const double uX = cellOffset(internal->head.bbMin.x, i,
+                                             internal->cellXY, feat.at.x);
+                const double uY = cellOffset(internal->head.bbMin.y, j,
+                                             internal->cellXY, feat.at.y);
+                const double rEst = fFieldStepRadiusAt(internal, i, j, uX, uY);
+                //                                            ↑ **F 场**
+                // **充分条件方向**：`r_est >= toolR` 才判可达 ⇒ 保守带内
+                // （`r_est < toolR <= r_est + cellXY`）自然落在不可达侧。
+                if (rEst >= reachQuery->toolR) {
+                    rec.reachable = 1;
+                }
+            }
+        }
+        buf[k] = rec;
+    }
+    *n = need;
+    return XN_OK;
 }
 
 // ── 查残料壁面到某点的距离（沿给定方向）────────────────────────────────────
@@ -1903,7 +2288,7 @@ XnStatus XnStockModel_MarkMachinedColumn(XnStockModel* model, double x, double y
 //   处置——本入口在**任何落笔之前**校验 `x` / `y` / `zFloor` 有限 ⇒ 非有限
 //         ⇒ `XN_BAD_PARAM`，**模型与出参一律不动**（不夹 0、不换缺省、
 //         不静默忽略）；合法入参的返回值与出参**逐位不变**。
-//   待裁——公共头 `XN/Setup/StockQuery.h:546` 的 `@retval` 只列"空指针"，
+//   待裁——公共头 `XN/Setup/StockQuery.h:754` 的 `@retval` 只列"空指针"，
 //         未列非有限入参 ⇒ 公共头已冻结，**本组不改公共头**，由负责人裁决
 //         是否追加说明（**不自行解冻**）。
 XnStatus XnStockModel_TrimColumn(XnStockModel* model, double x, double y,

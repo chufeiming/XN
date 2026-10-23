@@ -235,7 +235,7 @@ typedef struct XnStockReachQuery {
 /// 可达性判定结果（逐条对应不可达报告记录）[STABLE]
 typedef struct XnStockReach {
     int32_t index;       ///< 对应不可达报告中的记录下标
-    int32_t reachable;   ///< 非 0 = 以给定刀具半径可进入该特征
+    int32_t reachable;   ///< 非 0 = 该列帽厚落在窗口内**且**以给定刀具半径可进入
     int32_t hasResidual; ///< 非 0 = 该处仍有残料（**无残料亦返回 `XN_OK`**）
     int32_t pad0;        ///< 显式填充（保持 8 字节对齐；ABI 保留位）
     double  maxThk;      ///< 该处最大残料帽厚度（mm）
@@ -511,10 +511,15 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
  *       ⇒ **不得**用单列的 `center` / `normal` / `area = 0` 冒充（那是**假
  *       几何**，与 `XnStockQuery_Boundary` 的"不返回空集合冒充没有壁面"同类
  *       缺陷）⇒ ⇒ **判据可算 ≠ 功能已交付**。
- * @note **rev9 登记（W147）——P6 判据与保守带（文档化；本波**不实现**）**：
+ * @note **rev9 登记（W147）——P6 判据与保守带（rev12 订正口径）**：
  *       逐列判据一律取**充分条件**方向 ⇒ **宁可漏清不可过切**。记 `r_est` 为
- *       自由半径的**下界估计**（F 场上到最近台阶的距离）、`r_ub = r_est +
- *       cellXY` 为其**保守上界**、带宽 = **1 格 = `cellXY`**（当前 0.25mm）：
+ *       自由半径的**下界估计**——**自特征点在格内的实际位置**起算，沿 **8 条固定
+ *       方向**到最近「本地已加工基准面 `F` 发生变化」的**台阶**的横向距离；该方向
+ *       **没有台阶**时取**模型边界**；**轴向**取该墙/该边界的**精确**距离、
+ *       **对角**取**角点**到特征点的距离（对角台阶的两张朝向特征点的墙面，其
+ *       最近点都是那个角点）⇒ 估计值**不大于**真值；
+ *       `r_ub = r_est + cellXY` 为其**保守上界**、带宽 = **1 格 = `cellXY`**
+ *       （当前 0.25mm）：
  *       ① 判**角区 / 未清**（前一刀进不去 ⇒ 需清根）：`r_ub < prevToolR`
  *       （⇒ `r_true ≤ r_ub < prevToolR` ⇒ 前刀确定进不去 ⇒ **过切安全**）；
  *       ② 判**已清**（前一刀到过 ⇒ 不需清根）：`r_est ≥ prevToolR`
@@ -526,8 +531,10 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
  * @note **rev9 登记（W147）——`minPocketR` 不可用于 P6 判据**：本字段走 **`T`
  *       场**（找**更高**的邻居）⇒ **帽会把自己的角藏起来**（帽列的邻居都比它
  *       低 ⇒ 找不到更高邻居 ⇒ 半径估计被抬到射线步进上限）⇒ ⇒ P6 必须另用
- *       **F 场台阶估计器**（任一 `F` 变化即算台阶）⇒ ⇒ **本波只做判据的
- *       文档化，不实现**（`minPocketR` 的语义与取值**一字未动**）。
+ *       **F 场台阶估计器**（任一 `F` 变化即算台阶）⇒ ⇒ 该判据已在**角区可达性
+ *       判定入口**（`XnStockQuery_Reach`）**实现**（口径见上方 P6 登记），
+ *       **角区提取入口本身仍是诚实桩**（`XN_NOT_IMPLEMENTED`）；`minPocketR` 的
+ *       语义与取值**一字未动**。
  * @see XnStockQuery_Reach
  */
 XnStatus XnStockQuery_Corner(const XnStockModel* model,
@@ -536,11 +543,13 @@ XnStatus XnStockQuery_Corner(const XnStockModel* model,
 
 /**
  * @brief 角区可达性判定（按刀具半径重算，联动不可达报告）（两段式）。[STABLE]
- * @note **⚠ 本期实现为诚实桩（2026-10-20，负责人登记）**：该查询依赖几何内核
- *       （XK 未接入），当前返回 `XN_NOT_IMPLEMENTED` ⇒ **冻结头承诺的
- *       "XN_OK 且 *n == 0"（无角区/无不可达项是正常结果）尚未兑现**。
- *       接入 XK 后必须实现为"无结果即空结果"，而不是"永远失败"。
- *       此为**如实登记**，不是把桩改成假实现。
+ * @note **实现状态（2026-10-23，rev11 起为真实实现）**：本入口**已实现**，**不再**
+ *       返回 `XN_NOT_IMPLEMENTED` ⇒ 头承诺的"XN_OK 且 *n == 0"（**无不可达项
+ *       是正常结果**）**已兑现**。判据：以 `toolR` **逐条重算**，取**残料帽厚
+ *       窗口** ∧ **半径条件**（口径见上方 P6 登记：`r_est` 为自由半径的**下界
+ *       估计**，判据 `r_est ≥ toolR` ⇒ **充分条件方向** ⇒ **宁可漏清不可过切**）。
+ *       ⚠️ **残余局限**：判据只依赖**列高度场**（**不依赖 XK**）⇒ **算法可验、
+ *       数据不可得**（真实零件的不可达报告来源仍待 XK 接入）。
  * @param[in]  model 残料模型（只读）。
  * @param[in]  query 判定请求（不可达报告 + 刀具等效半径 + 厚度窗口）。
  * @param[out] buf   接收判定结果（**调用方提供**的缓冲，容量 `cap`）。
@@ -551,6 +560,12 @@ XnStatus XnStockQuery_Corner(const XnStockModel* model,
  * @retval XN_BAD_PARAM 参数非法或 `cap < 0`。
  * @retval XN_BAD_PARAM `query` 的**任一浮点字段非有限**（NaN/±Inf）：
  *              `toolR` / `tMin` / `tMax`。
+ * @retval XN_BAD_PARAM `query->toolR` **为负**（越契约；**只报错不修正**——
+ *              不夹 0、不换缺省）——负半径会让半径条件**恒真** ⇒ 把**进不去**的
+ *              刀判成进得去 ⇒ **过切方向**。
+ * @retval XN_BAD_PARAM **窗口倒置**：`tMin > tMax` 且**两个界都激活**（即
+ *              `tMin > 0` 且 `tMax > 0`）——`<= 0` 的一侧**不限** ⇒ 单侧有效时
+ *              `tMin > tMax` **不是**倒置（窗口 = `[tMin, ∞)`）。
  * @note **失败契约**：除 `XN_OVERFLOW` 外的一切失败**必须不**写 `*n` 与 `buf`。
  * @note **不可达必须按本刀重算**：几何准备层判定的不可达是针对**当时那把刀**
  *       的（内圆角半径小于该刀有效半径 ⇒ 该刀进不去）。清根用的是**更小的刀**，
@@ -558,6 +573,11 @@ XnStatus XnStockQuery_Corner(const XnStockModel* model,
  *       逐条重算，而不是直接采信原报告。
  * @note `reachable` 只回答"进不进得去"，**不回答"该不该切"**——资格判定
  *       由已加工面标记承担（见 `XnStockQuery_FaceMachined`）。
+ * @note **`reachable` 的确切语义**：非 0 = **该列帽厚落在给定窗口内**（`tMin`/
+ *       `tMax`；`<= 0` 的一侧**不限**）**且** **以 `toolR` 可进入**。**窗口外的
+ *       列不参与判定** ⇒ `reachable = 0` ⇒ 这**不代表**该列物理上不可进入（只
+ *       代表"按本查询的窗口，它不参与判定"）；`hasResidual` / `maxThk` /
+ *       `minPocketR` 仍按**实际值**回填。
  * @see XnStockQuery_Corner
  */
 XnStatus XnStockQuery_Reach(const XnStockModel* model,

@@ -45,6 +45,16 @@
  *  线程:   单线程（测试工具；实体表为分区隔离，本文件单线程多分区）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-23  rev16 W293：并入 **已知偏差**（可达性半径估计的**残余过切**：
+ *                    墙只存在于**别的行/列** ⇒ 8 条射线扫不到 ⇒ `r_est` **大于**
+ *                    真值 ⇒ 判「可达」而实际不可达 ⇒ **过切方向**）的断言
+ *                    （**并入既有用例** `Unit.ProcessStockModelRuntime`，**未新增
+ *                    用例名**）：钉 **方向**（`r_est` ≥ 真值 + 0.01 ⇒ 必判可达）
+ *                    ＋ **量级区间**（偏差 ∈ [0.5, 1.0) mm，区间同时容纳修复态
+ *                    实测 0.7376mm 与回退态实测 0.8626mm ⇒ 不锁实现逐位读数）
+ *                    ＋ **对照**（同一面墙挪到特征点**所在行** ⇒ `r_est` 恰等于
+ *                    真值 0.125 ⇒ 证明偏差源于「只扫本行/列」的**采样面缺失**）。
+ *                    **既有断言一条未改**。
  *      2026-10-22  rev15 W210：并入两处**枚举值域守卫**断言（**未新增用例名**，
  *                     并入既有用例）：① `XnSchedule_ToolLife` 的 `tool->kind`
  *                     （**宿主可写** ⇒ 域外取值**一读即 UB**，D-109 ③）⇒ 域外 ⇒
@@ -2357,6 +2367,10 @@ XN_TEST(Unit, ProcessFailureContract)
 }
 
 // ── 残料模型：创建 → 读 → 写（**D-48 的教训：每个入口都真调用一次**）──────
+/// 可达性判定的**用例体**（定义紧随 `ProcessStockModelRuntime` 之后；先声明
+/// 以便本用例调用，见其处的 @note）。
+static void RunStockReachCases(int32_t partId);
+
 XN_TEST(Unit, ProcessStockModelRuntime)
 {
     XnTestPartition fx;
@@ -2550,7 +2564,10 @@ XN_TEST(Unit, ProcessStockModelRuntime)
     XN_CHECK_EQ(stat.nSampled, 0);
     XN_CHECK_NEAR(stat.residualVol, 0.0, 0.0, "无残料区域 ⇒ 体积为 0（不是失败）");
 
-    /* ── ⑦ 角区与可达性：诚实桩（XN_NOT_IMPLEMENTED），且**不改写** `*n` ── */
+    /* ── ⑦ 角区与可达性：`Corner` **仍是诚实桩**（`XN_NOT_IMPLEMENTED`，且**不改
+     *     写** `*n`）；`Reach` **已是真实现**（rev11 / W272）⇒ **空输入即空结果**
+     *     （`XN_OK` + `*n == 0`，**不是**"永远失败"——公共头 `:539-543` 承诺的
+     *     "无结果即空结果"在本入口**兑现**）。 ── */
     XnStockCornerQuery corner;
     memset(&corner, 0, sizeof(corner));
     corner.structSize = static_cast<int32_t>(sizeof(XnStockCornerQuery));
@@ -2576,9 +2593,8 @@ XN_TEST(Unit, ProcessStockModelRuntime)
     reach.tMax = 10.0;
     XnStockReach reachBuf[4];
     int32_t nReach = kCountSentinel;
-    XN_CHECK_STATUS_EQ(XnStockQuery_Reach(model, &reach, reachBuf, 4, &nReach),
-                        XN_NOT_IMPLEMENTED);
-    XN_CHECK_EQ(nReach, kCountSentinel);
+    XN_CHECK_STATUS_EQ(XnStockQuery_Reach(model, &reach, reachBuf, 4, &nReach), XN_OK);
+    XN_CHECK_EQ(nReach, 0);                // 空结果：条数 0（不是哨兵、不是失败）
 
     /* ── ⑧ 统计：与模型内部恒一致（体积随推进递减） ───────────────────── */
     XnStockModel stats;
@@ -3364,7 +3380,9 @@ XN_TEST(Unit, ProcessStockModelRuntime)
         XN_CHECK_EQ(again.nSampled, 64);
         XN_CHECK_NEAR(again.residualVol, 117.5, 1e-9, "合法区域残料体积与基线相同");
 
-        /* 合法 `Corner` / `Reach` 仍走诚实桩（`XN_NOT_IMPLEMENTED`）且不改写出参。 */
+        /* 合法 `Corner` 仍走诚实桩（`XN_NOT_IMPLEMENTED`）且不改写出参；
+         * `Reach` **已是真实现**（rev11 / W272）⇒ **成功路径才写 `*n`**，
+         * **坏值路径仍不改写**（见 ⑨-2）。 */
         XnStockCornerQuery cq;
         memset(&cq, 0, sizeof(cq));
         cq.structSize = static_cast<int32_t>(sizeof(XnStockCornerQuery));
@@ -3378,6 +3396,19 @@ XN_TEST(Unit, ProcessStockModelRuntime)
         XN_CHECK_STATUS_EQ(XnStockQuery_Corner(model, &cq, cbuf, 2, &cn),
                             XN_NOT_IMPLEMENTED);
         XN_CHECK_EQ(cn, kCountSentinel);
+        /* `Reach`（空输入）⇒ `XN_OK` + `*n == 0`：**空结果即正常结果**。 */
+        XnStockReachQuery rq;
+        memset(&rq, 0, sizeof(rq));
+        rq.structSize = static_cast<int32_t>(sizeof(XnStockReachQuery));
+        rq.nUnreach = 0;
+        rq.unreach = nullptr;
+        rq.toolR = 1.0;
+        rq.tMin = 0.0;
+        rq.tMax = 10.0;
+        XnStockReach rbufOk[2];
+        int32_t rn = kCountSentinel;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(model, &rq, rbufOk, 2, &rn), XN_OK);
+        XN_CHECK_EQ(rn, 0);
     }
     XN_NOTE("D-94 第三类浮点入参（结构体指针承载）已补齐：`Corner` 4 字段 × "
             "{NaN,±Inf}、`Reach` 3 字段 × {NaN,±Inf}、`Region` 盒域 6 分量 × "
@@ -3759,8 +3790,593 @@ XN_TEST(Unit, ProcessStockModelRuntime)
         }
     }
 
+    /* 可达性判定的用例体（rev11 / W272）：`XnStockQuery_Reach` 由诚实桩改为真
+     * 实现 ⇒ 空输入即空结果、窗口参与判定、保守带内判不可达。见
+     * `RunStockReachCases` 的 @note（为何并入本用例而不另立 `XN_TEST`）。 */
+    RunStockReachCases(fx.id);
+
     XnArena_Destroy(arena);
     TeardownPartition(&fx);
+}
+
+/// 可达性判定的**用例体**（`XnStockQuery_Reach`，rev11 / W272：由诚实桩改为真实现）。
+///
+/// @note **为什么不是独立的 `XN_TEST`**：测试框架要求每个 `XN_TEST` 都登记在
+///       `tests/Framework/TestMain.cpp` 的声明清单里（缺登记 ⇒ `xn_tests` 直接
+///       判红"清单与注册表不一致"）⇒ 而该文件**不在本组的路权内**（本组只改
+///       `src/Setup/StockQuery.cpp` 与本文件）⇒ 故把新增用例**并入**已登记的
+///       `ProcessStockModelRuntime`（本函数由它调用）⇒ **零登记改动、零越界**。
+///
+/// **测什么**（逐条对应公共头 `XN/Setup/StockQuery.h:541-560` 的 @note 与验收项）：
+///   ① **空输入即空结果** ⇒ `XN_OK` + `*n == 0`（**不是**"永远失败"）。
+///   ② **正常输入** ⇒ `XN_OK` + 条数正确 + 字段值**符合构造的几何**。
+///   ③ **确定性**：同输入连调两次 ⇒ 输出**逐位相同**。
+///   ④ **`cap` 不足** ⇒ `XN_OVERFLOW` + `*n` = **需求条数**（两段式）。
+///   ⑤ **非有限浮点入参** ⇒ `XN_BAD_PARAM` + 出参**逐字节未改写**。
+///   ⑥ **保守方向阳性对照**（两条）：⑥-1 **F 场 vs T 场**、⑥-2 **保守带**。
+///   ⑦ **残料帽厚度窗口真被读**（`tMin`/`tMax`，`:230-232`）。
+///   ⑧ 特征点在毛坯外 ⇒ 判**不可达**且**不越界**。
+///   ⑨ **半径估计的偏置方向 + 亚格位置 + 负 `toolR`**（rev12 / W283）：
+///      ⑨-1 无台阶命中场景 ⇒ `r_est` **不大于**真值（1.9 的刀 ⇒ **不可达**）；
+///      ⑨-2 **特征点的亚格位置**计入估计（同列不同位置 ⇒ 判定不同）；
+///      ⑨-3 **负 `toolR`** ⇒ `XN_BAD_PARAM` ＋ 出参**逐字节未改写**。
+/// ⑩ **已知偏差：残余过切**（W293）：墙只存在于**别的行/列** ⇒ 射线扫不到 ⇒
+///      `r_est` **大于**真值 ⇒ 判「可达」而实际不可达 ⇒ **过切方向**；本用例
+///      钉**方向 + 量级区间**（不钉逐位读数 ⇒ 回退态仍绿）。
+static void RunStockReachCases(int32_t partId)
+{
+    XnArena* arena = nullptr;
+    XN_CHECK_STATUS(XnArena_Create(&arena, nullptr));
+
+    /* 毛坯 4 × 4 × 30 ⇒ `cellXY` = 0.25、`nx = ny = 16`、`bbMin` = (−2,−2,0)、
+     * `bbMax` = (2,2,30)；列 (i,j) 的列心 = `bbMin + (i+0.5)·cellXY`。 */
+    XnStock stock = BaseStock();
+    stock.size = XnVec3{ 4.0, 4.0, 30.0 };
+
+    /* 取 double 的**位型**（D-93：精确值不许用容差蒙混过关）。 */
+    const auto bitsOf = [](double v) -> int64_t {
+        int64_t b = 0;
+        memcpy(&b, &v, sizeof(b));
+        return b;
+    };
+    /* 列下标 → 列心坐标（工件系 mm）。 */
+    const auto colCenter = [](int32_t ci, int32_t cj, double* cx, double* cy) {
+        *cx = -2.0 + 0.25 * (static_cast<double>(ci) + 0.5);
+        *cy = -2.0 + 0.25 * (static_cast<double>(cj) + 0.5);
+    };
+    /* 把列下标矩形 `[i0,i1) × [j0,j1)` 切到 `zFloor`（列遍历**按索引升序**）。 */
+    const auto cutRegion = [](XnStockModel* m, int32_t i0, int32_t i1,
+                              int32_t j0, int32_t j1, double zFloor) -> bool {
+        for (int32_t cj = j0; cj < j1; ++cj) {
+            for (int32_t ci = i0; ci < i1; ++ci) {
+                const double cx = -2.0 + 0.25 * (static_cast<double>(ci) + 0.5);
+                const double cy = -2.0 + 0.25 * (static_cast<double>(cj) + 0.5);
+                if (XnStockModel_TrimColumn(m, cx, cy, zFloor) != XN_OK) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    /* 造一条不可达特征记录（本入口**只用到位置代表点 `at`**）。 */
+    const auto mkFeature = [](double x, double y) {
+        XnUnreach f;
+        memset(&f, 0, sizeof(f));
+        f.kind = XN_UNREACH_INFILLET;
+        f.elem = 0;
+        f.size = 2.0;
+        f.reqREff = 5.0;
+        f.at = XnVec3{ x, y, 10.0 };
+        f.tolEff = 0.01;
+        return f;
+    };
+    /* 造一条可达性查询。 */
+    const auto mkQuery = [](const XnUnreach* unreach, int32_t nUnreach,
+                            double toolR, double tMin, double tMax) {
+        XnStockReachQuery q;
+        memset(&q, 0, sizeof(q));
+        q.structSize = static_cast<int32_t>(sizeof(XnStockReachQuery));
+        q.nUnreach = nUnreach;
+        q.unreach = unreach;
+        q.toolR = toolR;
+        q.tMin = tMin;
+        q.tMax = tMax;
+        return q;
+    };
+
+    /* ── ① 空输入即空结果（公共头 `:539-543` 承诺的兑现） ──────────────────── */
+    {
+        XnStockModel* mPlain = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(partId, &stock, arena, &mPlain));
+        XN_REQUIRE_TRUE(mPlain != nullptr);
+        XnStockReach buf[2];
+        int32_t n = -12345;
+        XnStockReachQuery q = mkQuery(nullptr, 0, 1.0, 0.0, 0.0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPlain, &q, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 0);                        // 空结果：**条数 0**，不是失败
+        /* `nUnreach == 0`（`unreach` 非空）⇒ 同为**空结果**。 */
+        XnUnreach feat0 = mkFeature(0.0, 0.0);
+        XnStockReachQuery q2 = mkQuery(&feat0, 0, 1.0, 0.0, 0.0);
+        n = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPlain, &q2, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 0);
+    }
+
+    /* ── ② 正常输入：3 × 3mm 的凹槽（底面 z = 10），特征落在槽心 ──────────── */
+    XnStockModel* mPocket = nullptr;
+    XN_CHECK_STATUS(XnStockModel_Create(partId, &stock, arena, &mPocket));
+    XN_REQUIRE_TRUE(mPocket != nullptr);
+    XN_REQUIRE_TRUE(cutRegion(mPocket, 2, 14, 2, 14, 10.0));
+    {
+        double px = 0.0;
+        double py = 0.0;
+        colCenter(8, 8, &px, &py);               // 槽心列 (8,8) 的列心
+        XnUnreach feat = mkFeature(px, py);
+        XnStockReachQuery q = mkQuery(&feat, 1, 1.0, 0.0, 0.0);
+        XnStockReach buf[2];
+        int32_t n = -12345;
+        memset(buf, 0x5A, sizeof(buf));         // 两块缓冲**同样预置**（未写槽位也可比）
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPocket, &q, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 1);                       // 写入条数 ＝ 输入条数
+        XN_CHECK_EQ(buf[0].index, 0);            // 原样回填输入下标
+        XN_CHECK_EQ(buf[0].reachable, 1);        // F 场台阶距离 1.375 ≥ toolR 1.0
+        XN_CHECK_EQ(buf[0].hasResidual, 1);      // 列顶 10 > 毛坯底面 0 ⇒ 仍有余料
+        XN_CHECK_EQ(bitsOf(buf[0].maxThk), bitsOf(0.0));    // 帽厚 = T − F = 0
+        XN_CHECK_EQ(bitsOf(buf[0].minPocketR), bitsOf(1.375));
+        /* 刀太大 ⇒ 进不去（`r_ub` = 1.625 < 2.0 ⇒ **确定**进不去）。 */
+        XnStockReachQuery qBig = mkQuery(&feat, 1, 2.0, 0.0, 0.0);
+        XnStockReach bufBig[2];
+        int32_t nBig = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPocket, &qBig, bufBig, 2, &nBig), XN_OK);
+        XN_CHECK_EQ(nBig, 1);
+        XN_CHECK_EQ(bufBig[0].reachable, 0);
+
+        /* ── ③ 确定性：同输入连调两次 ⇒ 输出**逐位相同** ─────────────────── */
+        XnStockReach buf2[2];
+        int32_t n2 = -12345;
+        memset(buf2, 0x5A, sizeof(buf2));
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPocket, &q, buf2, 2, &n2), XN_OK);
+        XN_CHECK_EQ(n2, 1);
+        XN_CHECK_EQ(memcmp(buf, buf2, sizeof(buf)), 0);
+    }
+
+    /* ── ④ `cap` 不足 ⇒ `XN_OVERFLOW` + `*n` = **需求条数**（两段式） ──────── */
+    {
+        double px = 0.0;
+        double py = 0.0;
+        colCenter(8, 8, &px, &py);
+        XnUnreach feats[3] = { mkFeature(px, py), mkFeature(px, py),
+                               mkFeature(px, py) };
+        XnStockReachQuery q = mkQuery(feats, 3, 1.0, 0.0, 0.0);
+        XnStockReach buf[2];
+        memset(buf, 0x5A, sizeof(buf));
+        XnStockReach snap[2];
+        memcpy(snap, buf, sizeof(buf));
+        int32_t n = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPocket, &q, buf, 2, &n), XN_OVERFLOW);
+        XN_CHECK_EQ(n, 3);                        // **需求条数**（不是已写条数）
+        XN_CHECK_EQ(memcmp(buf, snap, sizeof(buf)), 0);   // `buf` 不得被写
+        /* 两段式的"只数不填"：`buf == NULL` + `cap == 0` ⇒ 同样给出需求数。 */
+        n = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPocket, &q, nullptr, 0, &n),
+                           XN_OVERFLOW);
+        XN_CHECK_EQ(n, 3);
+    }
+
+    /* ── ⑤ 非有限浮点入参 ⇒ `XN_BAD_PARAM` + 出参**逐字节未改写** ──────────── */
+    {
+        double px = 0.0;
+        double py = 0.0;
+        colCenter(8, 8, &px, &py);
+        XnUnreach feat = mkFeature(px, py);
+        XnStockReach buf[2];
+        XnStockReach snap[2];
+        memset(snap, 0x5A, sizeof(snap));
+        memcpy(buf, snap, sizeof(buf));
+        int32_t n = -12345;
+        const double bad[3] = { NAN, INFINITY, -INFINITY };
+        for (int32_t vi = 0; vi < 3; ++vi) {
+            XnStockReachQuery q = mkQuery(&feat, 1, 1.0, 0.0, 0.0);
+            q.toolR = bad[vi];                   // 刀半径非有限
+            n = -12345;
+            XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPocket, &q, buf, 2, &n),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(n, -12345);               // `*n` 未改写
+            XN_CHECK_EQ(memcmp(buf, snap, sizeof(buf)), 0);   // `buf` 未改写
+            q = mkQuery(&feat, 1, 1.0, 0.0, 0.0);
+            q.tMin = bad[vi];                    // 窗口下界非有限
+            n = -12345;
+            XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPocket, &q, buf, 2, &n),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(n, -12345);
+            XN_CHECK_EQ(memcmp(buf, snap, sizeof(buf)), 0);
+            q = mkQuery(&feat, 1, 1.0, 0.0, 0.0);
+            q.tMax = bad[vi];                    // 窗口上界非有限
+            n = -12345;
+            XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPocket, &q, buf, 2, &n),
+                               XN_BAD_PARAM);
+            XN_CHECK_EQ(n, -12345);
+            XN_CHECK_EQ(memcmp(buf, snap, sizeof(buf)), 0);
+        }
+    }
+
+    /* ── ⑥-1 保守方向阳性对照（**F 场 vs T 场**）：角区残料帽 ────────────────
+     *
+     * 几何（4 × 4 × 30 毛坯，`cellXY` = 0.25）：把列 `[7,12) × [5,12)` 与
+     * `[5,7) × [7,12)` 切到 z = 10 ⇒ **凹槽底面**；剩下的 (5,5)/(5,6)/(6,5)
+     * 三列是**角区残料帽**（`SetFloor` 抬到 z = 10 ⇒ `T` = 30、`F` = 10 ⇒
+     * 帽厚 20mm ⇒ 前一刀够不到的那块残料）。
+     * 判据（**列心** (−0.625,−0.625)）：
+     *   - **F 场台阶估计器**：帽列的 −X / −Y 方向第 1 步就是台阶（槽壁就在
+     *     隔壁）⇒ `r_est` = (1 − 0.5)·0.25 = **0.125**；
+     *   - **T 场**（出参 `minPocketR`）：帽列的邻居**都比它低或相等** ⇒ 找不到
+     *     "更高"的邻居 ⇒ 估计被抬到**模型边界** = **1.5**。
+     * ⇒ 半径 1.0 的刀：`r_est`（0.125）判**进不去**；若误用 `minPocketR`
+     * （1.5）则会误判"进得去"⇒ **本条断言钉死"判据走 F 场"**（公共头
+     * `:526-530`：`minPocketR` 走 T 场 ⇒ 帽会把自己的角藏起来）。 */
+    {
+        XnStockModel* mHat = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(partId, &stock, arena, &mHat));
+        XN_REQUIRE_TRUE(mHat != nullptr);
+        XN_REQUIRE_TRUE(cutRegion(mHat, 7, 12, 5, 12, 10.0));
+        XN_REQUIRE_TRUE(cutRegion(mHat, 5, 7, 7, 12, 10.0));
+        double hx = 0.0;
+        double hy = 0.0;
+        colCenter(5, 5, &hx, &hy);               // 角区帽列 (5,5) 的列心
+        XN_CHECK_STATUS(XnStockModel_SetFloor(mHat, hx, hy, 10.0));
+        XN_CHECK_STATUS(XnStockModel_SetFloor(mHat, hx + 0.25, hy, 10.0));
+        XN_CHECK_STATUS(XnStockModel_SetFloor(mHat, hx, hy + 0.25, 10.0));
+        XnUnreach feat = mkFeature(hx, hy);
+        XnStockReachQuery q = mkQuery(&feat, 1, 1.0, 0.0, 0.0);
+        XnStockReach buf[2];
+        int32_t n = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mHat, &q, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 1);
+        XN_CHECK_EQ(buf[0].reachable, 0);        // 角区太窄 ⇒ 1.0 的刀进不去
+        XN_CHECK_EQ(buf[0].hasResidual, 1);
+        XN_CHECK_EQ(bitsOf(buf[0].maxThk), bitsOf(20.0));   // 帽厚 = 30 − 10
+        /* 出参 `minPocketR` 仍报 **T 场**的值（1.5）⇒ 与判据用的 F 场值
+         * （0.125）**不是同一个数** ⇒ 两者**不许混用**。 */
+        XN_CHECK_EQ(bitsOf(buf[0].minPocketR), bitsOf(1.5));
+        /* 0.1 的刀**进得去**（`r_est` = 0.125 ≥ 0.1 ⇒ 半径条件满足）。 */
+        XnStockReachQuery qTiny = mkQuery(&feat, 1, 0.1, 0.0, 0.0);
+        XnStockReach bufTiny[2];
+        int32_t nTiny = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mHat, &qTiny, bufTiny, 2, &nTiny), XN_OK);
+        XN_CHECK_EQ(nTiny, 1);
+        XN_CHECK_EQ(bufTiny[0].reachable, 1);    // 0.1 ≤ r_est = 0.125 ⇒ 进得去
+    }
+
+    /* ── ⑥-2 保守方向阳性对照（**保守带**）：窄槽（0.5mm 宽） ──────────────────
+     *
+     * 几何：把列 `[4,12) × [7,9)` 切到 z = 10 ⇒ 一条 **0.5mm 宽**的窄槽
+     * （两壁在 y = ±0.25）。特征点取**槽心** (0,0) ⇒ 落在列 (8,8)。
+     * 数值（**rev12 / W283 订正**）：特征点在列 (8,8) 的**下缘**（`uY = 0`）
+     * ⇒ 半径估计**自特征点起算** ⇒ +Y 方向的台阶（第 1 步，墙在 y = 0.25）
+     * 距特征点 **0.25** ⇒ `r_est` = **0.25** —— 该点的**真实自由半径**也是
+     * **0.25**（槽心到两壁）⇒ `r_est` **不大于**真值（此处恰好**相等**）。
+     * 旧实现恒按**列心**量 ⇒ 给 0.125（**偏小半格**）⇒ **亚格位置被丢弃**。
+     * ⇒ 保守带 = **[0.25, 0.5]**：半径 0.2 的刀**物理塞得进**（0.2 < 0.25）
+     * ⇒ 判**可达**（"塞得进"必须仍判可达 ⇒ 修复**不是**一律判不可达）；
+     * 半径 0.3 的刀**塞不进**（0.3 > 0.25）但落在**保守带内** ⇒ 判**不可达**
+     * ⇒ **宁可漏清不可过切**。 */
+    {
+        XnStockModel* mSlot = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(partId, &stock, arena, &mSlot));
+        XN_REQUIRE_TRUE(mSlot != nullptr);
+        XN_REQUIRE_TRUE(cutRegion(mSlot, 4, 12, 7, 9, 10.0));
+        XnUnreach feat = mkFeature(0.0, 0.0);    // 槽心
+        XnStockReach buf[2];
+        int32_t n = -12345;
+        /* 带下（0.2 ≤ r_est = 0.25）⇒ 判**可达**（0.2 的刀确实塞得进去）。 */
+        XnStockReachQuery q = mkQuery(&feat, 1, 0.2, 0.0, 0.0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mSlot, &q, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 1);
+        XN_CHECK_EQ(buf[0].reachable, 1);
+        /* 带下（0.1 ≤ r_est = 0.25）⇒ 判**可达**（0.1 的刀确实塞得进去）。 */
+        XnStockReachQuery qIn = mkQuery(&feat, 1, 0.1, 0.0, 0.0);
+        XnStockReach bufIn[2];
+        int32_t nIn = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mSlot, &qIn, bufIn, 2, &nIn), XN_OK);
+        XN_CHECK_EQ(nIn, 1);
+        XN_CHECK_EQ(bufIn[0].reachable, 1);
+        /* **保守带内**（0.25 < 0.3 ≤ 0.5）⇒ 判**不可达**（真实半径 0.25 在带内
+         * ⇒ 两个方向的充分条件都不成立 ⇒ 宁可漏清不可过切）。 */
+        XnStockReachQuery qBand = mkQuery(&feat, 1, 0.3, 0.0, 0.0);
+        XnStockReach bufBand[2];
+        int32_t nBand = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mSlot, &qBand, bufBand, 2, &nBand), XN_OK);
+        XN_CHECK_EQ(nBand, 1);
+        XN_CHECK_EQ(bufBand[0].reachable, 0);
+        /* 刀半径 0.5 ≥ `r_ub` = 0.5 ⇒ 落在带内 ⇒ **确定**进不去 ⇒ 不可达。 */
+        XnStockReachQuery qOut = mkQuery(&feat, 1, 0.5, 0.0, 0.0);
+        XnStockReach bufOut[2];
+        int32_t nOut = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mSlot, &qOut, bufOut, 2, &nOut), XN_OK);
+        XN_CHECK_EQ(nOut, 1);
+        XN_CHECK_EQ(bufOut[0].reachable, 0);
+        XN_CHECK_EQ(bitsOf(bufOut[0].minPocketR), bitsOf(0.125));
+    }
+
+    /* ── ⑦ 残料帽厚度窗口**真被读**（`tMin`/`tMax`，公共头 `:230-232`）──────
+     *
+     * 几何：3 × 3mm 凹槽（底面 z = 10），特征在槽心 ⇒ 该列**帽厚 = 0**
+     * （被切过的列 `T = F`）⇒ 窗口决定它**是否参与**可达性判定。
+     * 两条查询**只差窗口**（同一条特征、同一个刀 1.0、`r_est` = 1.375 ⇒
+     * 半径条件**都满足**）⇒ 判定**翻转** ⇒ 证明 `tMin`/`tMax` 真被读。 */
+    {
+        double px = 0.0;
+        double py = 0.0;
+        colCenter(8, 8, &px, &py);
+        XnUnreach feat = mkFeature(px, py);
+        XnStockReach buf[2];
+        int32_t n = -12345;
+        /* 窗口 (−∞, 0.5]（`tMin = 0` 不限、`tMax = 0.5` 有效）⇒ 帽厚 0 在
+         * 窗口内 ⇒ 参与判定 ⇒ `r_est` 1.375 ≥ 1.0 ⇒ **可达**。 */
+        XnStockReachQuery qIn = mkQuery(&feat, 1, 1.0, 0.0, 0.5);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPocket, &qIn, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 1);
+        XN_CHECK_EQ(buf[0].reachable, 1);
+        /* 窗口 [0.5, ∞)（`tMin = 0.5` 有效、`tMax = 0` 不限）⇒ 帽厚 0 **不**
+         * 在窗口内 ⇒ **不参与**判定 ⇒ **不可达**（`hasResidual`/`maxThk`
+         * 仍按实际值回填）。 */
+        XnStockReachQuery qOut = mkQuery(&feat, 1, 1.0, 0.5, 0.0);
+        XnStockReach bufOut[2];
+        int32_t nOut = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPocket, &qOut, bufOut, 2, &nOut),
+                           XN_OK);
+        XN_CHECK_EQ(nOut, 1);
+        XN_CHECK_EQ(bufOut[0].reachable, 0);
+        XN_CHECK_EQ(bufOut[0].hasResidual, 1);   // 仍按实际值回填
+        XN_CHECK_EQ(bitsOf(bufOut[0].maxThk), bitsOf(0.0));
+        /* 窗口**倒置**（两个界都有效且 `tMin > tMax`）⇒ `XN_BAD_PARAM`。 */
+        XnStockReachQuery qBad = mkQuery(&feat, 1, 1.0, 5.0, 3.0);
+        n = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPocket, &qBad, buf, 2, &n),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(n, -12345);
+        /* `tMax = 0` ＝ **不限**（公共头 `:232`）⇒ `tMin = 5` + `tMax = 0`
+         * **不是倒置** ⇒ 合法（窗口 = [5, ∞)）。 */
+        XnStockReachQuery qOneSided = mkQuery(&feat, 1, 1.0, 5.0, 0.0);
+        n = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPocket, &qOneSided, buf, 2, &n),
+                           XN_OK);
+        XN_CHECK_EQ(n, 1);
+        XN_CHECK_EQ(buf[0].reachable, 0);        // 帽厚 0 ∉ [5, ∞) ⇒ 不参与
+    }
+
+    /* ── ⑧ 特征点在毛坯外 ⇒ 判**不可达**且**不越界** ───────────────────────── */
+    {
+        XnStockModel* mPlain = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(partId, &stock, arena, &mPlain));
+        XN_REQUIRE_TRUE(mPlain != nullptr);
+        XnUnreach feat = mkFeature(100.0, 100.0);   // 毛坯之外
+        XnStockReachQuery q = mkQuery(&feat, 1, 0.1, 0.0, 0.0);
+        XnStockReach buf[2];
+        int32_t n = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mPlain, &q, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 1);
+        XN_CHECK_EQ(buf[0].index, 0);
+        XN_CHECK_EQ(buf[0].reachable, 0);        // 保守：判不可达
+        XN_CHECK_EQ(buf[0].hasResidual, 0);
+        XN_CHECK_EQ(bitsOf(buf[0].maxThk), bitsOf(0.0));
+        XN_CHECK_EQ(bitsOf(buf[0].minPocketR), bitsOf(0.0));
+    }
+
+    /* ── ⑨ W283：可达性半径估计的**偏置方向**（过切方向）＋ 亚格位置 ──────────
+     *
+     * **背景（独立验收组 W278 用自建探针实测）**：旧实现的半径估计**两个分支
+     * 偏置方向相反**——**命中分支**取 `(hit−0.5)·cellXY`（**偏小**，安全）、
+     * **无命中分支**取 `sOut·cellXY`（到最后一格外沿 ⇒ **偏大**，不安全）⇒ 在
+     * **无台阶命中**的场景里 `r_est` **比真值大** ⇒ 把**物理塞不进的刀**判成
+     * 进得去 ⇒ **过切方向**（本仓铁律：漏报 = 过切侧）；叠加**特征点的亚格位置
+     * 被丢弃**（旧实现恒按**列心**量 ⇒ 误差可达 **1 格**）。
+     *
+     * **几何**（4 × 4 × 30 毛坯、`cellXY` = 0.25、`nx = ny = 16、`bbMin` =
+     * (−2,−2,0)、`bbMax` = (2,2,30)）：把**整块切平**（16 × 16 列全部切到
+     * z = 10）⇒ **F 场处处相同**（F = 10）⇒ **任何方向都无台阶命中** ⇒ 走的
+     * 正是旧实现的**无命中分支**。特征点取列 (8,8) 的**列心** (0.125, 0.125)。
+     *
+     * **真值怎么算**（自建，不复用实现方的断言）：整块切平 ⇒ 该处**没有台阶**
+     * ⇒ 唯一约束是**毛坯外边界**（毛坯占 x ∈ [−2, 2]、y ∈ [−2, 2]）⇒
+     *   - 到 +X 边界的距离 = 2.0 − 0.125 = **1.875**；
+     *   - 到 −X 边界的距离 = 0.125 − (−2.0) = 2.125；
+     *   ⇒ **真实自由半径 = 1.875**（取小者）。
+     * ⇒ 半径 **1.9** 的刀**物理塞不进**（1.9 > 1.875）⇒ **必须判不可达**；
+     * 旧实现给 `r_est` = 2.0（无命中分支从**列左边界**起算 ⇒ 多算半格）⇒
+     * 1.9 ≤ 2.0 ⇒ **误判可达** ⇒ 本组断言在**回退时必红**。 */
+    {
+        XnStockModel* mFlat = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(partId, &stock, arena, &mFlat));
+        XN_REQUIRE_TRUE(mFlat != nullptr);
+        for (int32_t cj = 0; cj < 16; ++cj) {     // 整块切平 ⇒ F 场均匀
+            for (int32_t ci = 0; ci < 16; ++ci) {
+                const double cx = -2.0 + 0.25 * (static_cast<double>(ci) + 0.5);
+                const double cy = -2.0 + 0.25 * (static_cast<double>(cj) + 0.5);
+                XN_CHECK_STATUS(XnStockModel_TrimColumn(mFlat, cx, cy, 10.0));
+            }
+        }
+        double px = 0.0;
+        double py = 0.0;
+        colCenter(8, 8, &px, &py);               // 列 (8,8) 的列心 = (0.125, 0.125)
+        XnUnreach feat = mkFeature(px, py);
+        XnStockReach buf[2];
+        int32_t n = -12345;
+        /* **反例**：半径 1.9 的刀**塞不进**（真值 1.875）⇒ **必须判不可达**。 */
+        XnStockReachQuery qTooBig = mkQuery(&feat, 1, 1.9, 0.0, 0.0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mFlat, &qTooBig, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 1);
+        XN_CHECK_EQ(buf[0].reachable, 0);        // 1.9 > 1.875 ⇒ 物理塞不进
+        /* **正向对照**：半径 1.8 的刀**塞得进**（1.8 < 1.875）⇒ 仍判**可达**
+         * ⇒ 钉死"修复**不是**一律判不可达"。 */
+        XnStockReachQuery qFit = mkQuery(&feat, 1, 1.8, 0.0, 0.0);
+        n = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mFlat, &qFit, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 1);
+        XN_CHECK_EQ(buf[0].reachable, 1);
+        /* **钉住 `r_est` 本身**：判据是 `r_est ≥ toolR` ⇒ 用一对阈值把 `r_est`
+         * 夹进 [1.875, 1.875+1ULP) ⇒ **恰好等于真值 1.875** ⇒ 由此证明
+         * "`r_est` **不大于**真值"（旧实现给 2.0 ⇒ 这两条**都红**）。 */
+        XnStockReachQuery qExact = mkQuery(&feat, 1, 1.875, 0.0, 0.0);
+        n = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mFlat, &qExact, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 1);
+        XN_CHECK_EQ(buf[0].reachable, 1);        // ⇒ `r_est ≥ 1.875`
+        XnStockReachQuery qJustOver =
+            mkQuery(&feat, 1, nextafter(1.875, 2.0), 0.0, 0.0);
+        n = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mFlat, &qJustOver, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 1);
+        XN_CHECK_EQ(buf[0].reachable, 0);        // ⇒ `r_est ≤ 1.875`（= 真值）
+
+        /* ── ⑨-2 **特征点的亚格位置**必须计入半径估计 ────────────────────────
+         *
+         * 同一列 (8,8)、同一 F 场，只把特征点从**列心** (0.125) 挪到**格内
+         * 右缘附近** `at.x = 0.2499` ⇒ 到 +X 边界的真实距离 = 2.0 − 0.2499 =
+         * **1.7501**（比列心处小 **0.1249**）⇒ **真实自由半径 = 1.7501**。
+         * 旧实现**丢弃亚格位置**（恒按列心量）⇒ `r_est` 仍给 2.0 ⇒ **超真值
+         * 0.2499mm = 1 格** ⇒ 半径 1.76 的刀（**塞不进**）被**误判可达**。
+         * 修复后 `r_est` 随特征点在格内的位置变化 ⇒ 1.76 ⇒ **不可达**。 */
+        XnUnreach featSub = mkFeature(0.2499, py);
+        XnStockReach bufS[2];
+        int32_t nS = -12345;
+        XnStockReachQuery qSub = mkQuery(&featSub, 1, 1.76, 0.0, 0.0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mFlat, &qSub, bufS, 2, &nS), XN_OK);
+        XN_CHECK_EQ(nS, 1);
+        XN_CHECK_EQ(bufS[0].reachable, 0);       // 真值 1.7501 ⇒ 1.76 塞不进
+        /* **正向对照**：半径 1.7 的刀**塞得进**（1.7 < 1.7501）⇒ 仍判可达。 */
+        XnStockReachQuery qSubFit = mkQuery(&featSub, 1, 1.7, 0.0, 0.0);
+        nS = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mFlat, &qSubFit, bufS, 2, &nS), XN_OK);
+        XN_CHECK_EQ(nS, 1);
+        XN_CHECK_EQ(bufS[0].reachable, 1);
+        /* **对照**：同一把 1.76 的刀放在**列心**（真值 1.875）⇒ **塞得进**
+         * ⇒ 判可达 ⇒ 证明判定**确实随特征点在格内的位置变化**（不是常量）。 */
+        XnStockReachQuery qCenter = mkQuery(&feat, 1, 1.76, 0.0, 0.0);
+        nS = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mFlat, &qCenter, bufS, 2, &nS), XN_OK);
+        XN_CHECK_EQ(nS, 1);
+        XN_CHECK_EQ(bufS[0].reachable, 1);
+
+        /* ── ⑨-3 **负 `toolR`** ⇒ `XN_BAD_PARAM`（**加严项**，非回归契约）──────
+         *
+         * 负半径让判据 `r_est ≥ toolR` **恒真** ⇒ **恒判可达** ⇒ 把**进不去**的
+         * 刀判成进得去 ⇒ **过切方向** ⇒ 本波**加严**：**只报错**（不夹 0、不换
+         * 缺省），失败时 `*n` 与 `buf` **逐字节未改写**（哨兵比对）。 */
+        XnStockReach bufNeg[2];
+        XnStockReach snapNeg[2];
+        memset(snapNeg, 0x5A, sizeof(snapNeg));
+        memcpy(bufNeg, snapNeg, sizeof(bufNeg));
+        int32_t nNeg = -12345;
+        XnStockReachQuery qNeg = mkQuery(&feat, 1, -0.1, 0.0, 0.0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mFlat, &qNeg, bufNeg, 2, &nNeg),
+                           XN_BAD_PARAM);
+        XN_CHECK_EQ(nNeg, -12345);               // `*n` 未改写
+        XN_CHECK_EQ(memcmp(bufNeg, snapNeg, sizeof(bufNeg)), 0);   // `buf` 未改写
+    }
+
+    /* ── ⑩ W293：**已知偏差**——半径估计的**残余过切**（墙只存在于别的行/列）───
+     *
+     * **现象（过切方向）**：半径估计只沿 **8 条射线**扫 **本列所在行/列（＋对角）**
+     * 的 F 场台阶 ⇒ **只存在于别的行/列上的墙扫不到** ⇒ 该处 `r_est` **大于**
+     * 真值 ⇒ **物理塞不进的刀被判成进得去**（漏报 = 过切侧，D-98）。
+     *
+     * **几何**（4 × 4 × 30 毛坯、`cellXY` = 0.25、`nx = ny = 16`、`bbMin` =
+     * (−2,−2,0)、`bbMax` = (2,2,30)）：只把 **列 [11,13) × 行 [6,8)** 切到
+     * z = 10 ⇒ 墙占 x ∈ [0.75,1.25)、y ∈ [−0.5,0)；特征点取 **列 (10,10) 的
+     * 列心** (0.625, 0.625) —— 其所在行（j = 10）、所在列（i = 10）与两条对角
+     * （i−j = 0 / i+j = 20）**都没有台阶** ⇒ 8 条射线**全部落空**。
+     *
+     * **真值（本用例自算，不复用实现方的断言）**：最近的墙 = 切块的角点
+     * (0.75, 0) ⇒ 距离 = √(0.125² + 0.625²) = **0.63737743919909806**；
+     * 毛坯边界距离 1.375 更远 ⇒ 真值取 **0.63737743919909806**。
+     * **实测（W293 自建探针 `build/_lead/w293/probe_w293.cpp`，公共 API 二分）**：
+     * 修复后 `r_est` = **1.375** ⇒ 偏差 **+0.737622561mm（+2.95 格）**；
+     * 回退态（W283 修复前的实现）`r_est` = **1.5** ⇒ 偏差 **+0.862622561mm**
+     * ⇒ ★ **该局限非 W283 引入**（回退态同样存在，且偏差**更大**）。
+     *
+     * **为什么现在接受**：① 该入口在仓内**零生产消费者**（清根族本身仍是几何桩）
+     * ⇒ 今天没有任何 NC 程序依赖这个判定 ⇒ 不会真的切出去；② 该局限已在
+     * `src/Setup/StockQuery.cpp` 文件头 ⑭ **如实登记**；③ 彻底修需全局
+     * 「**网格线活跃度**」扫描（口径变更 ＋ 工作量）⇒ 列为 **0.4.0 候选**、
+     * **不阻塞 0.3.0**；④ 本用例把它**钉成可见事实**（而不是伪装成正确行为）。
+     *
+     * **为什么它不是正确行为**：估计器只看**本行/本列/本对角** ⇒ 别的行/列上的
+     * 墙**根本不在采样面里** ⇒ 这不是"精度不够"，而是**采样面缺失** ⇒ 保守性
+     * 必须**逐分支过**（D-264 纪律⑧）：本分支的偏置方向是**偏大** ⇒ **过切侧**
+     * ⇒ 与铁律「宁可漏清不可过切」相反 ⇒ 它是**待修缺陷**，不是安全余量。
+     *
+     * **断言口径（方向 ＋ 量级，不是逐位锁定）**：本用例钉的是**现象**，不是某个
+     * 实现的逐位读数 ⇒ 偏差量用**区间**钉（[0.5, 1.0) mm ＝ [2, 4) 格）：
+     *   - **下界 0.5mm**：不足 2 格就不是本局限（亚格噪声另有其因）；
+     *   - **上界 1.0mm**：区间必须同时容纳**修复态实测 0.7376mm** 与**回退态
+     *     实测 0.8626mm** ⇒ 否则本用例会退化成对实现逐位值的锁定（在回退态
+     *     转红）⇒ **那正是本用例不要做的事**（钉"过切"这个性质，不钉实现细节）。
+     * ⇒ ⚠️ 0.4.0 的全局扫描落地后 `r_est` 会**掉到真值附近** ⇒ 本用例届时
+     * **应当转红**（那是"缺陷已修"的信号，不是回归）。
+     */
+    {
+        XnStockModel* mOff = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(partId, &stock, arena, &mOff));
+        XN_REQUIRE_TRUE(mOff != nullptr);
+        /* 墙只切**列 [11,13) × 行 [6,8)**（特征点的行/列/对角上**没有台阶**）。 */
+        XN_REQUIRE_TRUE(cutRegion(mOff, 11, 13, 6, 8, 10.0));
+        double px = 0.0;
+        double py = 0.0;
+        colCenter(10, 10, &px, &py);        // 列 (10,10) 的列心 = (0.625, 0.625)
+        /* 真值（本用例自算）：最近的墙 = 切块角点 (0.75, 0) ⇒ √(0.125²+0.625²)。 */
+        const double truth = sqrt(0.125 * 0.125 + 0.625 * 0.625);
+        XnUnreach feat = mkFeature(px, py);
+        XnStockReach buf[2];
+        int32_t n = -12345;
+        /* ① **方向**：半径刚过真值的刀**塞不进**（真值 0.6374）⇒ 本应判不可达，
+         *    而实现判**可达** ⇒ 偏差方向（**过切侧**）被钉住。 */
+        XnStockReachQuery qJust = mkQuery(&feat, 1, truth + 0.01, 0.0, 0.0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mOff, &qJust, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 1);
+        XN_CHECK_EQ(buf[0].reachable, 1);    // ⇒ `r_est` ≥ 真值 + 0.01（**过切**）
+        /* ② **量级下界**：偏差 ≥ 0.5mm（2 格）。 */
+        XnStockReachQuery qLo = mkQuery(&feat, 1, truth + 0.5, 0.0, 0.0);
+        n = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mOff, &qLo, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 1);
+        XN_CHECK_EQ(buf[0].reachable, 1);    // ⇒ `r_est` ≥ 真值 + 0.5
+        /* ③ **量级上界**：偏差 < 1.0mm（4 格）。 */
+        XnStockReachQuery qHi = mkQuery(&feat, 1, truth + 1.0, 0.0, 0.0);
+        n = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mOff, &qHi, buf, 2, &n), XN_OK);
+        XN_CHECK_EQ(n, 1);
+        XN_CHECK_EQ(buf[0].reachable, 0);    // ⇒ `r_est` < 真值 + 1.0
+        /* ④ **对照（鉴别力）**：同一面墙、同一把刀，只把墙挪到特征点**所在行**
+         *    ⇒ 射线看得见 ⇒ `r_est` **恰等于**真值 0.125 ⇒ 证明 ① 的偏差来自
+         *    「只扫本行/列」这条**采样面缺失**，而不是估计器整体不准。 */
+        XnStockModel* mOn = nullptr;
+        XN_CHECK_STATUS(XnStockModel_Create(partId, &stock, arena, &mOn));
+        XN_REQUIRE_TRUE(mOn != nullptr);
+        XN_REQUIRE_TRUE(cutRegion(mOn, 11, 13, 10, 11, 10.0));
+        const double truthOn = 0.125;         // 墙面 x = 0.75 ⇒ 0.75 − 0.625
+        XnStockReach bufOn[2];
+        int32_t nOn = -12345;
+        XnStockReachQuery qOn = mkQuery(&feat, 1, truthOn, 0.0, 0.0);
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mOn, &qOn, bufOn, 2, &nOn), XN_OK);
+        XN_CHECK_EQ(nOn, 1);
+        XN_CHECK_EQ(bufOn[0].reachable, 1);  // ⇒ `r_est` ≥ 0.125
+        XnStockReachQuery qOnOver =
+            mkQuery(&feat, 1, nextafter(truthOn, 2.0), 0.0, 0.0);
+        nOn = -12345;
+        XN_CHECK_STATUS_EQ(XnStockQuery_Reach(mOn, &qOnOver, bufOn, 2, &nOn), XN_OK);
+        XN_CHECK_EQ(nOn, 1);
+        XN_CHECK_EQ(bufOn[0].reachable, 0);  // ⇒ `r_est` ≤ 0.125 ⇒ **恰等于**真值
+        XN_NOTE("已知偏差（W293）：墙只存在于别的行/列时 `r_est` 比真值大"
+                "（修复态 +0.7376mm / 回退态 +0.8626mm）⇒ 判「可达」而实际"
+                "不可达 ⇒ **过切方向**；已登记于实现文件头 ⑭，彻底修（全局"
+                "「网格线活跃度」扫描）列 0.4.0 候选。");
+    }
+
+    XnArena_Destroy(arena);
+    XN_NOTE("可达性判定（rev11 / W272）：空输入即空结果；判据 = 残料帽厚窗口 ∧ "
+            "（F 场台阶估计器 r_est ≥ toolR）⇒ 保守带内判**不可达**（宁可漏清"
+            "不可过切）；出参 minPocketR 仍报 T 场值（与判据**不同源**）。");
 }
 
 // ── 毛坯自洽：荒谬毛坯在**导入期**被拦下（含 NaN） ────────────────────────
