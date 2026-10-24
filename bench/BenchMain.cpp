@@ -9,7 +9,7 @@
  *  说明:
  *      **本文件是 13 篇 §2 黄金基准集的登记账**（P-01…P-05 / T-01…T-10 /
  *      K-01…K-06 / N-01…N-05，共 **26** 项；**编号**逐字取自 13 篇 §2；
- *      **目标量级分两类**：进基线的 15 项用**本文件自测值**，不进基线的 11 项
+ *      **目标量级分两类**：进基线的 16 项用**本文件自测值**，不进基线的 10 项
  *      **沿用正本** ⇒ 详见下方「目标值的依据」）。
  *
  *      **每个套件测的都是引擎的真实路径**（AGENTS.md §3.1 禁假基准）：
@@ -24,11 +24,11 @@
  *      （`XnGeomPrep_Build` / `XnStock_Build` ＝ `XN_NOT_IMPLEMENTED`；
  *      `XnGeomSet_Create` ＝ `XN_STALE_HANDLE`——零件体句柄缺失，无 B-Rep 可遍历）
  *      ⇒ 三者在 bench 侧一律报成 `status=XK_PENDING`。故：
- *        · **进基线的套件**（P/T/K/N 共 **15** 项）——其中 **9 项直接测规范路径**
- *          （P-05 / K-01 / K-02 / K-06 / N-01…N-05），另 **6 项是代测**（见下）；
- *        · **规范路径被 XK 阻塞的套件**（**10** 项）——仍然**调用规范入口**
+ *        · **进基线的套件**（P/T/K/N 共 **16** 项）——其中 **10 项直接测规范路径**
+ *          （P-05 / K-01 / K-02 / **K-05** / K-06 / N-01…N-05），另 **6 项是代测**（见下）；
+ *        · **规范路径被 XK 阻塞的套件**（**9** 项）——仍然**调用规范入口**
  *          （`XnGeomPrep_Build` / `XnGeomSet_Create` / `XnStock_Build` /
- *          `XnStrategy_Run` / `XnSim_CheckGouge` / `XnSim_CheckClash`），
+ *          `XnStrategy_Run` / `XnSim_CheckGouge`），
  *          把引擎返回的 `XN_NOT_IMPLEMENTED` **如实报成 `status=XK_PENDING`**，
  *          计时列写 `-`。**它们不进基线**（`benchgate.py --write-baseline`
  *          只收 `status == OK`），所以门禁永远不会对"没有数据的路径"判绿。
@@ -40,7 +40,7 @@
  *          刀轴插值＋逐点 IK / 螺旋进刀点），
  *          并在 **name 字段里标明 `[代测:…]`**（13 篇 §6 的"不得让门禁对
  *          没测的东西假绿"要求披露到位）。XK 接入后须改回规范路径并重取基线。
- *          ⇒ **计数自校**：15 ＋ 10 ＋ 1 ＝ **26** ＝ 套件总数；其中 **6** 项是
+ *          ⇒ **计数自校**：16 ＋ 9 ＋ 1 ＝ **26** ＝ 套件总数；其中 **6** 项是
  *            「代测**且实测到计时**」（进基线）。
  *        · **T-03 / T-10：登记名按 13 篇 §2.2 的 D-272 补「[待XK·实调…]」披露**
  *          （前缀仍是正本场景 ⇒ 不破坏编号映射；后缀＝**实际调用的族**：T-03 →
@@ -63,7 +63,7 @@
  *      **目标值的依据（本文件的本地纪律）**：13 篇 §2 的目标量级是**场景级**的
  *      （100 万面 / 100 万 Move 规模），与本文件的 bench 目标**不是同一口径**
  *      ⇒ ⇒ 两类目标值分列、互不覆盖：
- *        · **进基线的 15 项**：其中 **13 项是时间预算**（`metric == "ms"`）⇒
+ *        · **进基线的 16 项**：其中 **14 项是时间预算**（`metric == "ms"`）⇒
  *          目标值 ＝ 本机 Release 构型 **medium 档实测 min × 1.5~2.5** 取整
  *          （**不得为了门禁变绿而放宽基线**——15% 的回退阈值由门禁冻结，见
  *          `tools/benchgate.py` 的 `REGRESSION_RATIO`；13 篇 §6 同向："不许用单点
@@ -76,7 +76,7 @@
  *          为 0」，**不是**时间预算）与 **N-02**（`metric == "check"`、目标
  *          **PASS**——正本要求的是「语义等价必须通过」）⇒ ⇒ **不得**给它们套
  *          时间倍率。
- *        · **不进基线的 11 项**（`XK_PENDING` 10 项 ＋ `PARTIAL` 1 项）：目标值
+ *        · **不进基线的 10 项**（`XK_PENDING` 9 项 ＋ `PARTIAL` 1 项）：目标值
  *          **逐字沿用 13 篇 §2**（它们不参与门禁比对，目标值仅作将来 XK 接入后的
  *          验收标尺）。
  *          ★ **例外（已登记）**：**T-10** 的正本目标是「加速比 ≥ 0.8×核数」、
@@ -87,10 +87,10 @@
  *      "默认档规模比它小 1~2 个数量级"**不是**对全部 26 条都成立 ⇒ **逐条登记**
  *      （bench 侧；正本侧同步登记于 13 篇 §2.2 的 D-272 表）——
  *        · **无量 ⇒ 显式排除**（不是"差 1~2 个数量级"，是"**规模维度根本没
- *          实现**"）：**P-02 / P-03 / P-04 / T-02 / T-03 / T-04 / T-06 / K-03 /
- *          K-05** —— 它们的规范入口是 **XK 桩**（`XnGeomPrep_Build` /
+ *          实现**"）：**P-02 / P-03 / P-04 / T-02 / T-03 / T-04 / T-06 / K-03**
+ *          —— 它们的规范入口是 **XK 桩**（`XnGeomPrep_Build` /
  *          `XnGeomSet_Create` / `XnStock_Build` / `XnStrategy_Run(...)` /
- *          `XnSim_CheckGouge` / `XnSim_CheckClash` 恒返回 `XN_NOT_IMPLEMENTED`
+ *          `XnSim_CheckGouge` 恒返回 `XN_NOT_IMPLEMENTED`
  *          或 `XN_STALE_HANDLE`）⇒ **规模维度根本不存在** ⇒ 本文件的「规模分档」
  *          纪律**不适用**（它们也不进基线，见上）。
  *        · **扫描维度未实现 ⇒ 显式排除**：**T-10** —— 名义场景是"100 组参数扫描"，
@@ -100,7 +100,7 @@
  *          **保留 bench 的 500000**（量具需要分辨率：10000 孔的耗时可能低于计时
  *          分辨率）⇒ **本文件与正本双侧显式登记该分档** ⇒ **不静默**。
  *        · **同单位可比 ⇒ 成立**（唯一可谈"小 1~2 个数量级"的一类）：**K-01 /
- *          N-01 / N-04 / K-04** —— 正本登记 **100 万 Move**，本文件 medium 档
+ *          N-01 / N-04 / K-04 / K-05** —— 正本登记 **100 万 Move**，本文件 medium 档
  *          **50000 Move**（`kIkMovesMedium` / `pathMoves`）⇒ **20×（1.30 个
  *          数量级）**；其中 `K-04` 只测到时间轴（`status=PARTIAL`）。
  *        · **无规模差 ⇒ 显式登记**：**N-05** —— 正本登记"1000 工序 + 1000 刀路，
@@ -216,7 +216,7 @@
  *           XN/Strategy/{Strategy,Common}.h + 4 个族头（ZLevel/Parallel/Flowline/Rest）、
  *           XN/IK/{IK,Inverse}.h、XN/Post/{Post,Dialect,NcWriter}.h、
  *           XN/IO/{CL,Project,XNFormat}.h、XN/Setup/{Setup,StockQuery}.h、
- *           XN/GeomPrep/{Prep,GeomSet,Defeature,Stock}.h、XN/Sim/{Sim,Time}.h
+ *           XN/GeomPrep/{Prep,GeomSet,Defeature,Stock}.h、XN/Sim/{Clash,Sim,Time}.h
  *  导出:   main
  *  不变量: ① 套件 id 全局唯一（与 13 篇 §2 编号一一对应）；
  *          ② 套件的输入是**确定性**的（同一档位两次运行输入逐位相同）；
@@ -226,6 +226,42 @@
  *  线程:   单线程（各套件内部并行度固定；K-06 的正交性用例外显式对比）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev8  G-05′（0.5.0 W-1 波）：**K-05 改打公共入口
+ *                          `XnSimClash_Check` ＋ 仓内解析式假后端** ⇒ 套件
+ *                          **脱离 `XK_PENDING`**（本条目**零公共头改动**）：
+ *                          ① **改前**：打**门面级** `XnSim_CheckClash`，而门面**拿不到
+ *                             几何后端** ⇒ 恒 `XN_NOT_IMPLEMENTED` ⇒ 恒 `XK_PENDING`
+ *                             ⇒ **零覆盖**；**改后**：打**公共入口**
+ *                             `XnSimClash_Check`（`include/XN/Sim/Clash.h`）——它的
+ *                             几何能力是**注入点**（`XnSimClashBackend` ＋
+ *                             `XnSimClashQueryFn`）⇒ ⇒ 注入**解析式假后端**（**只用
+ *                             解析量**：`tip` / `axis` / `compLength` /
+ *                             `compRadius` / `compOffset`）即可**真跑一遍**。
+ *                          ② **登记名**：「碰撞检测(含刀柄+主轴头)[待XK]」→「**碰撞
+ *                             检测(含刀柄+主轴头)[解析假后端]**」⇒ 去掉不成立的
+ *                             「待XK」，并**如实披露几何是自造的解析式假后端**
+ *                             （**不是真实几何**；本套件测的是**碰撞检测的编排路径**：
+ *                             逐 Move × 组件 × 检测对象 × 后端查询 ＋ 命中记录）。
+ *                          ③ **段范围取 `XN_CLASHSEG_ALL`**：本夹具的阶梯刀路**全是
+ *                             切削段** ⇒ 默认的"只检非切削段"会让**刀柄与主轴头一项
+ *                             都检不了**（漏检边界覆盖全部 Move）⇒ 取全程，让它们
+ *                             **真的参与**（代价 5–10 倍时间，`Clash.h` 的注记）。
+ *                          ④ **夹具对象未检**：仓内**没有独立的夹具实体句柄**
+ *                             ⇒ 覆盖位 `XN_CLASHCOV_FIXTURE` **不置位** ⇒ 如实披露
+ *                             （「**没检**」**不得**读成「夹具无干涉」）。
+ *                          ⑤ **计数自校式随之改写**：15＋10＋1＝26 ⇒ **16＋9＋1＝26**；
+ *                             「进基线 15 项」⇒「**16 项**」（K-05 转为 `OK` ⇒ **进入
+ *                             基线集合**）；「不进基线 11 项」⇒「**10 项**」。
+ *                          ⑥ **基线须重拍**（**不在本条目路权**）：K-05 此前**不进**
+ *                             基线（`XK_PENDING` 不收）⇒ 转为 `OK` 后**进入基线集合**
+ *                             （名字 ＋ 数字）⇒ 由负责人统一执行。
+ *                          ⑦ **目标值按本文件的口径重算**（进基线项 ＝ 实测 min
+ *                             × 1.5~2.5）：release ＋ LTO、medium 档、11 采样 × 1
+ *                             预热、**4 轮交替** ⇒ wall min **9.244 / 8.691 / 8.944
+ *                             / 8.514 ms**（中位 **8.818 ms**；CPU min 同量级）
+ *                             ⇒ 8.818 × 1.75 ≈ **15.4 ms** ⇒ 取整为 **"< 20 ms"**
+ *                             （旧值 "< 30 s" 是 13 篇 §2 的**场景级**目标，量纲
+ *                             不同 ⇒ 不作本文件的门禁标尺）。
  *      2026-10-24  rev7  负责人（D-272 收口 · 四项口径修正）：**K-06 改名** ＋
  *                          **K-02 改测逐点直接解** ＋ **T-03/T-10 去掉「代测」**
  *                          ＋ **T-08 后缀补「逐点」**：
@@ -455,6 +491,7 @@
 #include "XN/Post/Post.h"
 #include "XN/Setup/Setup.h"
 #include "XN/Setup/StockQuery.h"
+#include "XN/Sim/Clash.h"
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Time.h"
 #include "XN/Strategy/Common.h"
@@ -1656,26 +1693,311 @@ int SuiteK04(void* vctx)
     return XNB_PARTIAL;
 }
 
-/// **K-05 碰撞检测**：调用规范入口 `XnSim_CheckClash`（门面级无几何后端 ⇒ 诚实桩）。
+// ── K-05 的**解析式假后端**（仓内自造；**不引入 XK**）────────────────────────
+//
+// **合成场景**（工件系，mm）：每个检测对象 ＝「**轴向区间 × 以 z 轴为心的 XY 圆盘**」；
+// 刀具组件 ＝「**胶囊**（轴线段 ＋ 半径）」⇒ 两者是否相交**可解析判定**，且只需查询
+// 携带的**解析量**（`tip` / `axis` / `compLength` / `compRadius` / `compOffset`）
+// ⇒ ⇒ **本层 XK-free**（`src/Sim/Clash.cpp` 同样只 include XN 公共头 ＋ 标准 C 头）。
+//
+// ★ **保守契约**（`include/XN/Sim/Clash.h` 要求后端「**宁可假阳性不可漏检**」）：
+// 本后端**只在能证明分离时**回答「不相交」——① **轴向可证分离**（胶囊的 z 区间与
+// 目标的 z 区间不相交）② **径向可证分离**（胶囊到 z 轴的最小水平距离 > 目标半径
+// ＋ 组件半径）；**其余一律回答「相交」** ⇒ ⇒ 「算不出就说不相交」在本实现里
+// **不可能发生**（这条纪律写在本处，因为它是本后端**唯一的**否定依据）。
+//
+// ★ **与测试侧那份假后端的关系**：`tests/Unit/sim/TestSimFacade.cpp` 另有一份
+// **多分支版**；两处**不合并**（`bench/` 不在 `tests/` 的 include 路径上，反之亦然
+// ⇒ 无共享夹具通道）⇒ ⇒ 但**语义必须一致** ⇒ ⇒ 两边的回答判据是**同一句话**
+// （对照表见交卷报告）。
+struct BenchClashScene
+{
+    double matBotZ;    ///< 材料（工件 / 毛坯）下表面 z（mm）
+    double matTopZ;    ///< 材料上表面 z（mm）
+    double matRadius;  ///< 材料的 XY 半径（mm）
+    double fixBotZ;    ///< 夹具下表面 z（mm）
+    double fixTopZ;    ///< 夹具上表面 z（mm）
+    double fixRadius;  ///< 夹具的 XY 半径（mm）
+    double holdBotZ;   ///< 刀柄 / 夹头区段下沿 z（mm）
+    double holdTopZ;   ///< 刀柄 / 夹头区段上沿 z（mm）
+    double holdRadius; ///< 刀柄 / 夹头区段的 XY 半径（mm）
+};
+
+/// 本套件的合成场景（材料在**切削面之下** ⇒ 刃部与材料轴向可证分离；
+/// 刀柄 / 夹头是一根**极细**的圆柱 ⇒ 只有刀路起点附近会命中 ⇒ 命中集合小而有界）。
+BenchClashScene BenchClashSceneOf()
+{
+    BenchClashScene s;
+    s.matBotZ = -60.0;
+    s.matTopZ = -20.0;
+    s.matRadius = 500.0;
+    s.fixBotZ = -80.0;
+    s.fixTopZ = -45.0;
+    s.fixRadius = 300.0;
+    s.holdBotZ = 0.0;
+    s.holdTopZ = 200.0;
+    s.holdRadius = 1.0;
+    return s;
+}
+
+/// 取目标对象的解析区域（轴向区间 ＋ XY 半径）。
+///
+/// @param scene  合成场景
+/// @param target 检测对象
+/// @param z0     接收轴向下沿（mm）
+/// @param z1     接收轴向上沿（mm）
+/// @param r      接收 XY 半径（mm）
+/// @return 恒返回 true（四个检测对象都有解析区域；未知对象走保守分支）
+bool BenchClashRegion(const BenchClashScene& scene, XnSimTarget target,
+                       double* z0, double* z1, double* r)
+{
+    switch (target) {
+    case XN_SIM_WORKPIECE:
+    case XN_SIM_STOCK:
+        *z0 = scene.matBotZ;
+        *z1 = scene.matTopZ;
+        *r = scene.matRadius;
+        return true;
+    case XN_SIM_FIXTURE:
+        *z0 = scene.fixBotZ;
+        *z1 = scene.fixTopZ;
+        *r = scene.fixRadius;
+        return true;
+    case XN_SIM_HOLDER:
+        *z0 = scene.holdBotZ;
+        *z1 = scene.holdTopZ;
+        *r = scene.holdRadius;
+        return true;
+    default:
+        *z0 = 0.0;
+        *z1 = 0.0;
+        *r = 0.0;
+        return false;
+    }
+}
+
+/// 轴线段（二维投影）上离原点最近的点的参数 t ∈ [0,1]。
+///
+/// @param x0 段起点 x
+/// @param y0 段起点 y
+/// @param x1 段终点 x
+/// @param y1 段终点 y
+/// @return 参数 t（退化段返回 0）
+double BenchClashClosestParam(double x0, double y0, double x1, double y1)
+{
+    const double vx = x1 - x0;
+    const double vy = y1 - y0;
+    const double vv = (vx * vx) + (vy * vy);
+    if (vv <= 0.0) {
+        return 0.0;  // 退化段：最近点即起点
+    }
+    double t = -((x0 * vx) + (y0 * vy)) / vv;
+    if (t < 0.0) {
+        t = 0.0;
+    }
+    if (t > 1.0) {
+        t = 1.0;
+    }
+    return t;
+}
+
+/// 把 v 夹进 [lo, hi]（**不夹非有限**——非有限值已被上游守卫拦掉）。
+double BenchClashClamp(double v, double lo, double hi)
+{
+    if (v < lo) {
+        return lo;
+    }
+    if (v > hi) {
+        return hi;
+    }
+    return v;
+}
+
+/// **解析式假后端**：对「组件胶囊 × 目标解析区域」给出可手算的相交结论。
+///
+/// @param[in]  ctx 调用方上下文（指向 `BenchClashScene`）
+/// @param[in]  q   求交请求（只读）
+/// @param[out] ans 接收求交结论
+/// @return 0 表示查询成功；非 0 表示查询本身失败
+/// @note ★ **保守**：**只在能证明分离时**回答「不相交」（轴向可证分离 / 径向可证
+///       分离）；**其余一律回答「相交」** ⇒ 「算不出就说不相交」不可能发生。
+int32_t BenchClashQuery(void* ctx, const XnSimClashQuery* q, XnSimClashAnswer* ans)
+{
+    const BenchClashScene* scene = static_cast<const BenchClashScene*>(ctx);
+    if (scene == nullptr || q == nullptr || ans == nullptr) {
+        return 1;
+    }
+    /* 守卫：查询量非有限 ⇒ **查询失败**（不猜、不夹值）。 */
+    if (!std::isfinite(q->tip.x) || !std::isfinite(q->tip.y) || !std::isfinite(q->tip.z) ||
+        !std::isfinite(q->axis.x) || !std::isfinite(q->axis.y) || !std::isfinite(q->axis.z) ||
+        !std::isfinite(q->compLength) || !std::isfinite(q->compRadius) ||
+        !std::isfinite(q->compOffset)) {
+        return 1;
+    }
+
+    double z0 = 0.0;
+    double z1 = 0.0;
+    double r = 0.0;
+    const bool known = BenchClashRegion(*scene, q->target, &z0, &z1, &r);
+
+    // ── 组件胶囊：轴线段 [P0, P1] ＋ 半径 `compRadius` ──────────────────────
+    const double p0x = q->tip.x + (q->compOffset * q->axis.x);
+    const double p0y = q->tip.y + (q->compOffset * q->axis.y);
+    const double p0z = q->tip.z + (q->compOffset * q->axis.z);
+    const double off1 = q->compOffset + q->compLength;
+    const double p1x = q->tip.x + (off1 * q->axis.x);
+    const double p1y = q->tip.y + (off1 * q->axis.y);
+    const double p1z = q->tip.z + (off1 * q->axis.z);
+    const double rad = q->compRadius;
+
+    if (!known) {
+        // 未知检测对象：无法证明分离 ⇒ **保守回答「相交」**
+        ans->hit = 1;
+        ans->pt = q->tip;
+        ans->depth = rad;
+        return 0;
+    }
+
+    // ① **轴向可证分离** ⇒ 不相交
+    const double zLo = (p0z < p1z ? p0z : p1z) - rad;
+    const double zHi = (p0z > p1z ? p0z : p1z) + rad;
+    if (zHi < z0 || zLo > z1) {
+        ans->hit = 0;
+        ans->pt = q->tip;
+        ans->depth = 0.0;
+        return 0;
+    }
+
+    // ② **径向可证分离** ⇒ 不相交
+    const double t = BenchClashClosestParam(p0x, p0y, p1x, p1y);
+    const double cx = p0x + (t * (p1x - p0x));
+    const double cy = p0y + (t * (p1y - p0y));
+    const double d = std::sqrt((cx * cx) + (cy * cy));
+    if (d > (r + rad)) {
+        ans->hit = 0;
+        ans->pt = q->tip;
+        ans->depth = 0.0;
+        return 0;
+    }
+
+    // ③ **其余 ⇒ 相交**（保守默认）
+    ans->hit = 1;
+    ans->pt = XnVec3{cx, cy, BenchClashClamp(p0z + (t * (p1z - p0z)), z0, z1)};
+    ans->depth = rad + ((r > d) ? (r - d) : 0.0);
+    return 0;
+}
+
+/// 覆盖位 → 可读文本（**未置位者不出现** ⇒ 文本即"确实检过什么"）。
+///
+/// @param cov 覆盖位掩码
+/// @return 形如 `EDGE+HOLDER+HEAD` 的文本
+std::string BenchCoverageText(uint32_t cov)
+{
+    std::string s;
+    if ((cov & XN_CLASHCOV_EDGE) != 0u) {
+        s += "EDGE";
+    }
+    if ((cov & XN_CLASHCOV_HOLDER) != 0u) {
+        if (!s.empty()) {
+            s += "+";
+        }
+        s += "HOLDER";
+    }
+    if ((cov & XN_CLASHCOV_HEAD) != 0u) {
+        if (!s.empty()) {
+            s += "+";
+        }
+        s += "HEAD";
+    }
+    if ((cov & XN_CLASHCOV_FIXTURE) != 0u) {
+        if (!s.empty()) {
+            s += "+";
+        }
+        s += "FIXTURE";
+    }
+    return s;
+}
+
+/// **K-05 碰撞检测**：调用**公共入口** `XnSimClash_Check` ＋ 仓内**解析式假后端**。
+///
+/// @note ★ **改打公共入口的原因**（0.5.0 W-1 · G-05′）：改前本套件打的是**门面级**
+///       `XnSim_CheckClash`（`include/XN/Sim/Sim.h`），而门面**拿不到几何后端**
+///       ⇒ 恒返回 `XN_NOT_IMPLEMENTED` ⇒ 套件状态恒 `XK_PENDING` ⇒ **零覆盖**。
+///       而**真正可用的形态**是公共入口 `XnSimClash_Check`（`include/XN/Sim/Clash.h`）
+///       —— 它的几何能力是**注入点**（`XnSimClashBackend` ＋ `XnSimClashQueryFn`）
+///       ⇒ ⇒ 注入一个**解析式假后端**即可**真跑一遍** ⇒ ⇒ 本套件**不再恒
+///       `XN_NOT_IMPLEMENTED`**（本条目**零公共头改动**）。
+/// @note ★ **几何是自造的解析式假后端**（**不是真实几何**）：本套件测的是
+///       **碰撞检测的编排路径**（逐 Move × 组件 × 检测对象 × 后端查询 ＋ 命中记录），
+///       **不是**"真实几何求交的性能" ⇒ ⇒ 登记名与 Note **如实披露**这一点。
+/// @note **段范围取 `XN_CLASHSEG_ALL`**：本夹具的阶梯刀路**全是切削段**
+///       （`BuildStair` 一律 `XN_MOVE_FEED`）⇒ 默认的"只检非切削段"会让
+///       **刀柄与主轴头一项都检不了**（漏检边界覆盖全部 Move）⇒ ⇒ 取全程，让
+///       刀柄 / 主轴头**真的参与** ⇒ ⇒ 代价是 5–10 倍时间（`Clash.h` 的注记）。
+/// @note **夹具对象未检**：仓内**没有独立的夹具实体句柄**（`opts->fixture` 为 0 ⇒
+///       引擎整体跳过夹具对象）⇒ ⇒ 覆盖位 `XN_CLASHCOV_FIXTURE` **不置位**
+///       ⇒ ⇒ 这是「**没检**」，**不得**读成「夹具无干涉」。
 int SuiteK05(void* vctx)
 {
     xnb::BenchCtx* c = static_cast<xnb::BenchCtx*>(vctx);
     const Fixture& fx = FxOf(vctx);
-    XnSimHit hits[16];
-    XnSimOpts opts;
+
+    /* ── 注入件：合成场景 ＋ 解析式假后端 ＋ 主轴头外形 ───────────────────── */
+    const BenchClashScene scene = BenchClashSceneOf();
+    XnSimClashBackend backend;
+    std::memset(&backend, 0, sizeof(backend));
+    backend.structSize = static_cast<int32_t>(sizeof(XnSimClashBackend));
+    backend.query = BenchClashQuery;
+    backend.ctx = const_cast<BenchClashScene*>(&scene);
+
+    XnSimHeadEnv head;
+    std::memset(&head, 0, sizeof(head));
+    head.structSize = static_cast<int32_t>(sizeof(XnSimHeadEnv));
+    head.valid = 1;
+    head.radius = 10.0;
+    head.height = 50.0;
+    head.standoff = 100.0;
+
+    XnSimHit hits[256];
+    XnSimClashOpts opts;
     std::memset(&opts, 0, sizeof(opts));
-    opts.structSize = static_cast<int32_t>(sizeof(XnSimOpts));
-    opts.hits       = hits;
-    opts.capHits    = 16;
-    int32_t nHits = 0;
-    const XnStatus st = XnSim_CheckClash(fx.partId, fx.mach3, fx.path, XN_HANDLE_NULL, &opts,
-                                         hits, &nHits);
-    c->Note("规范路径 XnSim_CheckClash → " + std::string(XnStatus_Text(st)) +
-            "（无几何后端，刀具/刀柄/主轴头干涉待 XK）");
-    if (st == XN_NOT_IMPLEMENTED) {
-        return XNB_XK;
+    opts.structSize = static_cast<int32_t>(sizeof(XnSimClashOpts));
+    opts.components = XN_CLASHCMP_ALL;
+    opts.targets = XN_CLASHTGT_ALL;
+    opts.segScope = XN_CLASHSEG_ALL;
+    opts.skipNoJoint = 1;
+    opts.mach = fx.mach3;
+    opts.fixture = XN_HANDLE_NULL;   // 仓内无独立夹具实体 ⇒ 夹具对象**不参与**
+    opts.tool = fx.toolFlat;
+    opts.backend = &backend;
+    opts.head = &head;
+    opts.hits = hits;
+    opts.capHits = 256;
+
+    XnSimClashResult res;
+    std::memset(&res, 0, sizeof(res));
+    res.structSize = static_cast<int32_t>(sizeof(XnSimClashResult));
+
+    const XnStatus st = XnSimClash_Check(fx.partId, &opts, fx.path, &res);
+    if (st != XN_OK && st != XN_SIM_CLASH_FOUND) {
+        c->Note("公共入口 XnSimClash_Check → " + std::string(XnStatus_Text(st)));
+        return XNB_FAIL;
     }
-    return (st == XN_OK || st == XN_SIM_CLASH_FOUND) ? XNB_OK : XNB_FAIL;
+    /* 覆盖披露：注入后端后**刃口 / 刃侧 / 刀柄 / 主轴头四类都必须被检过**
+       （否则说明能力没到位，状态该改判）。 */
+    if ((res.coverage & XN_CLASHCOV_EDGE) == 0u ||
+        (res.coverage & XN_CLASHCOV_HOLDER) == 0u ||
+        (res.coverage & XN_CLASHCOV_HEAD) == 0u) {
+        c->Note("XnSimClash_Check 覆盖位缺项（覆盖 " + BenchCoverageText(res.coverage) +
+                "）——本套件应改判");
+        return XNB_FAIL;
+    }
+    c->Note("公共入口 XnSimClash_Check ＋ 解析式假后端（仓内自造几何，非真实求交）；"
+            "Move " + std::to_string(fx.pathMoves) + "，查询 " +
+            std::to_string(res.nQueries) + " 次，命中 " + std::to_string(res.nHitsTotal) +
+            "，覆盖 " + BenchCoverageText(res.coverage) +
+            "；夹具对象未检（无夹具句柄）；段范围=全程（刀路全为切削段）");
+    return XNB_OK;
 }
 
 /// 分块任务的工作数据（每块只写自己的槽——P6 的并行纪律）。
@@ -2286,7 +2608,7 @@ const xnb::Suite kSuites[] = {
     {"K-02", "IK逐点直接解求解",                     "ms", "< 160 ms",  SuiteK02},
     {"K-03", "Gouge检测(网格法)[待XK]",               "ms", "< 25 s",    SuiteK03},
     {"K-04", "完整材料去除仿真[部分:仅时间轴]",       "ms", "< 3 ms",    SuiteK04},
-    {"K-05", "碰撞检测(含刀柄+主轴头)[待XK]",        "ms", "< 30 s",    SuiteK05},
+    {"K-05", "碰撞检测(含刀柄+主轴头)[解析假后端]",       "ms", "< 20 ms",   SuiteK05},
     {"K-06", "并行分块归约正交性(8线程 vs 1线程)",     "bits", "0",       SuiteK06},
     /* ── 后处理与 IO（N-01…N-05）──────────────────────────────────────────── */
     {"N-01", "Move->FANUC NC(后处理全链)",           "ms", "< 22 ms",   SuiteN01},

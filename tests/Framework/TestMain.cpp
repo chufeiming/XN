@@ -135,6 +135,20 @@ int main(int argc, char** argv)
         {"Unit", "GeomOpsCriteriaRingDepth"},
         {"Unit", "GeomOpsCriteriaSweepCapsule"},
         {"Unit", "GeomOpsCriteriaOnTolerance"},
+        /* L9 仿真碰撞面：公共入口的**后端注入契约** / 覆盖位语义 /
+           漏检边界 / 命中集合审计（tests/Unit/sim/TestSimFacade.cpp） */
+        {"Unit", "SimClashNoBackendHonestStub"},
+        {"Unit", "SimClashCoverageSemantics"},
+        {"Unit", "SimClashHolderNonCutBoundary"},
+        {"Unit", "SimClashHitSetAudit"},
+        {"Unit", "SimClashBackendFailureContract"},
+        {"Unit", "SimFacadeCheckClashHonestStub"},
+        /* bench harness 常驻回归：`Note()` 的 UTF-8 尾字节吞修复
+           （tests/Unit/bench/TestBenchHarness.cpp） */
+        {"Unit", "BenchHarnessNoteAsciiTail"},
+        {"Unit", "BenchHarnessNoteUtf8Boundary"},
+        {"Unit", "BenchHarnessNoteEmpty"},
+        {"Unit", "BenchHarnessNoteConcat"},
         /* L7 运动合成：IR 写入契约 / 统计口径 / 进退刀构造（tests/Unit/TestMotion.cpp） */
         {"Unit", "MotionIrKindInvariant"},
         {"Unit", "MotionIrStats"},

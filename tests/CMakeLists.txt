@@ -48,7 +48,28 @@ add_executable(xn_tests
     Unit/sim/TestSim.cpp
     Unit/geomprep/TestGeomOpsCriteria.cpp
     Unit/sim/TestSimTime.cpp
+    Unit/sim/TestSimFacade.cpp
 )
+
+# ── 2.1 bench harness 常驻回归（0.5.0 W-1 · G-03）─────────────────────────
+#
+# `bench/` 的 harness 此前**只能产出可执行文件** ⇒ `xn_tests` 链接不到它
+# ⇒ ⇒ 「给 `xnb::BenchCtx::Note()` 写单测」在拆库之前**根本不可能**
+# ⇒ ⇒ `bench/CMakeLists.txt` 把它拆成了库目标 `xn_bench_harness`
+# ⇒ ⇒ 本块只做「把那个库**链接**进测试目标」⇒ **不复制实现**。
+#
+# ★ 守卫用 `XN_BUILD_BENCH`（**不是** `if(TARGET xn_bench_harness)`）：
+#   `add_subdirectory(bench)` 排在 `add_subdirectory(tests)` **之后**
+#   ⇒ ⇒ 库目标在本文件被处理时**还不存在** ⇒ `if(TARGET …)` 恒假 ⇒
+#   ⇒ 用它守卫会让本块**静默失效**（测试源不被登记 ⇒ 用例永不运行
+#   ⇒ ⇒ 门禁**看不见**它 ⇒ 「门禁不见了」比「门禁红了」更危险）。
+# ★ CMake 的**目标名在 generate 期解析** ⇒ 此处链接「后面才定义」的目标是合法的
+#   （已实测：Dev 与 Release 两构型 configure ＋ build 均通过）。
+if(XN_BUILD_BENCH)
+    target_sources(xn_tests PRIVATE Unit/bench/TestBenchHarness.cpp)
+    target_link_libraries(xn_tests PRIVATE xn_bench_harness)
+endif()
+
 
 # 按 00 篇 §3 的层序链接（xn_io 依赖全栈，其余由 target 依赖图保证次序）。
 target_link_libraries(xn_tests PRIVATE
