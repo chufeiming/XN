@@ -4,132 +4,132 @@
   "build_type": "Release",
   "cases": {
     "K-01": {
-      "cpu_min_ms": 85.351,
+      "cpu_min_ms": 84.867,
       "metric": "ms",
-      "min_ms": 85.37,
+      "min_ms": 84.863,
       "name": "批量IK(T-H五轴,整条刀路)",
       "target": "< 175 ms"
     },
     "K-02": {
-      "cpu_min_ms": 84.081,
+      "cpu_min_ms": 81.539,
       "metric": "ms",
-      "min_ms": 84.068,
+      "min_ms": 81.537,
       "name": "IK逐点直接解求解",
       "target": "< 160 ms"
     },
     "K-05": {
-      "cpu_min_ms": 9.449,
+      "cpu_min_ms": 11.861,
       "metric": "ms",
-      "min_ms": 9.447,
+      "min_ms": 11.859,
       "name": "碰撞检测(含刀柄+主轴头)[解析假后端]",
       "target": "< 20 ms"
     },
     "K-06": {
-      "cpu_min_ms": 1.726,
+      "cpu_min_ms": 1.822,
       "metric": "bits",
-      "min_ms": 1.736,
+      "min_ms": 1.692,
       "name": "并行分块归约正交性(8线程 vs 1线程)",
       "target": "0"
     },
     "N-01": {
-      "cpu_min_ms": 13.689,
+      "cpu_min_ms": 11.496,
       "metric": "ms",
-      "min_ms": 13.686,
+      "min_ms": 11.494,
       "name": "Move->FANUC NC(后处理全链)",
       "target": "< 22 ms"
     },
     "N-02": {
-      "cpu_min_ms": 56.728,
+      "cpu_min_ms": 57.794,
       "metric": "check",
-      "min_ms": 56.724,
+      "min_ms": 57.78,
       "name": "模态压缩前后语义等价性",
       "target": "PASS"
     },
     "N-03": {
-      "cpu_min_ms": 96.213,
+      "cpu_min_ms": 91.64,
       "metric": "ms",
-      "min_ms": 96.211,
+      "min_ms": 91.638,
       "name": "同刀路->6种方言",
       "target": "< 150 ms"
     },
     "N-04": {
-      "cpu_min_ms": 88.74,
+      "cpu_min_ms": 90.769,
       "metric": "ms",
-      "min_ms": 88.737,
+      "min_ms": 90.755,
       "name": "刀路存档往返(CL导出->导入->再导出)",
       "target": "< 170 ms"
     },
     "N-05": {
-      "cpu_min_ms": 39.284,
+      "cpu_min_ms": 39.019,
       "metric": "ms",
-      "min_ms": 39.282,
+      "min_ms": 39.016,
       "name": "工程文件读写(1000工序+1000刀路)",
       "target": "< 60 ms"
     },
     "P-01": {
-      "cpu_min_ms": 9.432,
+      "cpu_min_ms": 9.078,
       "metric": "ms",
-      "min_ms": 9.43,
+      "min_ms": 9.077,
       "name": "去特征决策[代测:刀具-特征可达性判定]",
       "target": "< 20 ms"
     },
     "P-05": {
-      "cpu_min_ms": 16.692,
+      "cpu_min_ms": 17.164,
       "metric": "ms",
-      "min_ms": 16.856,
+      "min_ms": 17.162,
       "name": "残料模型初始化(0.25mm列网格)+列标记/探针",
       "target": "< 40 ms"
     },
     "T-01": {
-      "cpu_min_ms": 4.709,
+      "cpu_min_ms": 4.379,
       "metric": "ms",
-      "min_ms": 4.708,
+      "min_ms": 4.378,
       "name": "等高铣粗加工[代测:自适应离散步长内核]",
       "target": "< 12 ms"
     },
     "T-05": {
-      "cpu_min_ms": 12.461,
+      "cpu_min_ms": 12.376,
       "metric": "ms",
-      "min_ms": 12.46,
+      "min_ms": 12.374,
       "name": "摆线加工[代测:摆线轨迹点内核]",
       "target": "< 20 ms"
     },
     "T-07": {
-      "cpu_min_ms": 6.243,
+      "cpu_min_ms": 6.157,
       "metric": "ms",
-      "min_ms": 6.241,
+      "min_ms": 6.154,
       "name": "侧铣(叶片型腔 3D HSM)[代测:HSM切入角内核]",
       "target": "< 12 ms"
     },
     "T-08": {
-      "cpu_min_ms": 24.006,
+      "cpu_min_ms": 25.2,
       "metric": "ms",
-      "min_ms": 24.004,
+      "min_ms": 25.197,
       "name": "五轴综合[代测:刀轴插值+逐点五轴IK内核]",
       "target": "< 55 ms"
     },
     "T-09": {
-      "cpu_min_ms": 11.552,
+      "cpu_min_ms": 12.213,
       "metric": "ms",
-      "min_ms": 11.551,
+      "min_ms": 12.21,
       "name": "钻孔阵列(G83)[代测:螺旋进刀点内核]",
       "target": "< 22 ms"
     }
   },
-  "commit": "70b57cdcba4afa0e48afa785232de262173843a0",
+  "commit": "1c19cdb59d7da5c064c779101eaf21091740ae62",
   "compiler": "GNU-15.2.0",
   "cpu_cores": "36",
   "cpu_model": "Intel(R) Xeon(R) CPU E5-2696 v3 @ 2.30GHz",
   "created": "2026-10-25",
-  "created_at": "2026-10-25T01:09:12",
+  "created_at": "2026-10-25T03:44:31",
   "criterion": "cpu_primary（CPU 时间主判据 + wall 时间第二判据，两者都回退才判红；D-68）",
   "fixture_overhead": {
-    "branches": 4314214,
-    "instructions": 22017289,
+    "branches": 4314215,
+    "instructions": 22017308,
     "size_tier": "medium",
-    "startup_instructions": 1866194
+    "startup_instructions": 1866203
   },
-  "load1": "10.20",
+  "load1": "9.65",
   "repeat": "3",
   "samples": "11",
   "samples_total": "33",
