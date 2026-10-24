@@ -675,6 +675,38 @@ xn_add_gate(
     TEST    xn_gate_stubclass_selftest
     ARGS    --selftest)
 
+# ── G-新：几何准备待裁判据的**变异体自证**（把「判据退化了会自己报出来」搬进机器）──
+# ★ **要解决的问题**：四条几何准备待裁判据（自交 P4 / 环深 P5 / 胶囊 P6 / 零阈 P7）
+#   的**鉴别力**此前只有**负责人侧的人工探针**钉住 ⇒ ⇒ 常驻测试里只有**正向断言**
+#   ⇒ ⇒ 「判据哪天退化了」**不会有人知道** ⇒ ⇒ 本门禁把那份证据**搬进机器**：
+#   把判据源码**在临时目录里变异**、重编译、用**真实常驻测试**跑 ⇒ ⇒ 断言
+#   「变异后**必须判红**，且红在**指定用例**上」。
+# ★ **依赖封闭性（本门禁成立的前提）**：`src/GeomPrep/Criteria.cpp` 只 include
+#   **公共头** ＋ `<math.h>` ⇒ ⇒ 它**可单独编译**，且可连同**测试框架** ＋ **真实
+#   常驻测试**一起**脱离主库**编译链接 ⇒ ⇒ 若将来该 TU 开始 include **私有头**或
+#   **相对路径** ⇒ 本门禁**前置未就绪**（rc=3）⇒ ⇒ **不得**改成放宽判据。
+# ★ **四档退出码**：0 = 绿（判据有鉴别力且门禁自身健康）／1 = 判红（判据失去鉴别力／
+#   基线不健康／惰性对照转红／期望表脱节）／3 = 前置未就绪／4 = 对照无效（拒绝判定）。
+#   ⇒ rc=3 用 `SKIP_RETURN_CODE 3` 承接 ⇒ **显式 SKIPPED，绝不静默假绿**。
+# ★ **主树零写入**：判据源码被**复制**到临时目录后才变异 ⇒ 门禁自身零副作用。
+# ★ **自测项**：只注册主判据的话，判据一旦退化成「什么都不报」⇒ 主判据恒绿 ⇒
+#   门禁**假绿** ⇒ 二者缺一不可（与 `contract_check` / `structfloat` / `stubclass` 同理）。
+xn_add_gate(
+    NAME    critmut
+    SCRIPT  gates/critmut.py
+    TEST    xn_gate_critmut
+    ARGS    --root "${CMAKE_CURRENT_SOURCE_DIR}")
+
+if(TEST xn_gate_critmut)
+    set_tests_properties(xn_gate_critmut PROPERTIES SKIP_RETURN_CODE 3)
+endif()
+
+xn_add_gate(
+    NAME    critmut_selftest
+    SCRIPT  gates/critmut.py
+    TEST    xn_gate_critmut_selftest
+    ARGS    --selftest)
+
 # ── 汇总未落地门禁 ──────────────────────────────────────────────────────────
 get_property(_pending GLOBAL PROPERTY XN_PENDING_GATES)
 if(_pending)

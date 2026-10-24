@@ -74,6 +74,8 @@ GATE | xn_gate_stubclass | gates/stubclass.py | GL 桩点三档口径（整函�
 GATE | xn_gate_stubclass_selftest | gates/stubclass.py | GL 桩点三档判据的鉴别力护栏（含分支拒绝的阳性对照 ＋ 回声单列 ＋ 错误传播排除） | W501 | 工具组
 GATE | xn_gate_bench_status | gates/benchstatus.py | G04 bench 实测状态直方图（26 条 id→status 冻结清单 ＋ 双向差集 ＋ 恒等式；绿态退出码**刻意**是 1） | W501 | 工具组
 GATE | xn_gate_bench_status_selftest | gates/benchstatus.py | G04 实测状态直方图门禁判据的鉴别力护栏（合成正反例 9 组 ＋ 阳性对照） | W501 | 工具组
+GATE | xn_gate_critmut | gates/critmut.py | G-新 几何准备待裁判据的变异体自证（变异后必须红在指定用例；四档退出码；前置未就绪 rc=3） | W601 | 工具组
+GATE | xn_gate_critmut_selftest | gates/critmut.py | G-新 变异体自证门禁判据的鉴别力护栏（合成夹具：四态判定 ＋ 锚点唯一性，7 组） | W601 | 工具组
 #
 # ── 增量登记（W256）────────────────────────────────────────────────────────────
 #   2026-10-23（W256）：新增 **1** 条 GATE（`xn_gate_output_baseline_selftest`）
@@ -173,6 +175,27 @@ GATE | xn_gate_bench_status_selftest | gates/benchstatus.py | G04 实测状态�
 #   ★ **两块都是「无条件注册」** ⇒ **不**进 `tools/gates/gateitems-expect.txt`
 #      的条件登记 ⇒ **`gateitems-expect.txt` 无需改动**。
 #
+# ── 增量登记（W601 · 0.6.0 W-1 · D-287）──────────────────────────────────────
+#   2026-10-25（W601）：新增 **2** 条 GATE ⇒ 门禁块清单由 **35** 条增至 **37** 条
+#   （BASELINE 条数不变，仍是 **4** 条 ⇒ COUNT 行已同步改为 `37 | 37 | 4`）。
+#   ① `xn_gate_critmut`：**几何准备待裁判据的变异体自证**门禁——把判据源码在临时
+#      目录里变异、重编译、用**真实常驻测试**跑 ⇒ ⇒ 断言「变异后**必须判红**，
+#      且红在**指定用例**上」⇒ ⇒ 「判据退化了会自己报出来」从**人工探针**变成
+#      **机器常驻**。四档退出码：0 绿／1 判红／**3 前置未就绪**（rc=3 ⇒ ctest 侧
+#      `SKIP_RETURN_CODE 3` ⇒ 显式 SKIPPED）／4 对照无效（拒绝判定）。
+#      ⚠️ **依赖封闭性是本门禁成立的前提**：判据 TU 只 include 公共头 ＋ `<math.h>`
+#        ⇒ 可脱离主库单独编译 ⇒ 将来一旦 include 私有头／相对路径 ⇒ 前置未就绪
+#        ⇒ **不得**改成放宽判据。
+#   ② `xn_gate_critmut_selftest`：上一项的**鉴别力护栏**（合成夹具，不碰主树：
+#      四态判定 5 组 ＋ 锚点唯一性 2 组）。
+#   ★ **两块都是「无条件注册」** ⇒ **不**进 `tools/gates/gateitems-expect.txt`
+#      的条件登记（那是对**条件注册**块的要求）⇒ **`gateitems-expect.txt` 无需改动**。
+#   ★ **ctest 项数随之 +2**（Dev 36→**38**、Release+LTO 38→**40**）⇒ ⇒ 但
+#      `docs/版本说明-0.5.0.md` §5.1/§7/§8.2 里的 **36/38 是 0.5.0 批次的历史
+#      迁移提示**（该节自身写明「新增 4 项门禁」「收口当天实测」「**不写死**」）
+#      ⇒ ⇒ **不改写那三个历史数字** ⇒ 只在该节**追加一条 0.6.0 增量**⇒ ⇒
+#      0.6.0 版的迁移提示由 `docs/版本说明-0.6.0.md` 承担（随版本递增同批落）。
+#
 # ── 基线文件清单（4 条；被门禁当作「不注册」条件的文件必须在此登记）──────────
 #   ★ W300 补登：GK 的存量基线 `tests/Contract/enum-coverage-baseline.txt`
 #     （**工具自举生成**，不得手写）—— 与 GK 门禁**无条件注册**并存：
@@ -185,4 +208,4 @@ BASELINE | tests/Contract/enum-coverage-baseline.txt | GK 契约枚举覆盖门�
 #
 # ── 表头数字（机器可核；`gatereg.py` 逐次比对 ⇒ 对不上即判红）────────────────
 #   格式：COUNT | <门禁块数> | <GATE 条数> | <BASELINE 条数>
-COUNT | 35 | 35 | 4
+COUNT | 37 | 37 | 4
