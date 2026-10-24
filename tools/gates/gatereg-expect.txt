@@ -70,6 +70,10 @@ GATE | xn_gate_ledger_refs | ledger_refs.py | GJ 台账引用体检（存量基�
 GATE | xn_gate_ledger_refs_selftest | ledger_refs.py | GJ 台账引用体检门禁判据的鉴别力护栏（含阳性对照） | W285 | 工具组
 GATE | xn_gate_scan_enums | tests/Contract/scan_enums.py | GK 契约枚举/结构体覆盖（存量基线 ＋ strict；新增漏登记判红并点名） | W300 | 工具组
 GATE | xn_gate_scan_enums_selftest | tests/Contract/scan_enums.py | GK 契约枚举覆盖门禁判据的鉴别力护栏（含阳性对照） | W300 | 工具组
+GATE | xn_gate_stubclass | gates/stubclass.py | GL 桩点三档口径（整函数未实现/分支拒绝/纯 XK 降级）的双向复算 | W501 | 工具组
+GATE | xn_gate_stubclass_selftest | gates/stubclass.py | GL 桩点三档判据的鉴别力护栏（含分支拒绝的阳性对照 ＋ 回声单列 ＋ 错误传播排除） | W501 | 工具组
+GATE | xn_gate_bench_status | gates/benchstatus.py | G04 bench 实测状态直方图（26 条 id→status 冻结清单 ＋ 双向差集 ＋ 恒等式；绿态退出码**刻意**是 1） | W501 | 工具组
+GATE | xn_gate_bench_status_selftest | gates/benchstatus.py | G04 实测状态直方图门禁判据的鉴别力护栏（合成正反例 9 组 ＋ 阳性对照） | W501 | 工具组
 #
 # ── 增量登记（W256）────────────────────────────────────────────────────────────
 #   2026-10-23（W256）：新增 **1** 条 GATE（`xn_gate_output_baseline_selftest`）
@@ -125,6 +129,50 @@ GATE | xn_gate_scan_enums_selftest | tests/Contract/scan_enums.py | GK 契约枚
 #   ⚠️ **本波的门禁仍是「无条件注册」** ⇒ **不**进 `tools/gates/gateitems-expect.txt`
 #      的条件登记 ⇒ **`gateitems-expect.txt` 无需改动**。
 #
+# ── 增量登记（W501 · D-274 编排条目 G-04）─────────────────────────────────────
+#   2026-10-24（W501）：新增 **2** 条 GATE ⇒ 门禁块清单由 **31** 条增至 **33** 条
+#   （★ **COUNT 行是机器核的全局数**：共享主树上 GL（stubclass）条目同批落地 ⇒
+#   实有块数＝**35** ⇒ COUNT 行按**当前共享树实有数**写 `35 | 35 | 4`；
+#   ★ **合波时若还有条目增减 ⇒ COUNT 行必须由负责人重核**（陈旧 ⇒ 立即判红）。
+#   BASELINE 条数不变，仍是 **4** 条。
+#   ① `xn_gate_bench_status`：**bench 实测状态直方图**门禁——把 26 个套件的
+#      **实测状态**（跑出来的，不是 `--list` 登记出来的）冻结成常驻机器检查
+#      （冻结清单 `tools/gates/benchstatus-expect.txt` ＋ **双向**逐项比对
+#      ＋ 直方图恒等式 15＋10＋1＝26 ＋ 严格 rc 恰为 1）。
+#      ⚠️ **绿态退出码刻意是 1**（不是 0）⇒ ctest 侧用
+#      `PASS_REGULAR_EXPRESSION "GATE-VERDICT: GREEN rc=1"` ＋ `SKIP_RETURN_CODE 3`
+#      承接 ⇒ **不用 `WILL_FAIL`**（它会把判红一并放行 ⇒ 假绿）。
+#   ② `xn_gate_bench_status_selftest`：上一项的**鉴别力护栏**（合成正反例：
+#      阳性 1 组 ＋ 阴性 9 组；**自造数据驱动**，不依赖真实 bench 产物）。
+#   ★ **两块都是「无条件注册」** ⇒ **不**进 `tools/gates/gateitems-expect.txt`
+#      的条件登记 ⇒ **`gateitems-expect.txt` 无需改动**。
+#   ★ **冻结清单 `tools/gates/benchstatus-expect.txt` 不在本清单的 BASELINE
+#      段**：BASELINE 段登记的是「被门禁当作『不注册』条件的文件」（基线缺失
+#      ⇒ 门禁不注册）⇒ 本清单是**无条件**注册的冻结清单，缺失时门禁以
+#      rc=3 显式 SKIPPED ⇒ 不属该语义。
+#
+# ── 增量登记（W501 · D-274 编排条目 G-01）─────────────────────────────────────
+#   2026-10-24（W501）：新增 **2** 条 GATE ⇒ 门禁块清单由 **33** 条增至 **35** 条
+#   （BASELINE 条数不变，仍是 **4** 条 ⇒ COUNT 行已同步改为 `35 | 35 | 4`）。
+#   ① `xn_gate_stubclass`：**桩点三档口径**门禁——把「整函数未实现 / 分支拒绝 /
+#      纯 XK 降级」三档**机器判定**，并与冻结清单 `tools/gates/stubclass-expect.txt`
+#      **双向**逐项比对（期望有而实际无 ⇒ 红；实际有而期望无 ⇒ 红；档位不符 ⇒ 红）
+#      ＋ 三档计数（COUNT 行）与桩点总数（STUBS 行）恒等式 ⇒ 「29 个对外入口的
+#      定性」从此**每次提交都被复算** ⇒ 「这是接线还是新原语」由**机器**判。
+#      ⚠️ **本工具有 `--root` 参数**（与 `benchgate` 相反：那个**没有** ⇒ 带上
+#        它 ⇒ argparse rc=2 ⇒ 该项恒红 ⇒ 本波已按仓内既有写法传 `--root`）。
+#      ⚠️ **冻结清单 `tools/gates/stubclass-expect.txt` 不在本清单的 BASELINE
+#        段**：BASELINE 段登记的是「被门禁当作『不注册』条件的文件」（基线缺失
+#        ⇒ 门禁不注册）⇒ 本清单是**无条件**注册的冻结清单，缺失时门禁以
+#        rc=3 显式 SKIPPED ⇒ 不属该语义。（与 G-04 的 `benchstatus-expect.txt`
+#        **同一处置**。）
+#   ② `xn_gate_stubclass_selftest`：上一项的**鉴别力护栏**（自造数据驱动，不依赖
+#      真实仓内状态）——含**阳性对照**：造一个确属「分支拒绝」的样本 ⇒ 钉住它归
+#      第 2 档而**不是**第 1 档；另含「状态转译回声（`case …NOT_IMPLEMENTED:`）
+#      单列」与「`return st;` 错误传播**不是**桩点」两条。
+#   ★ **两块都是「无条件注册」** ⇒ **不**进 `tools/gates/gateitems-expect.txt`
+#      的条件登记 ⇒ **`gateitems-expect.txt` 无需改动**。
+#
 # ── 基线文件清单（4 条；被门禁当作「不注册」条件的文件必须在此登记）──────────
 #   ★ W300 补登：GK 的存量基线 `tests/Contract/enum-coverage-baseline.txt`
 #     （**工具自举生成**，不得手写）—— 与 GK 门禁**无条件注册**并存：
@@ -137,4 +185,4 @@ BASELINE | tests/Contract/enum-coverage-baseline.txt | GK 契约枚举覆盖门�
 #
 # ── 表头数字（机器可核；`gatereg.py` 逐次比对 ⇒ 对不上即判红）────────────────
 #   格式：COUNT | <门禁块数> | <GATE 条数> | <BASELINE 条数>
-COUNT | 31 | 31 | 4
+COUNT | 35 | 35 | 4

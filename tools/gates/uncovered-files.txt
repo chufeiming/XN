@@ -122,3 +122,5 @@ UNCOVERED | tests/Contract/scan_enums.py | tests 下的 .py | lint 的 `.py` 面
 #   八道静态门禁的扫描面收 `.h`/`.cpp`/`.py`/`.cmake`/`.md(仅 txt/XN)`
 #   ⇒ `tools/` 下的 **bash 脚本**不在任何静态面内
 UNCOVERED | tools/ci/xn_ci.sh | tools 下的 .sh | 八道静态门禁的扫描面收 `.h`/`.cpp`/`.py`/`.cmake`/`.md(仅 txt/XN)` ⇒ `tools/` 下的 bash 脚本无静态检查；纳入面会立刻引爆存量违规 ⇒ 另立一轮 | W281 | 工具组
+UNCOVERED | tools/gates/stubclass-expect.txt | 门禁台账与基线 | 桩点三档口径门禁的**冻结清单**（整函数未实现 / 分支拒绝 / 纯 XK 降级的逐条定性 ＋ 三档计数）：由 `tools/gates/stubclass.py` **双向逐项比对**消费 ⇒ 清单本身不需要再被静态检查（否则自证循环） | W501 | 工具组
+UNCOVERED | tools/gates/benchstatus-expect.txt | 门禁台账与基线 | bench 套件**实测状态直方图**门禁的**冻结清单**（26 条 id→status ＋ 三档计数恒等式）：由 `tools/gates/benchstatus.py` **双向逐项比对**消费 ⇒ 清单本身不需要再被静态检查（否则自证循环） | W501 | 工具组

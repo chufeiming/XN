@@ -1,0 +1,99 @@
+# XN 桩点三档冻结清单（tools/stubclass.py 读取）
+#
+# ── 这份清单是「29 个对外入口的桩点定性」的唯一事实源 ──────────────────────
+#   背景（D-274 G-01）：仓里的「桩点」此前被**人工按字面**数出来（约 49/50 处），
+#   而这些桩点里混着三种**性质完全不同**的返回：
+#     ① 整函数未实现（整个入口就是桩）⇒ 工作量＝新写一份原语；
+#     ② 分支拒绝（入口是真实实现，只对某个参数组合显式拒绝）⇒ 工作量＝补一个分支；
+#     ③ 纯 XK 降级（本仓实现已存在，只因几何内核缺席而诚实返回未实现）
+#        ⇒ 工作量＝等 XK，**不是**新写原语。
+#   ⇒ 三者混列 ⇒ 排期估工严重失真 ⇒ 本清单把定性**冻结**下来，
+#     `tools/stubclass.py` 每次提交都**双向**复算（期望有而实际无 ⇒ 红；
+#     实际有而期望无 ⇒ 红；档位不符 ⇒ 红）⇒ 定性错 ⇒ 后面每一波估工都错 ⇒ 有牙齿。
+#
+# ── 格式（缺一即判红；一行一条，不得折行）──────────────────────────────────
+#   STUB  | <档位> | <入口符号名> | <文件:行号[,文件:行号…]>   （4 段）
+#   ECHO  | <符号名> | <文件:行号>                              （3 段）
+#   COUNT | <整函数未实现> | <分支拒绝> | <纯 XK 降级>           （4 段）
+#   STUBS | <口径A 字面> | <口径B 字面> | <真桩点>              （4 段）
+#
+#   档位取值：WHOLE（整函数未实现）／BRANCH（分支拒绝）／XKDOWN（纯 XK 降级）。
+#   ★ **行号只是导航、符号名才是锚点** ⇒ 行号漂移只**打印提示**，**不判红**；
+#     锚点（符号名 ＋ 档位）漂移 ⇒ **判红**。
+#   ★ **STUB 行的第三列是入口符号名**（公共头 `include/XN/**` 里有声明者），
+#     一个入口的多处桩点用逗号分隔列在第四列。
+#   ★ **ECHO 行登记「状态转译回声」**：`case <某层的 NOT_IMPLEMENTED>: return
+#     kHonestStub;` 这类**在转译上游未实现状态**的返回点**不是**「本入口是桩」
+#     ⇒ 不进三档、不计真桩点，但**必须显式登记**（否则它会悄悄混进桩点总数）。
+#   ★ **STUBS 行**：口径A 字面＝台账 D-273 的字面口径（`return XN_NOT_IMPLEMENTED;`
+#     ＋ `return kHonestStub;`）；口径B 字面＝再加 `return sFail(kHonestStub, …)`；
+#     真桩点＝口径A 字面**扣除状态转译回声**后的数（= 三档清单的桩点 ＋ 非入口桩点）。
+#
+# ── 三档的判据（工具的机器规则；只看源码结构，不看注释措辞）────────────────
+#   每个桩点按它在函数体里的位置定成三种位点之一：
+#     U 无条件尾部返回（不在任何运行时控制流块内）；
+#     P 落在 `#ifndef XN_HAVE_XK` 守卫内（XK 接入即实现）；
+#     R 落在 `if` / `else` / `switch` 等运行时控制流块内。
+#   入口定档：**全是 U ⇒ WHOLE**；**全是 P ⇒ XKDOWN**；**其余 ⇒ BRANCH**。
+#   ★ 该判据只读**源码**（两个预处理分支都在文件里）⇒ 在 `XN_WITH_XK=OFF`
+#     构型下同样可判「这条是纯降级」⇒ **不依赖链接期构型**。
+#
+# ── 变更登记 ────────────────────────────────────────────────────────────────
+#   2026-10-24  （W501 / D-274 G-01）初版：29 个对外入口的定性冻结；
+#     三档实测 整函数未实现 10 / 分支拒绝 11 / 纯 XK 降级 8（合计 29，
+#     与台账 D-273 的「29 个对外入口」闭合）。
+#     ⚠️ **行为变更时必须同提交重拍本清单**（例如 G-06 把 `XnOperation_Generate`
+#       从桩变成接线 ⇒ 该行必改 ⇒ 否则门禁判红）⇒ **这是门禁的牙齿，不是缺陷**。
+#
+# ── 整函数未实现（WHOLE）：桩点在无条件尾部 ⇒ 该入口所有路径都到桩 ──────────
+STUB | WHOLE | XnGeomOps_CombineContours | src/GeomPrep/GeomOps.cpp:447
+STUB | WHOLE | XnGeomOps_OffsetContour | src/GeomPrep/GeomOps.cpp:402
+STUB | WHOLE | XnOperation_Generate | src/Setup/Setup.cpp:988
+STUB | WHOLE | XnRemove_Apply | src/Sim/Remove.cpp:336
+STUB | WHOLE | XnRemove_Predict | src/Sim/Remove.cpp:289
+STUB | WHOLE | XnRemove_ResidualContour | src/Sim/Remove.cpp:369
+STUB | WHOLE | XnSim_CheckClash | src/Sim/Sim.cpp:1375
+STUB | WHOLE | XnSim_CheckGouge | src/Sim/Sim.cpp:1028
+STUB | WHOLE | XnStockQuery_Corner | src/Setup/StockQuery.cpp:1825
+STUB | WHOLE | XnStockQuery_LayerContour | src/Setup/StockQuery.cpp:2152
+#
+# ── 分支拒绝（BRANCH）：桩点条件可达 ⇒ 入口是真实实现，只拒绝某类输入 ──────
+#   运行时条件型：`parallel>1` 不留假开关／`backend==nullptr`／
+#     `type∉{BLOCK,CYLINDER}`／`region->face>=0`／`sFindImpl==null`。
+#   XK 守卫＋无条件尾部兼有型（`XnGeomOps_*` 的 P2/P3/P6/P7/P8）：
+#     该入口的读口在 XK 接入后**仍缺** ⇒ 不是「整函数桩」。
+STUB | BRANCH | XnGeomOps_AskContours | src/GeomPrep/GeomOps.cpp:350,src/GeomPrep/GeomOps.cpp:360
+STUB | BRANCH | XnGeomOps_AskFaceMetrics | src/GeomPrep/GeomOps.cpp:284,src/GeomPrep/GeomOps.cpp:307
+STUB | BRANCH | XnGeomOps_AskNearest | src/GeomPrep/GeomOps.cpp:562,src/GeomPrep/GeomOps.cpp:569
+STUB | BRANCH | XnGeomOps_ClassifyPoint | src/GeomPrep/GeomOps.cpp:521,src/GeomPrep/GeomOps.cpp:528
+STUB | BRANCH | XnGeomOps_CutByToolpath | src/GeomPrep/GeomOps.cpp:483,src/GeomPrep/GeomOps.cpp:490
+STUB | BRANCH | XnSimClash_Check | src/Sim/Clash.cpp:398
+STUB | BRANCH | XnSim_Run | src/Sim/Sim.cpp:767
+STUB | BRANCH | XnSim_RunStations | src/Sim/SimStations.cpp:141
+STUB | BRANCH | XnStockModel_Create | src/Setup/StockQuery.cpp:1224
+STUB | BRANCH | XnStockQuery_Region | src/Setup/StockQuery.cpp:1703
+STUB | BRANCH | XnStrategy_Run | src/Strategy/Strategy.cpp:997
+#
+# ── 纯 XK 降级（XKDOWN）：桩点全在 `#ifndef XN_HAVE_XK` 守卫内 ─────────────
+#   ⇒ 本仓实现已存在（XK 缺席时诚实降级），接上 XK 即实现 ⇒ **不是**新写工作量。
+STUB | XKDOWN | XnGeomOps_AskBodyBox | src/GeomPrep/GeomOps.cpp:231
+STUB | XKDOWN | XnGeomPrep_Build | src/GeomPrep/Prep.cpp:1469
+STUB | XKDOWN | XnPrep_AskTol | src/GeomPrep/Prep.cpp:1121
+STUB | XKDOWN | XnPrep_CheckStock | src/GeomPrep/Prep.cpp:1221
+STUB | XKDOWN | XnStock_AskAllowance | src/GeomPrep/Stock.cpp:728
+STUB | XKDOWN | XnStock_Build | src/GeomPrep/Stock.cpp:625
+STUB | XKDOWN | XnStock_BuildClamp | src/GeomPrep/Stock.cpp:1063
+STUB | XKDOWN | XnStock_CheckBarFit | src/GeomPrep/Stock.cpp:970
+#
+# ── 状态转译回声（ECHO）：**不是**桩点，但必须登记（否则会混进桩点总数）─────
+#   `src/GeomPrep/Prep.cpp` 的 `XnGpMapStatus` 把 XK 侧的 `XK_NOT_IMPLEMENTED`
+#   映射成本层的 `XN_NOT_IMPLEMENTED` ⇒ 它在**处理**别处的未实现状态，
+#   **不是**「本入口是桩」⇒ 不进三档、不计真桩点。
+#   ⚠️ 全仓**只此一处**返回诚实桩常量的 `case …NOT_IMPLEMENTED:`；
+#     `src/Core/Status.cpp:203` 的 `case XN_NOT_IMPLEMENTED:` 返回的是
+#     **严重级枚举**（`XN_SEV_MILD`），**不是**桩点返回 ⇒ 本就不该计数。
+ECHO | XnGpMapStatus | src/GeomPrep/Prep.cpp:268
+#
+# ── 表头数字（机器可核；`tools/stubclass.py` 逐次比对 ⇒ 对不上即判红）──────
+COUNT | 10 | 11 | 8
+STUBS | 49 | 50 | 48

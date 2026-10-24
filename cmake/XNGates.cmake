@@ -573,6 +573,108 @@ if(TEST xn_gate_scan_enums)
     set_tests_properties(xn_gate_scan_enums PROPERTIES SKIP_RETURN_CODE 3)
 endif()
 
+# ── G04 bench 实测状态直方图门禁（D-274 · 编排条目 G-04）────────────────────
+# ★ **为什么必须有**：bench 的 `Suite` 结构**没有 status 字段** ⇒ `xn_bench --list`
+#   只反映「是否登记」（26 行全 `OK`）⇒ 而**真实跑**是 10 个 `XK_PENDING` ＋
+#   1 个 `PARTIAL`（其余 15 个 `OK`）⇒ ⇒ **状态是跑出来的，不是登记出来的**
+#   ⇒ ⇒ 「一个套件悄悄从 `OK` 掉到 `PARTIAL`」在 Dev 构型下**无人发现**
+#   ⇒ ⇒ 本门禁把「实测状态」这条**此前零机器检查**的事实变成常驻判据
+#   （冻结清单 `tools/gates/benchstatus-expect.txt` ＋ 双向差集 ＋ 恒等式）。
+#
+# ★ **注册方式**：与 G6 的 `benchgate` 一样**需要 `xn_bench` 的实际输出**，
+#   但**刻意**采用**无条件注册**（`if(TARGET xn_bench)` 只决定**是否传
+#   `--bench`**）——理由：条件注册的门禁**不注册时 ctest 项数变少、但仍然全绿**
+#   （D-161 ②「门禁『不见了』比『门禁红了』更危险」）⇒ ⇒ 宁可让本项在缺 bench
+#   时**显式 SKIPPED**（工具返 rc=3 ＋ `SKIP_RETURN_CODE 3`），也不要让它
+#   **静默消失**。★ 因本块**不是条件注册块** ⇒ **不进**
+#   `tools/gates/gateitems-expect.txt` 的条件登记（那一本只登记条件块）。
+#
+# ★ **退出码刻意不同于其它门禁**：本门禁的**绿态退出码是 1**（不是 0）——
+#   判据是「bench 进程在严格模式下的退出码**恰为 1**（有套件未测成功 ⇒ 进程
+#   返 1）**且**实测状态直方图 == 冻结清单的直方图」⇒ ⇒ ctest 侧**不能**用
+#   `WILL_FAIL`（实测：它会把 rc=2 的**判红一并放行** ⇒ 假绿）⇒ ⇒ 只用
+#   `PASS_REGULAR_EXPRESSION`（实测：对「退出码非 0 **且**输出命中正则」的测试
+#   判 PASSED）＋ `SKIP_RETURN_CODE 3`（环境未就绪 ⇒ 显式 SKIPPED）。
+set(_xn_bs_args --root "${CMAKE_CURRENT_SOURCE_DIR}"
+                 --expect "${CMAKE_CURRENT_SOURCE_DIR}/tools/gates/benchstatus-expect.txt"
+                 --build-type "${CMAKE_BUILD_TYPE}")
+if(TARGET xn_bench)
+    list(APPEND _xn_bs_args --bench "$<TARGET_FILE:xn_bench>")
+else()
+    message(STATUS "XN G04：bench 目标 xn_bench 不存在 ⇒ 本门禁**无实测数据来源**"
+                   "⇒ 运行时以 rc=3 显式 SKIPPED（不是失败，也不是静默绿）")
+endif()
+xn_add_gate(
+    NAME    bench_status
+    SCRIPT  gates/benchstatus.py
+    TEST    xn_gate_bench_status
+    ARGS    ${_xn_bs_args})
+
+# ── G04 自测（鉴别力护栏）────────────────────────────────────────────────────
+# ★ 与 `contract_check` / `structfloat` / `ledger_refs` 同理：只注册主判据的话，
+#   判据一旦退化成「什么都不报」，主判据恒绿 ⇒ 门禁**假绿** ⇒ 两项缺一不可。
+# ★ 本项**不需要** bench 二进制（自测用合成正反例，在临时目录里跑）⇒
+#   **不放在**任何条件里。
+xn_add_gate(
+    NAME    bench_status_selftest
+    SCRIPT  gates/benchstatus.py
+    TEST    xn_gate_bench_status_selftest
+    ARGS    --selftest)
+
+# ★ **ctest 侧的包装**（承接本门禁**刻意**的非 0 绿态退出码）：
+#   ① `PASS_REGULAR_EXPRESSION "GATE-VERDICT: GREEN rc=1"` ⇒ 判词行命中即 PASS
+#      （实测：ctest 4.2.3 对「退出码 1 ＋ 输出命中正则」的测试判 PASSED）；
+#   ② `SKIP_RETURN_CODE 3` ⇒ 工具的 rc=3（环境/前置未就绪，如**非 release
+#      构型**）⇒ ctest 显示 **SKIPPED（非零）** ⇒ **绝不静默假绿**
+#      （纪律③：本文件 8-9 行）。
+# ⚠️ **不得**加 `WILL_FAIL`（实测：它会把 rc=2 的判红一并放行 ⇒ 假绿）。
+if(TEST xn_gate_bench_status)
+    set_tests_properties(xn_gate_bench_status PROPERTIES
+        PASS_REGULAR_EXPRESSION "GATE-VERDICT: GREEN rc=1"
+        SKIP_RETURN_CODE 3)
+endif()
+
+# ── GL 桩点三档口径门禁（D-274 G-01）────────────────────────────────────────
+# ★ **为什么必须有**：仓里的「桩点」此前是**人工按字面**数出来的（约 49/50 处），
+#   而那些桩点里混着三种**性质完全不同**的返回：
+#     ① 整函数未实现（整个入口就是桩）⇒ 工作量＝新写一份原语；
+#     ② 分支拒绝（入口是真实实现，只对某个参数组合显式拒绝）⇒ 工作量＝补一个分支；
+#     ③ 纯 XK 降级（本仓实现已存在，只因几何内核缺席而诚实返回未实现）
+#        ⇒ 工作量＝等 XK，**不是**新写原语。
+#   ⇒ 三者混列 ⇒ 排期估工**严重失真**（把 21 个真缺口当成 21 份新写工作量）
+#   ⇒ ⇒ 「这是接线还是新原语」必须由**机器**判，不能由人判。
+# ★ **判据（双向，逐项）**：与冻结清单 `tools/gates/stubclass-expect.txt`
+#   **双向逐项比对** —— 期望有而实际无 ⇒ 红；实际有而期望无 ⇒ 红；
+#   档位不符 ⇒ 红；三档计数（COUNT 行）与桩点总数（STUBS 行）不符 ⇒ 红。
+#   ⇒ 「29 个对外入口的定性」从此**每次提交都被复算**。
+# ★ **本工具有 `--root` 参数**（★ 与 `benchgate` 相反：那个**没有** `--root`，
+#   带上它 ⇒ argparse 报错 rc=2 ⇒ 该项恒红 ⇒ 见本文件第 387-389 行的记录）。
+# ★ **自测项**：与 `contract_check` / `structfloat` 同理 —— 只注册主判据的话，
+#   判据一旦退化成「什么都不报」⇒ 主判据恒绿 ⇒ 门禁**假绿** ⇒ 两项缺一不可。
+#   自测含**阳性对照**（造一个确属「分支拒绝」的样本 ⇒ 钉住它归第 2 档而非第 1 档）
+#   ＋ **状态转译回声单列**（`case …NOT_IMPLEMENTED:` 不是桩点）
+#   ＋ **错误传播排除**（`return st;` 不是桩点）。
+xn_add_gate(
+    NAME    stubclass
+    SCRIPT  gates/stubclass.py
+    TEST    xn_gate_stubclass
+    ARGS    --root "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# ★ **两档退出码的第二档（环境 / 前置未就绪）**：rc=3 ⇒ ctest 显示 SKIPPED（非零）
+#   ⇒ **绝不静默假绿**（纪律③：`cmake/XNGates.cmake:8-9`）。
+#   触发条件：冻结清单 `tools/gates/stubclass-expect.txt` 缺失（⇒ 无从比对）。
+#   另有**一道硬门禁**：`tools/gates/gatereg.py` 判据⑤核对冻结清单**存在**
+#   ⇒ 同一缺失在注册表自检那里是**硬红** ⇒ 两层互补，不会只靠 SKIP 放行。
+if(TEST xn_gate_stubclass)
+    set_tests_properties(xn_gate_stubclass PROPERTIES SKIP_RETURN_CODE 3)
+endif()
+
+xn_add_gate(
+    NAME    stubclass_selftest
+    SCRIPT  gates/stubclass.py
+    TEST    xn_gate_stubclass_selftest
+    ARGS    --selftest)
+
 # ── 汇总未落地门禁 ──────────────────────────────────────────────────────────
 get_property(_pending GLOBAL PROPERTY XN_PENDING_GATES)
 if(_pending)

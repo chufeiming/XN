@@ -46,6 +46,7 @@ add_executable(xn_tests
     Unit/TestIO.cpp
     Unit/TestProcess.cpp
     Unit/sim/TestSim.cpp
+    Unit/geomprep/TestGeomOpsCriteria.cpp
     Unit/sim/TestSimTime.cpp
 )
 

@@ -131,6 +131,10 @@ int main(int argc, char** argv)
         {"Unit", "GeomPrepHonestStub"},
         {"Unit", "GeomPrepFailureContract"},
         {"Unit", "GeomPrepDefaults"},
+        {"Unit", "GeomOpsCriteriaSelfIntersect"},
+        {"Unit", "GeomOpsCriteriaRingDepth"},
+        {"Unit", "GeomOpsCriteriaSweepCapsule"},
+        {"Unit", "GeomOpsCriteriaOnTolerance"},
         /* L7 运动合成：IR 写入契约 / 统计口径 / 进退刀构造（tests/Unit/TestMotion.cpp） */
         {"Unit", "MotionIrKindInvariant"},
         {"Unit", "MotionIrStats"},
