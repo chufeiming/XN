@@ -169,7 +169,7 @@ CI_EXIT_CODE=1
 
 | 门禁 | 注册条件 |
 |---|---|
-| `xn_gate_abi` | ABI 基线文件存在（路径由 CMake 变量派生，当前是 `docs/ABI/XN_0.4.0-abi.txt`） |
+| `xn_gate_abi` | ABI 基线文件存在（路径由 CMake 变量派生，当前是 `docs/ABI/XN_0.5.0-abi.txt`） | ★ **路径含版本号** ⇒ 版本递增时**必须同步改名基线文件** ⇒ 否则该门禁在配置期**静默不注册**（`cmake/XNGates.cmake` 的 `if(NOT EXISTS …)`）⇒ **「门禁不见了」比「门禁红了」更危险** |
 | `xn_gate_bench` | **三者同时成立**：构型为 `release` ＋ 性能基线文件存在 ＋ bench 目标已构建 |
 | `xn_gate_output_baseline` | demo 目标存在 |
 

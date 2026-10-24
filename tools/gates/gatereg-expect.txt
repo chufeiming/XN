@@ -178,7 +178,7 @@ GATE | xn_gate_bench_status_selftest | gates/benchstatus.py | G04 实测状态�
 #     （**工具自举生成**，不得手写）—— 与 GK 门禁**无条件注册**并存：
 #     门禁**仍注册**，基线缺失时以 rc=3 显式 SKIPPED；而本清单判据⑤核对文件
 #     **存在** ⇒ 同一缺失在注册表自检那里是**硬红** ⇒ 两层互补，不会只靠 SKIP 放行。
-BASELINE | docs/ABI/XN_0.4.0-abi.txt | G5 的 ABI 快照基线（改名即判红） | W240 | 工具组
+BASELINE | docs/ABI/XN_0.5.0-abi.txt | G5 的 ABI 快照基线（改名即判红） | W240 | 工具组
 BASELINE | docs/BENCH/baseline-medium.json | G6 的性能基线（改名即判红） | W240 | 工具组
 BASELINE | docs/LEDGER/ledger-refs-baseline.txt | GJ 台账引用体检门禁的存量基线（改名即判红；缺失即 rc=3 显式 SKIPPED） | W285 | 工具组
 BASELINE | tests/Contract/enum-coverage-baseline.txt | GK 契约枚举覆盖门禁的存量基线（改名即判红；缺失即 rc=3 显式 SKIPPED） | W300 | 工具组

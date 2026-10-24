@@ -3,8 +3,9 @@
 XN 是以 Mastercam / Siemens NX CAM / hyperMILL / PowerMill / RhinoCAM 为对标对象的
 **工业级 CAM 加工引擎内核**（C++20），为生产级 CAM 上层系统提供加工智能底座。
 **契约期已结束**（**公共头数 / ABI 契约条数以 `tools/abi.py` 实测为准**，复算命令：
-`python3 tools/abi.py --check --baseline docs/ABI/XN_0.4.0-abi.txt`），现处**实现期**：
-**L0–L12 全层实现已落地**（0.3.0 批次已收口：版本递增 + 基线重拍 + 门禁工具单元 + 两处行为变更显式声明）。
+`python3 tools/abi.py --check --baseline docs/ABI/XN_0.5.0-abi.txt`），现处**实现期**：
+**L0–L12 全层实现已落地**（0.5.0 批次已收口：版本递增 + 基线重拍 + 守卫/接线/契约判据三批 + 四项新门禁）。
+★ **ABI 基线路径含版本号** ⇒ 随版本递增**改名**（`docs/ABI/XN_<version>-abi.txt`）⇒ 外部脚本若硬编码旧路径**必须同步改**。
 
 > ⚠️ **已订正（2026-10-23，D-261；上句原样保留作考古线索）**：上句原文为「**契约期已结束**
 > （**63 个公共头 / 1296 条 ABI 契约**冻结并通过交叉校验），现处**实现期**：**L0–L3 已落地，

@@ -110,7 +110,7 @@ XK 未接入时（工程以 `-DXN_WITH_XK=OFF` 构建），凡**必须依赖真�
 - 段失败枚举统一 `XN_<SEG>FAULT_*` 前缀（与错误码宏**命名空间分离**，D-11）。
 - 规则撞上**合法领域概念**时**改名而非开豁免**（D-23）。
 - **不承诺不存在的符号**：头里声明的必须真有实现（幽灵 API 检查）。
-- 公共头的 ABI 快照基线：`docs/ABI/XN_0.4.0-abi.txt`（`tools/abi.py` 维护，**不手写**）。
+- 公共头的 ABI 快照基线：`docs/ABI/XN_0.5.0-abi.txt`（`tools/abi.py` 维护，**不手写**；★ **路径含版本号** ⇒ 随 `CMakeLists.txt` 的 `project(XN VERSION …)` 派生 ⇒ **版本递增必须同步改名基线文件**，否则 `cmake/XNGates.cmake` 的 `if(NOT EXISTS …)` 会让 **ABI 门禁**在配置期**静默消失**（D-161 ② 的坑）。
 
 ### 3.6 依赖方向
 
@@ -181,7 +181,7 @@ python3 tools/depscan.py
 python3 tools/plancheck.py
 python3 tools/lint.py
 python3 tools/contract_check.py
-python3 tools/abi.py --check --baseline docs/ABI/XN_0.4.0-abi.txt
+python3 tools/abi.py --check --baseline docs/ABI/XN_0.5.0-abi.txt
 ```
 
 > ⚠️ **已订正（2026-10-23，D-261）**：上句原写「门禁（**四项**必须 0 违规）」⇒ **实为五项**：
@@ -257,12 +257,12 @@ cmake --build <builddir> -j 8
 
 ---
 
-## 11. 当前阶段（2026-10-23，版本 **0.4.0**）
+## 11. 当前阶段（2026-10-25，版本 **0.5.0**）
 
 **契约期已结束**（**公共头数 / ABI 契约条数以 `tools/abi.py` 实测为准**，基线
-`docs/ABI/XN_0.4.0-abi.txt`；复算命令：`python3 tools/abi.py --check --baseline
-docs/ABI/XN_0.4.0-abi.txt`），现处**实现期**：**L0–L12 全层实现已落地**。
-0.4.0 批次已**收口**（版本递增 + 基线重拍 + 三单新增能力 + 两项新门禁 + 两处工具判据修复）。
+`docs/ABI/XN_0.5.0-abi.txt`；复算命令：`python3 tools/abi.py --check --baseline
+docs/ABI/XN_0.5.0-abi.txt`），现处**实现期**：**L0–L12 全层实现已落地**。
+0.5.0 批次已**收口**（版本递增 + 基线重拍 + 守卫批/接线批/契约判据批 + 四项新门禁）。
 
 > ⚠️ **已订正（2026-10-23，0.4.0 收口；上句原样保留作考古线索）**：上句原文为
 > 「0.3.0 批次已**收口**（版本递增 + 基线重拍 + 门禁工具单元 + 两处行为变更显式声明）」⇒
@@ -293,6 +293,17 @@ docs/ABI/XN_0.4.0-abi.txt`），现处**实现期**：**L0–L12 全层实现已
 > `XnReachProbe` / `XnMultiAxisProbeSample` / `XnMultiAxisProbeRequest` /
 > `XnMultiAxisProbeResult` / `XnMultiAxis_ProbeSample`（单②）、
 > `XnWfDispatchReq` / `XnWorkflow_Dispatch`（单③）。
+> ★ **2026-10-25（0.5.0 收口）再同步**：版本 `0.4.0` → `0.5.0`，基线重拍为
+> `docs/ABI/XN_0.5.0-abi.txt`（旧文件 `docs/ABI/XN_0.4.0-abi.txt` **已改名**），
+> 实测 **65 个公共头 / 1387 条契约**（MACRO 136 ＋ ENUM 654 ＋ STRUCT 233 ＋
+> TYPEDEF 15 ＋ FUNC 349）—— ★ **与 0.4.0 基线逐位相同**（0.5.0 是**零公共面变更**批次：
+> 本批只落地守卫/接线/契约判据与文档，**公共头一条未改**）⇒ ⇒ **契约条目增量 = 0** ⇒
+> **既有调用方不需要改一行代码**（**无破坏性变更**）。
+> ⇒ ⇒ ★ **但 ABI 基线文件仍必须重拍**（两处理由，缺一不可）：① `version:` 抬头行**随版本变**
+> （`tools/abi.py` 的版本串**从 `CMakeLists.txt` 派生** ⇒ 参与 diff ⇒ 不重拍即判红）；
+> ② ★ **基线路径含版本号**（`XN_ABI_BASELINE` ＝ `docs/ABI/XN_<version>-abi.txt`）⇒
+> 不改名 ⇒ `cmake/XNGates.cmake` 的 `if(NOT EXISTS …)` 会让 **ABI 门禁在配置期静默消失**
+> （D-161 ② 的坑）⇒ ⇒ **版本递增与基线改名必须同提交**。
 
 **换面标记（工位/换装夹）已全链贯通**：IR 枚举 → 写入门 → CL 交换格式 → 连刀/进刀**两层**
 保全 → L11 工位分段计划 → 工位程序装配 → 写出器切 G54 族 → IK 逐刀位工位号 →
