@@ -19,11 +19,19 @@
 #   file:<仓库相对路径>      ⇒ 精确匹配这一个文件
 #
 # ── 覆盖面登记（8 道静态门禁；**逐条从脚本读出**，非照抄）────────────────────
-#   ① `lint`（`tools/lint.py:249` `source_files()`）：遍历 `include` / `src` /
-#      `tests` / `tools` 四个子树，收 `.h` / `.cpp`；**`tools` 子树额外**收 `.py`。
+#   ① `lint`（`tools/lint.py:262` `source_files()`）：遍历 `include` / `src` /
+#      `tests` / `tools` **＋ `bench` / `demo`** 六个子树，收 `.h` / `.cpp`；
+#      **`tools` 子树额外**收 `.py`。
+#      ★ **W601 扩面（bench/demo）**：**只有 L003（行宽）一档**对 bench/demo 生效
+#      （`SCOPE["L003"]` 已含这两区；L001/L002/L004/L005/L010/L013 **仍不含** ⇒
+#      ⇒ **零豁免、零放宽、零判据改动**）⇒ ⇒ 扩面即「这两区从此有行宽看守」。
 #   ② `plancheck`（`tools/plancheck.py:530` `collect_sources()`）：遍历
-#      `include` / `src` / `tests` 收 `.h` / `.cpp`；**`tools` 只取顶层**
-#      （`os.listdir`，**不含** `tools/gates/` 等子目录）的 `.py`。
+#      `include` / `src` / `tests` **＋ `bench` / `demo`** 收 `.h` / `.cpp`；
+#      **`tools` 只取顶层**（`os.listdir`，**不含** `tools/gates/` 等子目录）的 `.py`。
+#      ★ **W601 扩面（bench/demo）**：两区的**盒式头字段（L007）**与**形状（L011，
+#      收尾行 ≤ 400）**开始受检 ⇒ ⇒ 存量唯一一条红（`bench/BenchMain.cpp` 盒式头
+#      收尾在第 **515** 行）由**同批先行压缩**（**515 → 389**）消解 ⇒ ⇒
+#      **没有「靠豁免求绿」的余地**。
 #   ③ `depscan`（`tools/depscan.py:682` `iter_scanned()`）：`include/XN/**` 的
 #      `.h` ＋ `src/**` 的 `.cpp/.h/.hpp/.cxx/.cc`。
 #   ④ `abi`（`tools/abi.py:168`）：下探到 `include/XN` 后收全部 `.h`。
@@ -49,8 +57,8 @@
 #      ② 门禁基线 `docs/LEDGER/ledger-refs-baseline.txt` ⇒ 已显式登记在
 #         `tools/gates/uncovered-files.txt`（基线文件本身不需要再被静态检查）。
 #
-SURFACE | lint | tools/lint.py | for sub in ("include", "src", "tests", "tools"): ;; name.endswith((".h", ".cpp")) ;; sub == "tools" and name.endswith(".py") | dir:include@.h,.cpp;dir:src@.h,.cpp;dir:tests@.h,.cpp;dir:tools@.h,.cpp,.py | G3 静态检查（命名/裸分配/异常/行长/Doxygen 覆盖率）的受检面 | W272 | 工具组
-SURFACE | plancheck | tools/plancheck.py | for sub in ("include", "src", "tests"): ;; name.endswith((".h", ".cpp")) ;; if name.endswith(".py"): | dir:include@.h,.cpp;dir:src@.h,.cpp;dir:tests@.h,.cpp;dir1:tools@.py | G4 盒式头/扇出/include 守卫的受检面 | W272 | 工具组
+SURFACE | lint | tools/lint.py | for sub in ("include", "src", "tests", "tools", "bench", "demo"): ;; name.endswith((".h", ".cpp")) ;; sub == "tools" and name.endswith(".py") | dir:include@.h,.cpp;dir:src@.h,.cpp;dir:tests@.h,.cpp;dir:tools@.h,.cpp,.py;dir:bench@.h,.cpp;dir:demo@.h,.cpp | G3 静态检查（命名/裸分配/异常/行长/Doxygen 覆盖率）的受检面；★ **bench/demo 仅 L003（行宽）一档生效**（其余规则的 SCOPE 不含这两区） | W601 | 工具组
+SURFACE | plancheck | tools/plancheck.py | for sub in ("include", "src", "tests", "bench", "demo"): ;; name.endswith((".h", ".cpp")) ;; if name.endswith(".py"): | dir:include@.h,.cpp;dir:src@.h,.cpp;dir:tests@.h,.cpp;dir:bench@.h,.cpp;dir:demo@.h,.cpp;dir1:tools@.py | G4 盒式头/扇出/include 守卫的受检面（★ **W601 起 bench/demo 纳入盒式头面**） | W601 | 工具组
 SURFACE | depscan | tools/depscan.py | inc = os.path.join(root, "include", "XN") ;; src = os.path.join(root, "src") ;; name.endswith((".cpp", ".h", ".hpp", ".cxx", ".cc")) | dir:include/XN@.h;dir:src@.cpp,.h,.hpp,.cxx,.cc | G4 依赖只向下的受检面 | W272 | 工具组
 SURFACE | abi | tools/abi.py | os.path.join(root, "include", "XN"), root ;; if not name.endswith(".h"): | dir:include/XN@.h | G5 ABI 快照冻结的受检面 | W272 | 工具组
 SURFACE | ghostapi | tools/ghostapi.py | inc = root / "include" / "XN" ;; src = root / "src" ;; inc.rglob("*.h") ;; src.rglob("*.cpp") | dir:include/XN@.h;dir:src@.cpp | 幽灵 API（公共头有声明、src 无实现）的受检面 | W272 | 工具组

@@ -129,7 +129,7 @@ except ImportError:                                  # pragma: no cover
 SCOPE = {
     "L001": ("include", "src"),
     "L002": ("include", "src", "tests", "tools"),
-    "L003": ("include", "src", "tests", "tools"),
+    "L003": ("include", "src", "tests", "tools", "bench", "demo"),
     "L004": ("include", "src"),
     "L005": ("include", "src"),          # **测试层刻意豁免**：EXPECT_THROW 等
     "L010": ("include",),                # 只对公共头（ABI 面）判 100%
@@ -260,9 +260,17 @@ def area_of(rel: str) -> str:
 
 
 def source_files(root: str) -> list[tuple[str, str]]:
-    """收集受检源文件 → [(相对路径, 内容)]。覆盖面由各规则自行裁定。"""
+    """收集受检源文件 → [(相对路径, 内容)]。覆盖面由各规则自行裁定。
+
+    ★ **G-02a（W601）扩面**：`bench/` ＋ `demo/` 纳入**收集面** ⇒ ⇒ 它们的
+      **L003（行宽）**一档开始受检（★ **仅此一档**：L001/L002/L004/L005/L010/L013
+      的 SCOPE **不含** bench/demo ⇒ **既不放宽、也不新增豁免**）。
+      ⇒ 扩面的**代价是零判据改动** ⇒ ⇒ 若将来要把别的档也扩到 bench/demo，
+      须**另立一轮**逐档评估（扩 L001/L002/L010/L013 ＝ 改名/前缀/覆盖率要求
+      ⇒ **豁免即放宽** ⇒ 不许顺手扩）。
+    """
     out: list[tuple[str, str]] = []
-    for sub in ("include", "src", "tests", "tools"):
+    for sub in ("include", "src", "tests", "tools", "bench", "demo"):
         base = os.path.join(root, sub)
         if not os.path.isdir(base):
             continue

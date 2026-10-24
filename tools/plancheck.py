@@ -532,9 +532,14 @@ def collect_sources(root: str) -> list[str]:
 
     **只检 .h 会导致 .cpp 的盒式字段大面积缺失而门禁全绿**，
     故覆盖面与规范一致地扩到全部源文件。
+
+    ★ **G-02a（W601）扩面**：`bench/` ＋ `demo/` 纳入**盒式头覆盖面**
+      ⇒ ⇒ 它们的盒式头**字段（L007）**与**形状（L011，收尾行 ≤ 400）**开始受检。
+      ⇒ ⇒ 本波**零判据改动、零豁免** ⇒ ⇒ 存量唯一一条红（L011）由**先行的盒式头
+      压缩**消解（同批落地）⇒ ⇒ **没有「靠豁免求绿」的余地**。
     """
     out: list[str] = []
-    for sub in ("include", "src", "tests"):
+    for sub in ("include", "src", "tests", "bench", "demo"):
         base = os.path.join(root, sub)
         for dirpath, dirs, files in os.walk(base):
             dirs[:] = prune_dirs(dirs, dirpath)
