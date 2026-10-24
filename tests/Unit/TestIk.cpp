@@ -1105,6 +1105,8 @@ XN_TEST(Unit, IkFkIkRoundTrip)
         XN_CHECK_EQ(nOk, nMoves);                 // A5：批量解算仍成功（不是失败）
         XN_CHECK_EQ(nBad, 0);
         XN_CHECK_EQ(nLocked, 0);
+
+        XnArena_Destroy(arena);
     }
 
     /* ══════════════════════════════════════════════════════════════════════

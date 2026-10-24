@@ -799,6 +799,8 @@ XN_TEST(Unit, StrategyRegistryAllFamilies)
             XN_CHECK_STATUS_EQ(st, kBuiltins[i].runStatus);
             XN_CHECK_TRUE(SentinelIntact(&s));
         }
+
+        XnArena_Destroy(arena);
     }
 
     /* ── W200：**分区路径**下的键查找 + 注册顺序 ──────────────────────────────
