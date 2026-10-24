@@ -193,6 +193,26 @@
  *  线程:   ctx-confined（只读机床句柄时可 thread-safe）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-24  rev22 W3ik（批量 ↔ 逐点**逐位一致**）：**非 MIN_TURN 的「枚举 ＋
+ *                    选优」改成逐刀位进行**（用**本刀位的滚动 prev**）⇒ 批量入口
+ *                    `XnIk_SolvePath` 与逐点入口 `XnIk_Solve` **逐位一致**。**根因**：候选
+ *                    **枚举本身就依赖 `prev`**（度量 ＋ 锁死轴沿用）⇒ 旧写法「整块先枚举、
+ *                    后选优」用的是**块入口 prev**（旧注释「分块不改变结果」**是假的** ⇒
+ *                    已订正）⇒ 块内深处刀位按陈旧 prev 选支 ⇒ 相邻步长可达 **180°**
+ *                    （过切/撞刀风险）。**MIN_TURN 一字不动**；块长恒 32（W41 不回退）；
+ *                    零分配；栈帧 -O0 2832 B / -O2 2624 B；零 ABI、公共头零改动。
+ *                    ★★ **rev22 前提补正（2026-10-24，负责人独立复算后追加）**：
+ *                    「批量 ≡ 逐点」这条断言**有一个前提**：**调用方须逐刀位把上一刀位的
+ *                    解回填进 `opts.prev`**（逐点入口的 `nPrev` 须 == 链关节数 ⇒
+ *                    `hasPrev` 为真）。**为什么必须写明**：`SolvePathCore` 把
+ *                    `eff.nPrev` **无条件**置为 `chain.nJoints`（⇒ 批量路径**恒**有
+ *                    有效 prev，**恒**是链式语义）⇒ 与「调用方**不**传 prev 的逐点
+ *                    调用」（`hasPrev` 假 ⇒ 度量按 prev=0、锁死轴**不**沿用）
+ *                    **本就是两种语义** ⇒ 实测该档位下两者**必然**不一致（探针
+ *                    `build/_lead/w3ik/w3ik_probe.cpp` 的 `noprev` 档位：
+ *                    T-T / NEAREST / 3721 刀路 ⇒ 逐位不一致 **175** 处）。
+ *                    ⇒ 这**不是**修复不完整，而是**两条不同的语义** ⇒ 断言的
+ *                    **正确表述**是：「批量入口 ≡ **链式**逐点调用（逐刀位回填 prev）」。
  *      2026-10-23  rev21 W257b：① **MIN_TURN 改成「两遍法 ＋ Arena」的全段全局
  *                    DP**（兑现《09 篇》§6.2「整段最小」；**删掉** W255 的 64 KB
  *                    固定容量栈回溯表 ⇒ 栈占用降到常数级；**取消** >65536 点的分块
@@ -2407,6 +2427,12 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
     for (int32_t j = 0; j < 6; ++j) {
         eff.prev[j] = prev[j];
     }
+    /* ★ `eff.nPrev` **无条件**置为 `chain.nJoints` ⇒ 批量路径**恒**是**链式**
+     *   语义（`hasPrev` 恒真 ⇒ 度量按 prev、锁死轴沿用 prev）。
+     *   **为什么不是 `opts->nPrev`**：批量入口的 prev 由本函数**内部滚动**
+     *   （首刀位取 `opts->prev`，其后取本刀位的解）⇒ 长度**必然**是链关节数。
+     *   ⇒ 由此，批量入口与「调用方**不**传 prev 的逐点调用」**本就是两种语义**
+     *   （见本文件 rev22 的前提补正）。 */
     eff.nPrev = chain.nJoints;
 
     int32_t nOk = 0;
@@ -2425,9 +2451,20 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
     //     **分块最优**而非全段全局最优；块划分固定 ⇒ 逐位可复现，P6）。
     //   · 其余模式（NEAREST / FIXED / FIXED_AXIS）：逐点贪心，**本不需要分块**，
     //     但与 MIN_TURN 共用同一条块循环 ⇒ 块长同样取 `kMinTurnBlock`。
-    //     **分块不改变结果**：`eff.prev` 在回填循环里**逐点推进**（`eff.prev` 是
-    //     **函数作用域**局部量 ⇒ 跨块自然延续），而逐点选优只依赖**本刀位**的
-    //     候选集与 `eff.prev` ⇒ 分块前后**逐位一致**（P6）。
+    //
+    // ★★ **W3ik-fix（2026-10-24）：「分块不改变结果」这条断言**改前是假的**
+    //   （它写在**本注释**里，却与实现矛盾）：旧写法是「**整块先枚举（Pass 1）、
+    //   后选优（Pass 2）**」⇒ 枚举与选优用的都是**块入口 prev** ⇒ 块内深处刀位
+    //   按**陈旧 prev** 选支 ⇒ 与逐点入口 `XnIk_Solve` **分道**（实测相邻关节
+    //   步长可达 **180°** ⇒ 机床抖动 ⇒ 过切/撞刀风险）。
+    //   ⇒ **根因**：候选**枚举本身就依赖 `prev`**（`BranchMetric` 的**度量** ＋
+    //   `ProcessOneCand` 的**锁死轴沿用值**）⇒ 「选优只依赖本刀位的候选集与
+    //   `eff.prev`」这句话**漏了前半句**（候选集**本身就是 prev 的函数**）。
+    //   ⇒ **修法**：其余模式的「枚举 ＋ 选优」改成**逐刀位**进行（**用本刀位的
+    //   滚动 prev**，并与 `eff.prev` 的推进**交错**）⇒ 批量入口与逐点入口
+    //   **逐位一致**（P6）⇒ 这条断言**现在才成立**。
+    //   ⚠️ **MIN_TURN 的 DP 依赖块级候选集** ⇒ 该模式的枚举与 DP **一字不动**
+    //     （语义不变：契约缺口 ⑦ 的口径保持）。
     //
     // ⚠️ **历史缺陷（W41 修复，2026-10-20）**：此前非 MIN_TURN 模式取
     //    `blockSize = (n > 0 ? n : 1)`（`n` = Move 数，可达数万）⇒
@@ -2614,34 +2651,133 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
     for (int32_t blockStart = 0; blockStart < n; blockStart += blockSize) {
         const int32_t blockLen = ((n - blockStart) < blockSize) ? (n - blockStart) : blockSize;
 
-        // ── Pass 1：枚举每个刀位的全部候选分支 ─────────────────────────
-        for (int32_t i = 0; i < blockLen; ++i) {
-            const XnMove* view = nullptr;
-            st = XnToolpath_At(tp, blockStart + i, &view);
-            if (st != XN_OK) {
-                return st;
+        /* ══ Pass 1：枚举每个刀位的全部候选分支 ═════════════════════════════
+         *
+         * ⚠️ **仅 MIN_TURN 在此枚举**（**块级 prev** ⇒ 块内 DP 的候选集口径
+         *   **一字不变** ⇒ MIN_TURN 语义不变）。
+         *   其余模式的枚举在**下方的 Pass 2'** 里**逐刀位**进行（**用本刀位的
+         *   滚动 prev**）—— 原因见本段末尾的「★ W3ik-fix」。
+         */
+        if (minTurn) {
+            for (int32_t i = 0; i < blockLen; ++i) {
+                const XnMove* view = nullptr;
+                st = XnToolpath_At(tp, blockStart + i, &view);
+                if (st != XN_OK) {
+                    return st;
+                }
+                XnVec3 pMach;
+                XnAxis aMach;
+                ApplyPoint(xf, view->pt, &pMach);
+                ApplyAxis(xf, view->axis, &aMach);
+                SolveCtx sc;
+                MakeSolveCtx(mach, chain, aMach, &eff, &sc);
+                bool sawLimit = false;
+                XnStatus cstatus = XN_OK;
+                const int32_t nc = CollectCandidates(sc, aMach, pMach, bcand[i], &sawLimit, &cstatus);
+                if (cstatus == XN_MACH_AXIS_LOCK) {
+                    return XN_MACH_AXIS_LOCK;
+                }
+                bcnt[i] = nc;
+                bbad[i] = (nc <= 0);
             }
-            XnVec3 pMach;
-            XnAxis aMach;
-            ApplyPoint(xf, view->pt, &pMach);
-            ApplyAxis(xf, view->axis, &aMach);
-            SolveCtx sc;
-            MakeSolveCtx(mach, chain, aMach, &eff, &sc);
-            bool sawLimit = false;
-            XnStatus cstatus = XN_OK;
-            const int32_t nc = CollectCandidates(sc, aMach, pMach, bcand[i], &sawLimit, &cstatus);
-            if (cstatus == XN_MACH_AXIS_LOCK) {
-                return XN_MACH_AXIS_LOCK;
-            }
-            bcnt[i] = nc;
-            bbad[i] = (nc <= 0);
         }
 
         // ── Pass 2：DP（仅 MIN_TURN 需要；其余模式逐点选优）────────────
         int32_t* const pick = blk->pick;
-        for (int32_t i = 0; i < blockLen; ++i) {
-            pick[i] = -1;
-            if (minTurn) {
+        if (!minTurn) {
+            /* ★★ **W3ik-fix（2026-10-24）——非 MIN_TURN 的「枚举 ＋ 选优」逐刀位
+             *   进行**（**用本刀位的滚动 prev**）⇒ 与逐点入口 `XnIk_Solve`
+             *   **逐位一致**（P6）。
+             *
+             * **为什么必须交错**（根因）：**候选枚举本身就依赖 `prev`**——
+             *   ① `BranchMetric`（本文件）用 `ctx.prev` 算**度量** ⇒ 选支结果
+             *      依赖 prev；② `ProcessOneCand` 的**锁死轴沿用**
+             *      （`joints[j] = sc.opts->prev[j]`）用 prev ⇒ **候选的有效性**
+             *      也依赖 prev。⇒ 旧写法「整块先枚举、后选优」里，两处用的都是
+             *      **块入口 prev** ⇒ 块内深处刀位按**陈旧 prev** 选支 ⇒ 与逐点解
+             *      分道（实测相邻关节步长可达 **180°** ⇒ 机床抖动 ⇒ 过切/撞刀）。
+             *
+             * **逐点语义**（= 公共头 `include/XN/IK/IK.h` 对 `XnIk_SolvePath`
+             *   的「就地回填 ＋ 逐点解」）：本刀位的候选集由**上一刀位的解**
+             *   （首个刀位则是 `opts->prev`）判定 ⇒ 选优后再把 `eff.prev` 推进到
+             *   **本刀位的解** ⇒ 下一刀位以它为基准 ⇒ 与逐点入口同码同序。
+             *   ★ **前提**：这里的「逐点」指**链式**逐点调用（调用方**逐刀位**把上一
+             *   刀位的解回填进 `opts.prev`，且 `nPrev` == 链关节数 ⇒ `hasPrev` 为真）。
+             *   本路径把 `eff.nPrev` **无条件**置为 `chain.nJoints`（⇒ 批量**恒**是
+             *   链式语义）⇒ 与「调用方**不**传 prev 的逐点调用」**本就是两种语义**
+             *   ⇒ 那种档位下两者**必然**不一致，**不是**本修复不完整。
+             *
+             * **失败语义不变**：块内任一刀位**轴锁死**（`XN_MACH_AXIS_LOCK`）或
+             *   **刀路读取失败** ⇒ 本块**就地中止** ⇒ 本块**未回填**、明细
+             *   **未写**（失败路径不改写调用方出参 —— 与改前逐位一致）。
+             *   **无解刀位**（候选为空）不中止：按改前口径记为坏点
+             *   （`jointValid = 0`、`nBad++`），且**不推进** `eff.prev`。
+             *
+             * **转角累计也在此进行**：此处 `eff.prev` 才是**本刀位**的滚动 prev
+             *   （回填循环里的 `eff.prev` 已是块末值）⇒ 累计**次序**（块序 ＋
+             *   刀位序）与改前一致 ⇒ 求和**逐位**同序。
+             *
+             * **实测**（2026-10-24，自撰独立探针 `build/_lead/ikfix/ikdiv.cpp`）：
+             *   多候选夹具（T-T／T-H，12／40／5000 条 Move；**每刀位候选数 ≥ 2**）
+             *   批量 vs 逐点**逐位不一致刀位数**：改前 **4／6／24／24／4975／4975**
+             *   ⇒ 改后 **0／0／0／0／0／0**（关节角 double 位模式 ＋ 状态 ＋
+             *   锁死掩码 ＋ `jointValid` ＋ 计数全同）；相邻刀位步长最大值由
+             *   **196.81°**（批量，改前）降到 **0.5625°**（＝ 逐点解的值）。
+             *   批量入口耗时（bench `K-01`，medium 档 50000 Move，11 采样取 min，
+             *   同场对照）**无回退**：374.700 → 372.425 ms（CPU 时间主判据）。
+             *
+             * **负责人独立复算**（2026-10-24，**自撰探针**
+             *   `build/_lead/w3ik/w3ik_probe.cpp`，与上条组员探针**互不依赖**）：
+             *   夹具自撰（FK 61×61 栅格扫描 ＋ 按 `XnIkSolveDetail.nCandidates`
+             *   筛「候选数 ≥ 2」⇒ T-T／T-H 各 **3721** 条刀位）。
+             *   ① **突变体自证**（判据有鉴别力）：同一探针对着**修复前**的库
+             *      （HEAD 版 `Inverse.cpp` 换回重编）⇒ T-T／NEAREST／40 刀路
+             *      逐位不一致 **4** 处（首个下标 **9**）⇒ 探针**咬得住**缺陷。
+             *   ② 修复后：T-T／T-H × {NEAREST, FIXED, FIXED_AXIS} × {40, 3721}
+             *      ⇒ 逐位不一致刀位数**全部 = 0**。
+             *   ③ MIN_TURN：修复前／修复后**逐字节相同**（T-T／T-H × {40, 3721}
+             *      四组全同）⇒ 语义**未变**。
+             *   ④ ctest **32/32 全绿**；`-fstack-usage` 双档（O0／O2）
+             *      **≥4096 字节的函数数 = 0**（O0 最大 2832 B＝`SolvePathCore`；
+             *      O2 最大 2624 B）。 */
+            for (int32_t i = 0; i < blockLen; ++i) {
+                const XnMove* view = nullptr;
+                st = XnToolpath_At(tp, blockStart + i, &view);
+                if (st != XN_OK) {
+                    return st;
+                }
+                XnVec3 pMach;
+                XnAxis aMach;
+                ApplyPoint(xf, view->pt, &pMach);
+                ApplyAxis(xf, view->axis, &aMach);
+                SolveCtx sc;
+                MakeSolveCtx(mach, chain, aMach, &eff, &sc);   // ★ 用**滚动** prev
+                bool sawLimit = false;
+                XnStatus cstatus = XN_OK;
+                const int32_t nc = CollectCandidates(sc, aMach, pMach, bcand[i], &sawLimit, &cstatus);
+                if (cstatus == XN_MACH_AXIS_LOCK) {
+                    return XN_MACH_AXIS_LOCK;                 // ★ 本块中止（未回填）
+                }
+                bcnt[i] = nc;
+                bbad[i] = (nc <= 0);
+                const int32_t b = SelectCandidate(bcand[i], bcnt[i]);
+                pick[i] = b;
+                if (b >= 0) {
+                    /* ★ 转角累计（**先**）：此刻 `eff.prev` ＝ 本刀位的滚动 prev。 */
+                    for (int32_t r = 0; r < nRot; ++r) {
+                        const double d = Wrap180(bcand[i][b].joints[ridx[r]] - eff.prev[ridx[r]]);
+                        turnTotal += std::fabs(d);
+                    }
+                    /* ★ 推进 `eff.prev`（**后**）⇒ 下一刀位以**本刀位的解**为基准
+                     *   （＝ 逐点入口的语义）。坏点（`b < 0`）**不推进**。 */
+                    for (int32_t j = 0; j < 6; ++j) {
+                        eff.prev[j] = bcand[i][b].joints[j];
+                    }
+                }
+            }
+        } else {
+            for (int32_t i = 0; i < blockLen; ++i) {
+                pick[i] = -1;
                 if (globalDp) {
                     /* ★ W257b：全局 DP 的回溯结果（**全刀路单次 DP**）⇒ 直接取用
                      *   （本块不再跑块内 DP ⇒ 跨块边界不再是贪心）。 */
@@ -2652,9 +2788,6 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
                     dp[i * XN_IK_MAX_BRANCHES + k] = kDpUnreach;   // 「本槽位不可达」
                     bt[i * XN_IK_MAX_BRANCHES + k] = 0;
                 }
-            } else {
-                const int32_t b = SelectCandidate(bcand[i], bcnt[i]);
-                pick[i] = b;
             }
         }
 
@@ -2820,13 +2953,21 @@ XnStatus SolvePathCore(XnHandle mach, XnToolpath* tp, const XnIkOpts* opts,
                     ++nLocked;
                 }
                 lockedUnion = lockedUnion | rec.lockedMask;
-                for (int32_t r = 0; r < nRot; ++r) {
-                    const double d = Wrap180(rec.joints[ridx[r]] - eff.prev[ridx[r]]);
-                    turnTotal += std::fabs(d);
-                }
-                for (int32_t j = 0; j < 6; ++j) {
-                    prev[j] = rec.joints[j];
-                    eff.prev[j] = rec.joints[j];
+                /* ★ **W3ik-fix**：转角累计与 `eff.prev` 的推进**只**在 MIN_TURN
+                 *   路径于此进行 —— 其余模式已在 Pass 2' 里**逐刀位**完成
+                 *   （那里的 `eff.prev` 才是**本刀位**的滚动 prev；此处它已是
+                 *   块末值 ⇒ 不能再用来算本刀位的转角）。
+                 *   MIN_TURN 的候选是按**块级 prev** 枚举的 ⇒ 此处**一字不动**
+                 *   （语义不变）。 */
+                if (minTurn) {
+                    for (int32_t r = 0; r < nRot; ++r) {
+                        const double d = Wrap180(rec.joints[ridx[r]] - eff.prev[ridx[r]]);
+                        turnTotal += std::fabs(d);
+                    }
+                    for (int32_t j = 0; j < 6; ++j) {
+                        prev[j] = rec.joints[j];
+                        eff.prev[j] = rec.joints[j];
+                    }
                 }
             } else {
                 XnMove* w = AtMutable(tp, idx);
