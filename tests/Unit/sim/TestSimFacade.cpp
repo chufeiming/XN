@@ -38,7 +38,7 @@
  *------------------------------------------------------------------------------
  *  依赖:   Framework/Assert.h、Framework/Runner.h、XN/Core/{Handle,Mem,Status,Store,
  *           Thread}.h、XN/Math/Pos.h、XN/Tool/Tool.h、XN/Machine/Machine.h、
- *           XN/Motion/Toolpath.h、XN/Sim/Sim.h、XN/Sim/Clash.h
+ *           XN/Motion/Toolpath.h、XN/Setup/Setup.h、XN/Sim/Sim.h、XN/Sim/Clash.h
  *  导出:   用例 Unit.SimClashNoBackendHonestStub、Unit.SimClashCoverageSemantics、
  *           Unit.SimClashHolderNonCutBoundary、Unit.SimClashHitSetAudit、
  *           Unit.SimClashBackendFailureContract、Unit.SimFacadeCheckClashHonestStub
@@ -49,6 +49,22 @@
  *  线程:   单线程（测试工具；实体表与分区为用例私有）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev2  ★ **夹具类目标从「永远检不到」变成「真被查询过」**
+ *                     （**零公共头改动**；断言**成对**翻转）：
+ *                     ① **根因**：夹具类目标检不到**不是**契约缺字段、**也不是**判定缺
+ *                        分支，而是**仓内没有可绑定的夹具实体** ⇒ `opts->fixture` 恒为
+ *                        0 ⇒ 引擎在目标循环里 `continue` 掉整个夹具对象 ⇒ 覆盖位
+ *                        `XN_CLASHCOV_FIXTURE` **永不置位**。
+ *                     ② **处置**：以**同分区的 `XnSetup` 实体句柄**作「**夹具在场令牌**」
+ *                        （`Clash.h` 的该槽位**本层从不解引用**，只判非空 ＋ 判分区 ⇒ ⇒
+ *                        **零公共头改动、零 ABI 重拍**；几何仍由**解析式假后端**提供）。
+ *                     ③ **断言成对**：`SimClashCoverageSemantics` 的**正向**（令牌在 ⇒
+ *                        覆盖位**置位** ＋ `nFixtureHits > 0`）与**反向**（令牌空 ⇒
+ *                        覆盖位**不置位**）**同处一案**（情形 ④）⇒ ⇒ **判据能红**
+ *                        （令牌置空 ⇒ 覆盖位回落 ＋ 查询数回落到 12 次/Move）。
+ *                        ★ **不另立新用例** ⇒ ⇒ 零改动 `tests/Framework/TestMain.cpp`
+ *                        的**声明清单**（该清单是框架的交叉校验面 ⇒ 增删用例必须
+ *                        同步它 ⇒ 本轮**不越路权**改它）。
  *      2026-10-24  rev1  初版（0.5.0 W-1 · G-05′：碰撞能力实测化 ＋ 常驻单测）——
  *                     假后端 ＋ 六个用例（诚实桩 / 覆盖披露 / 漏检边界 / 命中集合 /
  *                     后端故障契约 / 门面诚实桩守卫）
@@ -62,6 +78,7 @@
 #include "XN/Tool/Tool.h"
 #include "XN/Machine/Machine.h"
 #include "XN/Motion/Toolpath.h"
+#include "XN/Setup/Setup.h"
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Clash.h"
 
@@ -311,6 +328,23 @@ XnTestClashScene TestScene()
     return s;
 }
 
+/// **夹具命中场景**（供「夹具类目标真被查询过」的用例用）。
+///
+/// @note 与 `TestScene()` 的**唯一差别**：夹具的解析区域从「切削面之下」
+///       （z ∈ [-80,-45] ⇒ 与刃部胶囊**轴向可证分离** ⇒ 永不命中）挪到
+///       **切削面附近**（z ∈ [-10,25] ⇒ 刃部 / 刀柄胶囊**确实穿过**它）⇒ ⇒
+///       夹具类目标的**命中计数可驱动**（`nFixtureHits > 0`）。
+/// @note 材料 / 刀柄两个区域与 `TestScene()` **逐字相同** ⇒ ⇒ 既有用例的命中读数
+///       **不受影响**（本文件既有断言**逐条不变**）。
+XnTestClashScene FixtureHitScene()
+{
+    XnTestClashScene s = TestScene();
+    s.fixBotZ = -10.0;
+    s.fixTopZ = 25.0;
+    s.fixRadius = 300.0;
+    return s;
+}
+
 /// 造一条零填充的 Move（**逐字节确定**，便于逐位比对）。
 ///
 /// @param kind Move 类型
@@ -451,7 +485,7 @@ XnMachineOpts BaseClashMachineOpts()
     return o;
 }
 
-/// 实体表夹具（上下文 + 分区 + 刀具 + 机床 + 刀路）。
+/// 实体表夹具（上下文 + 分区 + 刀具 + 机床 + 刀路 ＋ **设置实体**）。
 struct XnTestClashFixture
 {
     XnContext*   ctx = nullptr;  ///< 引擎上下文
@@ -459,11 +493,12 @@ struct XnTestClashFixture
     int32_t      id = 0;         ///< 分区号
     XnHandle     tool = XN_HANDLE_NULL;  ///< 刀具句柄
     XnHandle     mach = XN_HANDLE_NULL;  ///< 机床句柄
+    XnHandle     setup = XN_HANDLE_NULL; ///< 设置实体句柄（**夹具在场令牌**的来源）
     XnArena*     arena = nullptr; ///< 内存池（刀路归属之）
     XnToolpath*  tp = nullptr;    ///< 刀路（6 条 Move：4 切削 ＋ 2 非切削）
 };
 
-/// 建立夹具：上下文 / 分区 / 刀具 / 机床 / 刀路。
+/// 建立夹具：上下文 / 分区 / 刀具 / 机床 / 刀路 ＋ 设置实体。
 ///
 /// @param f 接收夹具
 /// @return 全部就绪返回 true
@@ -487,6 +522,36 @@ bool SetupClashFixture(XnTestClashFixture* f)
     }
     const XnMachineOpts mo = BaseClashMachineOpts();
     if (XnMachine_Create(f->id, &mo, &f->mach) != XN_OK) {
+        return false;
+    }
+    /* ── 设置实体（**仓内既有实体**；零新 API）─────────────────────────────────
+     * @note **为什么用 `XnSetup` 句柄当「夹具在场令牌」**：仓内**没有独立的夹具
+     *       实体**（`XnFixture.solid` 恒为空 ⇒ 夹具几何**不在仓内**）⇒ ⇒ 夹具类
+     *       目标此前**永远检不到**。而 `Clash.h` 的 `opts->fixture` 槽位**本层从不
+     *       解引用**（只判非空 ＋ 判分区）⇒ ⇒ 以**同分区**的 `XnSetup` 句柄顶这个
+     *       槽位即可 ⇒ ⇒ **零公共头改动、零 ABI 重拍**（几何仍由**解析式假后端**
+     *       提供 ⇒ **不塞进公共头**）。
+     * @note `fixture.active = 1` 是「夹具在场」的**语义来源**（该字段**当前无消费
+     *       方**）；`fixture.solid` 仍为空 ⇒ ⇒ **不得**据此认为真实装夹已被建模。 */
+    XnSetup su;
+    memset(&su, 0, sizeof(su));
+    su.machine = f->mach;
+    su.part    = XN_HANDLE_NULL;
+    su.stock.type  = XN_STOCK_BLOCK;
+    su.stock.frame.origin = XnVec3{ 0.0, 0.0, 0.0 };
+    su.stock.frame.z      = XnAxis{ 0.0, 0.0, 1.0 };
+    su.stock.frame.x      = XnVec3{ 1.0, 0.0, 0.0 };
+    su.stock.frame.y      = XnVec3{ 0.0, 1.0, 0.0 };
+    su.stock.size  = XnVec3{ 200.0, 200.0, 50.0 };
+    su.stock.solid = XN_HANDLE_NULL;
+    su.fixture.solid = XN_HANDLE_NULL;
+    su.fixture.clearance = XnVec3{ 0.0, 0.0, 0.0 };
+    su.fixture.clampPt = -1;
+    su.fixture.active  = 1;
+    su.fixtureSetup = XN_HANDLE_NULL;
+    su.seq  = 0;
+    su.name = "G05_TEST_SETUP";
+    if (XnSetup_Create(f->id, &su, &f->setup) != XN_OK) {
         return false;
     }
     XnArenaQuota q;
@@ -556,7 +621,10 @@ XnSimClashOpts MakeClashOpts(const XnTestClashFixture& f, const XnSimClashBacken
     o.skipNoJoint = 1;
     o.clearance = 0.0;
     o.mach = f.mach;
-    o.fixture = XN_HANDLE_NULL;  // 无夹具实体 ⇒ 夹具对象**不参与**（如实不检）
+    /* ★ **默认无「夹具在场令牌」** ⇒ 夹具对象**整体不参与**（如实不检）—— 这是
+       **反向判据**的基线；**正向**用例另行注入**同分区的设置实体句柄**（`f.setup`）
+       ⇒ ⇒ 夹具类目标**真被查询过**（`XN_CLASHCOV_FIXTURE` 置位）。 */
+    o.fixture = XN_HANDLE_NULL;
     o.tool = f.tool;
     o.backend = backend;
     o.head = head;
@@ -631,9 +699,9 @@ XN_TEST(Unit, SimClashCoverageSemantics)
     be2.scene = TestScene();
     XnSimClashBackend backend2 = MakeBackend(&be2);
 
-    /* 情形 ①：**全部组件 ＋ 全部对象 ＋ 注入主轴头外形** ⇒ 四类里被检过的三类
-       （刃口 / 刃侧 / 刀柄 / 主轴头）覆盖位**必须**置位；**夹具对象没检**
-       （无夹具句柄 ⇒ 引擎整体跳过该对象）⇒ **覆盖位不得置位**。 */
+    /* 情形 ①：**全部组件 ＋ 全部对象 ＋ 注入主轴头外形 ＋ 夹具在场令牌**
+       ⇒ 刃口 / 刃侧 / 刀柄 / 主轴头 **＋ 夹具**五类覆盖位**必须**置位
+       （★ 本条即**正向**判据：令牌在场 ⇒ 夹具类目标**真被查询过**）。 */
     XnSimHeadEnv head;
     head.structSize = static_cast<int32_t>(sizeof(XnSimHeadEnv));
     head.valid = 1;
@@ -642,14 +710,16 @@ XN_TEST(Unit, SimClashCoverageSemantics)
     head.standoff = 100.0;
 
     XnSimClashOpts o1 = MakeClashOpts(f, &backend, &head, hits, 64);
+    o1.fixture = f.setup;  // ★ 同分区的设置实体句柄＝「夹具在场令牌」
     XnSimClashResult r1 = MakeClashResult();
     const XnStatus st1 = XnSimClash_Check(f.id, &o1, f.tp, &r1);
     XN_CHECK_TRUE(st1 == XN_OK || st1 == XN_SIM_CLASH_FOUND);
     XN_CHECK_TRUE((r1.coverage & XN_CLASHCOV_EDGE) != 0u);
     XN_CHECK_TRUE((r1.coverage & XN_CLASHCOV_HOLDER) != 0u);
     XN_CHECK_TRUE((r1.coverage & XN_CLASHCOV_HEAD) != 0u);
-    /* **没检的那类不得置位**：夹具对象**没检**（无夹具句柄）⇒ 覆盖位必须为 0。 */
-    XN_CHECK_TRUE((r1.coverage & XN_CLASHCOV_FIXTURE) == 0u);
+    /* ★ **正向**（rev2 翻转）：**夹具在场令牌** ⇒ 夹具类目标**确实执行过** ⇒
+       覆盖位**必须置位**（"置位 ⟺ 确实执行过"这条不变量对夹具同样成立）。 */
+    XN_CHECK_TRUE((r1.coverage & XN_CLASHCOV_FIXTURE) != 0u);
     XN_CHECK_TRUE(r1.nQueries > 0);
 
     /* 情形 ②：**不注入主轴头外形** ⇒ 主轴头**未执行** ⇒ 覆盖位**不得**置位，
@@ -661,6 +731,10 @@ XN_TEST(Unit, SimClashCoverageSemantics)
     XN_CHECK_TRUE((r2.coverage & XN_CLASHCOV_HEAD) == 0u);
     XN_CHECK_EQ(r2.skips[XN_HIT_SPINDLE_HEAD], XN_CLASHSKIP_HEAD_UNMODELED);
     XN_CHECK_TRUE((r2.coverage & XN_CLASHCOV_EDGE) != 0u);
+    /* ★ **反向**（rev2 新增）：**令牌为空** ⇒ 夹具对象**整体不参与** ⇒ 覆盖位
+       **不得置位**（"未检 ≠ 通过"；与情形 ① 的正向断言**成对** ⇒ 判据能红）。 */
+    XN_CHECK_TRUE((r2.coverage & XN_CLASHCOV_FIXTURE) == 0u);
+    XN_CHECK_EQ(r2.nFixtureHits, 0);
 
     /* 情形 ③：**只请求刃口 / 刃侧** ⇒ 刀柄与主轴头**没检** ⇒ 两个覆盖位**都不得**
        置位（**未检 ≠ 通过**）。 */
@@ -676,6 +750,58 @@ XN_TEST(Unit, SimClashCoverageSemantics)
     XN_CHECK_TRUE((r3.coverage & XN_CLASHCOV_EDGE) != 0u);
     XN_CHECK_TRUE((r3.coverage & XN_CLASHCOV_HOLDER) == 0u);
     XN_CHECK_TRUE((r3.coverage & XN_CLASHCOV_HEAD) == 0u);
+
+    /* ★ **情形 ④（rev2 新增）· 夹具类目标「真被查询过」**：
+       同一夹具、同一刀路、同一场景，**只差一个「夹具在场令牌」**跑两次
+       ⇒ ⇒ **正向**（令牌在 ⇒ 覆盖位**置位** ＋ 夹具**命中数可驱动**）与
+       **反向**（令牌空 ⇒ 覆盖位**不置位**）**同处一案** ⇒ ⇒ **判据能红**
+       （令牌置空 ⇒ 覆盖位必须回落 ⇒ 任何"覆盖位自己亮起来"的退化实现都会被抓到）。
+       @note 场景用 `FixtureHitScene()`（夹具区域挪到**切削面附近** ⇒ 刃部 / 刀柄
+             胶囊**确实穿过**它 ⇒ ⇒ 夹具命中**可驱动**）。 */
+    XnTestClashBackend be4a;
+    memset(&be4a, 0, sizeof(be4a));
+    be4a.scene = FixtureHitScene();
+    XnSimClashBackend backend4a = MakeBackend(&be4a);
+    XnTestClashBackend be4b;
+    memset(&be4b, 0, sizeof(be4b));
+    be4b.scene = FixtureHitScene();
+    XnSimClashBackend backend4b = MakeBackend(&be4b);
+
+    /* ④甲（**反向**）：**令牌为空** ⇒ 夹具对象**整体不参与** ⇒ 覆盖位**不得**
+       置位、夹具命中数**必为 0**、查询数只覆盖其余三个对象（4 × 3 × 6 Move）。 */
+    XnSimClashOpts o4a = MakeClashOpts(f, &backend4a, &head, hits, 64);
+    XN_CHECK_EQ(o4a.fixture, XN_HANDLE_NULL);
+    XnSimClashResult r4a = MakeClashResult();
+    const XnStatus st4a = XnSimClash_Check(f.id, &o4a, f.tp, &r4a);
+    XN_CHECK_TRUE(st4a == XN_OK || st4a == XN_SIM_CLASH_FOUND);
+    XN_CHECK_TRUE((r4a.coverage & XN_CLASHCOV_FIXTURE) == 0u);
+    XN_CHECK_EQ(r4a.nFixtureHits, 0);
+    XN_CHECK_EQ(r4a.nQueries, 72);   // 4 组件 × 3 对象 × 6 Move
+    XN_CHECK_EQ(r4a.nHitsTotal, 16); // 夹具对象未参与 ⇒ 命中集合与既有场景一致
+
+    /* ④乙（**正向**）：**令牌在场**（**同分区**的设置实体句柄）⇒ 夹具类目标
+       **真被查询过** ⇒ 覆盖位**置位** ＋ 夹具**命中数可驱动**。 */
+    XnSimClashOpts o4b = MakeClashOpts(f, &backend4b, &head, hits, 64);
+    o4b.fixture = f.setup;
+    XN_CHECK_TRUE(o4b.fixture != XN_HANDLE_NULL);
+    XnSimClashResult r4b = MakeClashResult();
+    const XnStatus st4b = XnSimClash_Check(f.id, &o4b, f.tp, &r4b);
+    XN_CHECK_TRUE(st4b == XN_OK || st4b == XN_SIM_CLASH_FOUND);
+    XN_CHECK_TRUE((r4b.coverage & XN_CLASHCOV_FIXTURE) != 0u);
+    XN_CHECK_TRUE(r4b.nFixtureHits > 0);
+    XN_CHECK_EQ(r4b.nFixtureHits, 12);
+    XN_CHECK_EQ(r4b.nQueries, 96);   // 4 组件 × 4 对象 × 6 Move
+    /* ★ **鉴别力**：两次跑**只差一个令牌** ⇒ 查询数**恰好多出**夹具目标的
+       4 组件 × 6 Move ＝ **24** 次 ⇒ ⇒ 夹具类目标**确实被查询过**
+       （不是"覆盖位自己亮起来"）。 */
+    XN_CHECK_EQ(r4b.nQueries - r4a.nQueries, 24);
+    /* 分类计数自洽：按**部位**的三项之和 ＝ 命中总数（`nFixtureHits` 是按**对象**
+       的**旁路**计数，**不**参与该和——每条命中仍**恰有一个**部位）。 */
+    XN_CHECK_EQ(r4b.nEdgeHits + r4b.nHolderHits + r4b.nHeadHits, r4b.nHitsTotal);
+    XN_CHECK_EQ(r4b.nHitsTotal, 28);  // 16（其余三个对象）＋ 12（夹具对象）
+    /* 命中记录**未被截断** ⇒ 写出的条数 ＝ 总数（容量 64 ≥ 28）。 */
+    XN_CHECK_EQ(r4b.nHits, r4b.nHitsTotal);
+    XN_CHECK_EQ(r4b.truncated, 0);
 
     TeardownClashFixture(&f);
 }
