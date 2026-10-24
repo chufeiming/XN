@@ -25,12 +25,14 @@
 # ── 条件注册块清单（3 条；与 `cmake/XNGates.cmake` 的 `if(...)` 块一一对应）──
 #
 #   ① `abi`：`if(NOT EXISTS "${XN_ABI_BASELINE}")` 的 **else 分支** ⇒ 注册条件
-#      是「ABI 基线**存在**」⇒ 原子式 `baseline:docs/ABI/XN_0.4.0-abi.txt`。
+#      是「ABI 基线**存在**」⇒ 原子式 `baseline:docs/ABI/XN_0.5.0-abi.txt`。
+#      ★ **基线路径含版本号** ⇒ 随版本递增**改名** ⇒ 本行**必须同批同步**
+#      （否则本门禁判「条件登记与 CMake 源条件脱节」⇒ 硬红）。
 #   ② `benchgate`：`if(XN_BUILD_TYPE_LOWER STREQUAL "release" AND
 #      EXISTS "${XN_BENCH_BASELINE}" AND TARGET xn_bench)` ⇒ **三者同时成立**
 #      才注册 ⇒ 三个原子式。
 #   ③ `output_baseline`：`if(TARGET xn_demo)` ⇒ demo 目标存在才注册。
 #
-COND | xn_gate_abi | baseline:docs/ABI/XN_0.4.0-abi.txt | G5：ABI 基线存在才注册（源：`if(NOT EXISTS "${XN_ABI_BASELINE}")` 的 else 分支） | W272 | 工具组
+COND | xn_gate_abi | baseline:docs/ABI/XN_0.5.0-abi.txt | G5：ABI 基线存在才注册（源：`if(NOT EXISTS "${XN_ABI_BASELINE}")` 的 else 分支） | W272 | 工具组
 COND | xn_gate_bench | build_type:release,target:xn_bench,baseline:docs/BENCH/baseline-medium.json | G6：release 构型 ＋ 性能基线存在 ＋ bench 目标存在，三者同时成立才注册 | W272 | 工具组
 COND | xn_gate_output_baseline | target:xn_demo | GF：demo 目标存在才注册 | W272 | 工具组
