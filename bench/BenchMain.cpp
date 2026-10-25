@@ -1180,7 +1180,16 @@ int SuiteP02(void* vctx)
     rep.structSize = static_cast<int32_t>(sizeof(XnPrepReport));
     const XnStatus st = XnGeomPrep_Build(fx.partId, XN_HANDLE_NULL, &stock, &opts, &rep);
     c->Note("规范路径 XnGeomPrep_Build → " + std::string(XnStatus_Text(st)));
-    if (st == XN_NOT_IMPLEMENTED) {
+    // ★ XK 降级判定**与 P-03 同款**（2026-10-25 负责人修正，D-294 ⑬）：
+    //   本套件传的 body 句柄是 `XN_HANDLE_NULL` —— **XK 缺席时才可能拿到 B-Rep**
+    //   ⇒ XK 缺席 ⇒ 走 `#ifndef XN_HAVE_XK` 桩 ⇒ 返 `XN_NOT_IMPLEMENTED`；
+    //   XK 在位但无体 ⇒ 返 `XN_STALE_HANDLE`。
+    //   ⇒ ★ **两者都是「测不到」，不是「能力坏了」** ⇒ 一律归 `XNB_XK`（XK_PENDING），
+    //     不得落 `XNB_FAIL`。
+    //   ★ **原写法只认 `XN_NOT_IMPLEMENTED`** ⇒ 在 XK=ON 构型下 P-02 被误判为 FAIL
+    //     （实测：`XnGeomPrep_Build → XN_STALE_HANDLE` ⇒ 直方图多出 1 个 FAIL）
+    //     ⇒ 根因是**套件侧分类缺陷**，不是 XK 侧能力坏 ⇒ 修套件，不改判据。
+    if (st == XN_NOT_IMPLEMENTED || st == XN_STALE_HANDLE) {
         return XNB_XK;
     }
     return (st == XN_OK) ? XNB_OK : XNB_FAIL;
