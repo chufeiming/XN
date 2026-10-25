@@ -25,7 +25,6 @@ LEDGER | REF_MISSING_FILE | Repair.h:151 | 存量基线（工具自举生成） 
 LEDGER | REF_MISSING_FILE | XK/include/XK/Repair/Repair.h:142 | 存量基线（工具自举生成） | W285 | 工具组
 LEDGER | REF_MISSING_FILE | XK/src/Repair/Clean/Sew.cpp:16 | 存量基线（工具自举生成） | W285 | 工具组
 LEDGER | REF_PATH_MISMATCH | XK/src/Topo/Store/Store.cpp:343 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_OUT_OF_RANGE | Sim.cpp:1504 | 存量基线（工具自举生成） | W285 | 工具组
 LEDGER | REF_PATH_MISMATCH | Sim/Time.h:233 | 存量基线（工具自举生成） | W285 | 工具组
 LEDGER | REF_PATH_MISMATCH | Sim/Time.cpp:97 | 存量基线（工具自举生成） | W285 | 工具组
 LEDGER | REF_OUT_OF_RANGE | src/Sim/Sim.cpp:1669 | 存量基线（工具自举生成） | W285 | 工具组

@@ -169,7 +169,7 @@ CI_EXIT_CODE=1
 
 | 门禁 | 注册条件 |
 |---|---|
-| `xn_gate_abi` | ABI 基线文件存在（路径由 CMake 变量派生，当前是 `docs/ABI/XN_0.5.0-abi.txt`） | ★ **路径含版本号** ⇒ 版本递增时**必须同步改名基线文件** ⇒ 否则该门禁在配置期**静默不注册**（`cmake/XNGates.cmake` 的 `if(NOT EXISTS …)`）⇒ **「门禁不见了」比「门禁红了」更危险** |
+| `xn_gate_abi` | ABI 基线文件存在（路径由 CMake 变量派生，当前是 `docs/ABI/XN_0.6.0-abi.txt`） | ★ **路径含版本号** ⇒ 版本递增时**必须同步改名基线文件** ⇒ 否则该门禁在配置期**静默不注册**（`cmake/XNGates.cmake` 的 `if(NOT EXISTS …)`）⇒ **「门禁不见了」比「门禁红了」更危险** |
 | `xn_gate_bench` | **三者同时成立**：构型为 `release` ＋ 性能基线文件存在 ＋ bench 目标已构建 |
 | `xn_gate_output_baseline` | demo 目标存在 |
 
@@ -230,7 +230,7 @@ CI_EXIT_CODE=1
 | `xn_gate_gatereg` | **门禁注册表**自检：注册块与冻结清单双向逐项比对 | 有门禁被悄悄删掉/改名，或有未登记的门禁 | `python3 tools/gates/gatereg.py --root .` |
 | `xn_gate_gateitems` | **本次构型**的 ctest 项核对（构型级） | 条件注册的门禁在本次构型下**静默消失**了 | `python3 tools/gates/gateitems.py --root . --build-dir <build>` |
 | `xn_gate_gateitems_selftest` | 上一项的鉴别力护栏 | 判据退化 | `python3 tools/gates/gateitems.py --selftest` |
-| `xn_gate_abi` | **ABI 快照冻结**：公共头契约零漂移（条件注册：基线存在） | 公共头改了但基线没重拍 ⇒ 契约发生了**未登记**的变更 | `python3 tools/abi.py --check --baseline docs/ABI/XN_0.5.0-abi.txt --root include/XN` |
+| `xn_gate_abi` | **ABI 快照冻结**：公共头契约零漂移（条件注册：基线存在） | 公共头改了但基线没重拍 ⇒ 契约发生了**未登记**的变更 | `python3 tools/abi.py --check --baseline docs/ABI/XN_0.6.0-abi.txt --root include/XN` |
 | `xn_gate_abi_selftest` | 上一项的鉴别力护栏 | 判据退化 | `python3 tools/abi.py --selftest --root include/XN` |
 
 ### 5.3 产物类

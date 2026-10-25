@@ -294,7 +294,7 @@ XN 真正需要的量只有 `XkMeshStats` 这 12 个字段中的 4 个（`area` 
 
 **XN 侧的 ABI 门禁为什么依赖这条**：
 
-1. **XN 侧是同一对门禁、同一套纪律**：`XN/tools/abi.py`（G5，基线 `docs/ABI/XN_0.5.0-abi.txt`）锁
+1. **XN 侧是同一对门禁、同一套纪律**：`XN/tools/abi.py`（G5，基线 `docs/ABI/XN_0.6.0-abi.txt`）锁
    「头里写了什么」，`XN/tools/ghostapi.py` 锁「声明了有没有实现」；
    `XN/tools/abi.py:31-32` 明确写「本工具只锁『头里写了什么』，从不看实现长什么样；
    『声明了但无实现』（幽灵 API）归 ghostapi.py。两者方向相反，不可互相替代」。

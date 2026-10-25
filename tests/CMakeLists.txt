@@ -49,6 +49,7 @@ add_executable(xn_tests
     Unit/geomprep/TestGeomOpsCriteria.cpp
     Unit/sim/TestSimTime.cpp
     Unit/sim/TestSimFacade.cpp
+    Unit/sim/TestSimClashFacade.cpp      # ← 新增这一行
 )
 
 # ── 2.1 bench harness 常驻回归（0.5.0 W-1 · G-03）─────────────────────────

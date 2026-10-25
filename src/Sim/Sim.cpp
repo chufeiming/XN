@@ -191,7 +191,7 @@
  *  依赖:   core/status、core/handle、math/pos、tool/tool、machine/machine、
  *           motion/toolpath、setup/setup、setup/stockquery、sim/sim、sim/remove、
  *           sim/clash
- *  导出:   XnSim_Run、XnSim_CheckGouge、XnSim_CheckGougeEx、
+ *  导出:   XnSim_Run、XnSim_RunClash、XnSim_CheckGouge、XnSim_CheckGougeEx、
  *          XnSim_CheckGougeStations、XnSim_CheckClash
  *          （`XnSim_RunStations` ⇒ **已拆到 `src/Sim/SimStations.cpp`**，W231）
  *  不变量: 成功路径下出参被完整写入；失败路径不改写调用方出参（`rep->fault`
@@ -207,6 +207,16 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev20 **Q-04b：门面级碰撞入口 `XnSim_RunClash` 接线**（追加式：
+ *                    新请求结构体 `XnSimClashReq` ＋ 新入口；**既有结构体与既有
+ *                    入口一个字段未动**）。**碰撞的缺省表抽到层内内部头
+ *                    `src/Sim/SimFacade.h`（`sClashDefaultOpts`）⇒ 直调入口
+ *                    `XnSimClash_Check` 与门面**共用一份** ⇒ **两份真相不可能
+ *                    发生**（R4）。**门面编排核**（阶段 A 时间轴 → B 残料 →
+ *                    C 过切 → D 碰撞）抽成内部函数 `sRunFacade` ⇒ 旧入口
+ *                    `XnSim_Run` ＝ `sRunFacade(..., clash = nullptr)` ⇒ 阶段 D
+ *                    仍走既有"如实跳过"分支 ⇒ **旧入口行为逐字段不变**。碰撞
+ *                    判定**委派** `XnSimClash_Check` ⇒ **零算法复制**。
  *      2026-10-22  rev19 **W231：把门面级多工位入口 `XnSim_RunStations` 拆到独立 TU
  *                    `src/Sim/SimStations.cpp`**（性能债 **K-06** 的主修法；**公共头
  *                    零改动 ⇒ 零 ABI**）。**成因**（W226 已用确定性计数器双向证明）：
@@ -704,6 +714,35 @@ XnStatus sRunGougeStock(const XnToolpath* tp, const XnVec3& bbMin, const XnVec3&
 
 }  // namespace
 
+/* ═══════════════════════════════════════════════════════════════════════════
+ * 门面编排核（Q-04b）：阶段 A→B→C→D 的**唯一**实现
+ * ═══════════════════════════════════════════════════════════════════════════
+ *
+ * **为什么要抽出来**：`XnSim_Run`（旧入口）与 `XnSim_RunClash`（门面级碰撞入口）
+ * 走的是**同一串阶段**（时间轴 → 残料 → 过切 → 碰撞）⇒ 抽成**一个**内部核
+ * ⇒ 两个入口**不可能**分叉（同款纪律：`src/Sim/SimFacade.h` / `SegmentLength.h`）。
+ * **旧入口 `XnSim_Run` 的行为因此逐字段不变**（`clash == nullptr` ⇒ 阶段 D 仍走
+ * 既有"如实跳过"分支 ⇒ 报告逐字节相同）。
+ */
+
+/// 阶段 D（碰撞）的接线描述（**内部形态**；不进公共 ABI）。
+struct XnFacadeClashStage
+{
+    const XnSimClashBackend* backend;  ///< 几何后端（**必填**；空 ⇒ 一项都检不了）
+    const XnSimHeadEnv* head;          ///< 主轴头外形（可空 ⇒ 主轴头**未检**）
+    XnSimHit* hits;                    ///< 命中缓冲（**由调用方预分配**）
+    int32_t capHits;                   ///< 命中缓冲容量（条）
+    XnSimClashResult* out;             ///< 碰撞段结果（可空 = 只取汇总）
+};
+
+/// 门面编排核（**内部**）：阶段 A（时间轴）→ B（残料）→ C（过切）→ D（碰撞）。
+///
+/// @param clash 阶段 D 的接线描述（**可空 = 阶段 D 未执行** ⇒ 旧入口路径）
+/// @return `XN_OK`；阶段 D 检出碰撞时**原样上抛** `XN_SIM_CLASH_FOUND`
+static XnStatus sRunFacade(int32_t part, XnHandle op, const XnToolpath* tp, XnHandle mach,
+                           const XnSimOpts* opts, XnStockModel* stock, XnSimReport* rep,
+                           XnFacadeClashStage* clash);
+
 /**
  * @brief 对一条刀路执行完整仿真（材料去除 + 过切 + 碰撞）。[STABLE]
  * @param[in]     part  所属分区号。
@@ -745,6 +784,20 @@ XnStatus sRunGougeStock(const XnToolpath* tp, const XnVec3& bbMin, const XnVec3&
 XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
                    XnHandle mach, const XnSimOpts* opts, XnStockModel* stock,
                    XnSimReport* rep)
+{
+    /* ★ **旧入口＝编排核的"阶段 D 未接线"形态**（Q-04b）：`clash == nullptr`
+       ⇒ 碰撞段仍走既有的"如实跳过"分支 ⇒ **本入口的行为逐字段不变**
+       （报告逐字节相同）。 */
+    return sRunFacade(part, op, tp, mach, opts, stock, rep, nullptr);
+}
+
+/// 门面编排核（**内部**）：阶段 A（时间轴）→ B（残料）→ C（过切）→ D（碰撞）。
+///
+/// @param clash 阶段 D 的接线描述（**可空 = 阶段 D 未执行** ⇒ 旧入口路径）
+/// @return `XN_OK`；阶段 D 检出碰撞时**原样上抛** `XN_SIM_CLASH_FOUND`
+static XnStatus sRunFacade(int32_t part, XnHandle op, const XnToolpath* tp, XnHandle mach,
+                           const XnSimOpts* opts, XnStockModel* stock, XnSimReport* rep,
+                           XnFacadeClashStage* clash)
 {
     if (rep == nullptr) {
         return XN_BAD_PARAM;
@@ -953,17 +1006,67 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
         // `XN_SIM_OTHER`（不完整）⇒ 调用方据此知道这份报告不可作最终依据。
     }
 
-    // ── 阶段 D：碰撞检测（门面级无几何后端注入点 ⇒ 未执行，如实披露）──────
+    // ── 阶段 D：碰撞检测 ──────────────────────────────────────────────────
     //
-    // 真实实现见 `XnSimClash_Check`（`Clash.cpp`，带注入后端时可真实执行）。
-    // 此处按 D-18 计入 `nSkipped` 并**不置**对应覆盖位。
+    // **旧入口**（`clash == nullptr`）：门面级无几何后端注入点 ⇒ 未执行 ⇒ 按
+    // D-18 计入 `nSkipped` 并**不置**对应覆盖位（**如实跳过**，行为不变）。
+    //
+    // **门面级碰撞入口**（`clash != nullptr`）：**委派** `XnSimClash_Check`
+    // （`Clash.cpp`：**本层唯一的碰撞算法**）⇒ 门面**零算法复制**（不重写
+    // 求交 / 摆位 / 组件分解的任何一行）。
     int32_t nSkipped = 0;
     nSkipped += 1;  // 材料去除（网格体素推进）：XK 未接入
     nSkipped += 1;  // 过切检测（扫掠体 vs 工件成品面）：XK 未接入
-    // 刀柄/主轴头碰撞检查：**只在被请求时**才计入"因能力缺失而未执行"——
-    // `checkHolder` 关闭 ⇒ 该检查不在请求集内 ⇒ 不计入（否则用户关了检查却
-    // 仍被告知"报告不完整"，那是**误披露**）。
-    if (opts == nullptr || opts->checkHolder != 0) {
+    int32_t nClashHits = 0;        // 碰撞命中数（刀柄 + 主轴头）
+    uint32_t clashCoverage = 0;    // 碰撞段的覆盖位（**只置位确实执行过的**）
+    int32_t nClashSkipItems = 0;   // 碰撞段如实披露的跳过项数
+    bool clashTruncated = false;   // 碰撞段命中被截断
+    XnStatus clashStatus = XN_OK;  // 阶段 D 的返回码（**原样上抛**）
+    if (clash != nullptr) {
+        // ── 装配碰撞选项（**缺省表单一来源**：`sClashDefaultOpts`）──────────
+        XnSimClashOpts co = {};
+        xn_sim_facade::sClashDefaultOpts(&co);
+        co.mach = mach;
+        co.tool = opTool;             // 刀具**从工序上下文**取（与过切段同一来源）
+        co.backend = clash->backend;
+        co.head = clash->head;
+        co.hits = clash->hits;
+        co.capHits = clash->capHits;
+        // ── 委派判定（结果先落**内部临时对象** ⇒ 失败路径不写调用方出参）──
+        XnSimClashResult cres = {};
+        cres.structSize = static_cast<int32_t>(sizeof(XnSimClashResult));
+        const XnStatus stClash = XnSimClash_Check(part, &co, tp, &cres);
+        if (stClash != XN_OK && stClash != XN_SIM_CLASH_FOUND) {
+            if (stClash == XN_SIM_FAULT) {
+                // 失败**原因出参**（契约的一部分；与 `XnSim_Run` 的空刀路同款）
+                rep->fault = cres.fault;
+            }
+            // 其余（参数非法 / 句柄悬空）：**原样上抛**，调用方出参不动
+            return stClash;
+        }
+        // ── 落账（**成功之后**才写调用方出参 ⇒ 失败路径 `clashRes` 未改写）──
+        if (clash->out != nullptr) {
+            *clash->out = cres;
+        }
+        clashStatus = stClash;
+        clashCoverage = cres.coverage;
+        /* `XnSimReport.nClash` 的字段契约是"**碰撞命中数（刀柄 + 主轴头）**"
+           ⇒ 刃口 / 刃侧的碰撞命中**不进** `nClash`（它们在 `clashRes->nEdgeHits`
+           与命中缓冲里**如实披露**，不冒充"碰撞"）。 */
+        nClashHits = cres.nHolderHits + cres.nHeadHits;
+        for (int32_t k = 0; k < 4; ++k) {
+            if (cres.skips[k] != XN_CLASHSKIP_NONE) {
+                nClashSkipItems += 1;  // 逐项如实披露（"没检"必须能说清为什么）
+            }
+        }
+        clashTruncated = (cres.truncated != 0);
+        // 碰撞段**确实执行过** ⇒ 不再计"碰撞未执行"那一条 ⇒ 改计它**自己**的
+        // 跳过项（"没检"必须能说清为什么没检）。
+        nSkipped += nClashSkipItems;
+    } else if (opts == nullptr || opts->checkHolder != 0) {
+        // 刀柄/主轴头碰撞检查：**只在被请求时**才计入"因能力缺失而未执行"——
+        // `checkHolder` 关闭 ⇒ 该检查不在请求集内 ⇒ 不计入（否则用户关了检查却
+        // 仍被告知"报告不完整"，那是**误披露**）。
         nSkipped += 1;  // 碰撞检测（几何后端）：门面无注入点
     }
     // **多工位**（IR 含 `XN_LINK_STATION` 标记）且"高度场可判"那一类**确实执行
@@ -981,17 +1084,18 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
     rep->totalTimeSec = tl.totalTimeSec;
     rep->nSpeedCapped = tl.nSpeedCapped;
     rep->nSkipped = nSkipped;
-    rep->coverage = coverage;   // **只置位确实执行过的检查**（D-18）
-    rep->nHits = nHitRecords;
+    rep->coverage = coverage | clashCoverage;  // **只置位确实执行过的检查**（D-18）
     rep->nGouge = nGougeHits;
+    rep->nClash = nClashHits;                 // 碰撞命中数（刀柄 + 主轴头）
+    rep->nHits = nHitRecords + nClashHits;    // 命中总数 = 过切命中 + 碰撞命中
     rep->maxGouge = maxGouge;
     rep->fault = XN_SIM_OTHER;  // 部分未执行：报告不完整，不可作最终依据
-    if (gougeTruncated) {
+    if (gougeTruncated || clashTruncated) {
         // 命中清单**截断** ⇒ 结果不完整（`Clash.cpp` / `Report.cpp` 同款口径：
         // **返回码仍是成功**）⇒ 故障分类取更具体的 `XN_SIM_MEMORY`。
         rep->fault = XN_SIM_MEMORY;
     }
-    return XN_OK;
+    return clashStatus;
 }
 
 
@@ -1373,4 +1477,100 @@ XnStatus XnSim_CheckClash(int32_t part, XnHandle mach, const XnToolpath* tp,
     (void)hits;
     (void)nHits;
     return XN_NOT_IMPLEMENTED;
+}
+
+/**
+ * @brief 门面级碰撞检测（刀柄 / 主轴头 / 夹具）。[EVOLVING]
+ * @param[in,out] req 请求（`structSize` 必须为 `sizeof(XnSimClashReq)`）。
+ * @return XnStatus 成功返回 `XN_OK`（**含检出碰撞**：检测成功才是成功）。
+ * @retval XN_OK 执行完成且**未检出**碰撞（过切仍只写 `rep->nGouge`，**不改码**）。
+ * @retval XN_SIM_CLASH_FOUND 检出刀柄 / 主轴头碰撞（**原样上抛**委派入口的同款码）。
+ * @retval XN_SIM_FAULT 执行失败（原因见 `rep->fault`）。
+ * @retval XN_BAD_PARAM 参数非法、`structSize` 不符、`rep` 为空或句柄跨区。
+ * @retval XN_WRONG_PARTITION `op` / `mach` 属其它分区。
+ * @retval XN_STALE_HANDLE 句柄悬空（**原样传播**，不归一为 `XN_BAD_PARAM`）。
+ * @retval XN_NOT_IMPLEMENTED **无几何后端**或请求了并行档。
+ * @note **两段式失败契约**：① **前置检查**（本入口自己做；判据全部置于任何
+ *       落笔之前 ⇒ 失败路径 `rep` **逐字节未改写**）；② **判定结果**（委派
+ *       `XnSimClash_Check` ⇒ 命中写入 `clashHits`、覆盖位置位、`rep` 落账）。
+ * @note **失败路径零改写调用方出参**：碰撞段结果先落**内部临时对象**，
+ *       **成功之后**才拷给 `clashRes` ⇒ 前置检查失败时 `clashRes` 亦未被改写。
+ * @note **算法唯一**：碰撞判定**委派** `XnSimClash_Check` ⇒ 门面**不复制**任何
+ *       求交 / 摆位 / 组件分解逻辑；碰撞的缺省表与直调入口**共用一份**
+ *       （`xn_sim_facade::sClashDefaultOpts`）⇒ **两份真相不可能发生**。
+ * @note **检出碰撞不是错误码**：走 `rep->nClash` 与覆盖位披露，**不走**
+ *       `XN_SIM_FAULT`（全局铁律）。
+ * @note **覆盖披露上到门面**（D-18）：`rep->coverage` **被置位 ⟺ 该检查确实
+ *       执行过**；未置位即"未检"，**不得**读作"检过且没问题"。碰撞段的逐组件
+ *       跳过原因见 `clashRes->skips[]`（下标 = `XnSimHitKind` 取值）。
+ */
+XnStatus XnSim_RunClash(XnSimClashReq* req)
+{
+    // ══ 第一段：前置检查（**零落笔** ⇒ `rep` 逐字节未改写）══════════════════
+    if (req == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (req->structSize != static_cast<int32_t>(sizeof(XnSimClashReq))) {
+        return XN_BAD_PARAM;
+    }
+    if (req->rep == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (req->rep->structSize != static_cast<int32_t>(sizeof(XnSimReport))) {
+        return XN_BAD_PARAM;
+    }
+    if (req->tp == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (req->part < 0) {
+        return XN_BAD_PARAM;
+    }
+    /* **能力缺失 ≠ 参数错误**：无几何后端 ⇒ 本层一项都检不了 ⇒ 诚实报
+       `XN_NOT_IMPLEMENTED`（返回 `XN_OK` 等于宣告"检过且干净" ⇒ **假绿**）。
+       口径与 `src/Sim/Clash.cpp` 的"无后端"分支**同款**。 */
+    if (req->backend == nullptr || req->backend->query == nullptr) {
+        return XN_NOT_IMPLEMENTED;
+    }
+    const XnSimOpts* opts = req->opts;
+    // ── 并行档位：本门面**只有串行档** ⇒ 请求并行档时**显式拒绝**（同 `XnSim_Run`）
+    if (opts != nullptr && opts->parallel > 1) {
+        return XN_NOT_IMPLEMENTED;
+    }
+    if (opts != nullptr && opts->voxel < 0) {
+        return XN_BAD_PARAM;   // 非法分辨率（负值）：在动手之前就拒
+    }
+    if (opts != nullptr && !std::isfinite(opts->feedOverride)) {
+        return XN_BAD_PARAM;   // 非有限倍率：在动手之前就拒（`rep` 不动）
+    }
+    if (req->op != XN_HANDLE_NULL && XN_HANDLE_PARTITION(req->op) != req->part) {
+        return XN_WRONG_PARTITION;
+    }
+    if (req->mach != XN_HANDLE_NULL && XN_HANDLE_PARTITION(req->mach) != req->part) {
+        return XN_WRONG_PARTITION;
+    }
+    // ── 命中缓冲与容量**互斥自洽**（同 `Clash.cpp` 的同款口径）────────────────
+    if (req->clashCapHits < 0) {
+        return XN_BAD_PARAM;
+    }
+    if (req->clashHits == nullptr && req->clashCapHits > 0) {
+        return XN_BAD_PARAM;   // 容量非零却无缓冲：自相矛盾
+    }
+    if (req->clashHits != nullptr && req->clashCapHits <= 0) {
+        return XN_BAD_PARAM;   // 有缓冲却无容量：截断语义无法判定
+    }
+    // 门面自身的命中缓冲（**过切段**）同样要自洽
+    const XnStatus stHits = xn_sim_facade::sCheckHitsBuffer(opts);
+    if (stHits != XN_OK) {
+        return stHits;
+    }
+
+    // ══ 第二段：判定（**委派**编排核的阶段 D）══════════════════════════════
+    XnFacadeClashStage stage;
+    stage.backend = req->backend;
+    stage.head = req->head;
+    stage.hits = req->clashHits;
+    stage.capHits = req->clashCapHits;
+    stage.out = req->clashRes;
+    return sRunFacade(req->part, req->op, req->tp, req->mach, opts, req->stock, req->rep,
+                       &stage);
 }

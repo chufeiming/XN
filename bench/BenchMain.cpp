@@ -2,14 +2,14 @@
  *  XN — 工业级 CAM 加工引擎
  *------------------------------------------------------------------------------
  *  文件:   BenchMain.cpp
- *  模块:   bench（G6 性能门禁）/ suites（26 个黄金基准套件的实现）
- *  职责:   26 个基准套件的真实实现——每个都调用引擎公共 API 并测量其耗时
+ *  模块:   bench（G6 性能门禁）/ suites（27 个黄金基准套件的实现）
+ *  职责:   27 个基准套件的真实实现——每个都调用引擎公共 API 并测量其耗时
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
  *      **本文件是 13 篇 §2 黄金基准集的登记账**（P-01…P-05 / T-01…T-10 /
- *      K-01…K-06 / N-01…N-05，共 **26** 项；**编号**逐字取自 13 篇 §2；
- *      **目标量级分两类**：进基线的 16 项用**本文件自测值**，不进基线的 10 项
+ *      K-01…K-07 / N-01…N-05，共 **27** 项；**编号**取自 13 篇 §2（K-07 为 0.6.0 新增）；
+ *      **目标量级分两类**：进基线的 17 项用**本文件自测值**，不进基线的 10 项
  *      **沿用正本** ⇒ 详见下方「目标值的依据」）。
  *
  *      **每个套件测的都是引擎的真实路径**（AGENTS.md §3.1 禁假基准）：
@@ -24,8 +24,8 @@
  *      （`XnGeomPrep_Build` / `XnStock_Build` ＝ `XN_NOT_IMPLEMENTED`；
  *      `XnGeomSet_Create` ＝ `XN_STALE_HANDLE`——零件体句柄缺失，无 B-Rep 可遍历）
  *      ⇒ 三者在 bench 侧一律报成 `status=XK_PENDING`。故：
- *        · **进基线的套件**（P/T/K/N 共 **16** 项）——其中 **10 项直接测规范路径**
- *          （P-05 / K-01 / K-02 / **K-05** / K-06 / N-01…N-05），另 **6 项是代测**（见下）；
+ *        · **进基线的套件**（P/T/K/N 共 **17** 项）——其中 **11 项直接测规范路径**
+ *          （P-05 / K-01 / K-02 / **K-05** / K-06 / **K-07** / N-01…N-05），另 **6 项是代测**（见下）；
  *        · **规范路径被 XK 阻塞的套件**（**9** 项）——仍然**调用规范入口**
  *          （`XnGeomPrep_Build` / `XnGeomSet_Create` / `XnStock_Build` /
  *          `XnStrategy_Run` / `XnSim_CheckGouge`），
@@ -40,7 +40,7 @@
  *          刀轴插值＋逐点 IK / 螺旋进刀点），
  *          并在 **name 字段里标明 `[代测:…]`**（13 篇 §6 的"不得让门禁对
  *          没测的东西假绿"要求披露到位）。XK 接入后须改回规范路径并重取基线。
- *          ⇒ **计数自校**：16 ＋ 9 ＋ 1 ＝ **26** ＝ 套件总数；其中 **6** 项是
+ *          ⇒ **计数自校**：17 ＋ 9 ＋ 1 ＝ **27** ＝ 套件总数；其中 **6** 项是
  *            「代测**且实测到计时**」（进基线）。
  *        · **T-03 / T-10：登记名按 13 篇 §2.2 的 D-272 补「[待XK·实调…]」披露**
  *          （前缀仍是正本场景 ⇒ 不破坏编号映射；后缀＝**实际调用的族**：T-03 →
@@ -52,7 +52,7 @@
  *          标的是「**待XK·实调…**」（保留"实调哪个族"这个有价值的信息，只去掉
  *          **不成立**的性质词）⇒ ⇒ 计数自校式**仍是 16＋9＋1**（**rev8** 已把 K-05
  *          从 `XK_PENDING` 移进基线集合 ⇒ 本式由 15＋10＋1 改为 **16＋9＋1**；
- *          本条**不改变**该式 ⇒ ⇒ 与上文「16 ＋ 9 ＋ 1 ＝ 26」**一致**）。
+ *          本条**不改变**该式 ⇒ ⇒ 与上文「17 ＋ 9 ＋ 1 ＝ 27」**一致**）。
  *
  *      **确定性（P6）**：所有输入都由**确定性公式**生成（同样的几何、同样的
  *      参数、同样的规模），**不使用随机数、不用系统时钟**；计时用
@@ -65,7 +65,7 @@
  *      **目标值的依据（本文件的本地纪律）**：13 篇 §2 的目标量级是**场景级**的
  *      （100 万面 / 100 万 Move 规模），与本文件的 bench 目标**不是同一口径**
  *      ⇒ ⇒ 两类目标值分列、互不覆盖：
- *        · **进基线的 16 项**：其中 **14 项是时间预算**（`metric == "ms"`）⇒
+ *        · **进基线的 17 项**：其中 **15 项是时间预算**（`metric == "ms"`）⇒
  *          目标值 ＝ 本机 Release 构型 **medium 档实测 min × 1.5~2.5** 取整
  *          （**不得为了门禁变绿而放宽基线**——15% 的回退阈值由门禁冻结，见
  *          `tools/benchgate.py` 的 `REGRESSION_RATIO`；13 篇 §6 同向："不许用单点
@@ -94,7 +94,7 @@
  *           XN/IO/{CL,Project,XNFormat}.h、XN/Setup/{Setup,StockQuery}.h、
  *           XN/GeomPrep/{Prep,GeomSet,Defeature,Stock}.h、XN/Sim/{Clash,Sim,Time}.h
  *  导出:   main
- *  不变量: ① 套件 id 全局唯一（与 13 篇 §2 编号一一对应）；
+ *  不变量: ① 套件 id 全局唯一（编号与 13 篇 §2 同源；K-07 为 0.6.0 新增）；
  *          ② 套件的输入是**确定性**的（同一档位两次运行输入逐位相同）；
  *          ③ 失败路径不改写调用方出参（遵守引擎两段式失败契约）；
  *          ④ **缓冲区容量必须与档位规模同源**（按 nOps 精确分配）——固定容量
@@ -102,6 +102,14 @@
  *  线程:   单线程（各套件内部并行度固定；K-06 的正交性用例外显式对比）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev10   **W-07（0.6.0 接线侧）：新增 **K-07**「门面级碰撞接线(含刀柄+主轴头)
+ *                             [解析假后端]」**——走**门面级入口** `XnSim_RunClash`（0.6.0 新增），
+ *                             **不是**直调 `XnSimClash_Check` ⇒ ⇒ 门面层自身的编排开销（装配缺省表
+ *                             → 委派 → 落账）**第一次有数字**（K-05 只量了直调路径）。**几何仍是
+ *                             仓内解析式假后端**（与 K-05 **同一份**）⇒ **不是真实几何**。⚠️ **刀路
+ *                             另建**（含非切削段）：门面的缺省表把段范围钉在 `XN_CLASHSEG_NONCUT`
+ *                             ⇒ 全切削刀路会让刀柄/主轴头**一项都跑不到**；检出碰撞按**成功**计
+ *                             （两段式失败契约），失败路径逐字节不改写 `rep` 由本套件**自证**。
  *      2026-10-25  rev9  ★ **K-05 的夹具类目标从「永远检不到」变成「真被查询过」**
  *                          （**零公共头改动、零 ABI 重拍**；形态甲：只动 bench ＋ 测试）：
  *                          ① **根因（此前被记成"能力缺失"，实为"实体缺失"）**：夹具类
@@ -613,6 +621,8 @@ struct Fixture
     int32_t    ikMoves  = 0;
     Poses      poses;                         ///< FK 生成的五轴位姿表（T-T 机型）
     Poses      posesTH;                       ///< FK 生成的五轴位姿表（T-H 机型）
+    XnToolpath* clashPath = nullptr;          ///< K-07 门面级碰撞的刀路（**含非切削段**；预建）
+    int32_t    clashMoves = 0;                ///< 该刀路的 Move 数
 };
 
 /// K-01 批量 IK 的刀路规模（分档纪律：small / medium / large）。
@@ -965,6 +975,11 @@ XnStatus BuildFiveAxisPath(XnArena* arena, const Poses& poses, int32_t nMoves, X
     return XN_OK;
 }
 
+/// **K-07 门面级碰撞的刀路**（**前置声明**；实现见文件末尾的「K-07」小节）。
+/// @note **为什么放在文件末尾**：本仓《14 篇》等处按**行号**引用本文件 ⇒ ⇒ 新增代码
+///       尽量排在**全部既有引用之后**⇒ ⇒ 既有行号引用的漂移最小。
+XnStatus BuildClashPath(XnArena* arena, int32_t nMoves, XnToolpath** out);
+
 /// 建夹具：上下文 / 分区 / 刀具 / 机床 / 工序。
 bool SetupFixture(Fixture& fx, int32_t pathMoves, int32_t ikMoves)
 {
@@ -1072,6 +1087,18 @@ bool SetupFixture(Fixture& fx, int32_t pathMoves, int32_t ikMoves)
         return false;
     }
     fx.pathMoves = pathMoves;
+
+    /* ── K-07 门面级碰撞的刀路（**含非切削段**；实现见文件末尾的「K-07」小节）────
+     * @note **预建而非在套件里建**：同 K-01 的纪律——套件函数被**整体计时** ⇒ 建路
+     *       开销若混进套件测量，测到的就不是「门面碰撞接线」而是「建路 ＋ 接线」。
+     * @note **为什么要另建一条**：门面级碰撞入口 `XnSim_RunClash` 的**缺省表**把段
+     *       范围钉在 `XN_CLASHSEG_NONCUT` ⇒ ⇒ **刀柄与主轴头只参与非切削段** ⇒ ⇒
+     *       共享阶梯刀路（**全是切削段**）会让门面的那半个分支**一项都跑不到**
+     *       ⇒ ⇒ 这条刀路按**确定性公式**掺入非切削段。 */
+    if (BuildClashPath(fx.pathArena, pathMoves, &fx.clashPath) != XN_OK) {
+        return false;
+    }
+    fx.clashMoves = pathMoves;
 
     /* ── 共享五轴刀路（K-01 批量 IK 的输入；**T-H 机型**）──────────────────────
      * @note **预建而非在套件里建**：套件函数被**整体计时** ⇒ 建路若在套件内，
@@ -2641,7 +2668,7 @@ int SuiteN05(void* vctx)
 //  套件登记表
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// 26 个黄金基准套件（13 篇 §2）。
+/// 27 个黄金基准套件（13 篇 §2；K-07 为 0.6.0 新增）。
 /// @note `name` 中的 `[代测:…]` / `[待XK]` 标记**必须保留**——它是"本行到底
 ///       测了什么"的唯一披露位（13 篇 §6：不得让门禁对没测的东西假绿）。
 /// @note **目标值的依据**（本文件的本地分档规则 ＋ 13 篇 §6 的"不得为了让门禁
@@ -2651,6 +2678,10 @@ int SuiteN05(void* vctx)
 ///       · 已测的 15 项——本机 **Release 构型 medium 档实测 min × 1.5~2.5** 取整
 ///         （**不是**拍脑袋的宽松值：门禁的 15% 回退阈值由 `tools/benchgate.py`
 ///         冻结，目标值只是人读的量级标尺）。
+/// @note **K-07 的前置声明**（实现见文件末尾的「K-07」小节）：放在本表**之后**是
+///       为了让《14 篇》等处按**行号**引用本文件的**既有条目**漂移最小。
+int SuiteK07(void* vctx);
+
 const xnb::Suite kSuites[] = {
     /* ── 几何准备与残料（P-01…P-05）───────────────────────────────────────── */
     {"P-01", "去特征决策[代测:刀具-特征可达性判定]", "ms", "< 20 ms",    SuiteP01},
@@ -2669,13 +2700,14 @@ const xnb::Suite kSuites[] = {
     {"T-08", "五轴综合[代测:刀轴插值+逐点五轴IK内核]", "ms", "< 55 ms",  SuiteT08},
     {"T-09", "钻孔阵列(G83)[代测:螺旋进刀点内核]",   "ms", "< 22 ms",    SuiteT09},
     {"T-10", "参数扫描(100组xT-01)[待XK·实调等高铣族(本轮1组)]", "ms", "< 8 s", SuiteT10},
-    /* ── 运动学与仿真（K-01…K-06）─────────────────────────────────────────── */
+    /* ── 运动学与仿真（K-01…K-07）─────────────────────────────────────────── */
     {"K-01", "批量IK(T-H五轴,整条刀路)",             "ms", "< 175 ms",  SuiteK01},
     {"K-02", "IK逐点直接解求解",                     "ms", "< 160 ms",  SuiteK02},
     {"K-03", "Gouge检测(网格法)[待XK]",               "ms", "< 25 s",    SuiteK03},
     {"K-04", "完整材料去除仿真[部分:仅时间轴]",       "ms", "< 3 ms",    SuiteK04},
     {"K-05", "碰撞检测(含刀柄+主轴头)[解析假后端]",       "ms", "< 20 ms",   SuiteK05},
     {"K-06", "并行分块归约正交性(8线程 vs 1线程)",     "bits", "0",       SuiteK06},
+    {"K-07", "门面级碰撞接线(含刀柄+主轴头)[解析假后端]", "ms", "< 15 ms", SuiteK07},
     /* ── 后处理与 IO（N-01…N-05）──────────────────────────────────────────── */
     {"N-01", "Move->FANUC NC(后处理全链)",           "ms", "< 22 ms",   SuiteN01},
     {"N-02", "模态压缩前后语义等价性",               "check", "PASS",  SuiteN02},
@@ -2719,6 +2751,188 @@ xnb::Options ParseArgs(int argc, char** argv)
         }
     }
     return opt;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  K-07：门面级碰撞接线（**0.6.0 新增**；实现放在本文件末尾）
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// ★ **为什么放在文件末尾**：本仓《14 篇》等处按**行号**引用本文件 ⇒ ⇒ 新增代码
+//   排在**全部既有引用之后**⇒ ⇒ 既有行号引用的漂移最小（前置声明见登记表上方）。
+
+/// **K-07 的非切削段步长**（每 8 条 Move 有一条快移）。
+/// @note **确定性**（P6）：步长是**常量** ⇒ ⇒ Move 的 kind 是下标的确定函数 ⇒
+///       **无随机数、无系统时钟**。
+constexpr int32_t kClashRapidStride = 8;
+
+/// **K-07 的刀路**：与 `BuildStair` 同款阶梯几何，但**每 `kClashRapidStride` 条
+/// 有一条是非切削段**（`XN_MOVE_RAPID`）。
+/// @note **为什么必须有非切削段**：门面级碰撞入口 `XnSim_RunClash` 的**缺省表**
+///       （`src/Sim/SimFacade.h` 的 `sClashDefaultOpts`）把段范围钉在
+///       `XN_CLASHSEG_NONCUT` ⇒ ⇒ **刀柄与主轴头只参与非切削段** ⇒ ⇒ 若刀路
+///       全是切削段（共享阶梯刀路就是），**门面的刀柄 / 主轴头分支一项都跑不到**
+///       ⇒ ⇒ 门面级碰撞接线的**那一半零测量** ⇒ ⇒ 本刀路掺入非切削段，让那两个
+///       组件**真的参与**（场景与 K-05 同款 ⇒ 起点附近即产生刀柄 / 主轴头命中）。
+/// @note **无随机数、无系统时钟**：位置与 kind 全是下标的确定函数（P6）。
+/// @param arena   分配器（与共享刀路共用；**只读用途**）
+/// @param nMoves  Move 数（与共享刀路**同规模** ⇒ 量级可比）
+/// @param out     接收刀路
+/// @return XNStatus 见 `BuildStair`（同款口径）
+XnStatus BuildClashPath(XnArena* arena, int32_t nMoves, XnToolpath** out)
+{
+    XnToolpath* tp = nullptr;
+    XnStatus st = XnToolpath_Create(arena, &tp);
+    if (st != XN_OK) {
+        return st;
+    }
+    st = XnToolpath_Reserve(tp, nMoves);
+    if (st != XN_OK) {
+        return st;
+    }
+    for (int32_t i = 0; i < nMoves; ++i) {
+        const int32_t row = i / (kPerRow + 1);
+        const int32_t col = i % (kPerRow + 1);
+        double x = 0.0;
+        double y = 0.0;
+        if (col < kPerRow) {
+            x = static_cast<double>(col) * 2.0;
+            y = static_cast<double>(row) * 2.0;
+        } else {
+            x = static_cast<double>(kPerRow - 1) * 2.0;
+            y = static_cast<double>(row) * 2.0 + 2.0;
+        }
+        /* 非切削段：每 `kClashRapidStride` 条一条（kind 是下标的确定函数 ⇒ P6）。 */
+        const bool rapid = ((i % kClashRapidStride) == 0);
+        XnMove mv = MakeMove(rapid ? XN_MOVE_RAPID : XN_MOVE_FEED, x, y, -5.0, 800.0);
+        mv.link = (col == 0 && !rapid) ? XN_LINK_CUT : XN_LINK_NONE;
+        st = XnToolpath_Push(tp, &mv);
+        if (st != XN_OK) {
+            return st;
+        }
+    }
+    *out = tp;
+    return XN_OK;
+}
+
+/// **K-07 门面级碰撞接线**：走**门面级入口** `XnSim_RunClash`
+/// （`include/XN/Sim/Clash.h`，**0.6.0 新增**）＋ 仓内**解析式假后端**。
+/// @note ★ **与 K-05 的差别只有「入口」**：K-05 打的是**公共入口** `XnSimClash_Check`
+///       （直调）；本套件打的是**门面级入口** `XnSim_RunClash` ⇒ ⇒ 门面层自身的
+///       **编排开销**（装配缺省表 → 委派 → 落账）**第一次有数字**。
+/// @note ★ **几何是自造的解析式假后端**（**不是真实几何**）：与 K-05 **同一份**
+///       `BenchClashScene` ＋ **同一个** `BenchClashQuery` ⇒ ⇒ 两套件的差别**只有**
+///       入口与刀路 ⇒ ⇒ 登记名与 Note **如实披露**这一点。
+/// @note ★ **检出碰撞不是错误码**（两段式失败契约）：门面返回 `XN_SIM_CLASH_FOUND`
+///       ＝ "**成功执行并告警**" ⇒ ⇒ 本套件**按成功计**，命中数如实写进 Note。
+/// @note ★ **失败路径不改写调用方出参**：本套件**自证**这一点——用一个**必失败**
+///       的请求（`structSize` 不符）再调一次门面，**逐字节**比对 `rep` 与
+///       `clashRes` 是否**未改写**（`memcmp`）⇒ ⇒ 契约由本套件自己守。
+int SuiteK07(void* vctx)
+{
+    xnb::BenchCtx* c = static_cast<xnb::BenchCtx*>(vctx);
+    const Fixture& fx = FxOf(vctx);
+
+    /* ── 注入件：与 K-05 **同一份**解析式假后端 ＋ 主轴头外形 ─────────────────── */
+    const BenchClashScene scene = BenchClashSceneOf();
+    XnSimClashBackend backend;
+    std::memset(&backend, 0, sizeof(backend));
+    backend.structSize = static_cast<int32_t>(sizeof(XnSimClashBackend));
+    backend.query = BenchClashQuery;
+    backend.ctx = const_cast<BenchClashScene*>(&scene);
+
+    XnSimHeadEnv head;
+    std::memset(&head, 0, sizeof(head));
+    head.structSize = static_cast<int32_t>(sizeof(XnSimHeadEnv));
+    head.valid = 1;
+    head.radius = 10.0;
+    head.height = 50.0;
+    head.standoff = 100.0;
+
+    XnSimHit hits[256];
+    XnSimOpts opts;
+    std::memset(&opts, 0, sizeof(opts));
+    opts.structSize = static_cast<int32_t>(sizeof(XnSimOpts));
+    opts.checkHolder = 1;   // 门面的碰撞段**恒做**（缺省表不读它）；显式写明以免误读
+    /* 门面的**过切段**不执行（无残料模型）⇒ ⇒ 命中缓冲留空（容量与缓冲须自洽）。 */
+
+    XnSimClashResult cres;
+    std::memset(&cres, 0, sizeof(cres));
+    cres.structSize = static_cast<int32_t>(sizeof(XnSimClashResult));
+
+    XnSimReport rep;
+    std::memset(&rep, 0, sizeof(rep));
+    rep.structSize = static_cast<int32_t>(sizeof(XnSimReport));
+
+    XnSimClashReq req;
+    std::memset(&req, 0, sizeof(req));
+    req.structSize = static_cast<int32_t>(sizeof(XnSimClashReq));
+    req.part = fx.partId;
+    req.op = fx.fams[0].op;      // 工序上下文 ⇒ 门面从**它**取刀具（缺省表不提供刀具）
+    req.tp = fx.clashPath;
+    req.mach = fx.mach3;
+    req.opts = &opts;
+    req.rep = &rep;
+    req.backend = &backend;
+    req.head = &head;
+    req.clashHits = hits;
+    req.clashRes = &cres;
+    req.clashCapHits = 256;
+
+    const XnStatus st = XnSim_RunClash(&req);
+    /* ★ **检出碰撞不是错误码**：门面返回 `XN_SIM_CLASH_FOUND` ＝ "成功执行并告警"
+       ⇒ ⇒ 按**成功**计（两段式失败契约；`Clash.h` 的 `@retval`）。 */
+    if (st != XN_OK && st != XN_SIM_CLASH_FOUND) {
+        c->Note("门面级入口 XnSim_RunClash → " + std::string(XnStatus_Text(st)));
+        return XNB_FAIL;
+    }
+    /* 覆盖披露：刃口 / 刀柄 / 主轴头三类组件**都应被检过**（否则说明门面的委派
+       接线没到位，状态该改判）。 */
+    if ((rep.coverage & XN_CLASHCOV_EDGE) == 0u ||
+        (rep.coverage & XN_CLASHCOV_HOLDER) == 0u ||
+        (rep.coverage & XN_CLASHCOV_HEAD) == 0u) {
+        c->Note("门面级入口覆盖位缺项（覆盖 " + BenchCoverageText(rep.coverage) +
+                "）——本套件应改判");
+        return XNB_FAIL;
+    }
+    /* 碰撞**确实被检出**（刀柄 / 主轴头命中 ⇒ 门面上抛 `XN_SIM_CLASH_FOUND`）
+       ⇒ ⇒ 证明本套件走的是"检出并告警"那条路，而不是"什么都没查到"。 */
+    if (rep.nClash <= 0) {
+        c->Note("门面级入口未检出任何刀柄 / 主轴头碰撞（nClash=0）——本套件应改判");
+        return XNB_FAIL;
+    }
+
+    /* ★ **失败路径不改写调用方出参**（两段式失败契约）：用一个**必失败**的请求
+       （`structSize` 不符 ⇒ 前置检查即拒）再调一次门面 ⇒ ⇒ `rep` 与 `clashRes`
+       必须**逐字节未改写**（`memcmp`）⇒ ⇒ 契约由本套件**自己守**（不靠"文档说了"）。 */
+    XnSimReport repBad;
+    XnSimClashResult cresBad;
+    std::memset(&repBad, 0, sizeof(repBad));
+    std::memset(&cresBad, 0, sizeof(cresBad));
+    repBad.structSize = static_cast<int32_t>(sizeof(XnSimReport));
+    cresBad.structSize = static_cast<int32_t>(sizeof(XnSimClashResult));
+    const XnSimReport repBefore = repBad;
+    const XnSimClashResult cresBefore = cresBad;
+    XnSimClashReq bad = req;
+    bad.structSize = static_cast<int32_t>(sizeof(XnSimClashReq)) + 4;   // 必失败
+    bad.rep = &repBad;
+    bad.clashRes = &cresBad;
+    const XnStatus stBad = XnSim_RunClash(&bad);
+    if (stBad != XN_BAD_PARAM ||
+        std::memcmp(&repBefore, &repBad, sizeof(repBad)) != 0 ||
+        std::memcmp(&cresBefore, &cresBad, sizeof(cresBad)) != 0) {
+        c->Note("门面失败路径改写了出参（返回 " + std::string(XnStatus_Text(stBad)) +
+                "）——两段式失败契约被破坏");
+        return XNB_FAIL;
+    }
+
+    g_sink += static_cast<double>(rep.nClash);
+    c->Note("门面级入口 XnSim_RunClash ＋ 解析式假后端（自造几何，非真实求交）；Move " +
+            std::to_string(fx.clashMoves) + "，查询 " + std::to_string(cres.nQueries) +
+            " 次，碰撞命中 " + std::to_string(rep.nClash) + "（刀柄 " +
+            std::to_string(cres.nHolderHits) + "＋主轴头 " + std::to_string(cres.nHeadHits) +
+            "），覆盖 " + BenchCoverageText(rep.coverage) +
+            "；段范围＝门面缺省值（非切削段）；检出碰撞按成功计；失败路径未改写 rep/clashRes");
+    return XNB_OK;
 }
 
 } // namespace

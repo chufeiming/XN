@@ -379,6 +379,7 @@ XN_TEST(Layout, AbiPortable)
     XN_CHECK_STRUCT_SIZE_HEAD(XnSimClashBackend);
     XN_CHECK_STRUCT_SIZE_HEAD(XnSimClashOpts);
     XN_CHECK_STRUCT_SIZE_HEAD(XnSimClashQuery);
+    XN_CHECK_STRUCT_SIZE_HEAD(XnSimClashReq);
     XN_CHECK_STRUCT_SIZE_HEAD(XnSimClashResult);
     XN_CHECK_STRUCT_SIZE_HEAD(XnSimHeadEnv);
     XN_CHECK_STRUCT_SIZE_HEAD(XnSimIssue);
@@ -2246,6 +2247,26 @@ XN_TEST(Layout, Sim)
     XN_CHECK_OFFSET(XnSimClashQuery, jointValid, 112);
     XN_CHECK_OFFSET(XnSimClashQuery, pad1, 116);
     XN_CHECK_ALIGN(XnSimClashQuery, 8);
+
+    /* XnSimClashReq（Sim/Clash.h；Q-04b 门面级碰撞请求——**追加式**新结构体） */
+    XN_CHECK_SIZE(XnSimClashReq, 96);
+    XN_CHECK_OFFSET(XnSimClashReq, structSize, 0);
+    XN_CHECK_OFFSET(XnSimClashReq, part, 4);
+    XN_CHECK_OFFSET(XnSimClashReq, op, 8);
+    XN_CHECK_OFFSET(XnSimClashReq, tp, 16);
+    XN_CHECK_OFFSET(XnSimClashReq, mach, 24);
+    XN_CHECK_OFFSET(XnSimClashReq, opts, 32);
+    XN_CHECK_OFFSET(XnSimClashReq, stock, 40);
+    XN_CHECK_OFFSET(XnSimClashReq, rep, 48);
+    XN_CHECK_OFFSET(XnSimClashReq, backend, 56);
+    XN_CHECK_OFFSET(XnSimClashReq, head, 64);
+    XN_CHECK_OFFSET(XnSimClashReq, clashHits, 72);
+    XN_CHECK_OFFSET(XnSimClashReq, clashRes, 80);
+    XN_CHECK_OFFSET(XnSimClashReq, clashCapHits, 88);
+    XN_CHECK_OFFSET(XnSimClashReq, pad0, 92);
+    XN_CHECK_ALIGN(XnSimClashReq, 8);
+    XN_CHECK_NO_RESERVED_HOLE(XnSimClashReq, clashCapHits, pad0);
+    XN_CHECK_NO_TAIL_HOLE(XnSimClashReq, pad0);
 
     /* XnSimClashResult（Sim/Clash.h） */
     XN_CHECK_SIZE(XnSimClashResult, 88);

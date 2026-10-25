@@ -42,6 +42,7 @@
  *  导出:   XnSimDisposition、XnSimClashSkip、XnSimClashSegScope、XnSimClashQuery、
  *           XnSimClashAnswer、XnSimClashQueryFn、XnSimClashBackend、XnSimHeadEnv、
  *           XnSimClashOpts、XnSimClashResult、XnSimClash_Check、
+ *           XnSimClashReq、XnSim_RunClash、
  *           XnSimClash_Disposition、XnSimClash_SkipText，以及组件 / 对象 / 覆盖
  *           三组位掩码宏 `XN_CLASHCMP_*` / `XN_CLASHTGT_*` / `XN_CLASHCOV_*`
  *  不变量: 每个 hit 的 `moveIndex` 落在 `[0, XnToolpath_Count)`；
@@ -51,6 +52,12 @@
  *------------------------------------------------------------------------------
  *  变更:
  *      2026-10-19  rev1  初版（L9 仿真契约冻结：门面 `Sim.h` 的内部拆分之二）
+ *      2026-10-25  rev2  ★ **追加**门面级碰撞接线（Q-04b / 0.6.0）：新增
+ *                    `XnSimClashReq`（14 字段 / 96 B / align 8 / 隐式填充洞 0）
+ *                    与 `XnSim_RunClash` ⇒ **纯追加**（既有结构体一个字段未加、
+ *                    既有声明一行未改）⇒ 既有调用方**零迁移**；碰撞判定**委派**
+ *                    `XnSimClash_Check`（算法唯一）⇒ 门面**零算法复制**；
+ *                    失败走**两段式契约**（前置检查在前 ⇒ 失败时 `rep` 逐字节未改写）。
  *============================================================================*/
 #ifndef XN_SIM_CLASH_H
 #define XN_SIM_CLASH_H
@@ -338,6 +345,70 @@ XnSimDisposition XnSimClash_Disposition(XnSimHitKind kind);
  * @note 与 `XnStatus_Text` 同风格：诊断路径上不得再失败。
  */
 const char* XnSimClash_SkipText(XnSimClashSkip skip);
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * 门面级碰撞入口（**追加式**；`XnSimClash_Check` 一个字节未改）
+ * ═══════════════════════════════════════════════════════════════════════════
+ *
+ * **为什么落本头而不落 `Sim.h`**：`XnSimClashBackend` / `XnSimHeadEnv` /
+ * `XnSimClashResult` 三者都定义在**本头**，而本头已 include `Sim.h`
+ * ⇒ 本请求结构体**必须**落本头（落 `Sim.h` 会成环：Sim.h → Clash.h → Sim.h）。
+ */
+
+/** 仿真门面的**碰撞请求**（**追加式**；既有结构体一个字段未加）[EVOLVING]
+ *
+ *  @note **两段式失败契约**（与本仓全局纪律同款）：
+ *        ① **前置检查**由门面入口自己做，判据**全部置于任何落笔之前**
+ *           ⇒ 失败路径 `rep` **逐字节未改写**；
+ *        ② **判定结果**委派 `XnSimClash_Check`（**本头唯一的碰撞算法**）
+ *           ⇒ 命中写入 `clashHits`、覆盖位置位、`rep` 落账。
+ *  @note **失败路径零改写调用方出参**：碰撞段结果先落**内部临时对象**，
+ *        **成功之后**才拷给 `clashRes` ⇒ 前置检查失败时 `clashRes` 亦未被改写。
+ *  @note **能力缺失 ≠ 参数错误**：无几何后端（`backend` 为空或 `backend->query`
+ *        为空）⇒ `XN_NOT_IMPLEMENTED`（**一项都检不了** ⇒ 返回 `XN_OK` 等于
+ *        宣告"检过且干净"，那是**假绿**）；并行档（`opts->parallel > 1`）⇒ 同款
+ *        `XN_NOT_IMPLEMENTED`（门面**只有串行档**）。
+ */
+typedef struct XnSimClashReq {
+    int32_t             structSize;    ///< 必须为 `sizeof(XnSimClashReq)`
+    int32_t             part;          ///< 分区号（>= 0）
+    XnHandle            op;            ///< 工序句柄（**刀具来源**；可空 = 不用工序上下文）
+    const XnToolpath*   tp;            ///< 刀路（只读；本入口**绝不修改**刀路）
+    XnHandle            mach;          ///< 机床句柄（可空 = 机床未建模）
+    const XnSimOpts*    opts;          ///< 门面选项（可空 = 用缺省）
+    XnStockModel*       stock;         ///< 残料模型（可空 = 不用）
+    XnSimReport*        rep;           ///< 门面报告（**必填**；`structSize` 必须为 `sizeof(XnSimReport)`）
+    const XnSimClashBackend* backend;  ///< 几何后端（**必填**；空 ⇒ `XN_NOT_IMPLEMENTED`）
+    const XnSimHeadEnv* head;          ///< 主轴头外形（可空 ⇒ 主轴头**未检**，如实披露）
+    XnSimHit*            clashHits;    ///< 碰撞命中缓冲（**由调用方预分配**）
+    XnSimClashResult*    clashRes;     ///< 碰撞段结果（可空 = 只取汇总）
+    int32_t              clashCapHits; ///< `clashHits` 的容量（条；与缓冲**互斥自洽**）
+    int32_t              pad0;         ///< 显式填充（ABI 保留位）
+} XnSimClashReq;
+
+/**
+ * @brief 门面级碰撞检测（刀柄 / 主轴头 / 夹具）。[EVOLVING]
+ * @param[in,out] req 请求（`structSize` 必须为 `sizeof(XnSimClashReq)`）。
+ * @return XnStatus 成功返回 `XN_OK`（**含检出碰撞**：检测成功才是成功）。
+ * @retval XN_OK 执行完成且**未检出**碰撞（过切仍只写 `rep->nGouge`，**不改码**）。
+ * @retval XN_SIM_CLASH_FOUND 检出刀柄 / 主轴头碰撞（**原样上抛**委派入口的同款码）。
+ * @retval XN_SIM_FAULT 执行失败（原因见 `rep->fault`；委派入口的失败**原样上抛**）。
+ * @retval XN_BAD_PARAM 参数非法、`structSize` 不符、`rep` 为空或句柄跨区。
+ * @retval XN_WRONG_PARTITION `op` / `mach` 属其它分区。
+ * @retval XN_STALE_HANDLE 句柄悬空（**原样传播**，不归一为 `XN_BAD_PARAM`）。
+ * @retval XN_NOT_IMPLEMENTED **无几何后端**（`backend` 为空或 `backend->query`
+ *         为空）**或**请求了并行档（`opts->parallel > 1`）——门面**只有串行档**。
+ * @note **检出碰撞不是错误码**：碰撞是"**成功执行并告警**"，走 `rep->nClash`
+ *       与覆盖位披露（全局铁律），**不走** `XN_SIM_FAULT`。
+ * @note **覆盖披露上到门面**（D-18）：`rep->coverage` **被置位 ⟺ 该检查确实
+ *       执行过**；未置位即"未检"，**不得**读作"检过且没问题"。碰撞段的逐组件
+ *       跳过原因见 `clashRes->skips[]`（下标 = `XnSimHitKind` 取值）。
+ * @note **算法唯一**：碰撞判定**委派** `XnSimClash_Check`（本头唯一的算法）
+ *       ⇒ 门面**不复制**任何求交 / 摆位 / 组件分解逻辑。
+ * @note **失败路径不改写调用方出参**：前置检查失败 ⇒ `rep` / `clashRes`
+ *       **逐字节未改写**（碰撞段结果先落内部临时对象，成功后才拷给 `clashRes`）。
+ */
+XnStatus XnSim_RunClash(XnSimClashReq* req);
 
 #ifdef __cplusplus
 } /* extern "C" */

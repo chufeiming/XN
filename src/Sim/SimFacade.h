@@ -40,7 +40,7 @@
  *------------------------------------------------------------------------------
  *  依赖:   XN/Core/Status.h、XN/Math/Pos.h、XN/Tool/Tool.h、XN/Machine/Machine.h、
  *           XN/Motion/Toolpath.h、XN/Setup/StockQuery.h、XN/Sim/Sim.h、
- *           Sim/StationIndex.h、Sim/SegmentLength.h、Sim/CutKind.h
+ *           XN/Sim/Clash.h、Sim/StationIndex.h、Sim/SegmentLength.h、Sim/CutKind.h
  *  导出:   xn_sim_facade::（层内私有命名空间；**不进 ABI 面**）
  *  不变量: 各助手的行为与拆分前**逐字节等价**（函数体逐字搬迁，未改任何判据）；
  *          `sRunTimeline` 的时间轴口径与公共端 `XnSimTime_Compute` 仍**同源**
@@ -66,6 +66,7 @@
 #include "XN/Motion/Toolpath.h"
 #include "XN/Setup/StockQuery.h"
 #include "XN/Sim/Sim.h"
+#include "XN/Sim/Clash.h"
 
 #include <Sim/StationIndex.h>
 #include <Sim/SegmentLength.h>
@@ -805,6 +806,40 @@ static inline XnStatus sJudgeStations(const XnToolpath* tp, XnGougeStationCtx* c
     oc.truncated = (oc.nTotal > oc.nWritten) ? 1 : 0;
     *out = oc;
     return XN_OK;
+}
+
+// ── 碰撞缺省表（**单一真相源**；门面与 `Clash.cpp` 共用）─────────────────────
+//
+// **为什么抽到这里**（Q-04b / R4）：碰撞的缺省表（组件 / 检测对象 / 段范围 /
+// 跳过策略 / 缓冲 …）原先**只写在** `src/Sim/Clash.cpp` 的选项归一段里
+// ⇒ 门面级碰撞入口（`XnSim_RunClash`）若**另抄一份**，那就是**两份真相**
+// ⇒ 迟早分叉（且分叉后"直调"与"走门面"检出的东西不一样 ⇒ 不可审计）。
+// ⇒ 本助手是**唯一**的实现：`Clash.cpp` 的"选项为空 ⇒ 取缺省"分支与门面的
+// 装配**共用它** ⇒ **不可能**分叉（同款机制：`src/Sim/SegmentLength.h` /
+// `src/Sim/CutKind.h` / `src/Sim/StationIndex.h`）。
+//
+// **字段清单与取值逐条照抄自 `Clash.cpp` 的既有缺省段**（一字未改 ⇒ 直调路径
+// 的行为**逐位不变**）。
+static inline void sClashDefaultOpts(XnSimClashOpts* o)
+{
+    if (o == nullptr) {
+        return;
+    }
+    o->structSize = static_cast<int32_t>(sizeof(XnSimClashOpts));
+    o->components = XN_CLASHCMP_ALL;
+    o->targets = XN_CLASHTGT_ALL;
+    o->segScope = XN_CLASHSEG_NONCUT;
+    o->skipNoJoint = 1;
+    o->pad0 = 0;
+    o->clearance = 0.0;
+    o->mach = XN_HANDLE_NULL;
+    o->fixture = XN_HANDLE_NULL;
+    o->tool = XN_HANDLE_NULL;
+    o->backend = nullptr;
+    o->head = nullptr;
+    o->hits = nullptr;
+    o->capHits = 0;
+    o->pad1 = 0;
 }
 
 }  // namespace xn_sim_facade

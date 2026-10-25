@@ -44,6 +44,19 @@
 #     与台账 D-273 的「29 个对外入口」闭合）。
 #     ⚠️ **行为变更时必须同提交重拍本清单**（例如 G-06 把 `XnOperation_Generate`
 #       从桩变成接线 ⇒ 该行必改 ⇒ 否则门禁判红）⇒ **这是门禁的牙齿，不是缺陷**。
+#   2026-10-25  （0.6.0 / Q-04b）重拍：三条差异**全部来自本批**，逐条归因：
+#     ① **新增公共入口 `XnSim_RunClash`**（BRANCH，2 处桩点：并行档拒绝 ＋
+#        无后端拒绝）⇒ ⇒ **任何新增公共入口都必须重拍本清单** ⇒ 本行登记。
+#     ② **`XnSim_Run` 的桩点归属移入内部助手 `sRunFacade`**（BRANCH 档的「并行档
+#        拒绝」从入口体搬进编排核）⇒ ⇒ **入口语义未变**（`XnSim_Run` 仍对并行档
+#        返 `XN_NOT_IMPLEMENTED`）⇒ ⇒ 但**扫描器按「外层公共函数」归属**
+#        ⇒ ⇒ 该入口名下不再有桩点 ⇒ ⇒ **移除该行**（**不是**「桩被删了」）。
+#     ③ **桩点计数**：口径A 49→**51** ／ 口径B 50→**52** ／ 真桩点 48→**50**
+#        （＋2 ＝ 新入口的 2 处桩点）；★ **三档条目数不变**（WHOLE 10 ／ BRANCH 11
+#        ／ XKDOWN 8 ⇒ BRANCH −1 ＋1）⇒ ⇒ 「29 个对外入口」**总数不变**。
+#     ★ 顺带**刷新 3 条导航行号**（`XnSimClash_Check` 398→393、
+#       `XnSim_CheckClash` 1375→1479、`XnSim_CheckGouge` 1028→1132）——
+#       行号只是导航、符号名才是锚点 ⇒ 本就不判红 ⇒ 但**漂移就订正**。
 #
 # ── 整函数未实现（WHOLE）：桩点在无条件尾部 ⇒ 该入口所有路径都到桩 ──────────
 STUB | WHOLE | XnGeomOps_CombineContours | src/GeomPrep/GeomOps.cpp:447
@@ -52,8 +65,8 @@ STUB | WHOLE | XnOperation_Generate | src/Setup/Setup.cpp:988
 STUB | WHOLE | XnRemove_Apply | src/Sim/Remove.cpp:336
 STUB | WHOLE | XnRemove_Predict | src/Sim/Remove.cpp:289
 STUB | WHOLE | XnRemove_ResidualContour | src/Sim/Remove.cpp:369
-STUB | WHOLE | XnSim_CheckClash | src/Sim/Sim.cpp:1375
-STUB | WHOLE | XnSim_CheckGouge | src/Sim/Sim.cpp:1028
+STUB | WHOLE | XnSim_CheckClash | src/Sim/Sim.cpp:1479
+STUB | WHOLE | XnSim_CheckGouge | src/Sim/Sim.cpp:1132
 STUB | WHOLE | XnStockQuery_Corner | src/Setup/StockQuery.cpp:1825
 STUB | WHOLE | XnStockQuery_LayerContour | src/Setup/StockQuery.cpp:2152
 #
@@ -67,8 +80,8 @@ STUB | BRANCH | XnGeomOps_AskFaceMetrics | src/GeomPrep/GeomOps.cpp:284,src/Geom
 STUB | BRANCH | XnGeomOps_AskNearest | src/GeomPrep/GeomOps.cpp:562,src/GeomPrep/GeomOps.cpp:569
 STUB | BRANCH | XnGeomOps_ClassifyPoint | src/GeomPrep/GeomOps.cpp:521,src/GeomPrep/GeomOps.cpp:528
 STUB | BRANCH | XnGeomOps_CutByToolpath | src/GeomPrep/GeomOps.cpp:483,src/GeomPrep/GeomOps.cpp:490
-STUB | BRANCH | XnSimClash_Check | src/Sim/Clash.cpp:398
-STUB | BRANCH | XnSim_Run | src/Sim/Sim.cpp:767
+STUB | BRANCH | XnSimClash_Check | src/Sim/Clash.cpp:393
+STUB | BRANCH | XnSim_RunClash | src/Sim/Sim.cpp:1532,src/Sim/Sim.cpp:1537
 STUB | BRANCH | XnSim_RunStations | src/Sim/SimStations.cpp:141
 STUB | BRANCH | XnStockModel_Create | src/Setup/StockQuery.cpp:1224
 STUB | BRANCH | XnStockQuery_Region | src/Setup/StockQuery.cpp:1703
@@ -96,4 +109,4 @@ ECHO | XnGpMapStatus | src/GeomPrep/Prep.cpp:268
 #
 # ── 表头数字（机器可核；`tools/stubclass.py` 逐次比对 ⇒ 对不上即判红）──────
 COUNT | 10 | 11 | 8
-STUBS | 49 | 50 | 48
+STUBS | 51 | 52 | 50

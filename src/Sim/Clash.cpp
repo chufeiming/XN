@@ -87,6 +87,11 @@
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Clash.h"
 
+/* **层内内部头**（碰撞缺省表的**单一真相源**；`sClashDefaultOpts`）——见
+   `src/Sim/SimFacade.h` 的同款说明：缺省表若在门面与本文件各存一份 ⇒ **两份
+   真相** ⇒ 迟早分叉 ⇒ 门面检出的东西与直调检出的东西不一样 ⇒ 不可审计。 */
+#include <Sim/SimFacade.h>
+
 #include <cmath>
 #include <math.h>
 #include <string.h>
@@ -339,21 +344,11 @@ XnStatus XnSimClash_Check(int32_t part, const XnSimClashOpts* opts,
         }
         o = *opts;
     } else {
-        o.structSize = static_cast<int32_t>(sizeof(XnSimClashOpts));
-        o.components = XN_CLASHCMP_ALL;
-        o.targets = XN_CLASHTGT_ALL;
-        o.segScope = XN_CLASHSEG_NONCUT;
-        o.skipNoJoint = 1;
-        o.pad0 = 0;
-        o.clearance = 0.0;
-        o.mach = XN_HANDLE_NULL;
-        o.fixture = XN_HANDLE_NULL;
-        o.tool = XN_HANDLE_NULL;
-        o.backend = nullptr;
-        o.head = nullptr;
-        o.hits = nullptr;
-        o.capHits = 0;
-        o.pad1 = 0;
+        /* ★ **缺省表的唯一实现**（Q-04b / R4）：本段与门面级碰撞入口
+           （`XnSim_RunClash`）**共用** `xn_sim_facade::sClashDefaultOpts`
+           ⇒ **两份真相不可能发生**。取值逐条照抄自本文件原缺省段
+           （**一字未改** ⇒ 直调路径行为逐位不变）。 */
+        xn_sim_facade::sClashDefaultOpts(&o);
     }
     if (o.components == 0u || o.targets == 0u) {
         return XN_BAD_PARAM;  // 空掩码 = 无从检查（入参错误，不是"检过且干净"）

@@ -143,6 +143,13 @@ int main(int argc, char** argv)
         {"Unit", "SimClashHitSetAudit"},
         {"Unit", "SimClashBackendFailureContract"},
         {"Unit", "SimFacadeCheckClashHonestStub"},
+        /* L9 门面级碰撞接线 `XnSim_RunClash`（Q-04b）——tests/Unit/sim/TestSimClashFacade.cpp */
+        {"Unit", "SimClashFacadeDiscriminating"},
+        {"Unit", "SimClashFacadeSkippedAccounting"},
+        {"Unit", "SimClashFacadeHonestStubNoBackend"},
+        {"Unit", "SimClashFacadeFailureZeroWrite"},
+        {"Unit", "SimClashFacadeCoverageDisclosure"},
+        {"Unit", "SimClashFacadeNoDrift"},
         /* bench harness 常驻回归：`Note()` 的 UTF-8 尾字节吞修复
            （tests/Unit/bench/TestBenchHarness.cpp） */
         {"Unit", "BenchHarnessNoteAsciiTail"},
