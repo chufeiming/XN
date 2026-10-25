@@ -1,4 +1,4 @@
-# XN 桩点三档冻结清单（tools/stubclass.py 读取）
+# XN 桩点三档冻结清单（tools/gates/stubclass.py 读取）
 #
 # ── 这份清单是「29 个对外入口的桩点定性」的唯一事实源 ──────────────────────
 #   背景（D-274 G-01）：仓里的「桩点」此前被**人工按字面**数出来（约 49/50 处），
@@ -8,7 +8,7 @@
 #     ③ 纯 XK 降级（本仓实现已存在，只因几何内核缺席而诚实返回未实现）
 #        ⇒ 工作量＝等 XK，**不是**新写原语。
 #   ⇒ 三者混列 ⇒ 排期估工严重失真 ⇒ 本清单把定性**冻结**下来，
-#     `tools/stubclass.py` 每次提交都**双向**复算（期望有而实际无 ⇒ 红；
+#     `tools/gates/stubclass.py` 每次提交都**双向**复算（期望有而实际无 ⇒ 红；
 #     实际有而期望无 ⇒ 红；档位不符 ⇒ 红）⇒ 定性错 ⇒ 后面每一波估工都错 ⇒ 有牙齿。
 #
 # ── 格式（缺一即判红；一行一条，不得折行）──────────────────────────────────
@@ -57,6 +57,17 @@
 #     ★ 顺带**刷新 3 条导航行号**（`XnSimClash_Check` 398→393、
 #       `XnSim_CheckClash` 1375→1479、`XnSim_CheckGouge` 1028→1132）——
 #       行号只是导航、符号名才是锚点 ⇒ 本就不判红 ⇒ 但**漂移就订正**。
+#   2026-10-25  （0.7.0 第 3 波 / D-294）两处订正，**均不触碰三档定性与计数**：
+#     ① **C6 路径指针订正**：本文件第 1/11/110 行原写 `tools/stubclass.py`，
+#        而脚本实际落位于 `tools/gates/stubclass.py` ⇒ 指针指向**不存在的路径**
+#        ⇒ 已按实测改为 `tools/gates/stubclass.py`（★ 组员 W-X 报的是
+#        「第 1/11/28 行」，**负责人复核后实测为「第 1/11/110 行」** ⇒ 按实测取值）。
+#        ★ 安全性：`parse_expect` 只解析 `STUB`/`ECHO`/`COUNT`/`STUBS` **数据行**，
+#        **不校验注释** ⇒ 改注释**不影响门禁判据** ⇒ 已实测门禁 rc=0。
+#     ② **导航行号刷新 4 条**（第 34 笔改 `src/Sim` 带出的漂移，本波补齐）：
+#        `XnSimClash_Check` 393→432、`XnSim_CheckClash` 1479→1519、
+#        `XnSim_CheckGouge` 1132→1172、`XnSim_RunClash` 1532/1537→1572/1577
+#        ⇒ ★ **只改行号，不改符号名与档位** ⇒ 门禁牙齿不变（实测：刷新前后违规数恒为 0）。
 #
 # ── 整函数未实现（WHOLE）：桩点在无条件尾部 ⇒ 该入口所有路径都到桩 ──────────
 STUB | WHOLE | XnGeomOps_CombineContours | src/GeomPrep/GeomOps.cpp:447
@@ -65,8 +76,8 @@ STUB | WHOLE | XnOperation_Generate | src/Setup/Setup.cpp:988
 STUB | WHOLE | XnRemove_Apply | src/Sim/Remove.cpp:336
 STUB | WHOLE | XnRemove_Predict | src/Sim/Remove.cpp:289
 STUB | WHOLE | XnRemove_ResidualContour | src/Sim/Remove.cpp:369
-STUB | WHOLE | XnSim_CheckClash | src/Sim/Sim.cpp:1479
-STUB | WHOLE | XnSim_CheckGouge | src/Sim/Sim.cpp:1132
+STUB | WHOLE | XnSim_CheckClash | src/Sim/Sim.cpp:1519
+STUB | WHOLE | XnSim_CheckGouge | src/Sim/Sim.cpp:1172
 STUB | WHOLE | XnStockQuery_Corner | src/Setup/StockQuery.cpp:1825
 STUB | WHOLE | XnStockQuery_LayerContour | src/Setup/StockQuery.cpp:2152
 #
@@ -80,8 +91,8 @@ STUB | BRANCH | XnGeomOps_AskFaceMetrics | src/GeomPrep/GeomOps.cpp:284,src/Geom
 STUB | BRANCH | XnGeomOps_AskNearest | src/GeomPrep/GeomOps.cpp:562,src/GeomPrep/GeomOps.cpp:569
 STUB | BRANCH | XnGeomOps_ClassifyPoint | src/GeomPrep/GeomOps.cpp:521,src/GeomPrep/GeomOps.cpp:528
 STUB | BRANCH | XnGeomOps_CutByToolpath | src/GeomPrep/GeomOps.cpp:483,src/GeomPrep/GeomOps.cpp:490
-STUB | BRANCH | XnSimClash_Check | src/Sim/Clash.cpp:393
-STUB | BRANCH | XnSim_RunClash | src/Sim/Sim.cpp:1532,src/Sim/Sim.cpp:1537
+STUB | BRANCH | XnSimClash_Check | src/Sim/Clash.cpp:432
+STUB | BRANCH | XnSim_RunClash | src/Sim/Sim.cpp:1572,src/Sim/Sim.cpp:1577
 STUB | BRANCH | XnSim_RunStations | src/Sim/SimStations.cpp:141
 STUB | BRANCH | XnStockModel_Create | src/Setup/StockQuery.cpp:1224
 STUB | BRANCH | XnStockQuery_Region | src/Setup/StockQuery.cpp:1703
@@ -107,6 +118,6 @@ STUB | XKDOWN | XnStock_CheckBarFit | src/GeomPrep/Stock.cpp:970
 #     **严重级枚举**（`XN_SEV_MILD`），**不是**桩点返回 ⇒ 本就不该计数。
 ECHO | XnGpMapStatus | src/GeomPrep/Prep.cpp:268
 #
-# ── 表头数字（机器可核；`tools/stubclass.py` 逐次比对 ⇒ 对不上即判红）──────
+# ── 表头数字（机器可核；`tools/gates/stubclass.py` 逐次比对 ⇒ 对不上即判红）──────
 COUNT | 10 | 11 | 8
 STUBS | 51 | 52 | 50

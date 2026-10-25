@@ -68,6 +68,14 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev7  ★ **公共头契约 vs 实现行为偏差订正**（0.7.0 第 3 波 ·
+ *                   组员 R 审计订正；**纯注释、零契约变更、零 ABI 漂移**）：①
+ *                   `XnStockQuery_Region` / `XnStockQuery_Corner` 的 `@retval` **补
+ *                   `XN_NOT_IMPLEMENTED`**；② `XnStockQuery_LayerContour` **补齐 D-38
+ *                   的第三处**（原文要求 `out->structSize`，而 `XnStockBoundary`
+ *                   **无该字段** ⇒ 照 D-38"改契约描述、不改结构体"删掉该措辞）＋补
+ *                   `@retval XN_NOT_IMPLEMENTED` ＋**统一借用视图寿命口径**（随
+ *                   `XnStockQuery_Boundary`：实现私有暂存区 / 线程局部）。
  *      2026-10-21  rev6  W147：**残料列改为「双底列」**（`{T, F, B}`）+ **新增
  *                    写面** `XnStockModel_SetFloor`（**纯注记 + 追加 1 个符号**）：
  *                    ① `XnStockProbe.capThk` / `floorZ` 的语义补注（**公式一字
@@ -465,6 +473,8 @@ XnStatus XnStockQuery_FaceMachined(const XnStockModel* model, XnHandle geomSet,
  *              （NaN/±Inf）：采样列坐标由它导出 ⇒ `NaN` 让盒域过滤被架空 ⇒
  *              区域外的列被计入统计 ⇒ 静默答错。
  * @retval XN_STALE_HANDLE `region->geomSet` 句柄悬空。
+ * @retval XN_NOT_IMPLEMENTED `region->face >= 0`（**按面限定**查询）⇒ 缺"面 → 列"的
+ *         几何映射 ⇒ 该形态**未实现**；`stat` **一个字节都不写**。
  * @note **"区域内无残料"是正常结果**：返回 `XN_OK` 且 `stat->hasResidual == 0`，
  *       厚度与体积各项均为 0。它与"查询失败"必须可区分。
  * @note 厚度统计取**残料帽厚度**（基准是该列的已加工面），与清根的厚度
@@ -487,6 +497,9 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
  * @retval XN_BAD_PARAM `query` 的**任一浮点字段非有限**（NaN/±Inf）：
  *              `prevToolR` / `tMin` / `tMax` / `minPocketR`。
  * @retval XN_STALE_HANDLE `query->geomSet` 句柄悬空。
+ * @retval XN_NOT_IMPLEMENTED **当前恒返此码**（诚实桩，缺边界曲线那半边表示）：`*n` 与
+ *         `buf` **一个字节都不写** ⇒ 返回 `XN_OK` 等于宣告"无角区"，那是**假绿**
+ *         （见下方"本期实现为诚实桩"的注记）。
  * @note **失败契约**：除 `XN_OVERFLOW` 外的一切失败**必须不**写 `*n` 与 `buf`
  *       ——写 0 与"没有角区"不可区分。
  * @note **"没有角区"是正常结果**：返回 `XN_OK` 且 `*n == 0`，表示该刀路
@@ -682,10 +695,24 @@ XnStatus XnStockQuery_Boundary(const XnStockModel* model, XnStockBoundary* out);
  * @brief 取某一层的待加工轮廓（**借用视图**）。[STABLE]
  * @param[in]  model 残料模型（只读）。
  * @param[in]  layer 层号（取值域见 `XnStockModelInfo.nLayer`）。
- * @param[out] out   接收轮廓视图（`out->structSize` 须为 `sizeof(XnStockBoundary)`）。
+ * @param[out] out   接收轮廓视图（**`XnStockBoundary` 无 `structSize` 字段** ⇒ 本入口
+ *                   **不做版本校验**——该结构体**未版本化**是既有契约的事实，见
+ *                   `XnStockQuery_Boundary` 的"未版本化"注记）。
  * @return XnStatus 成功返回 `XN_OK`。
- * @retval XN_BAD_PARAM 参数非法、`structSize` 不符或层号越界。
- * @note **借用视图**：点数组随**残料模型**存活，调用方**不得**释放或改写。
+ * @retval XN_BAD_PARAM 参数非法或层号越界（层号 < 0）。
+ * @retval XN_NOT_IMPLEMENTED **当前恒返此码**（诚实桩，缺分层体素那半边表示）：`out`
+ *         **一个字节都不写**。
+ * @note **2026-10-25 契约订正（公共头 vs 实现行为审计批）——D-38 补齐第三处**：原文写
+ *       的是「`out->structSize` 须为 `sizeof(XnStockBoundary)`」并把"structSize 不符"
+ *       列入 `@retval`——**但 `XnStockBoundary` 根本没有 `structSize` 字段**（首字段
+ *       是 `nContour`）⇒ 该要求**无法被实现满足** ⇒ 与本头 `XnStockQuery_Boundary`
+ *       的同一出参注记**自相矛盾** ⇒ 照 D-38 的裁决（**改契约描述，不改结构体**）
+ *       补齐第三处（实现侧亦**不校验**）。
+ * @note **借用视图**：本入口**当前为桩**（不产出任何视图）⇒ 视图的寿命口径**随
+ *       `XnStockQuery_Boundary`**（同一个 `XnStockBoundary` 出参）：点数组与起点数组
+ *       指向**实现私有的暂存区**（**线程局部**）⇒ 视图**在下一次 P4 / P5 调用前有效**
+ *       （**不是**"随残料模型存活"——派生壁是**现算**的、**不挂模型**）⇒ 调用方**不得**
+ *       释放或改写。
  * @note 本入口支撑区域清除策略取"待加工轮廓"（06 篇 §4.5 的第五项）。
  * @see XnStockQuery_Boundary
  */

@@ -56,6 +56,13 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev4  ★ **公共头契约 vs 实现行为偏差订正**（0.7.0 第 3 波 ·
+ *                   组员 R 审计订正；**纯注释、零契约变更、零 ABI 漂移**）：
+ *                   `XnMaterial_Account` / `XnMaterial_AskAirRuns` 的**分区闸门口径
+ *                   订正为实况**——原文写"残料模型不属本分区"，但 `XnStockModel`
+ *                   **没有分区字段** ⇒ 该条件**在数据模型上不可判定** ⇒ 改为**线程
+ *                   绑定分区**口径（`XN_WRONG_PARTITION` = 线程已绑定分区且与 `part`
+ *                   不符；**线程未绑定分区时不做分区校验**）。
  *      2026-10-21  rev3  **W139 查实 / D-174 登记：补“不可按段核算”的警告**
  *                    （**纯注记、零布局变化、零 ABI 破坏**）：本入口的“切到料 / 空切”
  *                    判定依赖**跨 Move 的去除历史**（本地“有效顶面”场随扫掠逐次推
@@ -150,14 +157,25 @@ XnStatus XnMaterial_DefaultOpts(XnMaterialOpts* opts);
 
 /**
  * @brief 核算一条刀路的材料去除与工时（切削与空切分列）。[STABLE]
- * @param[in]  part 所属分区号（残料模型须与本分区同属）。
+ * @param[in]  part 所属分区号（★ 本入口的分区闸门是**线程绑定分区**口径——见下方
+ *                    `XN_WRONG_PARTITION` 与"分区闸门的实况"注记）。
  * @param[in]  req  核算请求（刀路 / 刀具 / 残料模型 / 选项）。
  * @param[out] out  接收统计（`out->structSize` 必须为 `sizeof(XnMaterialStat)`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或 `structSize` 不符；**或本入口读到的任一宿主
  *         递入浮点为非有限**（NaN / ±Inf）——见文件头"宿主递入的非有限浮点一律
  *         拒绝"（失败时 `*out` **逐字节未改写**）。
- * @retval XN_WRONG_PARTITION 残料模型不属本分区。
+ * @retval XN_WRONG_PARTITION **线程已绑定分区**、且**绑定的分区与 `part` 不符**（跨区
+ *         引用被拒）。★ **线程未绑定分区时本入口不做分区校验**（直接返回 `XN_OK`）
+ *         ——本层是**只读核算**，无分区上下文时**不存在**"跨区串用实体"的事实
+ *         （不可知就报不可知，不报"没有"）。
+ * @note **2026-10-25 契约订正（公共头 vs 实现行为审计批）——分区闸门的实况**：原文写
+ *       的是「`@param[in] part`：残料模型须与本分区同属」与「`@retval
+ *       XN_WRONG_PARTITION`：残料模型不属本分区」——**但 `XnStockModel` 没有分区
+ *       字段** ⇒ 残料模型**不可携带分区** ⇒ 该条件**在数据模型上不可判定** ⇒
+ *       **不可能成立**。实况：分区闸门校验的是**线程当前绑定的分区**与 `part` 是否
+ *       一致（`XnThread_CheckPartition`）⇒ 上列 `@param` / `@retval` 已按实况改写。
+ *       ⇒ **残料模型的跨区使用由调用方自负责**（本入口**无法**代为拦截）。
  * @note **切削与空切必须分列读**：`cutVolume` 只统计切削；空切不贡献任何
  *       材料去除量，但它的长度与工时计入 `airLength` / `airTimeSec`。
  *       两者不可相加成一个"总工作量"——那正是把两类问题混为一谈。
@@ -192,7 +210,8 @@ XnStatus XnMaterial_Account(int32_t part, const XnMaterialRequest* req,
 
 /**
  * @brief 取连续空切段清单（两段式）。[STABLE]
- * @param[in]  part 所属分区号（残料模型须与本分区同属）。
+ * @param[in]  part 所属分区号（★ 本入口的分区闸门是**线程绑定分区**口径——见下方
+ *                    `XN_WRONG_PARTITION` 与"分区闸门的实况"注记）。
  * @param[in]  req  核算请求（与核算入口同一组输入）。
  * @param[out] buf  接收空切段（**调用方提供**的缓冲，容量 `cap`）。
  * @param[in]  cap  `buf` 的容量（元素数）。
@@ -201,7 +220,17 @@ XnStatus XnMaterial_Account(int32_t part, const XnMaterialRequest* req,
  * @retval XN_OVERFLOW `cap` 不足：`*n` 写入需求数，`buf` 内容**不得依赖**。
  * @retval XN_BAD_PARAM 参数非法或 `cap < 0`；**或本入口读到的任一宿主递入浮点
  *         为非有限**（NaN / ±Inf）——失败时 `*n` 与 `buf` **均不写**。
- * @retval XN_WRONG_PARTITION 残料模型不属本分区。
+ * @retval XN_WRONG_PARTITION **线程已绑定分区**、且**绑定的分区与 `part` 不符**（跨区
+ *         引用被拒）。★ **线程未绑定分区时本入口不做分区校验**（直接返回 `XN_OK`）
+ *         ——本层是**只读核算**，无分区上下文时**不存在**"跨区串用实体"的事实
+ *         （不可知就报不可知，不报"没有"）。
+ * @note **2026-10-25 契约订正（公共头 vs 实现行为审计批）——分区闸门的实况**：原文写
+ *       的是「`@param[in] part`：残料模型须与本分区同属」与「`@retval
+ *       XN_WRONG_PARTITION`：残料模型不属本分区」——**但 `XnStockModel` 没有分区
+ *       字段** ⇒ 残料模型**不可携带分区** ⇒ 该条件**在数据模型上不可判定** ⇒
+ *       **不可能成立**。实况：分区闸门校验的是**线程当前绑定的分区**与 `part` 是否
+ *       一致（`XnThread_CheckPartition`）⇒ 上列 `@param` / `@retval` 已按实况改写。
+ *       ⇒ **残料模型的跨区使用由调用方自负责**（本入口**无法**代为拦截）。
  * @note **失败契约**：除 `XN_OVERFLOW` 外的一切失败**必须不**写 `*n` 与
  *       `buf`——写 0 与"没有空切段"不可区分。
  * @note **"没有空切段"是正常结果**：返回 `XN_OK` 且 `*n == 0`。

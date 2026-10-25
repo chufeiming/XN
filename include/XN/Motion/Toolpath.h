@@ -75,6 +75,11 @@
  *  线程:   ctx-confined（Toolpath 归属创建它的 Arena 与 Context）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev8  ★ **公共头契约 vs 实现行为偏差订正**（0.7.0 第 3 波 ·
+ *                   组员 R 审计订正；**纯注释、零契约变更、零 ABI 漂移**）：
+ *                   `XnToolpath_Push` / `XnToolpath_Reserve` 的 `@param tp` 方向由
+ *                   `[in]` 订正为 `[in,out]`（前者追加 Move、后者改写容量 ⇒ 流被改写；
+ *                   属 C 界惯用歧义 ⇒ 提示调用方别把 `tp` 当只读共享）。
  *      2026-10-21  rev7  **D-208 ①：写明「`XN_MOVE_ARC_MORPH` 的 `pt` 必须与前一条
  *                    Move 逐位相同」由**写入门强制**（W194 落地；零 ABI、零行为变化）：
  *                    ① `@retval XN_MATH_DEGENERATE` 扩写（原先只说 `radius <= 0`）；
@@ -286,7 +291,8 @@ XnStatus XnToolpath_Create(XnArena* arena, XnToolpath** out);
 
 /**
  * @brief 预留容量，避免逐条 Push 的反复扩容。[STABLE]
- * @param[in] tp     刀路。
+ * @param[in,out] tp     刀路（**本入口改写容量**（必要时重分配 Move 缓冲）⇒ 流被改写；
+ *                       Move 条数不变）。
  * @param[in] nMoves 预计 Move 数（必须 > 0）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法。
@@ -296,7 +302,7 @@ XnStatus XnToolpath_Reserve(XnToolpath* tp, int32_t nMoves);
 
 /**
  * @brief 追加一条 Move。[STABLE]
- * @param[in] tp  刀路。
+ * @param[in,out] tp  刀路（**本入口追加 Move ⇒ 流被改写**；`tp->count` 增长）。
  * @param[in] mv  待追加记录（`mv->structSize` 必须为 `sizeof(XnMove)`）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM `tp`/`mv` 为空、`structSize` 不符，或 `axis` 长度非 1，

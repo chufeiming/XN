@@ -232,6 +232,9 @@ XK_IMPL_WHITELIST: set[str] = {
     "XK/Topo/Topo.h",          # 拓扑抽象
     "XK/Core/Thread.h",        # 线程与并行策略（W267：L4 运算面装载期一次性
                                 #   关闭几何内核的并行档 ⇒ 确定性 P6）
+    "XK/Math/Space/BVH.h",     # BVH 粗筛（2026-10-25 W-F 真后端接线骨架：XK 的
+                                #   `XkBvh_Clash` 只做**包围盒级**候选对粗筛，不做三角
+                                #   判定 ⇒ 精确谓词仍落在 XN 本层 ⇒ 两边职责不重叠）
 }
 
 # ── XK 引用**按层**（rev5 新增，D010）──────────────────────────────────────
@@ -257,6 +260,8 @@ SRC_PRIVATE_HEADS: dict[str, str] = {
     "Sim/StationIndex.h":    "Sim",
     "Sim/SimFacade.h":       "Sim",   # 2026-10-22 W231：仿真门面层拆 TU 用的层内私有头（同层引用）
     "Post/Format.h":         "Post",
+    "GeomPrep/ClashBackend.h": "GeomPrep",  # 2026-10-25 W-F：真后端接线骨架的层内私有头
+                                #   （碰撞后端不属公共面 ⇒ 不得进 include/XN/**）
 }
 
 # ── 纯 C 标准头白名单（rev3 新增）──────────────────────────────────────────

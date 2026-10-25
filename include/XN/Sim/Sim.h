@@ -57,6 +57,14 @@
  *  线程:   ctx-confined；内部可并行只读阶段（结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev10  ★ **公共头契约 vs 实现行为偏差订正**（0.7.0 第 3 波 ·
+ *                    组员 R 审计订正；**纯注释、零契约变更、零 ABI 漂移**）：①
+ *                    `XnSim_CheckGouge` / `XnSim_CheckClash` —— 公共头**未披露**实现恒返
+ *                    `XN_NOT_IMPLEMENTED`（XK 未接入前的诚实桩）⇒ 补 `@retval` 并改
+ *                    `@return` 措辞（原写"返回 `XN_OK` 或 `XN_SIM_GOUGE_FOUND`"/
+ *                    "`XN_SIM_CLASH_FOUND`" ⇒ 调用方按字面写会把桩读成"干净"＝**假绿**），
+ *                    另补"不得把返回读成已检且干净"注记；② `XnSim_RunStations` ——
+ *                    补 `@retval XN_NOT_IMPLEMENTED`（请求并行档 `opts->parallel > 1`）。
  *      2026-10-21  rev9  **D-185 ①：补 `XnSimReport` 的「两个生产者 + 读 0 ≠ 没有」
  *                    注记**（**纯注记、零布局变化、零 ABI 破坏**）：本结构体有**两个**
  *                    写入来源——① 门面 `XnSim_Run`（`src/Sim/Sim.cpp`）**只**写
@@ -329,6 +337,8 @@ XnStatus XnSim_Run(int32_t part, XnHandle op, const XnToolpath* tp,
  * @retval XN_SIM_FAULT 执行失败（**原因见 `rep->fault`**：`XN_SIM_INPUT` = 空刀路 /
  *         `XN_SIM_MEMORY` = 体素分辨率过高）——**失败原因出参**（写它**不违反**失败契约：
  *         "失败路径不改写调用方出参"指的是**其它**出参，**不含**失败原因出参）。
+ * @retval XN_NOT_IMPLEMENTED 请求了**并行档**（`opts->parallel > 1`）——本门面**只有
+ *         串行档**（与 `XnSim_Run` 同款判据）；失败路径 `out` / `rep` **逐字节未改写**。
  * @note **旧入口 `XnSim_Run` 一个字节未改**（仍是"一份包络/一把刀"的单工位用法）。
  * @note **覆盖位沿用「全检语义」**（D-156 ①）：只有**每个工位段都判过**
  *       （`out[i].judged == 1`）才置 `XN_CLASHCOV_GOUGE_STOCK`；否则**不置位**
@@ -351,13 +361,21 @@ XnStatus XnSim_RunStations(XnSimStationsReq* req);
  * @param[in]  opts  仿真选项（`hits`/`capHits` 生效；其余字段忽略）。
  * @param[out] hits  接收命中记录数组（借用视图，指向 `opts->hits`）。
  * @param[out] rep   接收报告（可空）。
- * @return XnStatus 返回 `XN_OK` 或 `XN_SIM_GOUGE_FOUND`。
+ * @return XnStatus 成功返回 `XN_OK` 或 `XN_SIM_GOUGE_FOUND`；**当前恒返
+ *         `XN_NOT_IMPLEMENTED`**（XK 未接入前的诚实桩——见下方 `@retval`）。
+ * @retval XN_NOT_IMPLEMENTED **当前恒返此码**：过切检测依赖真实几何（刀尖轨迹扫掠体
+ *         vs 工件的点-体包含判定）⇒ **不产出任何命中**，也不产出任何"零命中即无
+ *         过切"的结论；`hits` 与 `rep` **一个字节都不写**。
  * @note 与 `XnSim_Run` 的区别：本入口**不做材料更新**，因此可在刀路生成的
  *       早期反复调用做参数扫描（幂等）。这是策略层"自检预判"（`XN_STRAT_GOUGE_PREDICT`）
  *       的实现出口。
  * @note **本入口只读 `opts` 的 `hits` / `capHits`**（其余字段**忽略**，含
  *       `feedOverride`）⇒ 选项里带非有限的 `feedOverride` **不构成**参数非法
  *       （D-94 审计结论：入口不读该字段 ⇒ 不做跨域校验、不误拒）。
+ * @note **不得把本入口的返回读成"已检且干净"**：当前恒返 `XN_NOT_IMPLEMENTED` ⇒
+ *       调用方**必须**按"**没查过**"处置（读成"干净"＝**假绿**，本头 D-18 条款
+ *       禁止）；要判"没切坏"请用 `XnSim_CheckGougeEx`（并读它的覆盖位与
+ *       `rep->nSkipped`）。
  */
 XnStatus XnSim_CheckGouge(int32_t part, const XnToolpath* tp,
                           const XnSimOpts* opts, XnSimHit* hits, XnSimReport* rep);
@@ -477,10 +495,17 @@ XnStatus XnSim_CheckGougeStations(int32_t part, const XnToolpath* tp,
  * @param[in]  opts  仿真选项（`hits`/`capHits` 生效）。
  * @param[out] hits  接收命中记录数组（可空）。
  * @param[out] nHits 接收命中数（可空）。
- * @return XnStatus 返回 `XN_OK` 或 `XN_SIM_CLASH_FOUND`。
+ * @return XnStatus 成功返回 `XN_OK` 或 `XN_SIM_CLASH_FOUND`；**当前恒返
+ *         `XN_NOT_IMPLEMENTED`**（XK 未接入前的诚实桩——见下方 `@retval`）。
+ * @retval XN_NOT_IMPLEMENTED **当前恒返此码**：碰撞检测依赖真实几何后端，XK 未接入
+ *         ⇒ **不产出任何命中**；`hits` 与 `nHits` **一个字节都不写**（不产出任何
+ *         "零命中即无碰撞"的结论）。
  * @note **本入口只读 `opts` 的 `hits` / `capHits`**（其余字段**忽略**，含
  *       `feedOverride`）⇒ 选项里带非有限的 `feedOverride` **不构成**参数非法
  *       （D-94 审计结论：入口不读该字段 ⇒ 不做跨域校验、不误拒）。
+ * @note **不得把本入口的返回读成"已检且干净"**：当前恒返 `XN_NOT_IMPLEMENTED` ⇒
+ *       调用方**必须**按"**没查过**"处置（读成"干净"＝**假绿**，本头 D-18 条款
+ *       禁止）。
  */
 XnStatus XnSim_CheckClash(int32_t part, XnHandle mach, const XnToolpath* tp,
                           XnHandle fixture, const XnSimOpts* opts,

@@ -53,6 +53,11 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev3  ★ **公共头契约 vs 实现行为偏差订正**（0.7.0 第 3 波 ·
+ *                   组员 R 审计订正；**纯注释、零契约变更、零 ABI 漂移**）：
+ *                   `XnRemove_ResidualContour` 的 `@retval` **补
+ *                   `XN_NOT_IMPLEMENTED`**（B-Rep 精化视图依赖 XK ⇒ 参数与层号校验
+ *                   通过后**恒返此码**；`out` 一个字节都不写）。
  *      2026-10-20  rev2  W70：`XnRemoveOpts` 的三个浮点（`cellXY` / `layerDZ` /
  *                     `minThk`）**非有限 ⇒ `XN_BAD_PARAM`** 的契约明文化
  *                     （D-94 / D-102 ①）；**`<= 0` 仍合法**；**纯注释、零 ABI**
@@ -217,6 +222,8 @@ XnStatus XnRemove_Apply(int32_t part, XnRemoveRequest* req, XnStockModel* stock)
  *                   故本入口**不校验版本**——见下方注记）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或层号越界。
+ * @retval XN_NOT_IMPLEMENTED B-Rep 精化视图依赖 XK ⇒ **参数与层号校验通过后恒返此码**
+ *         （诚实桩；`out` **一个字节都不写**）。
  * @note **2026-10-20 修正契约描述**（负责人裁定 D-38）：原文写的是
  *       「`out->structSize` 须为 `sizeof(XnStockBoundary)`」并把"structSize
  *       不符"列入 `@retval`——**但 `XnStockBoundary` 根本没有 `structSize`

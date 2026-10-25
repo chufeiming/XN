@@ -50,6 +50,12 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev10  ★ **公共头契约 vs 实现行为偏差订正**（0.7.0 第 3 波 ·
+ *                    组员 R 审计订正；**纯注释、零契约变更、零 ABI 漂移**）：
+ *                    `XnStockModel_Create` 的 `@retval` **补
+ *                    `XN_NOT_IMPLEMENTED`**（毛坯类型非 `XN_STOCK_BLOCK` /
+ *                    `XN_STOCK_CYLINDER` ⇒ 该两类的全局包围盒查询缺 XK ⇒ **纯降级**，
+ *                    本入口不建模型）。
  *      2026-10-23  rev9  W300 单③：**把 `XnOperation_Generate` 的 @note 订正为
  *                   "分派在 L11"的事实**（纯注释，零 ABI、零行为改动）——分派机制
  *                   **已冻结**，但落在 **L11**（L11 → L6 是**向下依赖**，合法），
@@ -437,6 +443,9 @@ XnStatus XnOperation_Generate(int32_t part, XnHandle op, XnArena* arena,
  * @retval XN_BAD_PARAM 参数非法。
  * @retval XN_PREP_FAULT 毛坯本身非法（`XnStock_Validate` 拦下：尺寸/包围盒越界或**非有限**）。
  * @retval XN_OOM 模型体积分辨率导致的体素量超出 Arena 配额。
+ * @retval XN_NOT_IMPLEMENTED 毛坯类型**非** `XN_STOCK_BLOCK` / `XN_STOCK_CYLINDER`
+ *         （该两类的全局包围盒查询缺 XK）⇒ **纯降级**：本入口**不建模型**，
+ *         `*out` **不被改写**。
  * @note **D-98 补注**：本入口对**非有限**毛坯尺寸返回 `XN_PREP_FAULT`（**L4 校验拦下**，
  *       非本层自判）⇒ 该码此前**未列在本入口的 `@retval` 里**（契约分叉）⇒ 现补上。
  *       注意与 `XN_BAD_PARAM` 的分工：**参数形态非法**（空指针 / `structSize` 不符）⇒

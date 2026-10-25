@@ -360,7 +360,40 @@ demo 走完「方料毛坯 → 刀路 → 连刀 → NC → 回读等价 → 工
 > （`src/Strategy/families/` **12** 处 ＝ 11 个族生成入口 ＋ 1 个 `XnMultiAxis_ClassifyProbe`
 > ／ `src/Sim/` 8 处 ／ `src/Setup/` 6 处 ／ `src/Strategy/Strategy.cpp` 1 处）。
 
+> ⚠️ **★ 桩点计数口径卡（2026-10-25，0.7.0 第 3 波）—— 唯一真源 ＋ 复算命令**
+>
+> ★ **桩点计数的唯一真源是冻结清单** `tools/gates/stubclass-expect.txt`（下表第 1–2 行）
+> ⇒ ★ **任何文档都不得再单独抄一份桩点条数**，只能**引本卡 ＋ 跑复算命令**。
+> ★ 此前散落各处的字面值（**38 / 27 / 39 / 166** 等）**一律作废**（都是各批当日快照，**会随落码漂移**）。
+>
+> | 项 | 唯一真源（**不写死**） | 复算命令 | 今日实测（2026-10-25，**以实测为准**） |
+> |---|---|---|---|
+> | **桩点总数**（口径A 字面 / 口径B 字面 / 真桩点） | `tools/gates/stubclass-expect.txt` 的 `STUBS` 行 | `python3 tools/gates/stubclass.py --root .` | 口径A **51** ／ 口径B **52** ／ 真桩点 **50** |
+> | **三档条目数**（整函数未实现 / 分支拒绝 / 纯 XK 降级） | 同上 `COUNT` 行 | 同上 | **10 / 11 / 8**（对外入口合计 **29**） |
+> | 裸 `return XN_NOT_IMPLEMENTED;` 直返点（**代码级**） | —（无冻结清单 ⇒ 随落码漂） | `grep -rn 'return XN_NOT_IMPLEMENTED' src --include=*.cpp \| wc -l` | 代码级 **41**（grep 字面 **42** ⇒ 差 1 ＝ `src/Setup/Setup.cpp` 中**块注释内**的一处） |
+> | 透传点（`return stRem;`，值**可能**为 `XN_NOT_IMPLEMENTED`） | — | `grep -rn 'return stRem' src --include=*.cpp` | **2**（`src/Sim/Sim.cpp`、`src/Sim/SimStations.cpp`） |
+> | 全文提及数（含头注/注释，**非**返回点） | — | `grep -rn 'XN_NOT_IMPLEMENTED' src include --include=*.cpp --include=*.h \| wc -l` | **184** |
+>
+> - ★ **四个数是四个不同的数，勿混用**：**桩点数**／**裸直返点数**／**透传点数**／**全文提及数**。
+> - ★ **桩点的三档定性以 `tools/gates/stubclass-expect.txt` 为准** ⇒ 任何文档的条数都**不**作为口径依据。
+> - ★ **表内数字是 2026-10-25 的快照**（随落码漂移）⇒ **一律以复算命令的输出为准**；
+>   ★ 只有**前两行**（冻结清单派生）受门禁守护 —— `tools/gates/stubclass.py` **每次提交都复算**，
+>   仓内实测与冻结清单不符（期望有而实际无／实际有而期望无／档位不符）**即判红** ⇒ **口径漂移不会静默**。
+> - ★ **本文上面 ③ 条的「全仓 `return XN_NOT_IMPLEMENTED` 实测 **27 处**」
+>   （含 `src/Strategy/families/` 12 ／ `src/Sim/` 8 ／ `src/Setup/` 6 ／
+>   `src/Strategy/Strategy.cpp` 1 的分布）**已作废** ⇒ 以本卡为准。
+
 ★ **「工序 → 刀路」的公开链仍断在 L5 → L6 的调用边**上：`XnOperation_Generate`
-（L5，`src/Setup/Setup.cpp:944`）至今仍 `return XN_NOT_IMPLEMENTED`，且**全仓无任何地方
+（L5，`src/Setup/Setup.cpp:988`）至今仍 `return XN_NOT_IMPLEMENTED`（★ 行号订正 2026-10-25：原写 `:944`，实测 `:988`；★ **以符号 `XnOperation_Generate` 为锚**，行号会漂），且**全仓无任何地方
 从 Setup 调 `XnStrategy_Run`（L6）** ⇒ ⇒ ★ **裁决：分派落在 L11（Plan），不落 L5**
 （L5→L6 是**向上依赖**，违反「依赖只向下」；L11→L6 是向下依赖，合法）⇒ 见 **D-261 ③②**。
+
+★ **公共面归属（2026-10-25 负责人裁决，T3）**：分派入口 `XnWorkflow_Dispatch`
+**并入 Workflow 公共面**（声明在 `include/XN/Plan/Workflow.h`，实现 `src/Plan/Dispatch.cpp`）
+⇒ ⇒ **不另立 `include/XN/Plan/Dispatch.h`** ⇒ ⇒ **零公共面新增、零版本递增、零 ABI 漂移**。
+- **依据**：① 仓内既成事实即代码侧口径 —— `Workflow.h` 已声明、`Setup.h`／`Setup.cpp`
+  均按 `XN/Plan/Workflow.h` 引用 ⇒ 是**文档落后于代码**，应订文档而非动公共面；
+  ② 另立公共头＝**公共面新增** ⇒ 版本递增 ＋ ABI 基线重拍 ⇒ 成本与收益不成比例
+  （该入口当前**尚未实现**，无调用方收益）。
+- **反向风险**：按主题聚拢的读者可能预期 `Dispatch.h` 存在 ⇒ 以本条裁决消歧；
+  ⇒ 若日后 `Dispatch` 契约面**独立扩张**（专属请求结构／状态机）⇒ **届时再拆头**。

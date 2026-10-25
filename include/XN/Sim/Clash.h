@@ -64,6 +64,12 @@
  *                    原因装不进 ⇒ 塞进去**会说谎**）＋ `XN_CLASHSKIP_NO_FIXTURE` 的括注
  *                    订正（原写「无夹具（未请求检夹具）」，实为「**被请求但无实体**」且
  *                    **当前无写入方** ⇒ 门面层改由 `XnSimReport.nSkipped` 如实披露，见 D-293）。
+ *      2026-10-25  rev4  ★ **公共头契约 vs 实现行为偏差订正**（0.7.0 第 3 波 ·
+ *                   组员 R 审计订正；**纯注释、零契约变更、零 ABI 漂移**）：
+ *                   `XnSimClash_Check` 的 `@retval` **补 `XN_NOT_IMPLEMENTED`**
+ *                   （**无几何后端** ⇒ 一项都检不了 ⇒ 返回 `XN_OK` 等于宣告"检过且
+ *                   干净"，那是**假绿**）。★ 本 rev **不含** rev3 的 `XnSimClashSkip`
+ *                   维度约定（那一条**未触碰**）。
  *============================================================================*/
 #ifndef XN_SIM_CLASH_H
 #define XN_SIM_CLASH_H
@@ -309,6 +315,9 @@ typedef struct XnSimClashResult {
  * @retval XN_SIM_FAULT 执行失败（原因见 `res->fault`；几何后端查询失败
  *         ⇒ `XN_SIM_OTHER`，**后端给出非有限的深度 / 位置**亦走此路）。
  * @retval XN_SIM_CLASH_FOUND 检出碰撞（刀柄或主轴头；严重级 SERIOUS）。
+ * @retval XN_NOT_IMPLEMENTED **无几何后端**（`backend` 为空或 `backend->query` 为空）
+ *         ⇒ **一项都检不了**（诚实桩）：`res` **一个字节都不写** ⇒ 返回 `XN_OK`
+ *         等于宣告"检过且干净"，那是**假绿**（本头文件头"消毒器假绿"同款）。
  * @note **命中不是失败**：检出碰撞时返回 `XN_SIM_CLASH_FOUND`，调用方据
  *       `res->nHolderHits` / `res->nHeadHits` 与 `XnSimClash_Disposition` 决策。
  * @note **检测流程（契约）**：① 逐 Move 分段，按 `opts->segScope` 决定本 Move
