@@ -207,6 +207,24 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev22 **A2（方案 D2：夹具"被请求但无实体"如实计入）**：阶段 D
+ *                    的 `nSkipped` 落账处新增一条——夹具**被请求**
+ *                    （`XnFixture.active != 0`）但**无实体**
+ *                    （`XnFixture.solid == XN_HANDLE_NULL`）⇒ **如实计入**
+ *                    `rep.nSkipped`（**项**）⇒ 报告被标注为"不完整"（D-18）。
+ *                    ★ **未请求**（`active == 0`）⇒ **不计入**（不误报"报告不完整"）。
+ *                    ★ 判据单一真相源 = `xn_sim_facade::sFixtureRequestedAbsent`
+ *                    （`src/Sim/SimFacade.h`）；★ **不塞进 `skips[]`**（组件维度
+ *                    ⇒ 会说谎）。**零公共头改动**（零 ABI）；**旧入口
+ *                    `XnSim_Run` 逐字段不变**（它不走阶段 D 的碰撞分支）。
+ *      2026-10-25  rev21 **W-A（夹具链路贯通）**：门面从**工序上下文**
+ *                    （`req->op` → 工序 → 组 → Setup → `XnFixture`）取夹具
+ *                    ⇒ 装配进 `XnSimClashOpts.fixture` ＋ `clearance`（**与刀具
+ *                    从工序取同源** ⇒ 不另造第二套"来源"机制）⇒ `XnFixture.active`
+ *                    **首次被消费**（非 0 = 夹具参与；0 = 夹具不在请求集内）。
+ *                    **夹具来源的解析放在前置检查段** ⇒ 句柄悬空 / 跨区时
+ *                    `rep` **逐字节未改写**（两段式失败契约）。**零公共头改动**
+ *                    （零 ABI）⇒ **旧入口 `XnSim_Run` 逐字段不变**（它不走阶段 D）。
  *      2026-10-25  rev20 **Q-04b：门面级碰撞入口 `XnSim_RunClash` 接线**（追加式：
  *                    新请求结构体 `XnSimClashReq` ＋ 新入口；**既有结构体与既有
  *                    入口一个字段未动**）。**碰撞的缺省表抽到层内内部头
@@ -733,6 +751,7 @@ struct XnFacadeClashStage
     XnSimHit* hits;                    ///< 命中缓冲（**由调用方预分配**）
     int32_t capHits;                   ///< 命中缓冲容量（条）
     XnSimClashResult* out;             ///< 碰撞段结果（可空 = 只取汇总）
+    xn_sim_facade::XnSimFixtureSrc fixture;  ///< 夹具来源（**从工序上下文解析**）
 };
 
 /// 门面编排核（**内部**）：阶段 A（时间轴）→ B（残料）→ C（过切）→ D（碰撞）。
@@ -1024,8 +1043,10 @@ static XnStatus sRunFacade(int32_t part, XnHandle op, const XnToolpath* tp, XnHa
     XnStatus clashStatus = XN_OK;  // 阶段 D 的返回码（**原样上抛**）
     if (clash != nullptr) {
         // ── 装配碰撞选项（**缺省表单一来源**：`sClashDefaultOpts`）──────────
+        // ★ **夹具来源**由缺省表按 `clash->fixture`（**从工序上下文解析**）填入
+        // （`fixture` / `clearance` / `targets` 的夹具位）⇒ **单一真相源**。
         XnSimClashOpts co = {};
-        xn_sim_facade::sClashDefaultOpts(&co);
+        xn_sim_facade::sClashDefaultOpts(&co, &clash->fixture);
         co.mach = mach;
         co.tool = opTool;             // 刀具**从工序上下文**取（与过切段同一来源）
         co.backend = clash->backend;
@@ -1063,6 +1084,25 @@ static XnStatus sRunFacade(int32_t part, XnHandle op, const XnToolpath* tp, XnHa
         // 碰撞段**确实执行过** ⇒ 不再计"碰撞未执行"那一条 ⇒ 改计它**自己**的
         // 跳过项（"没检"必须能说清为什么没检）。
         nSkipped += nClashSkipItems;
+        /* ★★ **方案 D2（A2）——夹具"被请求但无实体"如实计入 `rep.nSkipped`**：
+           夹具**被请求**参与碰撞检查（`XnFixture.active != 0`）**且**
+           **无实体**（`XnFixture.solid == XN_HANDLE_NULL`）⇒ 夹具这一项**未执行**
+           （碰撞层不查询夹具目标 ⇒ 覆盖位 `XN_CLASHCOV_FIXTURE` **不置位**）
+           ⇒ ⇒ **如实计入** `rep.nSkipped`（**项**，不是工位数）⇒ 报告被标注为
+           "不完整" ⇒ 调用方不会把"夹具没检"读成"检过且干净"（D-18）。
+           ★ **反向口径**：夹具**未请求**（`active == 0` ⇒ 夹具**不在请求集内**）
+           ⇒ **不计入**（否则"用户关了检查"却被告知"报告不完整"那是**误披露**；
+           与门面既有 `checkHolder` 口径**同款**）。
+           ★ **判据单一真相源**：`xn_sim_facade::sFixtureRequestedAbsent`
+           （`src/Sim/SimFacade.h`）—— 与碰撞层的**选项级**判据
+           `sClashFixtureUnavailable` **同处一份真相**。
+           ★ **不塞进 `skips[]`**：那是**组件**维度（`XnSimHitKind`）⇒ 塞进去
+           **会说谎**（刃口 / 刀柄对工件 / 毛坯的检测**照做**了）⇒ 夹具是
+           **目标**维度 ⇒ 只以**计数**如实披露。
+           ★ **零公共面改动** ⇒ 零 ABI 漂移；**"未请求"路径与"已检"路径逐字不变**。*/
+        if (xn_sim_facade::sFixtureRequestedAbsent(&clash->fixture)) {
+            nSkipped += 1;  // 夹具：被请求但无实体（未执行 ⇒ 报告不完整）
+        }
     } else if (opts == nullptr || opts->checkHolder != 0) {
         // 刀柄/主轴头碰撞检查：**只在被请求时**才计入"因能力缺失而未执行"——
         // `checkHolder` 关闭 ⇒ 该检查不在请求集内 ⇒ 不计入（否则用户关了检查却
@@ -1548,6 +1588,22 @@ XnStatus XnSim_RunClash(XnSimClashReq* req)
     if (req->mach != XN_HANDLE_NULL && XN_HANDLE_PARTITION(req->mach) != req->part) {
         return XN_WRONG_PARTITION;
     }
+    /* ★ **夹具来源**（W-A）：**与刀具同源**——两者都取自 `req->op`（工序上下文）
+       ⇒ 夹具走 `工序 → 组 → Setup → XnFixture` 这条**唯一**回溯
+       （`xn_sim_facade::sResolveFixtureSource`）⇒ 装配进 `XnSimClashOpts.fixture`
+       ＋ `clearance`（`XnFixture.active` 决定夹具**是否被请求**）。
+       ★ **放在前置检查段**：句柄悬空 / 夹具实体句柄跨区 ⇒ **前置失败**
+       ⇒ `rep` **逐字节未改写**（两段式失败契约的第一段）。 */
+    xn_sim_facade::XnSimFixtureSrc fixtureSrc = {};
+    const XnStatus stFixture =
+        xn_sim_facade::sResolveFixtureSource(req->op, &fixtureSrc);
+    if (stFixture != XN_OK) {
+        return stFixture;  // 句柄悬空：原样传播（不归一为 `XN_BAD_PARAM`）
+    }
+    if (fixtureSrc.token != XN_HANDLE_NULL &&
+        XN_HANDLE_PARTITION(fixtureSrc.token) != req->part) {
+        return XN_WRONG_PARTITION;  // 夹具实体句柄跨区（与 `Clash.cpp` 同款判据）
+    }
     // ── 命中缓冲与容量**互斥自洽**（同 `Clash.cpp` 的同款口径）────────────────
     if (req->clashCapHits < 0) {
         return XN_BAD_PARAM;
@@ -1571,6 +1627,7 @@ XnStatus XnSim_RunClash(XnSimClashReq* req)
     stage.hits = req->clashHits;
     stage.capHits = req->clashCapHits;
     stage.out = req->clashRes;
+    stage.fixture = fixtureSrc;
     return sRunFacade(req->part, req->op, req->tp, req->mach, opts, req->stock, req->rep,
                        &stage);
 }

@@ -58,6 +58,26 @@
  *         在 `XnSimClashQuery` 里**没有对应字段** ⇒ 本层**不消费**该选项，
  *         间隙只能由后端自行从夹具模型读取。待裁：查询契约追加间隙字段，
  *         或明确该选项由后端自行解释。
+ *      ⑦ **"夹具未检"的原因无披露位**：`XnSimClashSkip` 在**整个公共面**只有
+ *         **一处**存储位——`XnSimClashResult.skips[]`，其下标是**组件**维度
+ *         （`XnSimHitKind`：刃口 / 刃侧 / 刀柄 / 主轴头），而夹具是**目标**
+ *         维度 ⇒ 公共面**没有**目标维度的跳过原因槽 ⇒ `XN_CLASHSKIP_NO_FIXTURE`
+ *         （`Clash.h` 的枚举值 5）**至今无写入方**。⇒ 本层如实交付的是**事实**：
+ *         覆盖位 `XN_CLASHCOV_FIXTURE` **不置位** ⇒ 调用方读得到"夹具未检"
+ *         （D-18：未置位即"未检"，不得读作"检过且没问题"）；**"为什么没检"目前
+ *         无处可写**。⇒ ★ **不得**把 `XN_CLASHSKIP_NO_FIXTURE` 硬塞进组件位
+ *         （那会说谎：刃口 / 刀柄对**工件 / 毛坯**的检测照做 ⇒ 说成"因无夹具
+ *         被跳过"是误归因）。待裁：在 `XnSimClashResult` 追加**目标维度**的
+ *         跳过原因数组（纯追加 ⇒ 触发版本递增与 ABI 基线重拍）——本波**未获
+ *         授权改公共头** ⇒ 只登记，不实施。
+ *         ★ **rev5（A2 / 方案 D2）——缺口 ⑦ 消解了一半**：门面级入口
+ *         （`XnSim_RunClash`）已按 D2 把"夹具**被请求**（`XnFixture.active != 0`）
+ *         但**无实体**（`XnFixture.solid == XN_HANDLE_NULL`）"这一事实**如实计入**
+ *         `rep.nSkipped`（**项**；**未请求**（`active == 0`）⇒ **不计入**，不误报
+ *         "报告不完整"）⇒ ⇒ 报告被标注为"不完整" ⇒ 调用方不会把"夹具没检"读成
+ *         "检过且干净"（D-18）。⚠️ **"为什么没检"的**原因**位仍然无处可写**
+ *         ⇒ 本缺口**只消解了"是否未检"这一半**；"目标维度跳过原因槽"仍登记为
+ *         **待裁项**（台账 D-293）。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、math/pos、tool/tool、machine/machine、
  *           motion/toolpath、sim/sim、sim/clash
@@ -68,6 +88,22 @@
  *  线程:   ctx-confined（只读刀路；结果与串行逐位一致，见 P6）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev5  **A2（方案 D2）**：① "夹具被请求 ＋ 无实体"的**选项级**
+ *                      判据**收拢到层内内部头** `src/Sim/SimFacade.h`
+ *                      （`xn_sim_facade::sClashFixtureUnavailable`）⇒ 与门面级
+ *                      **来源级**判据 `sFixtureRequestedAbsent` **同处一份真相**
+ *                      ⇒ 不可能分叉；★ **判式与取值一字未改** ⇒ 本层行为**逐位
+ *                      不变**；② 文件头缺口 ⑦ 补记 **D2 已消解"是否未检"这一半**
+ *                      （"为什么没检"的原因位仍待裁，台账 D-293）。
+ *                      **零公共头改动**（零 ABI）。
+ *      2026-10-25  rev4  **W-A（夹具链路贯通）**：① 缺省表的调用点补上**夹具
+ *                      来源**实参（直调入口无工序上下文 ⇒ 传空 ⇒ **缺省值一字
+ *                      未动** ⇒ 直调路径逐位不变）；② "夹具被请求 ＋ 无实体"
+ *                      这条路径**具名**为 `sFixtureUnavailable`（单一真相源）并
+ *                      在**产生事实的地方**就地登记披露缺口（新增缺口 ⑦：
+ *                      `XN_CLASHSKIP_NO_FIXTURE` **无写入方**——公共面没有
+ *                      **目标维度**的跳过原因槽）。**零公共头改动**（零 ABI）；
+ *                      **判定与错误码一字未动** ⇒ 既有行为零漂移。
  *      2026-10-20  rev3  **W94（第三类浮点入参审计）**：补两处 `isfinite` 守卫
  *                      ——① `opts->head`（`XnSimHeadEnv`）的三个 double（仅在
  *                      `valid != 0` 即**真被读**时判）；② 后端答案的 `depth` /
@@ -347,8 +383,11 @@ XnStatus XnSimClash_Check(int32_t part, const XnSimClashOpts* opts,
         /* ★ **缺省表的唯一实现**（Q-04b / R4）：本段与门面级碰撞入口
            （`XnSim_RunClash`）**共用** `xn_sim_facade::sClashDefaultOpts`
            ⇒ **两份真相不可能发生**。取值逐条照抄自本文件原缺省段
-           （**一字未改** ⇒ 直调路径行为逐位不变）。 */
-        xn_sim_facade::sClashDefaultOpts(&o);
+           （**一字未改** ⇒ 直调路径行为逐位不变）。
+           ★ **rev2（W-A）**：夹具来源实参传**空** ⇒ 直调入口**无工序上下文**
+           ⇒ 夹具三槽（`fixture` / `clearance` / `targets` 的夹具位）保持缺省
+           ⇒ **直调路径逐位不变**（夹具缺省仍 = "不检夹具"）。 */
+        xn_sim_facade::sClashDefaultOpts(&o, nullptr);
     }
     if (o.components == 0u || o.targets == 0u) {
         return XN_BAD_PARAM;  // 空掩码 = 无从检查（入参错误，不是"检过且干净"）
@@ -493,6 +532,17 @@ XnStatus XnSimClash_Check(int32_t part, const XnSimClashOpts* opts,
     double maxHolderDepth = 0.0;
     double maxHeadDepth = 0.0;
 
+    /* ★ **夹具"检不了"的判据**（单一真相源；`xn_sim_facade::sClashFixtureUnavailable`
+       —— **rev5（A2 / D2）**：判据本体**收拢到层内内部头** `src/Sim/SimFacade.h`
+       ⇒ 与**来源级**判据 `sFixtureRequestedAbsent`（门面级用它把"被请求但无实体"
+       **如实计入 `rep.nSkipped`**）**同处一份真相** ⇒ 不可能分叉；
+       **判式与取值一字未改** ⇒ 本层行为逐位不变）：夹具**被请求 ＋ 无实体令牌**
+       ⇒ 夹具对象**整体不参与**（下标是**目标**维度 ⇒ **不逐组件记原因**
+       ⇒ 见文件头缺口 ⑦）。
+       ⚠️ **本判据只产出一个事实**（"夹具未检"）：覆盖位 `XN_CLASHCOV_FIXTURE`
+       **不置位** ⇒ 调用方读得到"未检"（D-18）；**"为什么没检"仍无处可写**。 */
+    const bool fixtureUnavailable = xn_sim_facade::sClashFixtureUnavailable(&o);
+
     for (int32_t i = 0; i < nMoves; ++i) {
         const XnMove* mv = nullptr;
         const XnStatus stMv = XnToolpath_At(tp, i, &mv);
@@ -554,8 +604,14 @@ XnStatus XnSimClash_Check(int32_t part, const XnSimClashOpts* opts,
                 if ((o.targets & kTargetMaskOf[t]) == 0u) {
                     continue;
                 }
-                if (target == XN_SIM_FIXTURE && o.fixture == XN_HANDLE_NULL) {
-                    continue;  // 未注入夹具 ⇒ 夹具对象整体不参与（不逐组件记原因）
+                if (target == XN_SIM_FIXTURE && fixtureUnavailable) {
+                    /* ★ 夹具**被请求 ＋ 无实体** ⇒ 夹具对象整体不参与。
+                       **不逐组件记原因**：组件位是**组件**维度（`XnSimHitKind`），
+                       夹具是**目标**维度 ⇒ 硬塞进组件位**会说谎**（刃口 / 刀柄对
+                       工件 / 毛坯的检测照做）⇒ 见文件头缺口 ⑦。
+                       ⇒ 本层如实交付的**事实**是：覆盖位 `XN_CLASHCOV_FIXTURE`
+                       **不置位**（调用方据此读出"夹具未检"）。 */
+                    continue;
                 }
 
                 XnSimClashQuery q = {};

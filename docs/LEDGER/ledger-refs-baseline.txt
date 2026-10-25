@@ -16,29 +16,31 @@
 #      静默清掉会掩盖「基线已过期」这一事实）；
 #   ③ **基线缺失 ⇒ rc=3**（环境档；ctest 显式 SKIPPED，绝不静默假绿）。
 
-LEDGER | REF_AMBIGUOUS | XK/CMakeLists.txt:11 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | XK.h:132 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | XK/include/XK/XK.h:158 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | include/XK/Repair/Repair.h:142 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | src/Repair/Clean/Sew.cpp:16 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | Repair.h:151 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | XK/include/XK/Repair/Repair.h:142 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | XK/src/Repair/Clean/Sew.cpp:16 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_PATH_MISMATCH | XK/src/Topo/Store/Store.cpp:343 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_PATH_MISMATCH | Sim/Time.h:233 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_PATH_MISMATCH | Sim/Time.cpp:97 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_OUT_OF_RANGE | src/Sim/Sim.cpp:1669 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_PATH_MISMATCH | src/Post/Post.h:232 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | build/wave/w204/s2_census.py:73 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_PATH_MISMATCH | iso_old/src/Motion/Toolpath.cpp:465 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | src/Algo/Edit.cpp:180 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | XK/include/XK/Mesh/Mesh.h:297 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | Mesh.h:31 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | XK/src/Algo/Edit.cpp:180 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | XK/src/Algo/Edit.cpp:258 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | XK/include/XK/Repair/Repair.h:154 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | ubprobe.c:55 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | ubprobe.c:31 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_PATH_MISMATCH | Post/Macro.h:213 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_PATH_MISMATCH | XK/include/XK/Core/Thread.h:73 | 存量基线（工具自举生成） | W285 | 工具组
-LEDGER | REF_MISSING_FILE | XK/include/XK/Topo/Topo.h:185 | 存量基线（工具自举生成） | W285 | 工具组
+LEDGER | REF_AMBIGUOUS | XK/CMakeLists.txt:11 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | XK.h:132 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | XK/include/XK/XK.h:158 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | include/XK/Repair/Repair.h:142 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | src/Repair/Clean/Sew.cpp:16 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | Repair.h:151 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | XK/include/XK/Repair/Repair.h:142 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | XK/src/Repair/Clean/Sew.cpp:16 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_PATH_MISMATCH | XK/src/Topo/Store/Store.cpp:343 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_PATH_MISMATCH | Sim/Time.h:233 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_PATH_MISMATCH | Sim/Time.cpp:97 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_OUT_OF_RANGE | src/Sim/Sim.cpp:1669 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_PATH_MISMATCH | src/Post/Post.h:232 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | build/wave/w204/s2_census.py:73 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_PATH_MISMATCH | iso_old/src/Motion/Toolpath.cpp:465 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | src/Algo/Edit.cpp:180 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | XK/include/XK/Mesh/Mesh.h:297 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | Mesh.h:31 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | XK/src/Algo/Edit.cpp:180 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | XK/src/Algo/Edit.cpp:258 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | XK/include/XK/Repair/Repair.h:154 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | ubprobe.c:55 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | ubprobe.c:31 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_PATH_MISMATCH | Post/Macro.h:213 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_PATH_MISMATCH | XK/include/XK/Core/Thread.h:73 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | XK/include/XK/Topo/Topo.h:185 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | QueryImpl.h:349 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）
+LEDGER | REF_MISSING_FILE | QueryImpl.h:171 | 存量基线（工具自举生成） | W603 | 负责人（D-293：补登 D-292 的两条 XK 侧引用）

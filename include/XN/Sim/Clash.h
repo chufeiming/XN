@@ -58,6 +58,12 @@
  *                    既有声明一行未改）⇒ 既有调用方**零迁移**；碰撞判定**委派**
  *                    `XnSimClash_Check`（算法唯一）⇒ 门面**零算法复制**；
  *                    失败走**两段式契约**（前置检查在前 ⇒ 失败时 `rep` 逐字节未改写）。
+ *      2026-10-25  rev3  ★ **仅注记订正**（**零契约变更、零 ABI 漂移** —— ABI 快照只收
+ *                    枚举值 / 字段名序 / 函数签名，**注释不进快照**）：`XnSimClashSkip` 的
+ *                    **维度约定**补注（唯一存储位 `skips[4]` 是**组件**维度 ⇒ 目标维度
+ *                    原因装不进 ⇒ 塞进去**会说谎**）＋ `XN_CLASHSKIP_NO_FIXTURE` 的括注
+ *                    订正（原写「无夹具（未请求检夹具）」，实为「**被请求但无实体**」且
+ *                    **当前无写入方** ⇒ 门面层改由 `XnSimReport.nSkipped` 如实披露，见 D-293）。
  *============================================================================*/
 #ifndef XN_SIM_CLASH_H
 #define XN_SIM_CLASH_H
@@ -136,13 +142,24 @@ typedef enum XnSimDisposition {
 } XnSimDisposition;
 
 /// 跳过原因（**"没检"必须能说清为什么没检**）[STABLE]
+///
+///  @note **维度约定（追加说明）**：本枚举的**唯一**存储位是 `XnSimClashResult.skips[4]`，
+///        其**下标是组件维度**（`XnSimHitKind`：刃口 0 / 刃侧 1 / 刀柄 2 / 主轴头 3）
+///        ⇒ ⇒ **目标维度**（`XnSimTarget`：工件 / 夹具 / 毛坯 / 刀柄）的原因**装不进这里**：
+///        塞进组件位**会说谎**（刃口与刀柄对工件、毛坯的检测**照做**了）。
+///  @note **`XN_CLASHSKIP_NO_FIXTURE` 当前无写入方**（2026-10-25，D-293）：「夹具被请求参与
+///        检测、但**无夹具实体**」这一事实由**门面层**如实披露 —— 计入 `XnSimReport.nSkipped`
+///        （与「材料去除未执行」「主轴头未建模」**同款口径**），而**覆盖位
+///        `XN_CLASHCOV_FIXTURE` 不置位**（覆盖位语义不变：**置位 ⟺ 确实执行过**）。
+///        ⇒ ⇒ **三种情形两两可分**：「已检」＝覆盖位置位；「被请求但无实体」＝覆盖位**未置位**
+///        ＋ `nSkipped` **含夹具这一项**；「未请求」＝覆盖位**未置位** ＋ `nSkipped` **不含**。
 typedef enum XnSimClashSkip {
     XN_CLASHSKIP_NONE           = 0,  ///< 未跳过
     XN_CLASHSKIP_NO_MACHINE     = 1,  ///< 无机床模型（无机床无从定义主轴头与行程）
     XN_CLASHSKIP_NO_TOOL        = 2,  ///< 无刀具模型（刀柄尺寸未知）
     XN_CLASHSKIP_HEAD_UNMODELED = 3,  ///< 主轴头外形未建模（**如实报告，不静默放行**）
     XN_CLASHSKIP_NO_JOINT       = 4,  ///< 关节角缺失（`jointValid` 为 0）
-    XN_CLASHSKIP_NO_FIXTURE     = 5,  ///< 无夹具（未请求检夹具）
+    XN_CLASHSKIP_NO_FIXTURE     = 5,  ///< 无夹具实体（**被请求但无实体**；**当前无写入方** ⇒ 门面层改由 `nSkipped` 披露）
     XN_CLASHSKIP_NO_BACKEND     = 6,  ///< 无几何后端（无法判定相交）
     XN_CLASHSKIP_OTHER          = 7   ///< 其它
 } XnSimClashSkip;

@@ -150,6 +150,11 @@ int main(int argc, char** argv)
         {"Unit", "SimClashFacadeFailureZeroWrite"},
         {"Unit", "SimClashFacadeCoverageDisclosure"},
         {"Unit", "SimClashFacadeNoDrift"},
+        /* 0.7.0 方案 D2：夹具三态（在场 / 未请求 / 被请求但无实体）——
+           tests/Unit/sim/TestSimClashFacade.cpp */
+        {"Unit", "SimClashFacadeFixtureSource"},
+        {"Unit", "SimClashFacadeFixtureInactive"},
+        {"Unit", "SimClashFacadeFixtureNoEntity"},
         /* bench harness 常驻回归：`Note()` 的 UTF-8 尾字节吞修复
            （tests/Unit/bench/TestBenchHarness.cpp） */
         {"Unit", "BenchHarnessNoteAsciiTail"},

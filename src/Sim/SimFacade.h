@@ -39,14 +39,32 @@
  *      `tools/depscan.py` 的 D001/D002 引号 include 扫描。
  *------------------------------------------------------------------------------
  *  依赖:   XN/Core/Status.h、XN/Math/Pos.h、XN/Tool/Tool.h、XN/Machine/Machine.h、
- *           XN/Motion/Toolpath.h、XN/Setup/StockQuery.h、XN/Sim/Sim.h、
- *           XN/Sim/Clash.h、Sim/StationIndex.h、Sim/SegmentLength.h、Sim/CutKind.h
+ *           XN/Motion/Toolpath.h、XN/Setup/StockQuery.h、XN/Setup/Setup.h、
+ *           XN/Sim/Sim.h、XN/Sim/Clash.h、Sim/StationIndex.h、Sim/SegmentLength.h、
+ *           Sim/CutKind.h
  *  导出:   xn_sim_facade::（层内私有命名空间；**不进 ABI 面**）
  *  不变量: 各助手的行为与拆分前**逐字节等价**（函数体逐字搬迁，未改任何判据）；
  *          `sRunTimeline` 的时间轴口径与公共端 `XnSimTime_Compute` 仍**同源**
  *          （统一方向见 23 篇 D-164，本波**不**动）
  *  线程:   无状态纯函数（可被任意线程并发调用；门面入口本身是 ctx-confined）
  *  变更:
+ *      2026-10-25  rev3  **A2（方案 D2：夹具"被请求但无实体"如实计入）**：新增
+ *                    `sFixtureRequestedAbsent`（**来源级**判据；**单一真相源**）——
+ *                    夹具**被请求**（`XnFixture.active != 0`）但**无实体**
+ *                    （`XnFixture.solid == XN_HANDLE_NULL`）⇒ 门面**如实计入**
+ *                    `rep.nSkipped`；**未请求**（`active == 0`）⇒ **不计入**
+ *                    （不误报"报告不完整"）。同时把**选项级**判据
+ *                    `sClashFixtureUnavailable` **收拢到本文件**（原先在
+ *                    `src/Sim/Clash.cpp` 的匿名命名空间里）⇒ 夹具"检不了"的两级
+ *                    判据**同处一份真相**（直调入口用选项级，门面用来源级；在门面
+ *                    装配出的选项上两者同值）。**零公共头改动**（零 ABI）；
+ *                    **直调路径逐位不变**（选项级判据的取值与判式一字未改）。
+ *      2026-10-25  rev2  **W-A（夹具链路贯通）**：缺省表**接上夹具来源**——
+ *                    新增 XnSimFixtureSrc ＋ `sResolveFixtureSource`（**唯一**
+ *                    的 `op → 工序 → 组 → Setup → XnFixture` 回溯实现）＋
+ *                    `sClashDefaultOpts` 的夹具三槽（`fixture` / `clearance` /
+ *                    `targets` 的夹具位）按来源填。**零公共头改动**（零 ABI）；
+ *                    **直调路径逐位不变**（无来源 ⇒ 缺省值一字未动）。
  *      2026-10-22  rev1  **W231：初版**（性能债 K-06 的主修法）——把门面 TU
  *              （`src/Sim/Sim.cpp`）与工位 TU（`src/Sim/SimStations.cpp`）**共用**
  *              的内部件从 `Sim.cpp` 搬到这里，**函数体逐字搬迁、判据一字未改**
@@ -65,6 +83,7 @@
 #include "XN/Machine/Machine.h"
 #include "XN/Motion/Toolpath.h"
 #include "XN/Setup/StockQuery.h"
+#include "XN/Setup/Setup.h"
 #include "XN/Sim/Sim.h"
 #include "XN/Sim/Clash.h"
 
@@ -808,6 +827,155 @@ static inline XnStatus sJudgeStations(const XnToolpath* tp, XnGougeStationCtx* c
     return XN_OK;
 }
 
+// ── 夹具来源（**工序上下文 ⇒ 工序 ⇒ 组 ⇒ Setup ⇒ `XnFixture`**）─────────────
+//
+// **为什么要有这一段**：夹具是**装夹**的属性（L5 `XnSetup.fixture`），而碰撞判定
+// 在 L9 ⇒ 取夹具的**唯一**路径是"从工序上下文回溯到 Setup"——**与刀具从工序取
+// 同源**（门面的刀具同样取自 `req->op` ⇒ 不另造第二套"来源"机制）。
+//
+// **判据只允许有一份**（本文件纪律）：`op → 工序 → 组 → Setup` 的回溯**只有这份
+// 实现**；门面（`src/Sim/Sim.cpp`）与直调入口（`src/Sim/Clash.cpp`）**共用它**
+// ⇒ 不可能分叉（同款纪律：`src/Sim/SegmentLength.h` / `CutKind.h` / `StationIndex.h`）。
+//
+// **`XnFixture.active` 的语义（首次被消费）**：非 0 = 夹具**参与**碰撞检查；
+// 0 = 夹具**不参与** ⇒ 此时夹具**不在请求集内**（`targets` 的夹具位**不置**）
+// ⇒ 与门面既有口径**同款**（`checkHolder` 关闭 ⇒ 该检查不在请求集内 ⇒ 不计入
+// `nSkipped`；否则"用户关了检查却被告知报告不完整"是**误披露**）。
+//
+// **`XnFixture.solid` = 夹具实体句柄（0 表示无）**：它**就是** `opts->fixture`
+// 要传的令牌（`Clash.h`：`XnSimClashOpts.fixture` = 夹具句柄；后端自己解析）。
+
+/// 夹具来源的解析结果（**内部形态**；不进公共 ABI）。
+typedef struct XnSimFixtureSrc {
+    XnHandle token;      ///< 夹具令牌（= `XnFixture.solid`；0 = 无实体）
+    double   clearance;  ///< 最小允许间隙（mm；三轴取**最紧的一轴**）
+    int32_t  requested;  ///< 非 0 = 夹具**被请求**参与检测（`XnFixture.active` 非 0）
+} XnSimFixtureSrc;
+
+/**
+ * @brief 解析夹具来源（工序 → 组 → Setup → `XnFixture`）。
+ * @param[in]  op  工序句柄（可空 = 无工序上下文 ⇒ 无夹具）。
+ * @param[out] out 接收解析结果（必填）。
+ * @return `XN_OK` 成功；`XN_BAD_PARAM` 出参为空；句柄悬空 ⇒ **原样传播**
+ *         （`XN_STALE_HANDLE`；不归一为 `XN_BAD_PARAM`）。
+ * @note **失败不改写调用方出参**：回溯途中**句柄悬空** ⇒ **原样上抛** ⇒ `*out`
+ *       **未被写**（保持调用方给的值）。
+ */
+static inline XnStatus sResolveFixtureSource(XnHandle op, XnSimFixtureSrc* out)
+{
+    if (out == nullptr) {
+        return XN_BAD_PARAM;
+    }
+    if (op == XN_HANDLE_NULL) {
+        // 无工序上下文 ⇒ 无装夹 ⇒ 无夹具（**不请求** ⇒ 不算"未检"）
+        out->token = XN_HANDLE_NULL;
+        out->clearance = 0.0;
+        out->requested = 0;
+        return XN_OK;
+    }
+    XnOperation opAttr = {};
+    const XnStatus stOp = XnOperation_Ask(op, &opAttr);
+    if (stOp != XN_OK) {
+        return stOp;  // 句柄悬空：原样传播
+    }
+    if (opAttr.group == XN_HANDLE_NULL) {
+        out->token = XN_HANDLE_NULL;
+        out->clearance = 0.0;
+        out->requested = 0;
+        return XN_OK;  // 工序未挂组 ⇒ 无 Setup ⇒ 无夹具
+    }
+    XnGroup grp = {};
+    const XnStatus stGrp = XnGroup_Ask(opAttr.group, &grp);
+    if (stGrp != XN_OK) {
+        return stGrp;
+    }
+    if (grp.setup == XN_HANDLE_NULL) {
+        out->token = XN_HANDLE_NULL;
+        out->clearance = 0.0;
+        out->requested = 0;
+        return XN_OK;  // 组未挂 Setup ⇒ 无夹具
+    }
+    XnSetup setup = {};
+    const XnStatus stSetup = XnSetup_Ask(grp.setup, &setup);
+    if (stSetup != XN_OK) {
+        return stSetup;
+    }
+    if (setup.fixture.active == 0) {
+        out->token = XN_HANDLE_NULL;
+        out->clearance = 0.0;
+        out->requested = 0;
+        return XN_OK;  // ★ 夹具**不在场** ⇒ 不参与（且不在请求集内）
+    }
+    // 夹具**在场** ⇒ 被请求参与检测。**实体句柄为空**时仍算"被请求"（用户确实
+    // 配了夹具，只是几何没建模）⇒ 该情形由碰撞层如实披露"夹具未检"。
+    out->token = setup.fixture.solid;
+    out->requested = 1;
+    // 三轴间隙 → 标量：取**最紧的一轴**（保守方向：只多报不漏报）。
+    // 非有限 / 负值 ⇒ 归 0（= 头文件口径"0 = 用夹具自带间隙"）。
+    const XnVec3 cl = setup.fixture.clearance;
+    double tight = cl.x;
+    if (cl.y < tight) {
+        tight = cl.y;
+    }
+    if (cl.z < tight) {
+        tight = cl.z;
+    }
+    out->clearance = (std::isfinite(tight) && tight > 0.0) ? tight : 0.0;
+    return XN_OK;
+}
+
+/// 夹具「**被请求 ＋ 无实体**」的判据（**单一真相源**；方案 D2）。
+///
+/// ★ **语义**：夹具**被请求**参与碰撞检查（`XnFixture.active != 0`）**且**
+/// **无实体**（`XnFixture.solid == XN_HANDLE_NULL`）⇒ 夹具这一项**未执行**
+/// （碰撞层不查询夹具目标 ⇒ 覆盖位 `XN_CLASHCOV_FIXTURE` **不置位**）
+/// ⇒ ⇒ 门面**如实计入 `rep.nSkipped`**（**项**，不是工位数）⇒ 报告被标注为
+/// "不完整" ⇒ 调用方不会把"夹具没检"读成"检过且干净"（D-18）。
+///
+/// ★ **反向口径（未请求 ⇒ 不计入）**：夹具**未请求**（`active == 0` ⇒ 夹具**不在
+/// 请求集内**）⇒ **不计入** `nSkipped`——否则"用户关了检查"却被告知"报告不完整"
+/// 那是**误披露**（与门面既有 `checkHolder` 口径**同款**）。
+///
+/// ★ **零公共面改动**：不新增字段、不改枚举、不动 ABI ⇒ **零 ABI 漂移**。
+/// ★ **不塞进 `skips[]`**：那是**组件**维度（`XnSimHitKind`）⇒ 塞进去**会说谎**
+/// （刃口 / 刀柄对工件 / 毛坯的检测**照做**了）。
+///
+/// @param fs 夹具来源解析结果（可空 = 无来源 ⇒ 不计入）
+/// @return 非 0 = 夹具**被请求但无实体**
+static inline bool sFixtureRequestedAbsent(const XnSimFixtureSrc* fs)
+{
+    return fs != nullptr && fs->requested != 0 && fs->token == XN_HANDLE_NULL;
+}
+
+/// 夹具目标「**被请求 ＋ 无实体令牌**」的判据（**单一真相源**；**选项级**）。
+///
+/// ★ **与缺省表同源**：`sClashDefaultOpts` 把夹具**来源**接上之后，"夹具**被请求**"
+/// 由 `targets` 的夹具位表达、"夹具**实体在不在**"由 `opts->fixture` 表达 ⇒ 二者
+/// 合起来就是"夹具检不了"的**充要条件**。
+///
+/// ★ **与 `sFixtureRequestedAbsent` 的分工**（**同一概念、两级输入**）：
+/// · 本判据是**选项级**——直调入口 `XnSimClash_Check` 的调用方**自己**写
+///   `opts->targets` 与 `opts->fixture`（**没有**来源可解析）⇒ 本判据是那一侧
+///   **唯一**可用的判据；
+/// · `sFixtureRequestedAbsent` 是**来源级**——门面级入口 `XnSim_RunClash` 手里有
+///   XnSimFixtureSrc（**层内类型** ⇒ 不加反引号：L013 的符号表只收 `include/`
+///   的公共面 ⇒ 反引号包裹层内类型名会被判成"悬挂引用"）⇒ 用它把"被请求但无实体"
+///   **如实计入 `rep.nSkipped`**（D2）。
+/// 在"门面装配出的选项"上两者**同值**（`sClashDefaultOpts` 只在 `requested == 0`
+/// 时清掉夹具位，且 `opts->fixture` 恒取 `fs->token`）⇒ **不可能分叉**。
+///
+/// ⚠️ **本判据只产出一个事实**（"夹具未检"）：覆盖位 `XN_CLASHCOV_FIXTURE`
+/// **不置位** ⇒ 调用方读得到"未检"（D-18）。
+///
+/// @param o 碰撞选项（可空 = 无选项 ⇒ 不成立）
+/// @return 非 0 = 夹具**被请求但无实体**
+static inline bool sClashFixtureUnavailable(const XnSimClashOpts* o)
+{
+    return o != nullptr
+        && (o->targets & XN_CLASHTGT_FIXTURE) != 0u
+        && o->fixture == XN_HANDLE_NULL;
+}
+
 // ── 碰撞缺省表（**单一真相源**；门面与 `Clash.cpp` 共用）─────────────────────
 //
 // **为什么抽到这里**（Q-04b / R4）：碰撞的缺省表（组件 / 检测对象 / 段范围 /
@@ -820,7 +988,12 @@ static inline XnStatus sJudgeStations(const XnToolpath* tp, XnGougeStationCtx* c
 //
 // **字段清单与取值逐条照抄自 `Clash.cpp` 的既有缺省段**（一字未改 ⇒ 直调路径
 // 的行为**逐位不变**）。
-static inline void sClashDefaultOpts(XnSimClashOpts* o)
+//
+// ★ **rev2：夹具来源接上**——`fs` 非空 ⇒ 夹具三槽（`fixture` / `clearance` /
+// `targets` 的夹具位）按**解析出来的来源**填；`fs` 为空（直调入口无工序上下文）
+// ⇒ **一字不动**地保持缺省（`fixture = 0` / `clearance = 0` / 夹具位在掩码内）
+// ⇒ **直调路径逐位不变**。
+static inline void sClashDefaultOpts(XnSimClashOpts* o, const XnSimFixtureSrc* fs)
 {
     if (o == nullptr) {
         return;
@@ -840,6 +1013,16 @@ static inline void sClashDefaultOpts(XnSimClashOpts* o)
     o->hits = nullptr;
     o->capHits = 0;
     o->pad1 = 0;
+    // ── 夹具三槽（**来源单一**：解析结果由本表唯一定义处消费）──────────────
+    if (fs != nullptr) {
+        o->fixture = fs->token;
+        o->clearance = fs->clearance;
+        if (fs->requested == 0) {
+            // 夹具**不在场** ⇒ 该检查**不在请求集内** ⇒ 不计"未执行"
+            // （与门面既有 `checkHolder` 口径同款：用户关了检查就不误报不完整）。
+            o->targets = o->targets & ~static_cast<uint32_t>(XN_CLASHTGT_FIXTURE);
+        }
+    }
 }
 
 }  // namespace xn_sim_facade

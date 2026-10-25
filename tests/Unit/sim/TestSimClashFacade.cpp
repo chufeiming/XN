@@ -43,15 +43,31 @@
  *           XN/Strategy/ZLevel.h、XN/Sim/Sim.h、XN/Sim/Clash.h
  *  导出:   用例 Unit.SimClashFacadeDiscriminating、Unit.SimClashFacadeSkippedAccounting、
  *           Unit.SimClashFacadeHonestStubNoBackend、Unit.SimClashFacadeFailureZeroWrite、
- *           Unit.SimClashFacadeCoverageDisclosure、Unit.SimClashFacadeNoDrift
+ *           Unit.SimClashFacadeCoverageDisclosure、Unit.SimClashFacadeNoDrift、
+ *           Unit.SimClashFacadeFixtureSource、Unit.SimClashFacadeFixtureInactive、
+ *           Unit.SimClashFacadeFixtureNoEntity
  *  不变量: ① 接入后端 ⇒ 碰撞**真跑**（命中数 / 覆盖位 / 查询数**非零**），且同一组
  *             断言在**旧入口**下**必红**（鉴别力）；② 无后端 ⇒ `XN_NOT_IMPLEMENTED`
  *             且 `rep` **逐字节未改写**；③ 前置检查失败 ⇒ `rep` **逐字节未改写**；
  *             ④ 碰撞**已执行** ⇒ `rep.nSkipped` 比**未执行**时**恰少 1**；⑤ 覆盖位
- *             **被置位 ⟺ 该检查确实执行过**（未注入主轴头 ⇒ 该位不置位）
+ *             **被置位 ⟺ 该检查确实执行过**（未注入主轴头 ⇒ 该位不置位）；
+ *             ⑥ **夹具三态可分**：在场 ⇒ 覆盖位置位 ＋ 查询数恰多 16；未请求 ⇒
+ *             覆盖位不置位 ＋ `nSkipped` **不因夹具 +1**；被请求但无实体 ⇒ 覆盖位
+ *             不置位 ＋ `nSkipped` **恰比未请求多 1**（方案 D2 的牙齿）
  *  线程:   单线程（测试工具；实体表与分区为用例私有）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev2  **A2（方案 D2 · 夹具三态）**：① **既有夹具数据订正**
+ *                     （`SetupClashFixture` 原为 `active = 1` 且 `solid = 0`
+ *                     ＝ "被请求但无实体" ⇒ 与"本用例并没有夹具实体"**自相矛盾**
+ *                     ⇒ 订正为 `active = 0` ⇒ **既有断言逐条不动**（零漂移）；
+ *                     ② 新增**夹具三态**夹具（`SetupClashFixtureState` ＋
+ *                     `XnTestFixtureState` ＋ `RunFacadeClash` 读数助手）与**三条
+ *                     专用用例**（`SimClashFacadeFixtureSource` /
+ *                     `SimClashFacadeFixtureInactive` /
+ *                     `SimClashFacadeFixtureNoEntity`）；③ 既有夹具数据与新增
+ *                     夹具实体都**零新公共 API**（夹具实体走**既有**的
+ *                     `XnBody_Attach` 外部引用桥）。
  *      2026-10-25  rev1  初版（Q-04b：门面级碰撞接线 `XnSim_RunClash` 的常驻断言
  *                     —— 鉴别力 / nSkipped 账 / 诚实桩 / 失败零写出 / 覆盖披露 /
  *                     既有行为不漂移）
@@ -61,6 +77,7 @@
 #include "XN/Core/Status.h"
 #include "XN/Core/Store.h"
 #include "XN/Core/Thread.h"
+#include "XN/Core/XRef.h"
 #include "XN/Math/Pos.h"
 #include "XN/Tool/Tool.h"
 #include "XN/Machine/Machine.h"
@@ -455,15 +472,45 @@ struct XnTestClashFixture
     XnHandle     setup = XN_HANDLE_NULL;  ///< 设置实体句柄
     XnHandle     group = XN_HANDLE_NULL;  ///< 组句柄
     XnHandle     op = XN_HANDLE_NULL;     ///< 工序句柄（**刀具来源**）
+    XnHandle     fixtureSolid = XN_HANDLE_NULL;  ///< 夹具实体句柄（`XN_STORE_BODY`）
     XnArena*     arena = nullptr;  ///< 内存池（刀路归属之）
     XnToolpath*  tp = nullptr;     ///< 刀路（6 条 Move：4 切削 ＋ 2 非切削）
 };
 
+/// **夹具三态**（本文件专用的场景枚举）。
+///
+/// ★ 对应 `XnFixture` 的两个字段（`active` ＋ `solid`）⇒ 三态两两可分：
+/// | 态 | `active` | `solid` | 语义 |
+/// |---|---|---|---|
+/// | `INACTIVE` | 0 | 0 | **未请求**（用户关了夹具检查 ⇒ 夹具不在请求集内） |
+/// | `SOURCE`   | 1 | 非 0 | **在场**（夹具实体到位 ⇒ 夹具目标参与检测） |
+/// | `NO_ENTITY` | 1 | 0 | **被请求但无实体**（配了夹具但几何没建模） |
+enum XnTestFixtureState
+{
+    XN_TEST_FIXTURE_INACTIVE = 0,  ///< **未请求**（`active = 0`）
+    XN_TEST_FIXTURE_SOURCE = 1,    ///< **在场**（`active = 1` 且 `solid` 非 0）
+    XN_TEST_FIXTURE_NO_ENTITY = 2  ///< **被请求但无实体**（`active = 1` 且 `solid = 0`）
+};
+
+/// 建立夹具（**夹具三态可选**）——**前置声明**（`SetupClashFixture` 要用它）。
+bool SetupClashFixtureState(XnTestClashFixture* f, XnTestFixtureState st);
+
 /// 建立夹具：上下文 / 分区 / 刀具 / 机床 / 设置 / 组 / 工序 / 刀路。
 ///
+/// @note **默认态 = 夹具不在场**（`active = 0`）⇒ 与既有用例**逐字同款**。
 /// @param f 接收夹具
 /// @return 全部就绪返回 true
 bool SetupClashFixture(XnTestClashFixture* f)
+{
+    return SetupClashFixtureState(f, XN_TEST_FIXTURE_INACTIVE);
+}
+
+/// 建立夹具（**夹具三态可选**）。
+///
+/// @param f  接收夹具
+/// @param st 夹具三态（决定 `XnFixture.active` ＋ `XnFixture.solid`）
+/// @return 全部就绪返回 true
+bool SetupClashFixtureState(XnTestClashFixture* f, XnTestFixtureState st)
 {
     if (XnContext_Create(nullptr, &f->ctx) != XN_OK) {
         return false;
@@ -485,7 +532,27 @@ bool SetupClashFixture(XnTestClashFixture* f)
     if (XnMachine_Create(f->id, &mo, &f->mach) != XN_OK) {
         return false;
     }
-    /* 设置实体（**仓内既有实体**；零新 API）——机床归属与夹具在场。 */
+    /* ★ **夹具实体**（仅"在场"态需要）：`XnFixture.solid` 是**外部几何实体**的
+       句柄（`XN/Core/XRef.h`：载荷落在**既有**的 `XN_STORE_BODY` 槽位上 ⇒
+       语义即"毛坯 / 夹具 / 零件体"）⇒ 这里用 `XnBody_Attach` 登记一条**真实体**
+       （属本分区 ⇒ 门面的跨区检查能真跑）⇒ 不是凭空捏的句柄。
+       ⚠️ `xkHandle` 是**外部几何内核实体的不透明句柄**，本仓未接入几何内核
+       ⇒ 测试里填**占位数值**；本文件的解析式假后端**不解引用**它（夹具目标由
+       假后端的解析场景建模）⇒ 本用例证明的是"夹具实体句柄**非空且属本分区**
+       ⇒ 夹具目标**真的被查了**"，不是"外部几何真的存在"。 */
+    if (st == XN_TEST_FIXTURE_SOURCE) {
+        XnXRef ref;
+        memset(&ref, 0, sizeof(ref));
+        ref.structSize = static_cast<int32_t>(sizeof(XnXRef));
+        ref.kind = XN_XREF_BODY;
+        ref.xkHandle = 0x5EED1234ULL;   // 外部几何句柄占位值（非 0 即可）
+        ref.xkSession = 1;
+        ref.xkPartition = static_cast<uint32_t>(f->id);
+        if (XnBody_Attach(f->part, &ref, &f->fixtureSolid) != XN_OK) {
+            return false;
+        }
+    }
+    /* 设置实体（**仓内既有实体**；零新 API）——机床归属与夹具三态。 */
     XnSetup su;
     memset(&su, 0, sizeof(su));
     su.machine = f->mach;
@@ -497,10 +564,20 @@ bool SetupClashFixture(XnTestClashFixture* f)
     su.stock.frame.y      = XnVec3{ 0.0, 1.0, 0.0 };
     su.stock.size  = XnVec3{ 200.0, 200.0, 50.0 };
     su.stock.solid = XN_HANDLE_NULL;
-    su.fixture.solid = XN_HANDLE_NULL;
+    /* ★ **夹具三态**（`active` ＋ `solid` 两条字段 ⇒ 三态两两可分）：
+       · `INACTIVE`：`active = 0` ⇒ **未请求**（夹具不在请求集内 ⇒ 不计入
+         `nSkipped`——用户关了检查不该被告知"报告不完整"）；
+       · `SOURCE`：`active = 1` 且 `solid` 非 0 ⇒ **在场**（夹具目标参与检测）；
+       · `NO_ENTITY`：`active = 1` 且 `solid = 0` ⇒ **被请求但无实体**
+         ⇒ 夹具这一项**未执行** ⇒ **如实计入 `rep.nSkipped`**（方案 D2）。
+       ★ **既有夹具数据订正**：本夹具原先是 `active = 1` 且 `solid = 0`
+       （＝ "被请求但无实体"）⇒ 与"本用例并没有夹具实体"的声明**自相矛盾**
+       ⇒ 订正为 `INACTIVE`（`active = 0`）⇒ 既有断言**逐条不动**（零漂移）
+       ⇒ 三个夹具状态改由**新增专用用例**覆盖。 */
+    su.fixture.solid = (st == XN_TEST_FIXTURE_SOURCE) ? f->fixtureSolid : XN_HANDLE_NULL;
     su.fixture.clearance = XnVec3{ 0.0, 0.0, 0.0 };
     su.fixture.clampPt = -1;
-    su.fixture.active  = 1;
+    su.fixture.active  = (st == XN_TEST_FIXTURE_INACTIVE) ? 0 : 1;
     su.fixtureSetup = XN_HANDLE_NULL;
     su.seq  = 0;
     su.name = "Q04B_TEST_SETUP";
@@ -645,6 +722,55 @@ XnSimClashReq MakeFacadeReq(const XnTestClashFixture& f, const XnSimClashBackend
     r.clashCapHits = capHits;
     r.pad0 = 0;
     return r;
+}
+
+/// 夹具三态的**实测读数**（门面级碰撞跑一趟的结果）。
+///
+/// @note 读数**逐项**取自门面报告 ＋ 碰撞段结果 ⇒ 可在三个夹具态之间**逐条对账**。
+struct XnTestClashReadout
+{
+    XnStatus status = XN_OK;      ///< 门面级碰撞入口的返回码
+    uint32_t coverage = 0;        ///< 门面报告的覆盖位（含碰撞段）
+    int32_t  nSkipped = 0;        ///< 门面报告的 `nSkipped`
+    int32_t  nQueries = 0;        ///< 碰撞段发出的求交查询数
+    int32_t  nFixtureHits = 0;    ///< 夹具命中数（碰撞段如实给出）
+    int32_t  nClash = 0;          ///< 门面报告的碰撞命中数（刀柄 ＋ 主轴头）
+};
+
+/// 跑一趟**门面级碰撞**（注入解析式假后端 ＋ 主轴头包络）并取回读数。
+///
+/// @param st  夹具三态（决定 `XnFixture.active` ＋ `XnFixture.solid`）
+/// @param out 接收读数（**先清零** ⇒ 建立失败时也不会读到脏值）
+/// @return true = 夹具建立成功 ＋ 碰撞入口被调用（**无论返回码**）
+/// @note **串行**：每次只建**一个**分区夹具并在跑完后立即拆掉（分区绑定不可叠加）。
+bool RunFacadeClash(XnTestFixtureState st, XnTestClashReadout* out)
+{
+    *out = XnTestClashReadout{};   // 值初始化（**非平凡类型 ⇒ 不用 memset**）
+    XnTestClashFixture f;
+    if (!SetupClashFixtureState(&f, st)) {
+        return false;
+    }
+    XnSimHit hits[64];
+    XnTestClashBackend be;
+    memset(&be, 0, sizeof(be));
+    be.scene = TestScene();
+    XnSimClashBackend backend = MakeBackend(&be);
+    const XnSimHeadEnv head = MakeHeadEnv();
+
+    XnSimReport rep = MakeFacadeReport();
+    XnSimClashResult res = MakeClashResult();
+    XnSimClashReq req = MakeFacadeReq(f, &backend, &head, hits, 64, &rep, &res);
+    const XnStatus stRun = XnSim_RunClash(&req);
+
+    out->status = stRun;
+    out->coverage = rep.coverage;
+    out->nSkipped = rep.nSkipped;
+    out->nQueries = res.nQueries;
+    out->nFixtureHits = res.nFixtureHits;
+    out->nClash = rep.nClash;
+
+    TeardownClashFixture(&f);
+    return true;
 }
 
 }  // namespace
@@ -956,4 +1082,104 @@ XN_TEST(Unit, SimClashFacadeNoDrift)
     XN_CHECK_EQ(nHits, 0);
 
     TeardownClashFixture(&f);
+}
+
+// ── 判据 ⑦（0.7.0 · 方案 D2）：夹具**在场**——覆盖位置位 ＋ 查询数恰多 16 ────────
+//
+// ★ **鉴别力**：`nQueries` 比「不在场」**恰多 16**（夹具目标那份查询）⇒ 证明夹具
+//   **真的被查过**，而不是"覆盖位自己亮起来"（只断言覆盖位会被"位被误置"骗过）。
+XN_TEST(Unit, SimClashFacadeFixtureSource)
+{
+    /* ① 夹具**在场**：`active = 1` 且 `solid` 非 0 ⇒ 夹具目标**参与**检测。 */
+    XnTestClashReadout on;
+    const bool okOn = RunFacadeClash(XN_TEST_FIXTURE_SOURCE, &on);
+    XN_CHECK_TRUE(okOn);
+    XN_CHECK_TRUE(on.status == XN_OK || on.status == XN_SIM_CLASH_FOUND);
+
+    /* ② 对照组：夹具**不在场**（`active = 0` ⇒ 夹具不在请求集内 ⇒ 一条夹具查询
+       都不发）。 */
+    XnTestClashReadout off;
+    const bool okOff = RunFacadeClash(XN_TEST_FIXTURE_INACTIVE, &off);
+    XN_CHECK_TRUE(okOff);
+    XN_CHECK_TRUE(off.status == XN_OK || off.status == XN_SIM_CLASH_FOUND);
+
+    /* ★ **覆盖位 `XN_CLASHCOV_FIXTURE` 置位**（D-18：置位 ⟺ 该检查**确实执行过**）。 */
+    XN_CHECK_TRUE((on.coverage & XN_CLASHCOV_FIXTURE) != 0u);
+    XN_CHECK_TRUE((off.coverage & XN_CLASHCOV_FIXTURE) == 0u);
+
+    /* ★ **鉴别力主断言**：查询数**恰多 16**。
+       推导：刀路 = 4 条切削 ＋ 2 条快移；默认段范围（只检非切削段）⇒
+       切削 Move 只有（刃口 ＋ 刃侧）参与 ⇒ 4 × 2 × 目标数 ＋ 2 × 4 × 目标数。
+       夹具**在场** ⇒ 目标数 4（工件 / 毛坯 / 夹具 / 刀柄）⇒ 32 ＋ 32 = 64；
+       夹具**不在场** ⇒ 目标数 3 ⇒ 24 ＋ 24 = 48 ⇒ **差恰 16**。 */
+    XN_CHECK_EQ(on.nQueries, 64);
+    XN_CHECK_EQ(off.nQueries, 48);
+    XN_CHECK_EQ(on.nQueries - off.nQueries, 16);
+
+    /* 本场景的夹具区（z ∈ [-80,-45]）与所有组件包络**轴向可证分离** ⇒ 夹具
+       **查过了**（覆盖位置位 ＋ 查询数 +16）但**一条不命中** ⇒ 不是假阳性。 */
+    XN_CHECK_EQ(on.nFixtureHits, 0);
+    XN_CHECK_EQ(off.nFixtureHits, 0);
+
+    /* ★ **"已检"路径逐字不变**：夹具在场**不额外**计 `nSkipped`（只有"被请求但
+       无实体"才计 ⇒ 方案 D2）。 */
+    XN_CHECK_EQ(on.nSkipped, 2);    // 材料去除 + 过切成品面（碰撞段无跳过项）
+    XN_CHECK_EQ(off.nSkipped, 2);   // 同上（夹具不在请求集内 ⇒ 不计）
+}
+
+// ── 判据 ⑧（0.7.0 · 方案 D2）：夹具**未请求**（`active = 0`）⇒ 覆盖位不置位 ─────
+//
+// ★ **反向对照**：本用例是 D2 的**阴性对照**——"用户关了检查"**不得**被误报成
+//   "报告不完整"（那会误报 `nSkipped`）。
+XN_TEST(Unit, SimClashFacadeFixtureInactive)
+{
+    XnTestClashReadout off;
+    const bool okOff = RunFacadeClash(XN_TEST_FIXTURE_INACTIVE, &off);
+    XN_CHECK_TRUE(okOff);
+    XN_CHECK_TRUE(off.status == XN_OK || off.status == XN_SIM_CLASH_FOUND);
+
+    /* 覆盖位 `XN_CLASHCOV_FIXTURE` **不置位**（夹具没检 ⇒ 不得读成"检过且干净"）。 */
+    XN_CHECK_TRUE((off.coverage & XN_CLASHCOV_FIXTURE) == 0u);
+    /* 夹具**不在请求集内** ⇒ 一条夹具查询都不发 ⇒ 查询数与"在场"态**不同**。 */
+    XN_CHECK_EQ(off.nQueries, 48);
+    XN_CHECK_EQ(off.nFixtureHits, 0);
+
+    /* ★ **本用例的牙齿**：`nSkipped` **不因夹具 +1** ⇒ 恰为"材料去除 + 过切成品面"
+       两项。若 D2 的判据**漏掉 `requested` 条件**（把"未请求"也当成"未检"）
+       ⇒ 此处变 3 ⇒ **判红**。 */
+    XN_CHECK_EQ(off.nSkipped, 2);
+}
+
+// ── 判据 ⑨（0.7.0 · 方案 D2）：夹具**被请求但无实体** ⇒ `nSkipped` 恰多 1 ─────
+//
+// ★ **这条是 D2 的牙齿**：`nSkipped` 恰比「未请求」态**多 1** ⇒ 旧行为（不计）下
+//   两者**同值** ⇒ 变异体必被咬住。
+XN_TEST(Unit, SimClashFacadeFixtureNoEntity)
+{
+    /* ① 「被请求但无实体」：`active = 1` 且 `solid = 0`。 */
+    XnTestClashReadout noEntity;
+    const bool okNo = RunFacadeClash(XN_TEST_FIXTURE_NO_ENTITY, &noEntity);
+    XN_CHECK_TRUE(okNo);
+    XN_CHECK_TRUE(noEntity.status == XN_OK || noEntity.status == XN_SIM_CLASH_FOUND);
+
+    /* ② 对照组：「未请求」（`active = 0`）。 */
+    XnTestClashReadout inactive;
+    const bool okOff = RunFacadeClash(XN_TEST_FIXTURE_INACTIVE, &inactive);
+    XN_CHECK_TRUE(okOff);
+    XN_CHECK_TRUE(inactive.status == XN_OK || inactive.status == XN_SIM_CLASH_FOUND);
+
+    /* 覆盖位 `XN_CLASHCOV_FIXTURE` **不置位**（夹具**没检** ⇒ 不得读成"检过且干净"）。 */
+    XN_CHECK_TRUE((noEntity.coverage & XN_CLASHCOV_FIXTURE) == 0u);
+
+    /* ★ **D2 的牙齿**：`nSkipped` **恰比「未请求」多 1**（夹具这一项**未执行**
+       ⇒ 如实计入 ⇒ 报告被标注为"不完整"）。 */
+    XN_CHECK_EQ(noEntity.nSkipped, inactive.nSkipped + 1);
+    XN_CHECK_EQ(noEntity.nSkipped, 3);       // 材料去除 + 过切成品面 + 夹具未执行
+    XN_CHECK_EQ(inactive.nSkipped, 2);       // 材料去除 + 过切成品面
+
+    /* 夹具**被请求但无实体** ⇒ 夹具目标**一条查询都不发** ⇒ 查询数与「未请求」
+       **同值**（"没检"≠"查了但没撞"⇒ 两者查询数相同 ⇒ 只有 `nSkipped` 能区分）。 */
+    XN_CHECK_EQ(noEntity.nQueries, inactive.nQueries);
+    XN_CHECK_EQ(noEntity.nQueries, 48);
+    XN_CHECK_EQ(noEntity.nFixtureHits, 0);
 }
