@@ -199,6 +199,12 @@ int main(int argc, char** argv)
         /* L9 仿真：进给倍率的有限性契约（tests/Unit/sim/TestSimTime.cpp；
          * D-89 ③ 旧入口非有限 ⇒ NaN + 诊断，新入口 …Ex ⇒ XN_BAD_PARAM） */
         {"Unit", "SimTimeFeedOverride"},
+        /* L4 几何准备：残料分层轮廓 + 角区提取（tests/Unit/geomprep/TestStockContour.cpp；
+         * W-5 组员 A1）——两个入口在 W-5 前为诚实桩，落地后断言真实行为 */
+        {"Unit", "StockContourLayerAndCorner"},
+        /* L9 仿真：残料推进体素精度路径（tests/Unit/sim/TestRemoveVoxel.cpp；
+         * W-5 组员 A2）——两个入口在 W-5 前为诚实桩，落地后断言真实行为 */
+        {"Unit", "RemoveVoxelAdvance"},
     };
 
     return xntest::RunAll(kDeclared,

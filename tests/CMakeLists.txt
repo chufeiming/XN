@@ -50,6 +50,8 @@ add_executable(xn_tests
     Unit/sim/TestSimTime.cpp
     Unit/sim/TestSimFacade.cpp
     Unit/sim/TestSimClashFacade.cpp      # ← 新增这一行
+    Unit/geomprep/TestStockContour.cpp   # ← W-5 组员 A1：残料分层轮廓 + 角区提取
+    Unit/sim/TestRemoveVoxel.cpp         # ← W-5 组员 A2：残料推进体素路径
 )
 
 # ── 2.1 bench harness 常驻回归（0.5.0 W-1 · G-03）─────────────────────────
