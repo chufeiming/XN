@@ -6,7 +6,8 @@
  *  文件:   tools/gates/benchstatus.py
  *  模块:   tools/gates（门禁工程） / benchstatus（bench **实测状态**直方图核对）
  *  职责:   把 26 个 bench 套件的**实测状态**（跑出来的，不是登记出来的）冻结成
- *          常驻机器检查：实测直方图与冻结清单**双向**逐项比对，差集非空即红
+ *          常驻机器检查：实测直方图与冻结清单**双向**逐项比对，差集非空即红；
+ *          并按**构型档位**（`xk-off`／`xk-on`）分档比对各自的冻结清单
  *  版权:   Copyright (c) 2026 XN Project, Apache-2.0
  *------------------------------------------------------------------------------
  *  说明:
@@ -53,17 +54,55 @@
  *        （`--expect <路径>`）⇒ ★ 本工具**不含任何硬编码的期望值**（不写死
  *        「哪条是 PARTIAL」之类）⇒ 期望值只有一个事实源：那份清单。
  *
+ *      ★ **构型分档（rev2 / W-5）——「不拿错基线比」**：
+ *        `XN_WITH_XK=ON` 构型下 bench 的**实测状态**与 `XN_WITH_XK=OFF` **不同**
+ *        （XK 缺席才测不到的规范路径，接上 XK 后才真的测得到 ⇒ 状态从
+ *        `XK_PENDING` 变 `OK`）⇒ ⇒ 拿 `xk-off` 档的清单去比 XK=ON 的读数
+ *        ⇒ **假红**（台账 D-295 ② 实测：状态不符 2 条）⇒ ⇒ 故本工具
+ *        **按构型分档**（形态对齐 `tools/gates/output_baseline.py` 的 rev2/W256：
+ *        `xk-off`／`xk-on` 两档）：
+ *        · **档位 → 清单**：`xk-off` → `tools/gates/benchstatus-expect.txt`
+ *          （**既有冻结清单，逐字节不动**）；`xk-on` →
+ *          `tools/gates/benchstatus-expect-xk-on.txt`（**rev2 已按真实读数
+ *          采集**：XK 0.13.0 装在仓外前缀 ⇒ `XN_WITH_XK=ON` 实测直方图
+ *          **OK=18 ／ XK_PENDING=8 ／ PARTIAL=1**，与 `xk-off` 档**只差 P-04**）。
+ *        · **构型由构建系统显式传入**（`--config xk-off|xk-on`）⇒ **门禁不许猜**
+ *          （猜 = 拿错基线比 = 假红/假绿）。
+ *        · **清单自带档位**：清单可写 `CONFIG | <档位>` 行（**可选**、至多一条）
+ *          ⇒ 工具据此核对「声明的构型」与「清单的档位」⇒ 不一致 ⇒ **判红**
+ *          （★ 「拿错基线比」⇒ 假红/假绿**二者都更坏**）。
+ *        · **该档清单尚未拍摄 ⇒ 显式 SKIP**：声明了 `xk-on` 而该档清单**不存在**
+ *          ⇒ rc=3（**显式 SKIPPED**：不是失败，也不是静默绿）＋ 明写
+ *          「该构型的冻结基线尚未拍摄」⇒ **绝不**回退去比 `xk-off` 的清单。
+ *        · **默认行为零变化**：**不给 `--config`** ⇒ 沿用 `xk-off` 档清单，
+ *          **输出与 rev1 逐字一致** ⇒ 既有清单**不需要**重拍。
+ *        · **采集模式** `--write-expect <路径>`：把本次**实测**状态写成该档
+ *          冻结清单（自带 `CONFIG | <档位>` 行）⇒ **已存在则拒绝覆盖**。
+ *
  *  依赖:   Python 3.8+（仅标准库 argparse/json/re/subprocess/sys/tempfile/pathlib）
  *  导出:   CLI：benchstatus.py --bench <xn_bench> [--expect <清单>] [--root <根>]
  *          CLI：benchstatus.py --bench-output <已产出的 bench 报告> [...]
+ *          CLI：benchstatus.py [--config xk-off|xk-on] [--write-expect <清单>]
  *          CLI：benchstatus.py --selftest
  *  不变量: ① 期望值**只**来自冻结清单，本工具不硬编码任何 id→status；
  *          ② 直方图之和恒等于套件总数（恒等式由工具自己验算并打印）；
  *          ③ 绿态的退出码恒为 **1**（刻意），ctest 侧靠 PASS_REGULAR_EXPRESSION 承接；
- *          ④ 环境未就绪一律 rc=3（**不判红，也不假绿**）。
+ *          ④ 环境未就绪一律 rc=3（**不判红，也不假绿**）；
+ *          ⑤ 构型档位**只**由 `--config` 显式声明；声明与清单档位不一致 ⇒ 判红；
+ *             该档清单缺失 ⇒ rc=3 ＋ 明写「尚未拍摄」，**绝不**回退去比别的档。
  *  线程:   单线程（离线工具）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev2  （W-5 · D-295 ⑤ 基建债）**新增 `--config` 构型分档**：
+ *                   背景：`XN_WITH_XK=ON` 构型下 bench 的实测状态与
+ *                   `XN_WITH_XK=OFF` **不同** ⇒ 拿同一份清单去比 ⇒ **假红**
+ *                   ⇒ ⇒ 本工具按构型分档（形态对齐 `output_baseline.py` 的 rev2）。
+ *                   ★ **默认行为零变化**：不给 `--config` ⇒ 输出与 rev1
+ *                   **逐字一致** ⇒ 既有 `benchstatus-expect.txt` **逐字节不动**。
+ *                   ★ **不拿错基线比**：声明的构型与清单档位不一致 ⇒ **判红**；
+ *                     该档清单不存在 ⇒ rc=3 ＋ 明写「尚未拍摄」（**不回落**）。
+ *                   ★ **清单格式扩展**：`CONFIG | <档位>` 行（**可选**、至多一条）
+ *                     ⇒ 既有清单无此行 ⇒ 仍按 `xk-off` 档解读（**向后兼容**）。
  *      2026-10-24  rev1  （D-274 · G-04）初版：把 26 个套件的实测状态直方图
  *                   变成常驻机器检查（冻结清单 + 双向差集 + 恒等式 + 严格 rc）。
  *==============================================================================
@@ -84,8 +123,30 @@ from typing import Dict, List, Optional, Sequence, Tuple
 TOOL_DIR = Path(__file__).resolve().parent
 ROOT = TOOL_DIR.parent.parent
 
+# ── 构型档位（rev2 / W-5；形态对齐 `tools/gates/output_baseline.py` 的 rev2）──
+#: 构型标识。**由构建系统显式传入**（CMake 传 `XN_WITH_XK` 的实际取值）⇒
+#: 门禁**不许猜**（猜 = 拿错基线比 = 假红/假绿）。
+CONFIG_XK_OFF = "xk-off"
+CONFIG_XK_ON = "xk-on"
+CONFIGS = (CONFIG_XK_OFF, CONFIG_XK_ON)
+
+#: 档位 → 冻结清单的**仓库相对路径**（默认解析用；**单一真源**）。
+#: ⚠️ `xk-off` 那份是 **rev1 冻结的原始清单** ⇒ **逐字节不得改动**。
+EXPECT_RELS = {
+    CONFIG_XK_OFF: "tools/gates/benchstatus-expect.txt",
+    CONFIG_XK_ON: "tools/gates/benchstatus-expect-xk-on.txt",
+}
+
+#: 档位 → 冻结清单的**文件名**（判「清单属于哪一档」时用；由 `EXPECT_RELS` 派生）。
+EXPECT_FILES = {cfg: rel.rsplit("/", 1)[-1] for cfg, rel in EXPECT_RELS.items()}
+
 #: 冻结清单的默认位置（仓库相对路径；**可被 --expect 覆盖**）。
-DEFAULT_EXPECT_REL = "tools/gates/benchstatus-expect.txt"
+DEFAULT_EXPECT_REL = EXPECT_RELS[CONFIG_XK_OFF]
+
+#: 清单里的**档位声明行**（**可选**、至多一条）：`CONFIG | <档位>`。
+#: ★ 既有清单**没有**这一行 ⇒ 仍按 `xk-off` 档解读（**向后兼容** ⇒ 既有冻结
+#: 清单**逐字节不动**）。
+CONFIG_RULE = "CONFIG"
 
 # ── bench 报告的解析契约 ─────────────────────────────────────────────────────
 # 与 `tools/benchgate.py` 同源：`bench/Bench.cpp` 的 `PrintMeta()` / `RunBench()`
@@ -111,8 +172,10 @@ CANON_STATUS_ORDER = ("OK", "XK_PENDING", "PARTIAL", "NOT_IMPL", "FAIL", "MISSIN
 # ── 冻结清单格式（与 `tools/gates/gatereg-expect.txt` 同形："裸条目进不来"）──
 #   SUITE | <套件 id> | <实测状态>            （3 段，一行一条，不得折行）
 #   COUNT | <套件数>   | <期望严格 rc>        （3 段，恰好一条）
+#   CONFIG | <构型档位>                        （2 段，**可选**、至多一条；rev2）
 SUITE_SEGMENTS = 3
 COUNT_SEGMENTS = 3
+CONFIG_SEGMENTS = 2
 
 # ── 退出码契约 ───────────────────────────────────────────────────────────────
 RC_GREEN = 1      # ★ 绿态（刻意不是 0）
@@ -183,16 +246,21 @@ def parse_bench_text(text: str) -> Tuple[Dict[str, str], Dict[str, str], List[st
 
 
 # ── 解析：冻结清单 ───────────────────────────────────────────────────────────
-def parse_expect_file(path: Path) -> Tuple[Dict[str, str], int, int]:
-    """解析冻结清单 ⇒ ({id: status}, 期望套件数, 期望严格 rc)。
+def parse_expect_file(path: Path) -> Tuple[Dict[str, str], int, int, Optional[str]]:
+    """解析冻结清单 ⇒ ({id: status}, 期望套件数, 期望严格 rc, 声明的构型档位)。
 
     @exception ToolError `red`（清单格式坏 ⇒ 判红）/ `env`（清单缺失 ⇒ 跳过）。
+
+    ★ **`CONFIG | <档位>` 行是可选的**（rev2）：**至多一条**；既有清单**没有**
+    这一行 ⇒ 返回的档位为 `None` ⇒ 由 `baseline_config()` 按文件名/兜底判定
+    （既有 `benchstatus-expect.txt` ⇒ `xk-off` 档 ⇒ **向后兼容**）。
     """
     if not path.is_file():
         raise ToolError("env", f"冻结清单不存在：{path}"
                               "（⇒ 环境/前置未就绪 ⇒ 显式 SKIPPED，不判红也不假绿）")
     expected: Dict[str, str] = {}
     counts: List[Tuple[int, int]] = []
+    configs: List[str] = []
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -227,18 +295,49 @@ def parse_expect_file(path: Path) -> Tuple[Dict[str, str], int, int]:
             except ValueError:
                 raise ToolError("red", f"{path}:{lineno}: COUNT 行的两个数字必须"
                                        "是整数") from None
+        elif rule == CONFIG_RULE:
+            if len(parts) != CONFIG_SEGMENTS:
+                raise ToolError("red", f"{path}:{lineno}: CONFIG 行须 {CONFIG_SEGMENTS} 段"
+                                       "（CONFIG | <构型档位>），"
+                                       f"实为 {len(parts)} 段")
+            cfg = parts[1]
+            if cfg not in CONFIGS:
+                raise ToolError("red", f"{path}:{lineno}: CONFIG 行的构型档位非法："
+                                       f"`{cfg}`（合法取值：{' / '.join(CONFIGS)}）")
+            configs.append(cfg)
         else:
-            raise ToolError("red", f"{path}:{lineno}: 规则号须为 SUITE / COUNT，"
+            raise ToolError("red", f"{path}:{lineno}: 规则号须为 SUITE / COUNT / CONFIG，"
                                    f"实为 `{rule}`")
     if len(counts) != 1:
         raise ToolError("red", f"{path}: COUNT 行须**恰好一条**，实为 {len(counts)} 条")
+    if len(configs) > 1:
+        raise ToolError("red", f"{path}: CONFIG 行须**至多一条**，实为 {len(configs)} 条")
     total, expect_rc = counts[0]
     if total != len(expected):
         raise ToolError("red", f"{path}: COUNT 行声明 {total} 条套件，"
                                f"实有 {len(expected)} 条 ⇒ 清单自相矛盾")
     if expect_rc < 0:
         raise ToolError("red", f"{path}: COUNT 行的期望严格 rc 不得为负：{expect_rc}")
-    return expected, total, expect_rc
+    declared = configs[0] if configs else None
+    return expected, total, expect_rc, declared
+
+
+def baseline_config(path: Path, declared: Optional[str]) -> str:
+    """冻结清单的**档位身份** ⇒ 这份清单属于哪一档（rev2）。
+
+    **判定序（三级，逐级兜底）**：① 清单里的 `CONFIG | <档位>` 行（**内容优先**，
+    不受文件名影响）；② 清单的**文件名**命中 `EXPECT_FILES` 的某一档；③ 都没有
+    ⇒ 兜底 `xk-off`（**legacy 档**：既有清单既无 `CONFIG` 行、文件名也正是
+    `benchstatus-expect.txt` ⇒ ② 已覆盖；③ 只是最后的兜底）。
+
+    ★ 遍历**按 `CONFIGS` 的固定序**（不依赖字典/集合的迭代序 ⇒ 确定性）。
+    """
+    if declared is not None:
+        return declared
+    for cfg in CONFIGS:
+        if path.name == EXPECT_FILES[cfg]:
+            return cfg
+    return CONFIG_XK_OFF
 
 
 # ── 直方图 ───────────────────────────────────────────────────────────────────
@@ -328,10 +427,100 @@ def derived_strict_rc(statuses: Dict[str, str]) -> int:
     return 1 if any(s != "OK" for s in statuses.values()) else 0
 
 
+# ── 采集模式：把实测状态写成冻结清单（rev2）──────────────────────────────────
+def format_expect(statuses: Dict[str, str], config: str, expect_rc: int) -> str:
+    """把实测状态写成冻结清单文本（`CONFIG` 行 ＋ `SUITE` 行 ＋ `COUNT` 行）。
+
+    ★ 清单**自带档位**（`CONFIG | <档位>` 行）⇒ 工具据此核对「声明的构型」与
+    「清单的档位」⇒ 不一致 ⇒ 判红（★ 防「拿错基线比」）。
+    """
+    lines = [
+        "# XN bench **实测状态**冻结清单（由 tools/gates/benchstatus.py",
+        "#   --write-expect 采集）",
+        "#",
+        "# ★ 本清单**只**适用于它自己声明的构型档位 ⇒ **换构型必须重拍**",
+        "#   （★ 不得拿别的档的清单去比 ⇒ 假红/假绿，**二者都更坏**）。",
+        "# 构型：%s" % config,
+        "# 采集：`xn_bench --samples 1 --warmup 0`（**状态与采样数无关**：状态是",
+        "#       套件入口的返回值，采样数只影响耗时；本门禁不比对任何耗时）",
+        "# 构型口径：**release**（本门禁唯一有效构型）",
+        "#",
+        "# CONFIG | <构型档位>            （2 段；工具据此核对「声明的构型」）",
+        "CONFIG | %s" % config,
+        "#",
+        "# SUITE | <套件 id> | <实测状态>  （3 段，一行一条，不得折行）",
+    ]
+    for cid in statuses:                    # ★ 按实测出现顺序（= bench 登记顺序）
+        lines.append("SUITE | %s | %s" % (cid, statuses[cid]))
+    lines.append("#")
+    lines.append("# COUNT | <套件数> | <期望严格 rc>   （3 段，恰好一条）")
+    lines.append("COUNT | %d | %d" % (len(statuses), expect_rc))
+    return "\n".join(lines) + "\n"
+
+
+def capture_expect(expect_path: Path, bench: Optional[Path],
+                   bench_output: Optional[Path], samples: int, warmup: int,
+                   timeout: int, build_type: Optional[str], out,
+                   config: str) -> int:
+    """采集模式 ⇒ 把本次**实测**状态写成该构型档的冻结清单 ⇒ 退出码（0 成功）。
+
+    **拒写条件**（与门禁同一口径）：① 目标已存在（护住既有冻结清单）；
+    ② bench 输出不可采信；③ 非 release 构型；④ 严格 rc 与实测状态不自洽。
+
+    @exception ToolError `red`（判据不过 ⇒ 拒写）/ `env`（环境未就绪）/ `usage`。
+    """
+    print("════ XN bench 实测状态冻结清单 · 采集模式（%s 档）════════════════" % config,
+          file=out)
+    if expect_path.exists():
+        raise ToolError("usage", f"目标已存在，拒绝覆盖：{expect_path}"
+                                "（★ 既有冻结清单**逐字节不得改动**；"
+                                "请先删除它或改用别的路径）")
+    bench_rc: Optional[int] = None
+    if bench_output is not None:
+        if not bench_output.is_file():
+            raise ToolError("env", f"bench 报告文件不存在：{bench_output}")
+        text = bench_output.read_text(encoding="utf-8", errors="replace")
+        print(f"[来源] 已产出的 bench 报告：{bench_output}", file=out)
+    else:
+        if bench is None:
+            raise ToolError("usage", "既没有 --bench 也没有 --bench-output")
+        bench_rc, text, err = run_bench(bench, samples, warmup, timeout)
+        print(f"[来源] bench 二进制：{bench}", file=out)
+        print(f"[来源] bench 退出码（严格模式）：{bench_rc}", file=out)
+    meta, statuses, parse_errors = parse_bench_text(text)
+    if parse_errors:
+        for msg in parse_errors:
+            print(f"[解析] {msg}", file=out)
+        raise ToolError("red", "bench 输出不可采信 ⇒ **拒绝写基线**"
+                              "（写出来的基线是假的）")
+    actual_type = meta.get("build_type", "").strip()
+    effective = (actual_type or build_type or "").strip()
+    if effective.lower() != REQUIRED_BUILD_TYPE:
+        raise ToolError("env", f"build_type = `{effective or '(未知)'}`（要求 "
+                               f"`{REQUIRED_BUILD_TYPE}`）⇒ **拒绝**在非 release "
+                               "构型下采集冻结清单")
+    derived = derived_strict_rc(statuses)
+    if bench_rc is not None and bench_rc != derived:
+        raise ToolError("red", f"bench 退出码 {bench_rc} 与实测状态推出的 {derived} "
+                               "不自洽 ⇒ **拒绝写基线**")
+    try:
+        expect_path.write_text(format_expect(statuses, config, derived),
+                                encoding="utf-8")
+    except OSError as exc:
+        raise ToolError("env", f"冻结清单写不出来：{expect_path}（{exc}）") from None
+    hist = histogram(statuses)
+    print(f"[采集] 已写出冻结清单：{expect_path}（{len(statuses)} 条，"
+          f"期望严格 rc={derived}）", file=out)
+    print(f"[采集] 实测直方图：{hist_text(hist)}        合计 {len(statuses)}", file=out)
+    print(f"[采集] 构型档位：{config}（清单已写 `CONFIG | {config}` 行）", file=out)
+    return 0
+
+
 # ── 主流程 ───────────────────────────────────────────────────────────────────
 def run_gate(expect_path: Path, bench: Optional[Path],
              bench_output: Optional[Path], samples: int, warmup: int,
-             timeout: int, build_type: Optional[str], out) -> int:
+             timeout: int, build_type: Optional[str], out,
+             config: Optional[str] = None) -> int:
     """跑一遍门禁判据 ⇒ 退出码（1 绿 / 2 红 / 3 环境未就绪 / 4 用法错）。
 
     @param expect_path 冻结清单路径（**期望值的唯一事实源**）。
@@ -341,19 +530,42 @@ def run_gate(expect_path: Path, bench: Optional[Path],
     @param timeout 跑 bench 的超时（秒）。
     @param build_type 构建系统**声明**的构型（可选；给了就与 bench 自报的核对）。
     @param out 输出流。
+    @param config **声明**的构型档位（rev2；`None` = **未声明** ⇒ 旧行为：
+        沿用 `xk-off` 档清单，**不**做档位自检、**输出与 rev1 逐字一致**）。
     """
     print("════ XN bench 实测状态直方图门禁（D-274 · G-04）════════════════════",
           file=out)
     try:
-        expected, total, expect_rc = parse_expect_file(expect_path)
+        expected, total, expect_rc, declared = parse_expect_file(expect_path)
     except ToolError as exc:
-        print(f"[冻结] {exc.message}", file=out)
+        msg = exc.message
+        reason = "冻结清单缺失"
+        if config is not None and not expect_path.is_file():
+            # ★ rev2：该构型的清单**尚未拍摄** ⇒ 显式 SKIP（不是失败，也不是静默绿）
+            #   ⇒ ★ **绝不**回退去比别的档的清单（那是「拿错基线比」⇒ 假红/假绿）。
+            msg = (f"构型 `{config}` 的冻结基线**尚未拍摄**：{expect_path} 不存在"
+                   "（★ **不得**拿别的档的清单代替比 —— 那是**拿错基线比**"
+                   "⇒ 假红/假绿，**二者都更坏**）")
+            reason = f"构型 {config} 的冻结基线尚未拍摄"
+        print(f"[冻结] {msg}", file=out)
         if exc.kind == "env":
-            print(f"{VERDICT_PREFIX} SKIP rc={RC_ENV} 原因=冻结清单缺失", file=out)
+            print(f"{VERDICT_PREFIX} SKIP rc={RC_ENV} 原因={reason}", file=out)
             return RC_ENV
         print(f"{VERDICT_PREFIX} RED rc={RC_RED} violations=1 "
               "（冻结清单格式非法）", file=out)
         return RC_RED
+    if config is not None:
+        # ★ rev2：**声明的构型**必须与**清单的档位**一致 ⇒ 否则是「拿错基线比」。
+        identity = baseline_config(expect_path, declared)
+        if identity != config:
+            print(f"[构型] **拿错基线比**：声明 `--config {config}`，但冻结清单 "
+                  f"{expect_path} 属于 `{identity}` 档 ⇒ 拒绝对比"
+                  "（★ 假红/假绿**二者都更坏**）", file=out)
+            print(f"{VERDICT_PREFIX} RED rc={RC_RED} violations=1 "
+                  "（声明的构型与冻结清单的档位不符）", file=out)
+            return RC_RED
+        print(f"[构型] 声明档位 {config} · 清单档位 {identity} ⇒ 档位自检通过",
+              file=out)
     print(f"[冻结] 清单：{expect_path}（{len(expected)} 条，期望严格 rc={expect_rc}）",
           file=out)
 
@@ -508,10 +720,13 @@ def _synthetic_report(ids: Sequence[str], statuses: Sequence[str],
 
 
 def _synthetic_expect(ids: Sequence[str], statuses: Sequence[str],
-                      expect_rc: int = 1) -> str:
-    """造一份冻结清单（SUITE 行 ＋ COUNT 行）。"""
-    lines = ["# 合成冻结清单（自测用）",
-             "SUITE | %s | %s" % (ids[0], statuses[0])]
+                      expect_rc: int = 1,
+                      config: Optional[str] = None) -> str:
+    """造一份冻结清单（SUITE 行 ＋ COUNT 行；**可选** CONFIG 行）。"""
+    lines = ["# 合成冻结清单（自测用）"]
+    if config is not None:
+        lines.append("CONFIG | %s" % config)
+    lines.append("SUITE | %s | %s" % (ids[0], statuses[0]))
     for cid, status in zip(ids[1:], statuses[1:]):
         lines.append("SUITE | %s | %s" % (cid, status))
     lines.append("COUNT | %d | %d" % (len(ids), expect_rc))
@@ -650,12 +865,101 @@ def selftest() -> int:
         rc = run_gate(bad_expect, bench, None, 1, 0, 60, "Release", buf)
         check("阴性对照⑨：冻结清单格式坏 ⇒ 判红", rc == RC_RED, f"实得 rc={rc}")
 
+        # ── 构型分档（rev2）──────────────────────────────────────────────────
+        # ★ 判别力：若「该档清单缺失 ⇒ 回退去比别的档」这条退化成「不比对 /
+        #   静默拿 xk-off 的清单」，下面「阴性对照⑩」这条就会变绿 ⇒ 本自测即红。
+        on_expect = tmp / "benchstatus-expect-xk-on.txt"
+
+        # ⑪ 阴性对照⑩：声明 xk-on 而该档清单**尚未拍摄** ⇒ rc=3 ＋ 明写
+        #     「尚未拍摄」（★ **绝不**回退去比 xk-off 的清单 ⇒ 不得出现 GREEN）
+        buf = io.StringIO()
+        rc = run_gate(on_expect, bench, None, 1, 0, 60, "Release", buf,
+                      CONFIG_XK_ON)
+        text = buf.getvalue()
+        check("阴性对照⑩：xk-on 档清单尚未拍摄 ⇒ rc=3 ＋ 明写「尚未拍摄」"
+              "（**不回落**到别的档）",
+              rc == RC_ENV and "尚未拍摄" in text and "GREEN" not in text,
+              f"实得 rc={rc}")
+
+        # ⑫ 阴性对照⑪：声明 xk-on，却拿 xk-off 档的清单比 ⇒ **拿错基线比** ⇒ 判红
+        buf = io.StringIO()
+        rc = run_gate(expect_path, bench, None, 1, 0, 60, "Release", buf,
+                      CONFIG_XK_ON)
+        text = buf.getvalue()
+        check("阴性对照⑪：声明 xk-on 却拿 xk-off 档清单 ⇒ 判红（拿错基线比）",
+              rc == RC_RED and "拿错基线比" in text, f"实得 rc={rc}")
+
+        # ⑬ 阴性对照⑫：清单**内容**声明 `CONFIG | xk-off`，却声明 xk-on ⇒ 判红
+        off_declared = tmp / "expect-declared-xk-off.txt"
+        off_declared.write_text(_synthetic_expect(ids, good, 1, CONFIG_XK_OFF),
+                                encoding="utf-8")
+        buf = io.StringIO()
+        rc = run_gate(off_declared, bench, None, 1, 0, 60, "Release", buf,
+                      CONFIG_XK_ON)
+        text = buf.getvalue()
+        check("阴性对照⑫：清单声明 xk-off 档却声明 xk-on ⇒ 判红（拿错基线比）",
+              rc == RC_RED and "拿错基线比" in text, f"实得 rc={rc}")
+
+        # ⑭ 阴性对照⑬（反向）：声明 xk-off，却拿 xk-on 档的清单比 ⇒ 判红
+        on_status = ["OK"] * (len(ids) - 1) + ["PARTIAL"]
+        on_expect.write_text(_synthetic_expect(ids, on_status, 1, CONFIG_XK_ON),
+                             encoding="utf-8")
+        buf = io.StringIO()
+        rc = run_gate(on_expect, bench, None, 1, 0, 60, "Release", buf,
+                      CONFIG_XK_OFF)
+        text = buf.getvalue()
+        check("阴性对照⑬：声明 xk-off 却拿 xk-on 档清单 ⇒ 判红（拿错基线比）",
+              rc == RC_RED and "拿错基线比" in text, f"实得 rc={rc}")
+
+        # ⑮ 阳性对照②：xk-on 档清单 ＋ 同构型的实测 ⇒ 绿态（rc 恰为 1）
+        _write_fake_bench(bench, _synthetic_report(ids, on_status), 1)
+        buf = io.StringIO()
+        rc = run_gate(on_expect, bench, None, 1, 0, 60, "Release", buf,
+                      CONFIG_XK_ON)
+        text = buf.getvalue()
+        check("阳性对照②：xk-on 档清单 ＋ 一致的实测 ⇒ 绿态 rc=1",
+              rc == RC_GREEN and "GATE-VERDICT: GREEN rc=1" in text
+              and "档位自检通过" in text,
+              f"实得 rc={rc}")
+
+        # ⑯ 阳性对照③：采集模式 ⇒ 写出带 `CONFIG` 行的清单，且**拒绝覆盖**
+        captured = tmp / "captured-xk-on.txt"
+        _write_fake_bench(bench, _synthetic_report(ids, on_status), 1)
+        buf = io.StringIO()
+        rc = capture_expect(captured, bench, None, 1, 0, 60, "Release", buf,
+                            CONFIG_XK_ON)
+        text = buf.getvalue()
+        cap_ok = (rc == 0 and captured.is_file()
+                  and "CONFIG | %s" % CONFIG_XK_ON in captured.read_text(encoding="utf-8")
+                  and "COUNT | %d | 1" % len(ids)
+                  in captured.read_text(encoding="utf-8"))
+        check("阳性对照③：采集模式 ⇒ 写出带 `CONFIG | xk-on` 行的清单",
+              cap_ok, f"实得 rc={rc}")
+        # 回读：采集出来的清单必须能被门禁自己读懂（档位＝xk-on）
+        back = io.StringIO()
+        rc2 = run_gate(captured, bench, None, 1, 0, 60, "Release", back,
+                       CONFIG_XK_ON)
+        check("阳性对照③：采集出来的清单可被门禁回读（档位自检通过 ⇒ 绿态）",
+              rc2 == RC_GREEN, f"实得 rc={rc2}")
+        buf = io.StringIO()
+        try:
+            rc3 = capture_expect(captured, bench, None, 1, 0, 60, "Release", buf,
+                                 CONFIG_XK_ON)
+            detail = buf.getvalue()
+        except ToolError as exc:
+            rc3 = {"env": RC_ENV, "red": RC_RED, "usage": RC_USAGE}[exc.kind]
+            detail = exc.message
+        check("阳性对照③：采集模式对**已存在**的清单 ⇒ 拒绝覆盖（rc=4）",
+              rc3 == RC_USAGE and "拒绝覆盖" in detail,
+              f"实得 rc={rc3}")
+
     if failed:
         print("selftest FAILED: %d 条判据未达预期" % failed)
         return 1
-    print("selftest OK: 阳性对照 1 组 ＋ 阴性对照 9 组全部命中预期"
+    print("selftest OK: 阳性对照 3 组 ＋ 阴性对照 13 组全部命中预期"
           "（状态漂移 / 少一条 / 多一条 / 直方图变 / 全 OK / --list /"
-          " 非 release / 清单缺失 / 清单格式坏）")
+          " 非 release / 清单缺失 / 清单格式坏 / 该档清单尚未拍摄 /"
+          " 拿错基线比×3 / 采集模式）")
     return 0
 
 
@@ -674,6 +978,12 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
                     help="xn_bench 可执行文件路径（**实测状态的来源**）")
     ap.add_argument("--bench-output", default=None,
                     help="已产出的 bench 文本报告（与 --bench 二选一）")
+    ap.add_argument("--config", choices=list(CONFIGS), default=None,
+                    help="**声明**本次二进制的构型档位（xk-off / xk-on）；"
+                         "不给 ⇒ 旧行为（xk-off 档清单，**不**做档位自检）")
+    ap.add_argument("--write-expect", default=None,
+                    help="采集模式：把本次**实测**状态写成该构型档的冻结清单"
+                         "（**已存在则拒绝覆盖**；与 --expect 互斥）")
     ap.add_argument("--samples", type=int, default=1,
                     help="跑 bench 时的采样数（默认 1；**只影响耗时，不影响状态**）")
     ap.add_argument("--warmup", type=int, default=0,
@@ -695,17 +1005,40 @@ def main(argv: Sequence[str]) -> int:
     if args.selftest:
         return selftest()
     root = Path(args.root).resolve() if args.root else ROOT
-    expect_path = (Path(args.expect).resolve() if args.expect
-                   else root / DEFAULT_EXPECT_REL)
+    config = args.config
     bench = Path(args.bench).resolve() if args.bench else None
     bench_output = (Path(args.bench_output).resolve() if args.bench_output else None)
     if bench is None and bench_output is None:
         print("用法错误：须给 --bench <xn_bench> 或 --bench-output <报告文件>",
               file=sys.stderr)
         return RC_USAGE
+    if args.write_expect:
+        # ── 采集模式 ────────────────────────────────────────────────────────
+        if args.expect:
+            print("用法错误：--write-expect 与 --expect 互斥"
+                  "（采集模式写新清单，不用既有清单）", file=sys.stderr)
+            return RC_USAGE
+        if config is None:
+            print("用法错误：--write-expect 必须配 --config <档位>"
+                  "（采集必须**显式声明**构型档位 ⇒ 门禁不许猜）", file=sys.stderr)
+            return RC_USAGE
+        write_path = Path(args.write_expect).resolve()
+        try:
+            return capture_expect(write_path, bench, bench_output, args.samples,
+                                  args.warmup, args.timeout, args.build_type,
+                                  sys.stdout, config)
+        except ToolError as exc:
+            code = {"env": RC_ENV, "red": RC_RED, "usage": RC_USAGE}[exc.kind]
+            print(f"[采集] {exc.message}", file=sys.stdout)
+            print(f"{VERDICT_PREFIX} SKIP rc={code} 原因={exc.message}", file=sys.stdout)
+            return code
+    # ★ 默认（不给 --config）⇒ `xk-off` 档清单 ⇒ **与 rev1 的路径逐字一致**。
+    expect_path = (Path(args.expect).resolve() if args.expect
+                   else root / EXPECT_RELS[config or CONFIG_XK_OFF])
     try:
         rc = run_gate(expect_path, bench, bench_output, args.samples,
-                      args.warmup, args.timeout, args.build_type, sys.stdout)
+                      args.warmup, args.timeout, args.build_type, sys.stdout,
+                      config)
     except ToolError as exc:
         code = {"env": RC_ENV, "red": RC_RED, "usage": RC_USAGE}[exc.kind]
         print(exc.message, file=sys.stdout)

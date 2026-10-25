@@ -3168,8 +3168,12 @@ XN_TEST(Unit, ProcessStockModelRuntime)
     XN_CHECK_EQ(stat.nSampled, 0);
     XN_CHECK_NEAR(stat.residualVol, 0.0, 0.0, "无残料区域 ⇒ 体积为 0（不是失败）");
 
-    /* ── ⑦ 角区与可达性：`Corner` **仍是诚实桩**（`XN_NOT_IMPLEMENTED`，且**不改
-     *     写** `*n`）；`Reach` **已是真实现**（rev11 / W272）⇒ **空输入即空结果**
+    /* ── ⑦ 角区与可达性：`Corner` **自 0.7.0 第 5 波（W-5）起为真实实现**
+     *     ⇒ **无角区是正常结果**（公共头 `:505-509` 承诺的"返回 `XN_OK` 且
+     *     `*n == 0`"**兑现**）；本模型**无被切削过的列** ⇒ 资格判据
+     *     （`machined == XN_MACHINED_YES`）一条都不成立 ⇒ 角区列集合为空 ⇒
+     *     `XN_OK` + `*n == 0`（**不是**"永远失败"——那正是本条被钉住的行为）。
+     *     `Reach` **已是真实现**（rev11 / W272）⇒ **空输入即空结果**
      *     （`XN_OK` + `*n == 0`，**不是**"永远失败"——公共头 `:539-543` 承诺的
      *     "无结果即空结果"在本入口**兑现**）。 ── */
     XnStockCornerQuery corner;
@@ -3183,9 +3187,8 @@ XN_TEST(Unit, ProcessStockModelRuntime)
     corner.minPocketR = 1.0;
     XnStockCorner cornerBuf[4];
     int32_t nCorner = kCountSentinel;
-    XN_CHECK_STATUS_EQ(XnStockQuery_Corner(model, &corner, cornerBuf, 4, &nCorner),
-                        XN_NOT_IMPLEMENTED);
-    XN_CHECK_EQ(nCorner, kCountSentinel);   // 失败路径不改写出参
+    XN_CHECK_STATUS(XnStockQuery_Corner(model, &corner, cornerBuf, 4, &nCorner));
+    XN_CHECK_EQ(nCorner, 0);   // **成功路径才写 `*n`**（无角区 ⇒ 0，不是哨兵）
 
     XnStockReachQuery reach;
     memset(&reach, 0, sizeof(reach));
@@ -3984,7 +3987,9 @@ XN_TEST(Unit, ProcessStockModelRuntime)
         XN_CHECK_EQ(again.nSampled, 64);
         XN_CHECK_NEAR(again.residualVol, 117.5, 1e-9, "合法区域残料体积与基线相同");
 
-        /* 合法 `Corner` 仍走诚实桩（`XN_NOT_IMPLEMENTED`）且不改写出参；
+        /* 合法 `Corner`（W-5 起为**真实实现**）⇒ **成功路径才写 `*n`**：
+         * 本模型无被切削过的列 ⇒ 角区列集合为空 ⇒ `XN_OK` + `*n == 0`
+         * （**"无角区是正常结果"**——公共头承诺的语义**兑现**）；
          * `Reach` **已是真实现**（rev11 / W272）⇒ **成功路径才写 `*n`**，
          * **坏值路径仍不改写**（见 ⑨-2）。 */
         XnStockCornerQuery cq;
@@ -3997,9 +4002,8 @@ XN_TEST(Unit, ProcessStockModelRuntime)
         cq.tMax = 10.0;
         cq.minPocketR = 1.0;
         cn = kCountSentinel;
-        XN_CHECK_STATUS_EQ(XnStockQuery_Corner(model, &cq, cbuf, 2, &cn),
-                            XN_NOT_IMPLEMENTED);
-        XN_CHECK_EQ(cn, kCountSentinel);
+        XN_CHECK_STATUS(XnStockQuery_Corner(model, &cq, cbuf, 2, &cn));
+        XN_CHECK_EQ(cn, 0);
         /* `Reach`（空输入）⇒ `XN_OK` + `*n == 0`：**空结果即正常结果**。 */
         XnStockReachQuery rq;
         memset(&rq, 0, sizeof(rq));

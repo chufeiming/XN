@@ -30,7 +30,7 @@
 #   ④ **换 XK 版本必须重采本档**（并在「理由」段更新 XK 版本与 commit id）——
 #      否则几何侧的行为变化会被当成「XN 自己变了」。
 
-OUTPUT | demo_stdout | f4ad0ed975055e0c9dbfd5d4381d2bc7d58f80f0100ae9e7f4a43ac23aec70f1 | 11665 | demo 端到端 stdout（XK=ON 构型档；台账「逐字节不变」断言的判据对象）；几何内核来源 XK 0.12.0 commit 5802c0be43131d531ae13839f05098651fbcdab2 | W256 | 工具组
-OUTPUT | nc:xn_demo_full.nc | 798c2680a05abd30159862425e0178efc6546f9c0831f5aecbe6f9e2e8afb0f5 | 502 | demo 产出的 NC 程序（XK=ON 构型档；G8 的被测对象）；几何内核来源 XK 0.12.0 commit 5802c0be43131d531ae13839f05098651fbcdab2 | W256 | 工具组
-OUTPUT | nc:xn_demo_modal.nc | f1fd14876bb1088901309c28f000bacb7c66866a2c0266408abb309b94e3dfaf | 339 | demo 产出的 NC 程序（XK=ON 构型档；G8 的被测对象）；几何内核来源 XK 0.12.0 commit 5802c0be43131d531ae13839f05098651fbcdab2 | W256 | 工具组
-OUTPUT | nc:xn_demo_multistation.nc | afa19ffc7acfd14245b2ab19dc2053b4054cbce1b418f2739788a0a1b81a595d | 184 | demo 产出的 NC 程序（XK=ON 构型档；G8 的被测对象）；几何内核来源 XK 0.12.0 commit 5802c0be43131d531ae13839f05098651fbcdab2 | W256 | 工具组
+OUTPUT | demo_stdout | fdba79460c23ea26bfb78eda68ddc778ecf0de5cdca08e1c05e40456d0979af7 | 12119 | demo 端到端 stdout（XK=ON 构型档；台账「逐字节不变」断言的判据对象）；几何内核来源 XK 0.13.0 commit fe6b700 | W505 | 工具组
+OUTPUT | nc:xn_demo_full.nc | 798c2680a05abd30159862425e0178efc6546f9c0831f5aecbe6f9e2e8afb0f5 | 502 | demo 产出的 NC 程序（XK=ON 构型档；G8 的被测对象）；几何内核来源 XK 0.13.0 commit fe6b700 | W505 | 工具组
+OUTPUT | nc:xn_demo_modal.nc | f1fd14876bb1088901309c28f000bacb7c66866a2c0266408abb309b94e3dfaf | 339 | demo 产出的 NC 程序（XK=ON 构型档；G8 的被测对象）；几何内核来源 XK 0.13.0 commit fe6b700 | W505 | 工具组
+OUTPUT | nc:xn_demo_multistation.nc | afa19ffc7acfd14245b2ab19dc2053b4054cbce1b418f2739788a0a1b81a595d | 184 | demo 产出的 NC 程序（XK=ON 构型档；G8 的被测对象）；几何内核来源 XK 0.13.0 commit fe6b700 | W505 | 工具组

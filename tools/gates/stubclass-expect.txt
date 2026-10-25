@@ -73,13 +73,9 @@
 STUB | WHOLE | XnGeomOps_CombineContours | src/GeomPrep/GeomOps.cpp:447
 STUB | WHOLE | XnGeomOps_OffsetContour | src/GeomPrep/GeomOps.cpp:402
 STUB | WHOLE | XnOperation_Generate | src/Setup/Setup.cpp:988
-STUB | WHOLE | XnRemove_Apply | src/Sim/Remove.cpp:336
-STUB | WHOLE | XnRemove_Predict | src/Sim/Remove.cpp:289
-STUB | WHOLE | XnRemove_ResidualContour | src/Sim/Remove.cpp:369
+STUB | WHOLE | XnRemove_ResidualContour | src/Sim/Remove.cpp:889
 STUB | WHOLE | XnSim_CheckClash | src/Sim/Sim.cpp:1519
 STUB | WHOLE | XnSim_CheckGouge | src/Sim/Sim.cpp:1172
-STUB | WHOLE | XnStockQuery_Corner | src/Setup/StockQuery.cpp:1825
-STUB | WHOLE | XnStockQuery_LayerContour | src/Setup/StockQuery.cpp:2152
 #
 # ── 分支拒绝（BRANCH）：桩点条件可达 ⇒ 入口是真实实现，只拒绝某类输入 ──────
 #   运行时条件型：`parallel>1` 不留假开关／`backend==nullptr`／
@@ -91,11 +87,13 @@ STUB | BRANCH | XnGeomOps_AskFaceMetrics | src/GeomPrep/GeomOps.cpp:284,src/Geom
 STUB | BRANCH | XnGeomOps_AskNearest | src/GeomPrep/GeomOps.cpp:562,src/GeomPrep/GeomOps.cpp:569
 STUB | BRANCH | XnGeomOps_ClassifyPoint | src/GeomPrep/GeomOps.cpp:521,src/GeomPrep/GeomOps.cpp:528
 STUB | BRANCH | XnGeomOps_CutByToolpath | src/GeomPrep/GeomOps.cpp:483,src/GeomPrep/GeomOps.cpp:490
+STUB | BRANCH | XnRemove_Apply | src/Sim/Remove.cpp:852
+STUB | BRANCH | XnRemove_Predict | src/Sim/Remove.cpp:812
 STUB | BRANCH | XnSimClash_Check | src/Sim/Clash.cpp:432
 STUB | BRANCH | XnSim_RunClash | src/Sim/Sim.cpp:1572,src/Sim/Sim.cpp:1577
 STUB | BRANCH | XnSim_RunStations | src/Sim/SimStations.cpp:141
-STUB | BRANCH | XnStockModel_Create | src/Setup/StockQuery.cpp:1224
-STUB | BRANCH | XnStockQuery_Region | src/Setup/StockQuery.cpp:1703
+STUB | BRANCH | XnStockModel_Create | src/Setup/StockQuery.cpp:1801
+STUB | BRANCH | XnStockQuery_Region | src/Setup/StockQuery.cpp:2280
 STUB | BRANCH | XnStrategy_Run | src/Strategy/Strategy.cpp:997
 #
 # ── 纯 XK 降级（XKDOWN）：桩点全在 `#ifndef XN_HAVE_XK` 守卫内 ─────────────
@@ -119,5 +117,5 @@ STUB | XKDOWN | XnStock_CheckBarFit | src/GeomPrep/Stock.cpp:970
 ECHO | XnGpMapStatus | src/GeomPrep/Prep.cpp:268
 #
 # ── 表头数字（机器可核；`tools/gates/stubclass.py` 逐次比对 ⇒ 对不上即判红）──────
-COUNT | 10 | 11 | 8
-STUBS | 51 | 52 | 50
+COUNT | 6 | 13 | 8
+STUBS | 49 | 50 | 48

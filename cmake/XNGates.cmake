@@ -595,8 +595,24 @@ endif()
 #   `WILL_FAIL`（实测：它会把 rc=2 的**判红一并放行** ⇒ 假绿）⇒ ⇒ 只用
 #   `PASS_REGULAR_EXPRESSION`（实测：对「退出码非 0 **且**输出命中正则」的测试
 #   判 PASSED）＋ `SKIP_RETURN_CODE 3`（环境未就绪 ⇒ 显式 SKIPPED）。
+# ★ **构型分档（W-5 / D-295 ⑤ 基建债销案）**：bench 的**实测状态**随**构型**而异
+#   （XK=OFF 时 `P-04`（毛坯-零件布尔）测不到 ⇒ `XK_PENDING`；XK=ON 时它**真能跑**
+#   ⇒ `OK`）⇒ ⇒ 拿 `xk-off` 档的清单去比 XK=ON 的读数 ⇒ **假红**
+#   （D-295 ② 实测：状态不符 2 条）⇒ ⇒ 故**按构型分档**。
+#   ★ **构型由构建系统显式传入**（取 `XN_WITH_XK` 的实际取值）⇒ **门禁不许猜**
+#     （猜 = 拿错基线比 = 假红 / 假绿，**二者都更坏**）；**不给 `--config`** ⇒
+#     工具沿用 `xk-off` 档 ⇒ **既有行为逐字不变**。
+#   ★ **清单路径不在此处拼**：由 `tools/gates/benchstatus.py` 的 `EXPECT_RELS`
+#     **单一真源**按 `--config` 解析 ⇒ ⇒ 路径**只写一处** ⇒ 不会两处漂移
+#     （★ 反面：此处若写死 `--expect`，则「工具改了默认档」与「构建系统写死的路径」
+#     两处会**悄悄对不上** ⇒ 拿错基线比）。
+if(XN_WITH_XK)
+    set(_xn_bs_config "xk-on")
+else()
+    set(_xn_bs_config "xk-off")
+endif()
 set(_xn_bs_args --root "${CMAKE_CURRENT_SOURCE_DIR}"
-                 --expect "${CMAKE_CURRENT_SOURCE_DIR}/tools/gates/benchstatus-expect.txt"
+                 --config ${_xn_bs_config}
                  --build-type "${CMAKE_BUILD_TYPE}")
 if(TARGET xn_bench)
     list(APPEND _xn_bs_args --bench "$<TARGET_FILE:xn_bench>")

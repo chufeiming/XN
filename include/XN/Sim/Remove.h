@@ -53,6 +53,20 @@
  *  线程:   partition-confined
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev4  ★ **残料推进体素档真实化后的契约订正**（0.7.0 第 5 波 ·
+ *                   组员 A2 落地、负责人验收；**纯注释、零契约变更、零 ABI 漂移**）：
+ *                   ① 两个推进入口的 `@retval XN_NOT_IMPLEMENTED` 由「残料推进
+ *                   **引擎尚未实现**（骨架期桩）」改为「**B-Rep / 混合档**的
+ *                   诚实桩（精化那半边依赖几何内核）」⇒ **体素档已真实现**
+ *                   （纯算术、**不依赖 XK**）；② `XN_BAD_PARAM` 增列两条**真实
+ *                   的拒绝理由**：分辨率选项与残料模型自身不一致、推进与模型状态
+ *                   不相容（目标列已被更浅的推进冻结 ⇒ 写入面无法表达更深的推进 ⇒
+ *                   **如实报错，不静默少推进**——少推进 ＝ 残料高估 ＝ 清根多切
+ *                   ＝ **过切方向**）；③ `XnRemoveOpts` 增注「分辨率选项**只在与
+ *                   残料模型自身一致时可兑现**」与「残料模型当前 **Z 向连续**
+ *                   （`layerDZ` 恒为 0）⇒ `layerDZ` **现无可兑现正值**」；
+ *                   ④ `XnRemoveStat.nLayers` 增注「Z 向连续 ⇒ **触及层数恒为 0**
+ *                   （**不是漏算**）」。
  *      2026-10-25  rev3  ★ **公共头契约 vs 实现行为偏差订正**（0.7.0 第 3 波 ·
  *                   组员 R 审计订正；**纯注释、零契约变更、零 ABI 漂移**）：
  *                   `XnRemove_ResidualContour` 的 `@retval` **补
@@ -100,6 +114,13 @@ typedef enum XnRemovePrecision {
  *  @note 本选项经 `XnRemoveRequest.opts` 承载（宿主形参是**出参方向** ⇒
  *        浮点**不可逐字段枚举**）⇒ 门禁按**族级**登记（见
  *        `tools/structfloat-audit.txt` 的 `XnRemoveOpts` 族级条目）。
+ *  @note ★ **分辨率选项的「可兑现性」（0.7.0 第 5 波 / W-5 体素档落地后订正）**：
+ *        `cellXY` / `layerDZ` **只在与残料模型自身分辨率 / 层厚一致时才可兑现**
+ *        ⇒ **不一致 ⇒ `XN_BAD_PARAM`**（**只报错、不静默改用模型分辨率**）——
+ *        静默改用会让宿主以为自己指定了精度、实际却是另一套。
+ *        ⚠️ **残料模型当前 Z 向连续**（`XnStockModelInfo.layerDZ` **恒为 0**
+ *        ⇒ 分层体素只存在于**查询侧派生**视图）⇒ ⇒ **`layerDZ` 现无可兑现
+ *        正值**（给了正值 ⇒ 报 `XN_BAD_PARAM`，**不是**"用了就生效"）。
  */
 typedef struct XnRemoveOpts {
     int32_t structSize;  ///< 必须为 `sizeof(XnRemoveOpts)`；版本化打头
@@ -129,7 +150,8 @@ typedef struct XnRemoveStat {
     int32_t structSize; ///< 必须为 `sizeof(XnRemoveStat)`；版本化打头
     int32_t nMoves;     ///< 本次推进覆盖的 Move 数
     int32_t nColumns;   ///< 本次推进触及的残料列数
-    int32_t nLayers;    ///< 本次推进触及的残料层数
+    int32_t nLayers;    ///< 本次推进触及的残料层数（⚠️ **残料模型 Z 向连续**
+                        ///< ⇒ `layerDZ` 恒为 0 ⇒ **该值恒为 0**（**不是漏算**））
     int32_t pad0;       ///< 显式填充（保持 8 字节对齐；ABI 保留位）
     double  volRemoved; ///< 本次去除材料体积（mm³）
     double  maxDepth;   ///< 本次最大切深（mm）
@@ -173,8 +195,13 @@ XnStatus XnRemove_DefaultOpts(XnRemoveOpts* opts);
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法，或 `req->opts->precision` 为哨兵值，或
  *         `req->opts` 的**三个浮点字段非有限**（`cellXY` / `layerDZ` /
- *         `minThk`；NaN / ±Inf）——**`<= 0` 不拒**（是合法的"用缺省"语义）。
- * @retval XN_NOT_IMPLEMENTED 残料推进引擎尚未实现（骨架期桩）。
+ *         `minThk`；NaN / ±Inf）——**`<= 0` 不拒**（是合法的"用缺省"语义）；
+ *         或**分辨率选项与残料模型自身不一致**（不可兑现 ⇒ 只报错、不静默改用
+ *         模型分辨率）；或**推进与模型状态不相容**（目标列已被更浅的推进冻结 ⇒
+ *         写入面无法表达更深的推进 ⇒ **如实报错，不静默少推进**）。
+ * @retval XN_NOT_IMPLEMENTED 精度分级为 `XN_REMOVE_BREP` / `XN_REMOVE_HYBRID`
+ *         （**B-Rep 精化那半边依赖几何内核** ⇒ 诚实桩）；**`XN_REMOVE_VOXEL` 档
+ *         已真实现**（纯算术、**不依赖 XK** ⇒ 默认构型下即可用）。
  * @note **本入口的结果必须带 `predicted` 标记**：推进后模型的
  *       `predicted` 恒为非 0，来源为 `XN_STOCKSRC_PREDICTED`。
  *       未仿真的残料**不可作为清根的唯一依据**（06 篇 §4.6）。
@@ -197,8 +224,12 @@ XnStatus XnRemove_Predict(int32_t part, XnRemoveRequest* req, XnStockModel* stoc
  * @retval XN_BAD_PARAM 参数非法，或 `req->opts->precision` 为哨兵值，或
  *         `req->opts` 的**三个浮点字段非有限**（`cellXY` / `layerDZ` /
  *         `minThk`；NaN / ±Inf）——**`<= 0` 不拒**（是合法的"用缺省"语义），
- *         或**模型已被预测更新污染**。
- * @retval XN_NOT_IMPLEMENTED 残料推进引擎尚未实现（骨架期桩）。
+ *         或**分辨率选项与残料模型自身不一致**，或**推进与模型状态不相容**
+ *         （目标列已被更浅的推进冻结 ⇒ 写入面无法表达更深的推进），
+ *         或**模型已被预测更新污染**（预测来源的模型不得做权威更新）。
+ * @retval XN_NOT_IMPLEMENTED 精度分级为 `XN_REMOVE_BREP` / `XN_REMOVE_HYBRID`
+ *         （**B-Rep 精化那半边依赖几何内核** ⇒ 诚实桩）；**`XN_REMOVE_VOXEL` 档
+ *         已真实现**（纯算术、**不依赖 XK** ⇒ 默认构型下即可用）。
  * @note **本入口是残料模型的唯一权威更新源**（10 篇 §3）。推进后模型的
  *       `predicted` 恒为 0，来源为 `XN_STOCKSRC_SIMULATED`。
  * @warning **不得在预测残料上做权威更新**：若模型当前为预测来源

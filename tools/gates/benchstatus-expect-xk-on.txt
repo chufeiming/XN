@@ -1,0 +1,44 @@
+# XN bench **实测状态**冻结清单（由 tools/gates/benchstatus.py
+#   --write-expect 采集）
+#
+# ★ 本清单**只**适用于它自己声明的构型档位 ⇒ **换构型必须重拍**
+#   （★ 不得拿别的档的清单去比 ⇒ 假红/假绿，**二者都更坏**）。
+# 构型：xk-on
+# 采集：`xn_bench --samples 1 --warmup 0`（**状态与采样数无关**：状态是
+#       套件入口的返回值，采样数只影响耗时；本门禁不比对任何耗时）
+# 构型口径：**release**（本门禁唯一有效构型）
+#
+# CONFIG | <构型档位>            （2 段；工具据此核对「声明的构型」）
+CONFIG | xk-on
+#
+# SUITE | <套件 id> | <实测状态>  （3 段，一行一条，不得折行）
+SUITE | P-01 | OK
+SUITE | P-02 | XK_PENDING
+SUITE | P-03 | XK_PENDING
+SUITE | P-04 | OK
+SUITE | P-05 | OK
+SUITE | T-01 | OK
+SUITE | T-02 | XK_PENDING
+SUITE | T-03 | XK_PENDING
+SUITE | T-04 | XK_PENDING
+SUITE | T-05 | OK
+SUITE | T-06 | XK_PENDING
+SUITE | T-07 | OK
+SUITE | T-08 | OK
+SUITE | T-09 | OK
+SUITE | T-10 | XK_PENDING
+SUITE | K-01 | OK
+SUITE | K-02 | OK
+SUITE | K-03 | XK_PENDING
+SUITE | K-04 | PARTIAL
+SUITE | K-05 | OK
+SUITE | K-06 | OK
+SUITE | K-07 | OK
+SUITE | N-01 | OK
+SUITE | N-02 | OK
+SUITE | N-03 | OK
+SUITE | N-04 | OK
+SUITE | N-05 | OK
+#
+# COUNT | <套件数> | <期望严格 rc>   （3 段，恰好一条）
+COUNT | 27 | 1

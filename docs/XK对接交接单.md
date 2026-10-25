@@ -25,6 +25,11 @@
    **两条都不是「XN 的分支没写完」** —— XN 侧的对应分支按契约如实记 soft 状态，等 XK 的能力到位再接入。
 4. **边界**：本单**不要求** XK 改动任何既有算法的语义；只请求
    「**补齐缺失的公开能力** ＋ **修一处声明与实现不一致**」。
+5. **★ 0.7.0 第 5 波（W-5）追加一条交接项 —— XK-04**（材料去除网格法：体素化／等值面／
+   重建三入口的**实现**）⇒ **完整需求单见 §② 的 XK-04 小节**。
+   ★ 上文第 1 条的「**两条**」是**本波之前**的读数 ⇒ 追加后本单共 **三条**需要 XK 动手的
+   交接项（**XK-01 / XK-02 / XK-04**）；★ 第 4 条的边界对 XK-04 **同样成立**。
+   ★ XK-04 的符号核对增量见 **§⑥**，未验证项与推断登记见 **§⑦**，复现命令见 **§⑧**。
 
 ---
 
@@ -261,6 +266,219 @@ XN 真正需要的量只有 `XkMeshStats` 这 12 个字段中的 4 个（`area` 
 
 ---
 
+### XK-04 —— 材料去除网格法：体素化／等值面／重建三入口的**实现**
+
+> **本条是 0.7.0 第 5 波（W-5）的追加交接项**，立项依据是 XN 台账 **D-295 ⑥**
+> （`XN/txt/XN/23_项目决策记录.md:18048-18079`；★ **该台账只读**，本单不改其一个字）。
+> ★ **本条与 XK-01 / XK-02 的性质不同** —— XK-01 是「**XK 未提供该能力（设计立场）**」，
+> XK-02 是「**声明与实现不一致**」，而 XK-04 是「**契约已发布、实现未落地**」
+> ⇒ ⇒ **不是「XN 的分支没写完」**，**也不是**「等外部权威文本」（判据就在 XK 的公开头里）。
+
+#### ① 现象与可复现的最小事实
+
+**事实 1（可复现）：XK 的公开头已发布这批 API 契约 —— 判据不缺。**
+
+下表列出**本单请求范围**内的符号；每个符号的声明位置已**逐条核对**（断言「该符号确实出现在
+指定的文件的指定行」），核对机制与读数见 **§⑥ 的「符号核对清单 · XK-04 增量」**。
+
+| 入口族 | 符号 | 声明位置 | 契约语义（头注自述摘要） |
+|---|---|---|---|
+| **等值面** | `XkIso_MarchingCubes` | `XK/include/XK/Mesh/Iso.h:75` | 规则体素场的 Marching Cubes 等值面；输出 `XkTriMesh`（**视图**：借自 Arena，调用方不得 free） |
+| **等值面** | `XkIso_MarchingTets` | `XK/include/XK/Mesh/Iso.h:93` | 四面体场的 Marching Tets（对畸形场网格更稳）；输出 `XkTriMesh` |
+| **体素化** | `XkPointCloud_Downsample` | `XK/include/XK/Mesh/Cloud.h:119` | **体素降采样**（按网格划分保留每格一点；`voxel` = 体素边长 > 0） |
+| **体素化** | `XkPointCloud_Denoise` | `XK/include/XK/Mesh/Cloud.h:134` | 统计离群点去除（SOR）；`k` = 邻域点数、`stdRat` = 标准差倍率 |
+| **体素化** | `XkConvergent_FromImplicit` | `XK/include/XK/Topo/Tol/Convergent.h:118` | **由隐式场体素化为收敛体**（Marching Cubes 切等值面）；`XkConvergentIsoOpts.iso` / `.resolution` |
+| **体素化** | `XkConvergent_Create` | `XK/include/XK/Topo/Tol/Convergent.h:72` | 由网格创建收敛体（`XK_BODY_CONVERGENT`） |
+| **体素化** | `XkConvergent_AskMesh` | `XK/include/XK/Topo/Tol/Convergent.h:86` | 取收敛体网格（**两段式**：先计数后取数） |
+| **体素化** | `XkConvergent_Stitch` | `XK/include/XK/Topo/Tol/Convergent.h:97` | 缝合刻面（1-邻域缝合 ＋ 去退化面 ＋ 定向一致） |
+| **体素化** | `XkConvergent_Simplify` | `XK/include/XK/Topo/Tol/Convergent.h:107` | 网格简化（边折叠抽稀；`ratio` = 目标保留比例） |
+| **重建** | `XkRecon_Poisson` | `XK/include/XK/Mesh/Recon.h:75` | Poisson 表面重建（**产出水密网格**）；`normals` 可空则内部估计 |
+| **重建** | `XkRecon_Delaunay` | `XK/include/XK/Mesh/Recon.h:89` | Delaunay（α-shape）**包络**重建（**不**保证水密） |
+| **重建** | `XkRecon_BallPivot` | `XK/include/XK/Mesh/Recon.h:104` | Ball-Pivoting 球面滚转重建（保特征；对采样密度敏感） |
+| **重建** | `XkRecon_MeshToSurf` | `XK/include/XK/Eco/Recon.h:83` | 网格 → 拟合曲面（B-Rep 化；解析优先 ＋ NURBS 回退） |
+| **点云** | `XkPointCloud_Create` | `XK/include/XK/Mesh/Cloud.h:87` | 建点云（由 `XkPointCloudDef`） |
+| **点云** | `XkPointCloud_AskCount` | `XK/include/XK/Mesh/Cloud.h:96` | 取点数（两段式） |
+| **点云** | `XkPointCloud_AskPositions` | `XK/include/XK/Mesh/Cloud.h:107` | 取点坐标（两段式） |
+| **点云** | `XkPointCloud_Destroy` | `XK/include/XK/Mesh/Cloud.h:142` | 销毁点云（释放属性数组） |
+
+**事实 2（可复现）：链接期实测 —— 本单范围内 12 个符号是「纯幽灵」，5 个是「桩」。**
+
+采集口径：`nm -g` 扫**已装的四个 XK 静态库**
+（`XK/build/libxk_core.a` / `XK/build/libxk_mesh.a` / `XK/build/libxk_io.a` / `XK/build/libxk_gcs.a`）
+⇒「**有定义**」＝ 库里有 `T` 条目；「**无定义、无未定义**」＝ 该符号在库里**连一条记录都没有**
+⇒ **调用方在链接期即失败**（`undefined reference`），**运行期根本到不了**。
+
+| 状态 | 符号 | 证据 |
+|---|---|---|
+| **纯幽灵**（无定义、无未定义） | `XkIso_MarchingCubes` / `XkIso_MarchingTets` / `XkPointCloud_Create` / `XkPointCloud_AskCount` / `XkPointCloud_AskPositions` / `XkPointCloud_Downsample` / `XkPointCloud_Denoise` / `XkPointCloud_Destroy` / `XkRecon_Poisson` / `XkRecon_Delaunay` / `XkRecon_BallPivot` / `XkRecon_MeshToSurf` | `nm -g` 四个库**均无**该符号的任何条目；`XK/src/**` 全树亦**无定义**（只在注释里被提到） |
+| **桩**（有定义，但函数体恒返 `XK_NOT_IMPLEMENTED`） | `XkConvergent_Create` / `XkConvergent_AskMesh` / `XkConvergent_Stitch` / `XkConvergent_Simplify` / `XkConvergent_FromImplicit` | `nm -g` 有 `T` 条目；定义在 `XK/src/Topo/Stubs.cpp:85` / `:88` / `:92` / `:95` / `:98`，函数体形如 `{ (void)…; return XK_NOT_IMPLEMENTED; }` ⇒ **能编译、能链接**，运行期返回 `XK_NOT_IMPLEMENTED` |
+
+⇒ ⇒ ★ **关键区别**：**契约已发布、缺的是实现** ⇒ ⇒ ⇒ **不是「等权威文本」，是「等 XK 补实现」**。
+
+**事实 3（可复现）：XK 自己的门禁已经把这批符号登记在册 —— 不是 XN 的臆测。**
+
+- `XK/tools/ghostapi.py --root . --list` 的 **COMP 段**（组件层「声明了、但 `src/` 无定义」清单）实测 **143** 条，
+  本单范围内的**纯幽灵符号逐条在列**（例：`COMP  XkIso_MarchingCubes <- include/XK/Mesh/Iso.h`、
+  `COMP  XkRecon_Poisson <- include/XK/Mesh/Recon.h`、`COMP  XkPointCloud_Downsample <- include/XK/Mesh/Cloud.h`）。
+- `XkConvergent_FromImplicit` **不在 COMP 段**、而在 **UNWIRED 段**（XK 自己的口径：「**定义了、ABI 冻结了、
+  但 `src/` 全树零调用**」）⇒ ⇒ ★ **「幽灵」与「桩」在 XK 自己的判据里就是两个不同的桶**
+  ⇒ ⇒ **本单的请求也分两桶**（见 ③ 的请求 2 与请求 3）。
+- ★ **XK 的头自己就写明了这批符号的状态与处置立场**（`XK/include/XK/Mesh/Iso.h:22-27`、
+  `XK/include/XK/Mesh/Recon.h:23-28`）：「**本头含「尚无实现」的符号（矩阵计划内未建，非缺陷）**……
+  本仓**没有**为它们提供桩函数体……**把桩的形态套到它们身上会得到错误的集成预期**」
+  ⇒ ⇒ **本单不接受「补一个返回 `XK_NOT_IMPLEMENTED` 的桩」当作交付**（与 XK-02 同款纪律，见该节
+  「本请求不要求 XK 做的事」）。
+
+**事实 4（可复现）：XN 侧的需求是设计资料写明的，不是本单的临时主张。**
+
+- `XN/txt/XN/10_仿真与验证设计.md:24`（§2 两级精度策略表）：「**残料体积 / 材料利用率 / 工时** ⇒ 表示 = **网格体素**」
+- `XN/txt/XN/10_仿真与验证设计.md:39`（§3 残料模型更新表）：「**仿真权威更新** ⇒ 精度 = **中高（网格体素）**」
+- `XN/txt/XN/13_性能基准与验收.md:212-213`：K-04「★ **要真正走通残料链，除了守卫还必须「有残料模型」**
+  ⇒ **仍需 XK 的网格体素推进** ⇒ **仍是外部阻塞**，**不是「一处守卫换三个入口」**」
+⇒ ⇒ ★ **网格体素能力缺位 ⇒ 残料的「仿真权威更新」这条路今天走不通** ⇒ ⇒ 缺口在 **XK 侧**，不在 XN 的分支。
+
+**事实 5（可复现）：XN 自建会违反硬约束 —— 「XN 自建」这条路在架构层被堵死。**
+
+- `XN/txt/XN/00_总纲与架构设计.md:42`（§2 依赖纪律硬约束）：「**XN 不重造几何**。求交、布尔、偏移、截面、三角化、BVH 一律走 XK。」
+- `XN/txt/XN/00_总纲与架构设计.md:35`（架构图）：XK 几何域整块含「**网格化**」⇒ 标注「**XK，不在 XN 内重造**」
+- `XN/tools/depscan.py:250`：`XK_ALLOWED_SRC_LAYERS: set[str] = {"GeomPrep"}` ⇒ **只有 L4 几何准备层可消费 XK**
+  ⇒ 判据 **D010**（`XN/tools/depscan.py:357`：「XK 引用按层：只有 L4 几何准备层（`src/GeomPrep`）可消费几何内核头」）
+⇒ ⇒ ★ **XN 单方面不可能自己实现网格化**：不是「不想」，是**架构层与门禁层双重堵死**。
+
+**事实 6（可复现）：XN 全仓**没有**引用这批符号 —— 缺口是纯 XK 侧的。**
+
+采集口径：XN 仓 `src/**` 与 `include/**` 全树，按 `XkIso_` / `XkRecon_` / `XkPointCloud_` /
+`XkConvergent_` / `XkAm_` / `XkRoute_` 六个前缀检索 ⇒ **0 命中**（本波实测）
+⇒ ⇒ **不是「XN 的分支没写完」**：XN 侧连调用点都还没有（调用了也会在链接期失败）。
+
+#### ② XN 侧的期望是什么
+
+XN 要的是**一条可执行的「体素场 → 网格 → 体」链路**；三段各自**已有契约面**（事实 1），缺的是实现：
+
+| 段 | XN 侧要的能力 | 对应的 XK 契约面 | XN 侧今天的状态 |
+|---|---|---|---|
+| ① **体素化** | 把零件／残料离散成体素场；按体素边长降采样与去噪 | `XkPointCloud_Downsample` / `XkPointCloud_Denoise` / `XkConvergent_FromImplicit` | **纯幽灵 / 桩** ⇒ 不可用 |
+| ② **等值面** | 从体素场切出三角网格 | `XkIso_MarchingCubes` / `XkIso_MarchingTets` | **纯幽灵** ⇒ 不可用 |
+| ③ **重建** | 把点云／网格变成可用的体或曲面 | `XkRecon_Poisson` / `XkRecon_Delaunay` / `XkRecon_BallPivot` / `XkRecon_MeshToSurf` / `XkConvergent_Create` / `XkConvergent_AskMesh` / `XkConvergent_Stitch` / `XkConvergent_Simplify` | **纯幽灵 / 桩** ⇒ 不可用 |
+
+⇒ ★ **三段缺任意一段，材料去除网格法都走不通** ⇒ ⇒ 本单**不拆成三个互不相干的小请求**：
+请求的是**一条链路上各段的可执行实现**（哪一段先做由 XK 侧排期决定，但**每段都要有真实现**）。
+
+**XN 侧的消费点（公共面已冻结，本单不改）**：
+
+- 过切校核：`XnSim_CheckGougeEx`（`XN/include/XN/Sim/Sim.h:417`）、`XnSim_CheckGougeStations`（`:484`）
+- 材料去除：`XnRemove_Apply`（`XN/include/XN/Sim/Remove.h:214`）
+- 残料模型：建出 `XnStockModel_Create`（`XN/include/XN/Setup/Setup.h:458`）；列级推进写入面
+  `XnStockModel_MarkMachinedColumn`（`XN/include/XN/Setup/StockQuery.h:773`）/ `XnStockModel_TrimColumn`（`:809`）/
+  `XnStockModel_SetFloor`（`:828`）；读分辨率与层厚 `XnStockQuery_Info`（`:338`）
+⇒ ⇒ ★ **XN 侧今天推进残料走的是**列模型**（`XN/txt/XN/06_工艺建模设计.md:190`：`XY 网格 cellXY = 0.25 mm`）
+⇒ ⇒ **网格法是替代路径，不是列模型的补充** ⇒ ⇒ ⇒ **本单不要求 XK 支持列模型**
+（列模型是 XN 自己的表示，XK 不需要知道它）。
+
+#### ③ 对 XK 的具体请求
+
+**请求 1（总纲）：把事实 1 表中 17 个符号的**实现**落地 —— 不是桩，是可执行的实现。**
+
+- **交付形态**：每个符号在 `XK/src/**` 里有**真实现**（不是 `return XK_NOT_IMPLEMENTED;`）。
+  ★ **XK 自己的头已经排除了桩形态**（`Iso.h:22-27` / `Recon.h:23-28`：「把桩的形态套到它们身上会得到
+  **错误的集成预期**」）⇒ ⇒ 本单与 XK 的立场**一致**，不是本单在加码。
+- **不改声明、不改语义**：实现必须与头里已写死的语义与错误码口径**逐条一致**
+  （例：`XkIso_MarchingCubes` 的 `XK_BAD_PARAM`（任一尺寸 < 2 / `field` 空 / `arena` 空）与 `XK_OOM`
+  —— `Iso.h:71-72`；`XkConvergent_FromImplicit` 的 `XK_MATH_NO_CONVERGE`（场包络内无等值面）—— `Convergent.h:115`）
+  ⇒ ⇒ **不得**借实现之机改语义、改头、改错误码。
+
+**请求 2（等值面 ＋ 重建两段的具体要求）**：
+
+- **等值面**：实现 `XkIso_MarchingCubes` 与 `XkIso_MarchingTets`。
+  ★ 头里的两条纪律必须被实现继承：**输出为 `XkTriMesh`（逆时针外法向）**、**结果生命周期绑定 arena**（`Iso.h:44`
+  的不变量行）⇒ ⇒ **不得**返回调用方需自行释放的缓冲。
+- **重建**：实现 `XkRecon_Poisson`（水密）／`XkRecon_Delaunay`（包络）／`XkRecon_BallPivot`（保特征）
+  与 `XkRecon_MeshToSurf`（网格 → 曲面）。
+  ★ 头里的口径必须被继承：**输出统一 `XkTriMesh`**、**同视图语义**（借 Arena、逆时针外法向）
+  （`Recon.h:16-18` / `:45`）⇒ ⇒ 下游缝合／导出**无需分支**。
+- ★ **不要求 XK 选算法实现路径**：`Recon.h:20-21` 已写明「重算法经组件域对接成熟开源实现」
+  ⇒ **具体怎么实现由 XK 侧决定**；本单只要求**该公开契约可被调用方实际调用**。
+
+**请求 3（体素化段的收敛体族：把 5 个桩换成真实现）**：
+
+- `XkConvergent_FromImplicit`（**体素化的主入口**：`Convergent.h:110-116`「由隐式场体素化为收敛体
+  （Marching Cubes 切等值面）」）、`XkConvergent_Create` / `XkConvergent_AskMesh` / `XkConvergent_Stitch` /
+  `XkConvergent_Simplify`。
+- ★ **这 5 条今天是桩**（`XK/src/Topo/Stubs.cpp:85-100`）⇒ ⇒ **能链接、能调用、但运行期只返
+  `XK_NOT_IMPLEMENTED`** ⇒ ⇒ **对本单而言，桩与幽灵是同一个结果：能力不可用**
+  ⇒ ⇒ ⇒ **本单要求的是「真实现」，不是「更诚实的桩」**。
+
+**本请求不要求 XK 做的事（避免白做）**：
+
+- **不要求** XK 改动**任何既有算法**的语义、错误码或线程契约。
+- **不要求** XK 修改任何公共头的声明（**声明已发布且语义正确**；缺的只是实现）。
+- **不要求** XK 支持 XN 的**列模型**（那是 XN 自己的残料表示，XK 不需要知道）。
+- **不要求** XK 放宽自己的组件层棘轮基线（`XK/tools/ghostapi.py` 的 `COMP_A0_BY_HEADER`）
+  ⇒ ⇒ **下降即清偿**（棘轮方向「只许减」），**不需要**为了本单去改基线。
+- **不要求** XK 承诺实现批的**日期**（XN 侧排期与接线时序由 XN 负责人决定；本单不含任何日期）。
+
+#### ④ XN 侧接到后的验收方式
+
+- **XK 侧（先决条件，四条）**：
+  1. **链接期**：重拍库后 `nm -g --defined-only` 对事实 1 表中 **17 个符号各得 1 条定义**；
+     一个「引用即链接」的最小 TU 链接 **rc = 0**（今天：声明在公共头 ⇒ 编译能过、链接报 `undefined reference`）。
+  2. **不是桩**：`XkConvergent_*` 五条在 `XK/src/Topo/Stubs.cpp` 里的桩**消失**，且 `XK/src/**` 出现真实现
+     ⇒ 判据：`nm -g` 看到的这五条定义**不**来自 `src/Topo/Stubs.cpp` 编译出的那个目标文件。
+  3. **幽灵清单下降**：XK 自己的 `python3 tools/ghostapi.py --root . --list` 的 COMP 段里，
+     本单的**纯幽灵符号逐条消失**（组件层棘轮只许减 ⇒ 下降是**清偿**，不是缺陷）。
+  4. **语义不漂**：实现与头里已写死的语义与错误码**逐条一致**（请求 1 的口径）
+     ⇒ ⇒ **不得**出现「快照没变、语义漂移」的新不一致（同 XK-02 的纪律）。
+- **XN 侧（三条）**：
+  1. **K-03 套件状态**：bench 冻结清单 `XN/tools/gates/benchstatus-expect.txt:55` 的 `K-03`
+     从 `XK_PENDING` 转为 `OK` ⇒ ⇒ ★ **在此之前保持 `XK_PENDING`**（见 ⑤）。
+  2. **K-04 套件状态**：`:56` 的 `K-04` 从 `PARTIAL` 转为 `OK`。
+     ⚠ **两个前置条件**（缺一不可）：① bench 侧 `SuiteK04` 传给 `XnSim_Run` 的**残料模型实参不能是 `nullptr`**
+     （`XN/txt/XN/13_性能基准与验收.md:208-213`：一旦 `updateStock != 0` 而实参为 `nullptr`，
+     `XN/src/Sim/Sim.cpp` 的残料权威更新分支会 `rep->fault = XN_SIM_INPUT; return XN_SIM_FAULT;`
+     ⇒ ⇒ **K-04 会从 `PARTIAL` 变成 `FAIL`**，不是「走通残料链」）；② XK 侧的网格体素推进可用。
+     ⇒ ⇒ ★ **这两条都在 XN 侧** ⇒ ⇒ **XK 补实现是必要条件，不是充分条件** ⇒ ⇒
+     ★ **本单不要求 XK 负责 XN 侧的接线**。
+  3. **公开入口可兑现**（消费点已冻结，见 ② 的清单）：`XnSim_CheckGougeEx` 的**覆盖位**从「未执行」
+     变为「已执行」；`XnRemove_Apply` 的残料权威更新分支**真正进入**；
+     `XnStockQuery_Info` 读出的**分辨率 / 层厚**可被引用
+     ⇒ ★ **报判据时必须同时写出使用的分辨率**（`13_性能基准与验收.md:192-193`：K-04 的内存判据与所选
+     `voxel` 分辨率强相关 ⇒ 不写分辨率的数字**不可复现**）。
+- ⚠ **本条验收尚未实跑**（证据档：不可复现）：XN 当前以 `-DXN_WITH_XK=OFF` 构建，
+  XK 的预构建产物是 MSVC/ucrt64 目标、WSL 不可链接 ⇒ 上述判据是**契约判据**，待接入构建后验证。
+
+#### ⑤ 与本仓 K-03 状态的关系（**不销案**）与触发条件
+
+- **K-03 保持 `XK_PENDING`**（`XN/tools/gates/benchstatus-expect.txt:55`）⇒ ⇒ ★ **不改成 `PARTIAL`**
+  （台账 D-295 ⑥：「★ 防止「用假绿换好看」⇒ 宁可在冻结清单里如实记着缺」）。
+- **K-04 保持 `PARTIAL`**（`:56`）⇒ 其成因**不是** `updateStock` 守卫
+  （`13_性能基准与验收.md:202-213` 的因果订正：真正的前置条件是「**有残料模型**」）
+  ⇒ ⇒ ★ **不得靠翻守卫求绿**（翻了会变成 `FAIL`，不是走通）。
+- ★ **本条不销案**：缺口不因本单成篇而关闭，只是从「XN 侧无着落」变成「**有对口的交接项**」。
+- **触发条件**（任一到位 ⇒ 重新评估归属与排期）：
+  ① 「**XK 侧补上体素化／等值面／重建的实现**」；
+  ② 「**XK 侧正式声明该能力不在范围内**」。
+- **重评口径**：
+  - 若 ① 到位 ⇒ XN 侧评估接线（**接线时序由 XN 负责人决定**；本单不含 XN 侧排期）。
+  - 若 ② 到位 ⇒ K-03 **保持 `XK_PENDING`**（**不销案**），残料推进**长期**走**列模型**
+    （`XN/txt/XN/06_工艺建模设计.md:190`：`XY 网格 cellXY = 0.25 mm`）⇒ ⇒ ★ **该结论本裁决不改变**。
+- ★ **反向风险（已知并承担）**：材料去除网格法长期缺位 ⇒ 残料推进只能用列模型（0.25 mm）
+  ⇒ ⇒ 该结论**已在 06 篇 §4.4 明写**，本裁决**不改变**它。
+
+#### ⑥ 这条对 XK 的价值
+
+- **契约面已经存在，实现却缺席** ⇒ XK 对下游的**导出面承诺**目前只兑现了一半：
+  这 17 个符号在公开头里可查（可被下游按契约写代码），却**链不上**（`undefined reference`）
+  ⇒ ⇒ 与 XK-02 同款风险：**任何按公开头选型的调用方都会在链接期失败，且失败信息不指向真正的原因**。
+- **这批能力是 XK 自己的定位所声明的**：XK 把「**网格化**」整块划归 XK 几何域，且这批公开头的头注
+  自己就写明了它们是**标准提取路径**（`XK/include/XK/Mesh/Iso.h:73`：「隐式曲面（IMPLICIT）/体素数据的
+  **标准提取路径**」；`XK/include/XK/Mesh/Recon.h:11-12`：「**重建是逆向工程与扫描输入的入口**：
+  三维扫描、点采样数据需先成面才进 B-rep 管线」）
+  ⇒ ⇒ **补实现是把已声明的定位兑现，不是扩边界**。
+- **对 XN 的直接价值**：材料去除网格法一旦可执行，XN 的残料「仿真权威更新」就能走设计正本写的
+  **网格体素**路径（10 篇 §2 / §3）⇒ 下游按面分组的策略族、清根判定与材料利用率核算共用同一口径。
+
+---
+
 ## ③ 已撤销的项（写清楚，免得白做）
 
 ### XK-03 —— 「XK 球面体读面清单返 `XN_OVERFLOW`」：**撤销，不提需求**
@@ -322,6 +540,13 @@ XN 真正需要的量只有 `XkMeshStats` 这 12 个字段中的 4 个（`area` 
      （XK 的头已说明桩形态会给出错误的集成预期：`XK/include/XK/Mesh/Mesh.h:37-40`）。
 4. **本单不含 XN 侧的任何日期或排期承诺**；XN 侧的接入时序由 XN 负责人决定。
 5. 本单编写期间**未修改 XK 仓任何文件**，对 XK 只有读取。
+6. **★ 0.7.0 第 5 波（W-5）追加**：本单现共请求 **三件事**，第三件是 **XK-04**（材料去除网格法：
+   体素化／等值面／重建三入口的**实现**）⇒ ⇒ ★ 上文第 2 条的「**两件事**」是**本波之前**的读数。
+   - XK-04 的**边界**（避免白做）：**不要求** XK 改动任何既有算法的语义；**不要求** XK 改任何公共头的声明
+     （**声明已发布且语义正确**，缺的只是实现）；**不要求** XK 支持 XN 的**列模型**；
+     **不要求** XK 放宽组件层棘轮基线；**不要求** XK 承诺实现批的日期。
+   - ★ **XK-04 的措辞是「需求」不是「已交付」**（AGENTS §3.5「不承诺不存在的符号」）：
+     本单描述的是**待 XK 补齐的目标**，表中的「链接期状态」是**实测读数**，不是对交付的承诺。
 
 ---
 
@@ -359,6 +584,71 @@ XN 真正需要的量只有 `XkMeshStats` 这 12 个字段中的 4 个（`area` 
 | `XN_PREP_STAGE_MERGE` | `XN/include/XN/GeomPrep/Prep.h:116` | `XnPrepStockCheck` | `XN/include/XN/GeomPrep/Prep.h:160` |
 | `XnPrepReport` | `XN/include/XN/GeomPrep/Prep.h:173` | `XnPrepTol` | `XN/include/XN/GeomPrep/Prep.h:133` |
 
+### 符号核对清单 · XK-04 增量（0.7.0 第 5 波 · W-5 · 组员 C1）
+
+> ★ **与上表的关系**：上表（56 个符号）是**上一波的读数**，本波**一个字节未动**；
+> 本小节是**增量**，记 **XK-04 需求单**涉及的符号 ⇒ 两表**并用**，不替换。
+>
+> **采集口径（机制沿用上表的「逐符号定位 ＋ 断言该符号确实出现在指定的定义文件里」，
+> 本波再加第三档）**：
+> ① **声明位置断言** —— 符号必须出现在指定文件的**指定行**（行号锚定 XK HEAD `fe6b700`）；
+> ② **链接期状态** —— `nm -g` 扫**已装的四个 XK 静态库**（`libxk_core.a` / `libxk_mesh.a` /
+> `libxk_io.a` / `libxk_gcs.a`）⇒ 「**有定义**」＝ 库里有 `T` 条目；「**无定义、无未定义**」＝
+> 该符号在库里**连一条记录都没有**；
+> ③ **源码级定义** —— `XK/src/**` 全树找该符号的函数定义行。
+>
+> **复现命令**：`python3 build/wave/w5c1/_verify_xk04_symbols.py`
+> （脚本落在 `build/` 产物区、**不入库** ⇒ 从干净克隆复现需按上表自行重建）。
+> **本波实测**：**34 个符号全部通过，0 个 MISS**（声明位置断言 34/34 OK；
+> 链接期：12 个**纯幽灵** ＋ 5 个**桩** ＋ XN 侧 9 个不适用；源码级：纯幽灵符号 `XK/src/**` 全树**无定义**）。
+
+| 符号 | 所在头（声明位置） | 契约是否已发布 | 链接期状态 | 待办 |
+|---|---|---|---|---|
+| `XkIso_MarchingCubes` | `XK/include/XK/Mesh/Iso.h:75` | **是**（含完整 `@param` / `@retval` 语义） | **纯幽灵**（无定义、无未定义；`XK/src/**` 全树无定义） | XK 侧补**真实现**（§② XK-04 请求 1 / 请求 2） |
+| `XkIso_MarchingTets` | `XK/include/XK/Mesh/Iso.h:93` | **是** | **纯幽灵** | 同上 |
+| `XkPointCloud_Downsample` | `XK/include/XK/Mesh/Cloud.h:119` | **是** | **纯幽灵** | XK 侧补**真实现**（§② XK-04 请求 1 / 请求 3） |
+| `XkPointCloud_Denoise` | `XK/include/XK/Mesh/Cloud.h:134` | **是** | **纯幽灵** | 同上 |
+| `XkConvergent_FromImplicit` | `XK/include/XK/Topo/Tol/Convergent.h:118` | **是** | **桩**（有定义；函数体恒返 `XK_NOT_IMPLEMENTED` —— `XK/src/Topo/Stubs.cpp:98`） | 把桩换成**真实现**（§② XK-04 请求 3） |
+| `XkConvergent_Create` | `XK/include/XK/Topo/Tol/Convergent.h:72` | **是** | **桩**（`XK/src/Topo/Stubs.cpp:85`） | 同上 |
+| `XkConvergent_AskMesh` | `XK/include/XK/Topo/Tol/Convergent.h:86` | **是** | **桩**（`XK/src/Topo/Stubs.cpp:88`） | 同上 |
+| `XkConvergent_Stitch` | `XK/include/XK/Topo/Tol/Convergent.h:97` | **是** | **桩**（`XK/src/Topo/Stubs.cpp:92`） | 同上 |
+| `XkConvergent_Simplify` | `XK/include/XK/Topo/Tol/Convergent.h:107` | **是** | **桩**（`XK/src/Topo/Stubs.cpp:95`） | 同上 |
+| `XkRecon_Poisson` | `XK/include/XK/Mesh/Recon.h:75` | **是** | **纯幽灵** | XK 侧补**真实现**（§② XK-04 请求 1 / 请求 2） |
+| `XkRecon_Delaunay` | `XK/include/XK/Mesh/Recon.h:89` | **是** | **纯幽灵** | 同上 |
+| `XkRecon_BallPivot` | `XK/include/XK/Mesh/Recon.h:104` | **是** | **纯幽灵** | 同上 |
+| `XkRecon_MeshToSurf` | `XK/include/XK/Eco/Recon.h:83` | **是** | **纯幽灵** | 同上 |
+| `XkPointCloud_Create` | `XK/include/XK/Mesh/Cloud.h:87` | **是** | **纯幽灵** | XK 侧补**真实现**（§② XK-04 请求 1） |
+| `XkPointCloud_AskCount` | `XK/include/XK/Mesh/Cloud.h:96` | **是** | **纯幽灵** | 同上 |
+| `XkPointCloud_AskPositions` | `XK/include/XK/Mesh/Cloud.h:107` | **是** | **纯幽灵** | 同上 |
+| `XkPointCloud_Destroy` | `XK/include/XK/Mesh/Cloud.h:142` | **是** | **纯幽灵** | 同上 |
+| `XkAm_Slice` | `XK/include/XK/Industry/Am.h:82` | **是** | **纯幽灵** | ★ **待 XK 侧确认是否属本单范围**（Z 平面切片；与材料去除的「按层推进」最接近）—— **本单只登记，不请求** |
+| `XkAm_Supports` | `XK/include/XK/Industry/Am.h:96` | **是** | **纯幽灵** | 待确认范围（本单不请求） |
+| `XkAm_Nest3D` | `XK/include/XK/Industry/Am.h:113` | **是** | **纯幽灵** | 待确认范围（本单不请求） |
+| `XkAm_WallThickness` | `XK/include/XK/Industry/Am.h:134` | **是** | **纯幽灵** | 待确认范围（本单不请求） |
+| `XkAm_Orient` | `XK/include/XK/Industry/Am.h:149` | **是** | **纯幽灵** | 待确认范围（本单不请求） |
+| `XkRoute_Path` | `XK/include/XK/Industry/Route.h:85` | **是** | **纯幽灵** | 待确认范围（本单不请求） |
+| `XkRoute_BendTable` | `XK/include/XK/Industry/Route.h:102` | **是** | **纯幽灵** | 待确认范围（本单不请求） |
+| `XkRoute_Check` | `XK/include/XK/Industry/Route.h:150` | **是** | **纯幽灵** | 待确认范围（本单不请求） |
+| `XnSim_CheckGouge` | `XN/include/XN/Sim/Sim.h:380` | **是**（XN 公共头已冻结） | 不适用（XN 侧符号） | 无 —— 验收锚点；本单**不改** XN 公共面 |
+| `XnSim_CheckGougeEx` | `XN/include/XN/Sim/Sim.h:417` | **是** | 不适用 | 无 —— 验收锚点 |
+| `XnSim_CheckGougeStations` | `XN/include/XN/Sim/Sim.h:484` | **是** | 不适用 | 无 —— 验收锚点 |
+| `XnRemove_Apply` | `XN/include/XN/Sim/Remove.h:214` | **是** | 不适用 | 无 —— 验收锚点 |
+| `XnStockModel_Create` | `XN/include/XN/Setup/Setup.h:458` | **是** | 不适用 | 无 —— 验收锚点 |
+| `XnStockModel_MarkMachinedColumn` | `XN/include/XN/Setup/StockQuery.h:773` | **是** | 不适用 | 无 —— 验收锚点 |
+| `XnStockModel_TrimColumn` | `XN/include/XN/Setup/StockQuery.h:809` | **是** | 不适用 | 无 —— 验收锚点 |
+| `XnStockModel_SetFloor` | `XN/include/XN/Setup/StockQuery.h:828` | **是** | 不适用 | 无 —— 验收锚点 |
+| `XnStockQuery_Info` | `XN/include/XN/Setup/StockQuery.h:338` | **是** | 不适用 | 无 —— 验收锚点 |
+
+**待核对项（本单**不**写成断言的条目）**：
+
+| # | 待核对项 | 档位 | 说明 |
+|---|---|---|---|
+| 1 | `XkAm_*`（5 条）与 `XkRoute_*`（3 条）**是否属本单请求范围** | **待裁** | 本单**实测**登记了这 8 个符号的链接期状态（**纯幽灵**），但**不**把它们写进请求范围 ⇒ 范围由 XK 侧裁定（`XkAm_Slice` 与本单需求最接近：材料去除需按层切片） |
+| 2 | 等值面／体素化入口的**精度判据**（体素步长与等值阈值的关系） | **待 XK 侧给出** | 头里只给了参数语义（`XK/include/XK/Mesh/Iso.h:63-72`、`XK/include/XK/Topo/Tol/Convergent.h:57-62`），**没有**给精度判据 ⇒ ⇒ **本单不代拟数值** |
+| 3 | `XkConvergentIsoOpts.resolution`（`Convergent.h:60`）与 XN 残料模型分辨率 / 层厚的**对应关系** | **待核对** | 头里没有这层对应 ⇒ 本单**不**假定二者可直接互换 |
+| 4 | 已装静态库的**时间戳早于 XK HEAD** | **待复核** | 详见 §⑦ 第 10 项 ⇒ 若 XK 侧在 HEAD 之后有未发布的实现改动，本单读数**需重拍** |
+| 5 | XN 侧 `XnStockModel_Create` 的**另一个** XK 依赖 | **待裁定** | 毛坯类型非 `XN_STOCK_BLOCK` / `XN_STOCK_CYLINDER` 时返 `XN_NOT_IMPLEMENTED`，原因自述为「**该两类的全局包围盒查询缺 XK**」（`XN/include/XN/Setup/Setup.h:446-448`）⇒ ⇒ ★ **与本单的三入口缺口是两回事** ⇒ **本单不并入**，**待 XK 侧确认是否另立单** |
+
 ---
 
 ## ⑦ 未验证项与推断登记（如实列出）
@@ -371,6 +661,12 @@ XN 真正需要的量只有 `XkMeshStats` 这 12 个字段中的 4 个（`area` 
 | 4 | 「补整体型合并算子」的**实现工作量** | **推断** | 依据：XK 已有并面原语与流形复验链路（`XkModel_MergeFaces`、`XkBody_Check`），差的主要是「分组 + 逐组编排」；具体工作量需 XK 侧评估 |
 | 5 | XK 仓其它头是否还有同类幽灵 | 不可复现 | 本波只核了 `include/XK/Mesh/Mesh.h` 一个头（11 条声明 / 9 条有实现 / 2 条零命中）。**XK 自己的棘轮表显示组件层共有 143 条**（`XK/tools/ghostapi.py:342`），其中其余 141 条是否也进快照，本波未逐条核 |
 | 6 | XK 侧既有测试注释里的面数口径 | 不可复现 | XK 测试注释写「面数 386」，而 `XK/src/Model/Solid/Solid.cpp:438`（NL=24、NB=16）的解析计数与前一轮实测均为 **384** ⇒ 注释数字偏大 2。**不影响本单任何判据**，仅供 XK 侧读者对齐时参考，本单**不作为请求** |
+| 7 | XK-04 的**验收判据尚未实跑** | 不可复现 | XN 当前以 `-DXN_WITH_XK=OFF` 构建；XK 的预构建产物是 MSVC/ucrt64 目标、WSL 不可链接 ⇒ §② XK-04 ④ 的判据是**契约判据**，待接入构建后验证 |
+| 8 | `XkConvergent_*` 的**桩条数**比台账 D-295 ⑥ 记录的**一条**更宽 | **已实测（口径订正）** | D-295 ⑥ 只记 `XkConvergent_FromImplicit` 一条为桩；本波 `nm -g` ＋ `XK/src/**` 全树实测：同族 `XkConvergent_Create` / `AskMesh` / `Stitch` / `Simplify` **四条同为桩**（`XK/src/Topo/Stubs.cpp:85` / `:88` / `:92` / `:95`）⇒ ⇒ **该族共 5 条桩** |
+| 9 | `XkRecon_MeshToSurf` 的声明位置**不在** `include/XK/Mesh/Recon.h` | **已实测（订正）** | D-295 ⑥ 列的四个头是 `Mesh/Iso.h` / `Mesh/Recon.h` / `Industry/Am.h` / `Mesh/Cloud.h`；**实测**该符号声明在 `XK/include/XK/Eco/Recon.h:83` ⇒ ⇒ **本单按实测写** |
+| 10 | 已装的 `libxk_core.a` 的**时间戳早于 XK HEAD** | 不可复现 | 实测：`XK/build/libxk_core.a` mtime = **2026-10-09**；XK HEAD = `fe6b700`（本波 `git log -1`）⇒ ⇒ 链接期读数对应的是**已装库**、**不是** HEAD 源码树 ⇒ ★ 但**源码级**取证（`XK/src/**` 全树无定义）与 HEAD **一致** ⇒ ⇒ **两档互证** ⇒ **不影响本单任何判据** |
+| 11 | 「K-03」在台账 D-295 ⑥ 与 13 篇 §2 表里的**所指不一致** | **待核对** | D-295 ⑥ 写「K-03（**材料去除网格法**）」；13 篇 §2 的逐行表写 `K-03` = 「**Gouge 检测**」、`K-04` = 「**完整材料去除仿真**」（`XN/txt/XN/13_性能基准与验收.md:150-151`）⇒ ★ 两条**指向同一个 XK 侧缺口**（13 篇 `:212-213`：K-04「仍需 XK 的网格体素推进 ⇒ 仍是外部阻塞」）⇒ ⇒ **本单按各自来源逐字引用，不自行合并口径** |
+| 12 | XN 侧 `XnStockModel_Create` 的**全局包围盒查询缺口**是否属本单范围 | **待裁** | 与 §⑥ 待核对项第 5 项同源（头注自述「该两类的全局包围盒查询缺 XK」——`XN/include/XN/Setup/Setup.h:446-448`）⇒ ⇒ **与三入口缺口是两回事** ⇒ ⇒ **本单不并入**，**待 XK 侧确认是否另立单** |
 
 ---
 
@@ -400,3 +696,24 @@ bash    build/wave/w220/_repo_state.sh
 采集口径补充：③ 的统计口径为「XN 仓 `src/**` 全树，去掉注释与字符串字面量后，
 匹配 `Xk[A-Z]\w*\(` 调用形态」⇒ **77 个调用点 / 37 个不同 XK 符号 / 4 个文件**
 （`src/GeomPrep/Prep.cpp` 49、`GeomSet.cpp` 13、`Stock.cpp` 9、`Defeature.cpp` 6）。
+
+### ★ 0.7.0 第 5 波（W-5）增量命令：XK-04 需求单的取证
+
+```bash
+# ⑦ XK-04 增量：34 个符号的三档取证
+#    （① 声明位置断言 / ② 链接期 nm / ③ 源码级定义）
+cd /mnt/e/MiniMax/123/XN
+python3 build/wave/w5c1/_verify_xk04_symbols.py
+
+# ⑧ XK 侧自身的幽灵清单（本单 §② XK-04 ① 事实 3 的出处）
+cd /mnt/e/MiniMax/XK && python3 tools/ghostapi.py --root . --list
+
+# ⑨ 链接期直读（与 ⑦ 的第 ② 档同源，可独立复核）
+nm -g /mnt/e/MiniMax/XK/build/libxk_core.a | grep -E 'XkIso_|XkRecon_|XkPointCloud_|XkConvergent_|XkAm_|XkRoute_'
+nm -g /mnt/e/MiniMax/XK/build/libxk_mesh.a | grep -E 'XkIso_|XkRecon_|XkPointCloud_|XkConvergent_'
+```
+
+采集口径补充（本波）：⑦ 的第 ① 档断言行号锚定 XK HEAD `fe6b700`；第 ② 档扫的是**已装的四个静态库**
+（`libxk_core.a` / `libxk_mesh.a` / `libxk_io.a` / `libxk_gcs.a`）⇒ 「**纯幽灵**」＝ 四库**均无**该符号的
+任何条目（既无 `T` 也无 `U`）⇒ 详见 §⑦ 第 10 项的**时间戳口径登记**。
+★ 本波脚本落在 `build/` 产物区（**不入库**）⇒ 从干净克隆复现需按 §⑥ 的清单**自行重建**。

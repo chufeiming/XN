@@ -12,20 +12,15 @@
  *      `baseZ`"（**双底列**，rev9 / W147）+ 切过标记；契约的
  *      `XnStockProbe.topZ`/`floorZ`/`capThk` **本就是列语义**（`StockQuery.h:112-121`）。
  *      《06 篇》§4.3 的**分层体素 + RLE** 是存储层优化（内部结构未冻结），不冒充。
- *
  *      **内部表示怎么挂上去**：公共头只冻结了摘要字段（`XnStockModel` 的 8 个），
- *      没有放内部数据的指针 ⇒ 用**"首成员 + 魔数"**：内部结构以 `XnStockModel` 为首
- *      成员，对外交出 `&internal.head`；魔数识别"本实现创建的模型"。
- *
+ *      没有放内部数据的指针 ⇒ 用**"首成员 + 魔数"**（内部结构以 `XnStockModel` 为首
+ *      成员，对外交出 `&internal.head`；魔数识别"本实现创建的模型"）。
  *      **只依赖毛坯的解析包围盒**：盒与棒可解析求包围盒 ⇒ **不依赖几何内核**，残料
  *      模型可建；实体/网格毛坯须 XK 包围盒查询 ⇒ 降级 `XN_NOT_IMPLEMENTED`（诚实桩）。
- *
- *      **诚实桩清单**（本工程以 `-DXN_WITH_XK=OFF` 构建）：
- *        ① `XnStockModel_Create`（实体/网格/无毛坯三种毛坯）：缺 **XK 的
- *           包围盒查询**（盒与棒已真实实现）；② `XnStockQuery_Corner`：
- *           "最小口袋半径"与"前一刀未到"属**边界曲线**那半边表示（06 篇 §4.2）；
- *           ③ `XnStockQuery_LayerContour`：分层体素 + RLE（内部结构未冻结）。
- *      **不受降级影响**：其余全部入口（清单见下方"导出"）均**真实实现**。
+ *      **诚实桩清单**（本工程以 `-DXN_WITH_XK=OFF` 构建）：① `XnStockModel_Create`
+ *      （实体/网格/无毛坯三种毛坯）：缺 **XK 的包围盒查询**（盒与棒已真实实现）。
+ *      **不受降级影响**：其余全部入口（清单见下方"导出"）均**真实实现**（含 W-5 起
+ *      真实实现的 `XnStockQuery_Corner` / `XnStockQuery_LayerContour`）。
  *
  *      **派生壁（rev8 / W141）**：`XnStockQuery_WallDist` / `XnStockQuery_Boundary`
  *      **已真实实现**——壁是**从相邻列的台阶导出**的**轴对齐阶梯壁**（06 篇 §4.2
@@ -35,32 +30,30 @@
  *      分辨小于 `cellXY` 的特征。⚠️ **零消费者**：仓内**无生产调用方**（清根族本身
  *      是几何桩）⇒ **本波的实现是"为未来铺路"**，**不是"功能已交付"**。
  *
- *      **残料列是「双底列」（rev9 / W147）**：列单元由 `{topZ, floorZ, machined}`
- *      改为 `{topZ(T), floorZ(F), baseZ(B), machined}`——`T` = **残料总顶**、
- *      `F` = **本地已加工基准面**（毛坯下界或实测基准）、`B` = **该列自身切到
- *      的最低面**。**为什么必须分开**：工具"没够到"的**角区列**自身从未被切 ⇒
- *      `B` = 毛坯底（0），而**邻域**的已加工面已到 30 ⇒ 该列的本地基准面
- *      `F` = 30 ⇒ **`F ≠ B`** ⇒ 残料帽厚 `T − F` 在角区列上**才有意义**
- *      （单底列把二者压成一个量 ⇒ 帽厚恒 0 ⇒ **角区残料无处可存**）。
- *      **零 ABI**：公共头的结构体与既有签名**一字未动**（`B` 是**内部量**，
- *      **不对外暴露**）⇒ 不触发 D-153 ③；代价是列单元 24 B ⇒ 32 B（+8 B/列）。
- *      **写面分离**：`TrimColumn` = **回填**（材料只减不增，`T`/`F`/`B` 三者
- *      同步下移，体积账扣减）；**新增** `XnStockModel_SetFloor` = **抬高基准面**
- *      （**只写 F**，材料账与体积账一概不动）。
- *      ⚠️ **零消费者**：`SetFloor` 在本波**无生产调用方**（消费路径是机测量
- *      回写，下一波接线）⇒ **不是"功能已交付"**。
+ *      **残料列是「双底列」（rev9 / W147）**：列单元 ＝ `{T = 残料总顶, F = 本地
+ *      已加工基准面, B = 该列自身切到的最低面, machined}`——**F 与 B 必须分开**
+ *      （角区列自身从未被切 ⇒ `B` ＝ 毛坯底、而邻域已加工到 30 ⇒ `F` ＝ 30 ⇒
+ *      `F ≠ B` ⇒ 残料帽厚 `T − F` 在角区列上**才有意义**）；**零 ABI**（`B` 是
+ *      **内部量**、不触发 D-153 ③；列单元 24 B ⇒ 32 B）；**写面分离**：
+ *      `TrimColumn` ＝ **回填**（材料只减不增），`XnStockModel_SetFloor` ＝
+ *      **抬高基准面**（**只写 F**，材料账与体积账一概不动）⇒ ⚠️ `SetFloor`
+ *      **零消费者**（消费路径是机测量回写，下一波接线）⇒ **不是"功能已交付"**。
  *
  *      **可达性判定已真实实现（rev11 / W272）**：`XnStockQuery_Reach` 由**诚实桩**
- *      改为**真实现**——桩的原因（"须『特征 → 列』的几何映射（XK 侧）"）**复核
- *      后不成立**：不可达报告的每条特征都带**位置代表点 `at`**
- *      （`XN/GeomPrep/GeomSet.h:88`），而"点 → 列"是**列高度场内部**的换算
- *      （`locateColumn`，O(1)，**纯 XN 侧**、**不依赖 XK**）⇒ 映射**可得**。
- *      **判据**：该列**残料帽厚度落在窗口** `[tMin, tMax]`（`<= 0` = 不限）**且**
- *      **F 场台阶估计器**给出的保守自由半径下界 `r_est >= toolR` ⇒ 可达；
- *      **保守带**（`r_est < toolR <= r_est + cellXY`）⇒ 判**不可达**。
- *      **出参 `minPocketR` 仍报 T 场的量**（语义不动）⇒ **与判据用的 F 场值
- *      不是同一个数**（公共头 `:526-530` 的登记）。⚠️ **零消费者**：仓内**无
- *      生产调用方**（清根族本身仍是几何桩）⇒ **为未来铺路**，非"已交付"。
+ *      改为**真实现**（桩因"须『特征 → 列』的几何映射（XK 侧）"**复核后不成立**：
+ *      特征带位置代表点 `at` ⇒ "点 → 列"是列高度场内部的 O(1) 换算 ⇒ **可得**）。
+ *      **判据**（`r_est` ＝ **F 场台阶估计器**给出的保守自由半径下界）：残料帽厚
+ *      落在窗口 `[tMin, tMax]`（`<= 0` ＝ 不限）**且** `r_est >= toolR` ⇒ 可达；
+ *      **保守带**（`r_est < toolR <= r_est + cellXY`）⇒ 判**不可达**；**出参
+ *      `minPocketR` 仍报 T 场的量**（语义不动）⇒ **与判据用的 F 场值不是同一个数**
+ *      （公共头 `:526-530`）。⚠️ **零消费者** ⇒ **为未来铺路**，非"已交付"。
+ *
+ *      **角区提取与层轮廓已真实实现（W-5，0.7.0 第 5 波）**：两个 WHOLE 桩改为
+ *      **真实实现**——判据**只依赖列高度场**（**零 XK 依赖**）⇒ 默认构型
+ *      `XN_WITH_XK=OFF` 下**真实可用**；⚠️ **残余局限**：`normal` 是**派生**的水
+ *      平基准面法向、**面限定不可答**、暂存区**固定容量**；⚠️ **零消费者** ⇒ **为
+ *      未来铺路**，非"已交付"。判据 / 口径 / 失败契约 / 聚合口径的**正本**见变更
+ *      `rev13` 与两入口处的注释，契约缺口见 ⑮ / ⑯。
  *
  *      **契约缺口登记（现象 → 依据 → 处置 → 待裁）**：
  *
@@ -108,18 +101,18 @@
  *         校验过句柄；`Region` 的面限定分支直接降级（见下）。
  *         待裁——残料模型是否应挂到分区实体表上以获得句柄校验能力。
  *
- *      ⑥ **"还有没有料"的判定口径（逐列 vs 体量账）**：现象——`TrimColumn` 把
- *         `floorZ` 抬到 `topZ` ⇒ 旧实现按 `capThk` 判"无残料"，体量账却仍计入
- *         `zFloor` 以下的材料 ⇒ 两条口径矛盾（漏料 ⇒ 过切）。依据——06 篇 §4.5。
+ *      ⑥ **"还有没有料"的判定口径（逐列 vs 体量账）**：现象——`TrimColumn` 把 `floorZ`
+ *         抬到 `topZ` ⇒ 旧实现按 `capThk` 判"无残料"，体量账却仍计入 `zFloor` 以
+ *         下的材料 ⇒ 两条口径矛盾（漏料 ⇒ 过切）。依据——06 篇 §4.5。
  *         处置——改按**列顶相对毛坯底面**判（`floorZ` 只答"切到哪了"），区域
  *         `residualVol` 与模型体量账同口径。**待裁**——`capThk` 对被切过的列恒为
  *         0，若清根要用它判窗口须改公共头定义（待批准）；详见 `Probe` 处注释。
  *
  *      ⑦ **"已加工面标记"在"来源未指定"时不可采信**：现象——`NONE` 来源的模型按
- *         列位读出 `XN_MACHINED_NO` ⇒ **假断言**"没被切削过"。依据——本头"已加工
- *         面标记是本头最要紧的一条"。处置——只有**权威来源**读出 `YES`/`NO`，
- *         预测与未指定一律 `NA`（**收紧**，不产生过切风险）；写面仍宽松（声明
- *         来源后可读）。**待裁**——写读宽严不对称是否收紧写面（不收紧）。
+ *         列位读出 `XN_MACHINED_NO` ⇒ **假断言**"没被切削过"。依据——本头"已加工面
+ *         标记是本头最要紧的一条"。处置——只有**权威来源**读出 `YES`/`NO`，预测与
+ *         未指定一律 `NA`（**收紧**，不产生过切风险）；写面仍宽松。**待裁**——写读
+ *         宽严不对称是否收紧写面（不收紧）。
  *      ⑧ **非有限浮点入参**（NaN/±Inf）：一律 `XN_BAD_PARAM`——登记见 `TrimColumn` 与 ⑨
  *      ⑨ **第三类浮点入参（结构体指针承载）**：现象——`Corner`/`Reach`/`Region` 的浮点
  *         字段藏在结构体里，NaN 让窗口/范围判据**恒为 false** ⇒ 静默答错；`Create`
@@ -127,53 +120,37 @@
  *         处置——逐字段 `isfinite` 校验，置于**任何落笔之前**（失败时出参未改写）；
  *         **待裁**——全树同类入口的普查待负责人另行派工（本组只覆盖 Setup 层本文件）。
  *      ⑩ **残料模型的包围盒是"可写字段"，非有限值可由调用方注入**（rev5，W82）：
- *         现象——`XnStockModel.bbMin` 是**公共头里的可写字段**（`XnStockModel`
- *         是冻结头里的公开结构）⇒ 调用方**能**在模型建出后把它改成 `NaN`/`±Inf`；
- *         而 `locateColumn` 的下标换算 `floor((x - bbMin.x) / cellXY)` 遇 `NaN`
- *         得 `NaN` ⇒ 落进"模型之外"分支 ⇒ **静默答"此处无残料"/"厚度 0"/"从未被
- *         切削"** ⇒ 漏料 ⇒ 过切（D-98 的方向判据：漏报 = 过切）。
- *         依据——D-94（结构体指针承载的浮点必须逐字段审计）+ D-93（精确可表示量
- *         用位模式硬判据）。
+ *         现象——`XnStockModel.bbMin` 是**公共头里的可写字段** ⇒ 调用方**能**在模型
+ *         建出后把它改成 `NaN`/`±Inf`；而 `locateColumn` 的下标换算遇 `NaN` 得 `NaN`
+ *         ⇒ 落进"模型之外"分支 ⇒ **静默答"此处无残料"/"厚度 0"/"从未被切削"** ⇒
+ *         漏料 ⇒ 过切（D-98：漏报 ＝ 过切）。
+ *         依据——D-94（结构体指针承载的浮点必须逐字段审计）+ D-93（精确可表示量用
+ *         位模式硬判据）。
  *         处置——读 `bbMin` 的入口（`Probe`/`TopZ`/`Thickness`/`Machined`/`Region`）
  *         在**任何落笔之前**判有限 ⇒ 非有限 ⇒ `XN_BAD_PARAM`，出参未改写；**只判
- *         该入口真用到的分量**（`locateColumn` 用 X/Y，判"还有没有料"用 Z）⇒
- *         不做过度校验（D-94 的 `NA` 口径）。
- *         **rev6 补齐"读出面"**——`XnStockQuery_Info` 与 `XnStockModel_Stats`
- *         把包围盒**原样转发**给调用方 ⇒ 非有限值会被转发成**被毒化的视图/统计**
- *         （下游拿 `bbMin` 当被减数 ⇒ `(int32_t)NaN` ⇒ 野指针写）⇒ 本批在这
- *         **两个转发面**补同一判据（只报错、绝不修正，置于任何落笔之前）。
- *         另——`Create` 的毛坯**原点**非有限此前只靠下游"包围盒退化"判据**偶然**
- *         兜住（`frameIsUnitOrtho` 只判三轴、不读原点）⇒ 本批把判据显式化
- *         （错误码与既有可观测行为**不变**，D-102 ①）。
+ *         该入口真用到的分量** ⇒ 不做过度校验（D-94 的 `NA` 口径）。**rev6 补齐
+ *         "读出面"**——`Info` 与 `Stats` 把包围盒**原样转发** ⇒ 非有限值被转发成
+ *         **被毒化的视图/统计**（下游拿 `bbMin` 当被减数 ⇒ `(int32_t)NaN` ⇒ 野指针
+ *         写）⇒ 在这**两个转发面**补同一判据。另——`Create` 的毛坯**原点**非有限
+ *         此前只靠下游"包围盒退化"判据**偶然**兜住 ⇒ 本批把判据显式化（错误码与
+ *         既有可观测行为**不变**，D-102 ①）。
  *
  *      ⑪ **残料模型的体量字段（`residualVol`/`removedVol`）非有限**（rev7，W102）：
- *         现象——两字段与包围盒**同源**：都是**公共头里的可写字段** ⇒ 调用方**能**
- *         在模型建出后把它们改成 `NaN`/`±Inf`；`XnStockModel_Stats` 是**整结构
- *         转发**（`*stats = *model`）⇒ 非有限值**原样落进**调用方的统计出参 ⇒
- *         下游拿它做**算术**（材料去除率 `removedVol / residualVol`、剩余体积
- *         百分比）⇒ 非有限值**污染下游**。
- *         依据——D-140 确立的"**读出面向外给出的一切数值都要有限**"口径（D-131
- *         当时把体量排除在覆盖之外，理由是"它们是**结果**不是**基准**"；该前提
- *         在 D-140 之后不成立：结果字段同样流进调用方的算术）⇒ 0.2.0 清单第 7 项
- *         裁决"**基准与结果一视同仁**"。
+ *         现象——两字段与包围盒**同源**（**公共头里的可写字段** ⇒ 调用方**能**改成
+ *         `NaN`/`±Inf`）；`XnStockModel_Stats` 是**整结构转发** ⇒ 非有限值**原样落进**
+ *         调用方的统计出参 ⇒ 下游拿它做**算术**（材料去除率等）⇒ **污染下游**。
+ *         依据——D-140 的"**读出面向外给出的一切数值都要有限**"口径（0.2.0 清单
+ *         第 7 项裁决"**基准与结果一视同仁**"）。
  *         处置——`XnStockModel_Stats` 在**任何落笔之前**判两字段有限 ⇒ 非有限 ⇒
- *         `XN_BAD_PARAM`，**只报错、绝不修正**（不夹值、不换缺省），失败时
- *         `*stats` **逐字节未改写**；**只判非有限**（`0` 是**合法值**：还没切 /
- *         还没去除 ⇒ 不引入 `<= 0` 值域判据）。
- *         **只判被读到的字段**（D-94 的 `NA` 口径：不做过度校验）——本入口
- *         `*stats = *model` **整结构转发** ⇒ 读到 `bbMin`/`bbMax`（rev6 已护）
- *         与 `residualVol`/`removedVol`（本批）**共八个 double**，本批只补后者。
- *         ⚠️ **`XnStockQuery_Info` 不读体量**——其出参 `XnStockModelInfo` **不含**
- *         体量字段（`cellXY`/`layerDZ`/`bbMin`/`bbMax` 之外无 double）⇒ 按
- *         "不读 ⇒ 不判"**不设守卫**（设了即过度校验），该入口的体量两项**维持
- *         `NA`**；此为**与派工单假设不同**之处，**已登记交负责人裁定**。
- *         **已订正（2026-10-23，负责人）**——原文写「公共头 `XN/Setup/Setup.h:422-424`
- *         的 `XnStockModel_Stats` `@note` 仍写"体量字段**维持如实透传**……该项
- *         **待裁**（D-131）」⇒ **该陈述已过期**：① **行号漂移**（`XnStockModel_Stats`
- *         的声明在 `XN/Setup/Setup.h:477`，其 `@note` 在 `:458-476`）；② **正文也不
- *         再有「待裁」**——`@note` 的 rev7 / W102 段已写明「**体量字段
- *         （`residualVol`/`removedVol`）非有限 ⇒ `XN_BAD_PARAM`**」⇒ **与本实现一致**
- *         （本入口只补体量两项的守卫）⇒ ⇒ 「须由负责人订正文字」**这一条已消解**。
+ *         `XN_BAD_PARAM`，**只报错、绝不修正**，失败时 `*stats` **逐字节未改写**；
+ *         **只判非有限**（`0` 是**合法值** ⇒ 不引入 `<= 0` 值域判据）、**只判被读到
+ *         的字段**（D-94 的 `NA` 口径）。⚠️ **`XnStockQuery_Info` 不读体量**（出参
+ *         `XnStockModelInfo` 不含体量字段）⇒ 按"不读 ⇒ 不判"**不设守卫**，该入口
+ *         的体量两项**维持 `NA`**；此为**与派工单假设不同**之处，**已登记交负责人
+ *         裁定**。**已订正（2026-10-23，负责人）**——原文所引"体量字段**维持如实
+ *         透传**……**待裁**（D-131）"**已过期**（行号漂移 ⇒ `Setup.h:477` / `:458-476`；
+ *         正文亦已写明「体量字段非有限 ⇒ `XN_BAD_PARAM`」）⇒ **与本实现一致** ⇒
+ *         「须由负责人订正文字」**这一条已消解**。
  *
  *      ⑫ **"借用视图随残料模型存活"与"派生壁不挂模型"相冲突**（rev8，W141）：
  *         现象——公共头 `XN/Setup/StockQuery.h` 的 `XnStockBoundary` 契约写"点数组
@@ -194,49 +171,56 @@
  *         `XnStockQuery_Boundary` 改成**两段式**（调用方提供缓冲）。
  *
  *      ⑬ **可达性判据的口径（P6 保守带 + F 场台阶估计器）**（rev11，W272）：现象
- *         ——公共头 `XN/Setup/StockQuery.h:514-529` 把 P6 判据**文档化**了，却明
- *         写"**本波不实现**"：① `r_est` = 自由半径的**下界估计**、`r_ub =
- *         r_est + cellXY` = 其**上界**（带宽 = 1 格 = 0.25mm）⇒ 判**角区/未清**：
- *         `r_ub < prevToolR`（前刀**确定**进不去）；判**已清**：`r_est ≥
- *         prevToolR`（前刀**确定**进得去）；**保守带内**（`r_est < prevToolR ≤
- *         r_ub`）⇒ 两个方向的充分条件**都不成立** ⇒ 判**不可清**（**宁可漏清不可
- *         过切**）；② 且 `minPocketR`（**T 场**：找**更高**的邻居）**不可**用于
- *         P6 判据（帽会把自己的角藏起来 ⇒ 半径估计被抬到射线步进上限）⇒ P6 须
- *         另用 **F 场台阶估计器**（任一 `F` 变化即算台阶）。
- *         处置——本波**实现**该判据（`XnStockQuery_Reach`）：`r_est` 取 **F 场
- *         台阶估计器**（`fFieldStepRadius`），`reachable = (r_est ≥ toolR)`（带内
- *         自然落在 0 侧 ⇒ **保守带被体现**）；**出参 `minPocketR` 仍报 T 场的量**
- *         （与 `XnStockQuery_Probe` 同口径，**语义一字未动**）⇒ **两者不是同一个
- *         数，不许混用**。**零新增存储**（现算，不挂模型）、**零 XK 依赖**、
- *         **确定性**（8 条固定方向 + 索引升序步进；无哈希序、无 `sincos`）。
- *         **窗口语义**——公共头 `:230-232` 明写 `tMin`/`tMax`"（mm；<= 0 = 不限）"
- *         ⇒ **不限的一侧不参与判据**；窗口倒置（两个有效界都激活且
- *         `tMin > tMax`）⇒ `XN_BAD_PARAM`（与 `Corner` 的 `:486` 同款）。
+ *         ——公共头 `StockQuery.h:514-529` 把 P6 判据**文档化**了却明写"**本波不
+ *         实现**"：① `r_est` ＝ 自由半径的**下界估计**、`r_ub = r_est + cellXY`
+ *         ＝ 其**上界**（带宽 ＝ 1 格 ＝ 0.25mm）⇒ 判**角区/未清**：`r_ub <
+ *         prevToolR`；判**已清**：`r_est ≥ prevToolR`；**保守带内** ⇒ 两个方向的
+ *         充分条件**都不成立** ⇒ 判**不可清**（**宁可漏清不可过切**）；② `minPocketR`
+ *         （**T 场**）**不可**用于 P6 判据（帽会把自己的角藏起来 ⇒ 估计被抬到射线
+ *         步进上限）⇒ P6 须另用 **F 场台阶估计器**（任一 `F` 变化即算台阶）。
+ *         处置——**实现**该判据（`XnStockQuery_Reach`）：`r_est` 取 F 场估计器、
+ *         `reachable = (r_est ≥ toolR)`（带内自然落在 0 侧 ⇒ **保守带被体现**）；
+ *         **出参 `minPocketR` 仍报 T 场的量**（语义一字未动）⇒ **两者不是同一个数**。
+ *         **零新增存储**、**零 XK 依赖**、**确定性**（8 条固定方向 + 索引升序步进）。
+ *         **窗口语义**——公共头 `:230-232` 明写两界"<= 0 = 不限" ⇒ 不限的一侧不参与
+ *         判据；窗口倒置（两界都激活且 `tMin > tMax`）⇒ `XN_BAD_PARAM`。
  *      ⑭ **可达性半径估计的偏置方向（rev12，W283）**：现象——独立验收组 W278 用
- *         **自建探针**（不复用本实现的断言）查出一条**过切方向**的缺陷：本实现的
- *         半径估计**两个分支偏置方向相反**（**命中分支**取 `(hit−0.5)·cellXY`
- *         ⇒ **偏小**、安全；**无命中分支**取 `sOut·cellXY` ⇒ 到最后一格外沿 ⇒
- *         **偏大**、不安全）⇒ 在**无台阶命中**的场景里 `r_est` **比真值大**
- *         ⇒ 把**物理塞不进的刀**判成进得去 ⇒ **过切方向**（本仓铁律：漏报 =
- *         过切侧，D-98）；叠加**特征点的亚格位置被丢弃**（旧实现恒按**列心**量
- *         ⇒ 误差可达 **1 格**）。
- *         处置——① 估计器改为**自特征点起算**（`fFieldStepRadiusAt`，吃**列内
- *         偏移** `uX`/`uY`）；② **两分支同用一条口径**（"自特征点到该墙/该边界
- *         的距离"）⇒ **命中分支** = 该墙的**精确**距离、**无命中分支** = 该边界
- *         的**精确**距离 ⇒ **两分支都不再向上偏**；③ **对角方向**取**角点**到特征点
- *         的距离（对角台阶的两张朝向特征点的墙面，其最近点都是那个角点）⇒ 与轴向
- *         **同口径**（都是该墙的精确距离）。
- *         ⇒ 三者合起来：`r_est` **不大于**真值 ⇒ 判据 `r_est ≥ toolR` 是**充分
- *         条件** ⇒ **宁可漏清不可过切**。**公共头**四处契约文字**同步订正**
- *         （**只改注释** ⇒ 零 ABI）。
+ *         **自建探针**查出一条**过切方向**的缺陷：本实现的半径估计**两个分支偏置
+ *         方向相反**（**命中分支**取 `(hit−0.5)·cellXY` ⇒ **偏小**、安全；**无命中
+ *         分支**取 `sOut·cellXY` ⇒ 到最后一格外沿 ⇒ **偏大**、不安全）⇒ 无台阶命中
+ *         的场景里 `r_est` **比真值大** ⇒ 把**物理塞不进的刀**判成进得去 ⇒ **过切
+ *         方向**（漏报 ＝ 过切侧，D-98）；叠加**特征点的亚格位置被丢弃**（恒按**列心**
+ *         量 ⇒ 误差可达 **1 格**）。
+ *         处置——① 估计器改为**自特征点起算**（`fFieldStepRadiusAt`，吃**列内偏移**
+ *         `uX`/`uY`）；② **两分支同用一条口径**（"自特征点到该墙/该边界的距离"）
+ *         ⇒ 两分支都**不再向上偏**；③ **对角方向**取**角点**到特征点的距离（对角
+ *         台阶的两张朝向特征点的墙面，其最近点都是那个角点）⇒ 与轴向**同口径**。
+ *         ⇒ `r_est` **不大于**真值 ⇒ 判据 `r_est ≥ toolR` 是**充分条件** ⇒ **宁可
+ *         漏清不可过切**；**公共头**四处契约文字**同步订正**（**只改注释** ⇒ 零 ABI）。
  *         **加严项（非回归契约）**——`toolR < 0` 判 `reachable = 1` 是**假安全**
- *         （负半径 ⇒ `r_est ≥ toolR` **恒真** ⇒ 恒判可达 ⇒ 过切方向）⇒ 本波
- *         **加 `XN_BAD_PARAM` 守卫**（**只报错不修正**：不夹 0、不换缺省；失败时
- *         `*n` 与 `buf` **逐字节未改写**）。
- *         **残余局限（如实登记）**——半径估计只扫**本列所在行/列**（＋对角）的
- *         台阶 ⇒ **只存在于别的行/列**的墙**可能扫不到** ⇒ 该处 `r_est` **可能
- *         大于**真值 ⇒ **残余过切路径**（**本波未修**，见波次报告；彻底修需
- *         全局"网格线活跃度"扫描 ⇒ 工作量与口径变更**已提请负责人裁决**）。
+ *         （负半径 ⇒ `r_est ≥ toolR` **恒真** ⇒ 过切方向）⇒ **加 `XN_BAD_PARAM`
+ *         守卫**（**只报错不修正**；失败时 `*n` 与 `buf` **逐字节未改写**）。
+ *         **残余局限（如实登记）**——估计只扫本列所在行/列（＋对角）的台阶 ⇒ 只存在
+ *         于别的行/列的墙**可能扫不到** ⇒ 该处 `r_est` **可能大于**真值 ⇒ **残余
+ *         过切路径**（**本波未修**；彻底修需全局"网格线活跃度"扫描 ⇒ **已提请裁决**）。
+ *
+ *      ⑮ **层号取值域：公共头的指向与本实现的派生不一致**（W-5）：现象——公共头
+ *         `StockQuery.h:697` 写"取值域见 `XnStockModelInfo.nLayer`"，而该字段恒为 0
+ *         ⇒ 按该指向**任何**层号都越界。依据——06 篇 §4.3 的分层体素是**存储层**
+ *         提议（内部结构未冻结，见说明 ①）。处置——层网格**查询侧派生**（`dz` ＝ 与
+ *         XY 同分辨率、`nLayer = ceil(h/dz)`），越界 ⇒ `XN_BAD_PARAM`；**不改**
+ *         `Info.nLayer`（会波及既有断言 ⇒ 非本组路权）。待裁——公共头"取值域"措辞
+ *         须改写（或由负责人决定让 `Info` 报出派生的层数）。
+ *
+ *      ⑯ **角区的"面归属"与"外法向"给不出真实值**（W-5）：现象——`XnStockCorner`
+ *         的 `face` / `normal` 承诺面下标与面外法向，而列高度场**没有"面 → 列"的
+ *         映射**（`MarkMachinedFace` 只登记面标记、**不点亮**列，见说明 ⑤）⇒
+ *         ① **面限定不可答**（`query->face >= 0` ⇒ `XN_BAD_PARAM`，**不谎称已按面
+ *         过滤**、**不静默忽略**）；② 记录 `face` 恒 `-1`；③ `normal` 取**水平基准
+ *         面**的**精确**法向 `(0, 0, 1)`（**诚实派生**、**不臆造**几何法向；只表达
+ *         "帽立在哪个水平基准面上"，**不表达**立柱侧壁朝向）。依据——06 篇 §4.2
+ *         （边界曲线那半边未落地）。处置——如上（**如实标注**，不静默填假值）。
+ *         待裁——接入 XK 后由几何内核给真值。
  *------------------------------------------------------------------------------
  *  依赖:   core/status、core/handle、core/mem、math/pos、geomprep/stock（毛坯自洽性
  *          校验）、setup/setup（`XnStockModel` 摘要类型）、setup/stockquery（本层头）
@@ -264,10 +248,35 @@
  *          **可达性判定是确定且保守的**：同一残料状态 + 同一查询 ⇒ 逐条判定
  *          **逐位相同**；判据取**充分条件方向**（`r_est ≥ toolR` 才判可达）⇒
  *          **宁可漏清不可过切**（见说明 ⑬）
+ *          **角区判定是确定且保守的**：同一残料状态 + 同一查询 ⇒ 逐条判定
+ *          **逐位相同**；判据取**充分条件方向**（`r_ub < prevToolR` 才判角区）⇒
+ *          **保守带内不产出记录**（宁可漏清不可过切，见说明 ⑯）
+ *          **层轮廓是现算的**：环集只由当前列高度场决定 ⇒ 同一模型必给出同一份
+ *          环集（索引升序遍历）；**借用视图每次调用整体刷新** ⇒ **永不陈旧**
  *  线程:   partition-confined（残料模型是 Arena 借用视图，随调用方 Arena 存活）；
  *          派生壁暂存区**线程局部**（分区间互不干扰）
  *------------------------------------------------------------------------------
  *  变更:
+ *      2026-10-25  rev13 W-5：**`XnStockQuery_Corner` 与 `XnStockQuery_LayerContour`
+ *                    由诚实桩改为真实实现**（**纯行为变更**：公共头**一字未动**
+ *                    ⇒ 零 ABI 漂移）。两条桩的原因复核：① "角区列尚无生产者"
+ *                    （分类依赖 XK）⇒ **改判**（分类只依赖列高度场 ⇒ **可算**）；
+ *                    ② "记录级聚合不可得" ⇒ **已解决**（角区 ＝ **4 连通的列
+ *                    集合** ⇒ 面积 / 中心 / 厚度 / 口袋半径均为**真实聚合**）。
+ *                    ① **角区提取**（两段式）：判据 ＝ **资格**（`machined == YES`）∧
+ *                    **厚度窗口**（`t = T − F`，且 `t > 0`）∧ **P6**（`r_ub <
+ *                    prevToolR`；`r_est` 取 **F 场台阶估计器**）⇒ 已清与**保守带**
+ *                    都**不产出** ⇒ **宁可漏清不可过切**；`minPocketR`（**T 场**）
+ *                    **不参与** P6 判据（公共头 rev9），其**语义与取值一字未动**。
+ *                    **失败契约**：除 `XN_OVERFLOW`（写出需求数）外，一切失败**不写**
+ *                    `*n` 与 `buf`；**无角区是正常结果** ⇒ `XN_OK` 且 `*n == 0`。
+ *                    ② **层轮廓**（借用视图）：**查询侧派生**的层网格 ⇒ 该层的**占据
+ *                    位图**（残料帽 `[F, T]`）⇒ 其**边界环**（首尾同点 ⇒ 显式闭合）。
+ *                    ③ **零新增存储**、**零 XK 依赖**、**确定性**；**借用视图**指向
+ *                    **线程局部**暂存区 ⇒ 下一次 P4 / P5 调用前有效、每次调用整体刷新。
+ *                    ④ **残余局限**：层号取值域的公共头指向须同步（说明 ⑮）；单元
+ *                    标志暂存区**固定容量**（超出 ⇒ `XN_OOM`）。⑤ **零消费者**
+ *                    ⇒ **为未来铺路**。
  *      2026-10-23  rev12 W283：**可达性半径估计的偏置方向修正（过切方向）**
  *                    ＋ **公共头四处契约文字订正**（**只改注释** ⇒ 零 ABI）。
  *                    ① **缺陷**（W278 自建探针实测）：旧实现两个分支**偏置方向
@@ -285,42 +294,34 @@
  *                    修正**，失败时 `*n` 与 `buf` **逐字节未改写**。
  *                    ④ **零 ABI**：公共头**只改注释/契约文字**（结构体布局、导出
  *                    函数**一字未动**）⇒ ABI 快照**逐位相同**。
- *                    ⚠️ **残余局限（如实登记）**：估计只扫本列所在行/列（＋对角）
+ *                    ⚠️ **残余局限（如实登记）**：估计只扫**本列所在行/列**（＋对角）
  *                    ⇒ 只存在于别的行/列的墙**可能扫不到** ⇒ 该处 `r_est` **可能
  *                    大于**真值（**残余过切路径**，本波未修，已提请裁决）。
  *      2026-10-23  rev11 W272：**`XnStockQuery_Reach` 由诚实桩改为真实实现**
- *                    （**纯行为变更**：公共头**一字未动** ⇒ 零 ABI 漂移）。
- *                    桩的原因（"须『特征 → 列』的几何映射（XK 侧）"）**复核后不
- *                    成立**：不可达报告的每条特征都带**位置代表点 `at`**，而
- *                    "点 → 列"是**列高度场内部**的换算（`locateColumn`，O(1)，
- *                    **纯 XN 侧**、**不依赖 XK**）⇒ 映射**可得**。
- *                    **新增** `fFieldStepRadius`（**F 场台阶估计器**）：任一 `F`
- *                    变化即算台阶，8 条固定方向 + 索引升序步进 ⇒ **确定性**、
- *                    **零新增存储**（现算、不挂模型）、**零 XK 依赖**、无 `sincos`。
- *                    **判据**（充分条件方向 ⇒ 宁可漏清不可过切）：
- *                    `reachable = (帽厚 ∈ [tMin, tMax]) && (r_est ≥ toolR)`，
- *                    其中 `r_est` 取 F 场值（**保守带** `r_ub = r_est + cellXY`
- *                    内 ⇒ 判**不可达**）；**出参 `minPocketR` 仍报 T 场的量**
- *                    （语义不动 ⇒ 与判据值**不是同一个数**）。
- *                    **失败契约**：除 `XN_OVERFLOW`（写出需求数）外，一切失败
- *                    **不写** `*n` 与 `buf`；**空输入 ⇒ `XN_OK` + `*n == 0`**
- *                    （公共头 `:545-551` 承诺的"无结果即空结果"**兑现**）。
- *                    ⚠️ **零消费者**：仓内**无生产调用方** ⇒ **为未来铺路**，
- *                    **不是"功能已交付"**。
+ *                    （**纯行为变更**：公共头**一字未动** ⇒ 零 ABI 漂移）。桩的原因
+ *                    （"须『特征 → 列』的几何映射（XK 侧）"）**复核后不成立**：特征带
+ *                    **位置代表点 `at`** ⇒ "点 → 列"是列高度场内部的 O(1) 换算 ⇒
+ *                    **可得**。**新增** `fFieldStepRadius`（**F 场台阶估计器**：任一
+ *                    `F` 变化即算台阶；8 条固定方向 + 索引升序步进 ⇒ **确定性**、
+ *                    **零新增存储**、**零 XK 依赖**、无 `sincos`）。**判据**（充分
+ *                    条件方向 ⇒ 宁可漏清不可过切）：`reachable = (帽厚 ∈ [tMin,
+ *                    tMax]) && (r_est ≥ toolR)`（**保守带**内 ⇒ 判**不可达**）；出参
+ *                    `minPocketR` 仍报 T 场的量 ⇒ 与判据值**不是同一个数**。
+ *                    **失败契约**：除 `XN_OVERFLOW`（写出需求数）外，一切失败**不写**
+ *                    `*n` 与 `buf`；**空输入 ⇒ `XN_OK` + `*n == 0`**（公共头承诺
+ *                    **兑现**）。⚠️ **零消费者** ⇒ **为未来铺路**，非"功能已交付"。
  *      2026-10-22  rev10 W223：**残料自由半径射线扫描的"界判外提"**（`freeRadius
  *                    LowerBound`）——**算法工作量不变**（同 8 条射线、同 `kMaxRaySteps`
  *                    步上限），变的是**每步做的事**：① **出界步 `sOut` 在进循环前
- *                    一次算完**（它只取决于方向与起点，与列高无关）⇒ 循环内
- *                    **不再每步重判界**；② **列下标按常量步长 `stride = dj·nx + di`
- *                    推进** ⇒ 循环内**不再有乘法、不再逐步重算下标**。
- *                    ⇒ 每步指令数与分支数都下降（实测：`build/wave/w223/`），
- *                    且**结果与改前逐位相同**（四条收口表达式逐条对应，见该函数
- *                    的 @note）。**零公共头改动**（零 ABI）、**零新增存储**
- *                    （不引缓存/表 ⇒ 分配次数与字节数一字未动）、**既有错误码
- *                    与判据一字未改**、**失败路径不改写调用方出参**。
- *                    ⚠️ **不采用** P-c（按列缓存）/ P-d（建表）：P-05 用例对
- *                    **每一列只探一次** ⇒ 缓存**命中率恒为 0**；P-d 的建表成本
- *                    随模型面积线性增长 ⇒ 本用例下**反而更贵**（详见波次报告）。
+ *                    一次算完**（只取决于方向与起点）⇒ 循环内**不再每步重判界**；
+ *                    ② **列下标按常量步长 `stride = dj·nx + di` 推进** ⇒ 循环内**不再
+ *                    有乘法、不再逐步重算下标**。⇒ 每步指令数与分支数都下降（实测：
+ *                    `build/wave/w223/`），且**结果与改前逐位相同**（四条收口表达式
+ *                    逐条对应，见该函数的 @note）。**零公共头改动**、**零新增存储**、
+ *                    **既有错误码与判据一字未改**、**失败路径不改写调用方出参**。
+ *                    ⚠️ **不采用** P-c（按列缓存）/ P-d（建表）：P-05 用例对**每一列只
+ *                    探一次** ⇒ 缓存**命中率恒为 0**；P-d 的建表成本随模型面积线性
+ *                    增长 ⇒ 本用例下**反而更贵**（详见波次报告）。
  *      2026-10-21  rev9  W147：**残料列改为「双底列」**（`{T, F, B}`）——列单元
  *                    由 `{topZ, floorZ, machined}` 改为 `{topZ, floorZ, baseZ,
  *                    machined}`（**内部量**，24 B ⇒ 32 B）；**公共头的结构体与既有
@@ -442,6 +443,25 @@ constexpr int32_t kWallPtPerContour = 4;
 /// **派生壁**的点数上限（点；＝ `kMaxWallContour * kWallPtPerContour`）
 constexpr int32_t kMaxWallPt = kMaxWallContour * kWallPtPerContour;
 
+/// **层厚**（mm）：**层网格的 Z 向步长**（与 XY 同分辨率 ⇒ 各向同性体素）
+///
+/// @note 本实现的残料模型是 **Z 向连续**的逐列高度场（**没有"层"这个存储
+///       概念**；`XnStockQuery_Info` 的 `nLayer` / `layerDZ` 恒为 0 ⇒"模型自身
+///       无分层量化"）⇒ 层号 → Z 带的映射是**查询侧派生**的（见文件头说明 ⑮）。
+constexpr double kLayerDZ = 0.25;
+
+/// 层轮廓（**环集**）的固定容量（环；实现私有暂存区，超出报 `XN_OVERFLOW`）
+constexpr int32_t kMaxLayerContour = 2048;
+
+/// 层轮廓的点数上限（点；＝ 环数 × 每环点数上限）
+constexpr int32_t kMaxLayerPt = 32768;
+
+/// 可暂存的**列数**上限（单元标志 4 bit/列 ⇒ 暂存区 4 MiB）
+constexpr int32_t kMaxLayerCells = 1 << 23;
+
+/// 角区**跨度栈**的固定容量（跨度；实现私有暂存区，超出报 `XN_OOM`）
+constexpr int32_t kMaxCornerSpans = 1 << 16;
+
 // ── 派生壁的**输出暂存区**（**实现私有**；**不挂模型** ⇒ 残料模型零新增存储）──
 //
 // **派生壁 = 从列高度场的相邻列台阶导出的轴对齐阶梯壁**（06 篇 §4.2 的"边界曲线"
@@ -459,6 +479,24 @@ constexpr int32_t kMaxWallPt = kMaxWallContour * kWallPtPerContour;
 //       **不改契约**；调用方**须**在需要跨调用持有时深拷贝（公共头已如此要求）。
 thread_local XnVec3  s_wallPt[kMaxWallPt];               ///< 派生壁点（借用视图的存储）
 thread_local int32_t s_wallStart[kMaxWallContour + 1];   ///< 每条壁在 `s_wallPt` 中的起点下标
+
+// ── 层轮廓与角区提取的**私有暂存区**（**线程局部**）─────────────────────────
+//
+// **层轮廓的输出暂存区**（借用视图的存储）：点数组 + 每环的起点下标。
+thread_local XnVec3  s_layerPt[kMaxLayerPt];              ///< 层轮廓点（借用视图的存储）
+thread_local int32_t s_layerStart[kMaxLayerContour + 1];  ///< 每环在 `s_layerPt` 中的起点下标
+
+/// **单元标志**暂存区（**线程局部**；**每列 4 bit** ⇒ 两列挤在一个字节里）
+///
+/// @note **两个入口共用**同一块暂存区：层轮廓用 4 个 bit（逐边的"已走"标记）、
+///       角区提取用 2 个 bit（"是角区列" / "已归入某个角区"）⇒ 二者**不同时
+///       使用**（同线程内串行 ⇒ 每次使用前**整段清零**）。
+/// @note **不属任何借用视图** ⇒ 角区提取（或其他调用）覆写它**不影响**层轮廓
+///       视图的寿命（视图的存储是 `s_layerPt` / `s_layerStart`）。
+thread_local uint8_t s_cellFlag[(kMaxLayerCells + 1) / 2];
+
+/// 角区**跨度栈**（**线程局部**；每项 3 个 `int32_t`：行号 / 起列 / 止列）
+thread_local int32_t s_cornerSpan[3 * kMaxCornerSpans];
 
 /// 坐标系单位性与正交性的判定容差（无量纲）
 constexpr double kFrameTol = 1.0e-3;
@@ -1151,25 +1189,295 @@ int32_t enumerateDerivedWalls(const XnStockModelInternal* m, XnVec3* pt, int32_t
     return nWall;
 }
 
-/// 模型的初始材料体积（mm³；高度场盒近似）
-double initialVolume(const XnStockModelInternal* m)
+// ── 层网格与层轮廓（**分层高度场那半边**；查询侧派生）─────────────────────
+//
+// **层网格是查询侧派生的**：本实现的残料模型是 **Z 向连续**的逐列高度场
+// （**没有"层"这个存储概念**；`XnStockQuery_Info` 的 `nLayer` / `layerDZ`
+// 恒为 0 ⇒"模型自身无分层量化"）⇒ 层号 → Z 带的映射**由入口现算**：
+//   `dz = kLayerDZ`（与 XY 同分辨率 ⇒ 各向同性体素）、层带
+//   `[bbMin.z + k·dz, bbMin.z + (k+1)·dz)`、层数 `nLayer = ceil(h / dz)`。
+//
+// **层轮廓 = 该层占据位图的边界环（环集）**：每层的**占据位图**是"该层还有
+// 没有**待加工**残料"的 XY 占据图（06 篇 §4.2 的"分层高度场"那半边）；其边界
+// 即**该层的待加工轮廓**（06 篇 §4.5 的"层轮廓 → 区域清除取『待加工轮廓』"）。
+//   · **占据判据**：列的**残料帽**区间 **[F, T]**（`F` ＝ 本地已加工基准面、
+//     `T` ＝ 残料总顶）⇒ 与 `Probe` 的 `capThk` **同口径**（`B` 与体量账口径
+//     都**不可**用，理由见 `layerCellOccupied` 的注记）；
+//   · **遍历约定**：有向边的**占据侧在左** ⇒ **外环逆时针、内环顺时针**
+//     （同一个约定 ⇒ 洞与外环用同一套规则，不需额外判别）；
+//   · **转角规则**：到达顶点后按"**先左转、再直行、再右转**"取下一条有向边
+//     ⇒ 普通顶点无歧义；**鞍点**（对角相接的两块）左转优先 ⇒ 两块**各走各的
+//     环**（不交叉、不合并）。
+
+/// 单元标志的**位序**：字节 `b` 的**低 4 bit** 属**偶数列**、**高 4 bit** 属
+/// **奇数列** ⇒ 单元 `c` 的第 `k` 个 bit 落在字节 `c >> 1` 的第
+/// `(c & 1)·4 + k` 位。
+inline uint8_t cellFlagMask(int64_t cell, uint8_t bit)
 {
-    const double height = m->head.bbMax.z - m->head.bbMin.z;
-    const double cellArea = m->cellXY * m->cellXY;
-    return static_cast<double>(m->nx) * static_cast<double>(m->ny) *
-           cellArea * height;
+    return static_cast<uint8_t>(1u << (static_cast<unsigned>(cell & 1) * 4u + bit));
 }
 
-/// 判定来源是否**权威**（仿真权威或实测）
-///
-/// @note 契约的 `@note` 说"等价于「`source != XN_STOCKSRC_PREDICTED`」"，
-///       而 `@param` 说"非 0 = 权威：仿真权威或实测"。两者在"来源未指定"
-///       （`XN_STOCKSRC_NONE`）这一态上不一致：本实现取后者（**未声明来源
-///       不等于权威**），否则一个还没声明来源的模型会被判成"权威残料"。
-///       见文件头缺口 ②。
-bool sourceIsAuthoritative(int32_t srcRaw)
+/// 置**单元标志**（列下标 `cell`；bit ∈ [0, 4)）
+inline void cellFlagSet(int64_t cell, uint8_t bit)
 {
-    return srcRaw == XN_STOCKSRC_SIMULATED || srcRaw == XN_STOCKSRC_MEASURED;
+    const uint8_t mask = cellFlagMask(cell, bit);
+    s_cellFlag[cell >> 1] = static_cast<uint8_t>(s_cellFlag[cell >> 1] | mask);
+}
+
+/// 取**单元标志**
+inline bool cellFlagGet(int64_t cell, uint8_t bit)
+{
+    const uint8_t mask = cellFlagMask(cell, bit);
+    return (static_cast<uint8_t>(s_cellFlag[cell >> 1] & mask)) != 0u;
+}
+
+/// 清零**单元标志**整段（`nCell` = 列数）
+inline void cellFlagClear(int64_t nCell)
+{
+    const int64_t nByte = (nCell + 1) / 2;
+    if (nByte > 0) {
+        memset(s_cellFlag, 0, static_cast<size_t>(nByte));
+    }
+}
+
+/// 清零**单元标志**的某一位整段（`bit` ∈ [0, 4)；两半字节同位一起清）
+inline void cellFlagClearBit(int64_t nCell, uint8_t bit)
+{
+    const uint8_t mask = static_cast<uint8_t>((1u << bit) | (1u << (bit + 4u)));
+    const int64_t nByte = (nCell + 1) / 2;
+    for (int64_t b = 0; b < nByte; ++b) {
+        s_cellFlag[b] = static_cast<uint8_t>(s_cellFlag[b] & static_cast<uint8_t>(~mask));
+    }
+}
+
+/// 该列在给定 Z 带内**有残料**（占据位图的一格；列下标须在界内）
+///
+/// @note **口径 ＝ 残料帽（`capThk` 那一层）**：列的**待加工**材料是**本地已
+///       加工基准面 `F` 之上**那一层（区间 `[F, T]`）⇒ 与 `XnStockQuery_Probe`
+///       的 `capThk = T − F` **同口径**、与角区判据**同口径**。
+/// @note **为什么不是 `[B, T]`（`B` ＝ 该列自身切到的最低面）**：被切过的列
+///       有 `B = F = T` ⇒ `[B, T]` 是**空区间** ⇒ 那个位置的**待加工材料**会被
+///       **整片抹掉**（例如已加工到 2 的型腔底 ⇒ 其下方各层都会被判成"无料"）
+///       ⇒ ⇒ **必须**用帽区间 `[F, T]`。
+/// @note **为什么不是 `[毛坯底, T]`（体量账口径）**：那一层里含**已加工完成**
+///       的材料（例如型腔底下方的成品料）⇒ 把它算进"待加工轮廓"会让区域清除
+///       **去动已经加工好的面** ⇒ **过切方向** ⇒ 本入口取**帽**（`F` 之上）。
+inline bool layerCellOccupied(const XnStockModelInternal* m, int32_t i, int32_t j,
+                              double zLo, double zHi)
+{
+    const XnStockColumn* col = columnAt(m, i, j);
+    return (col->floorZ < zHi) && (col->topZ > zLo);
+}
+
+/// 占据位图的一格（**界外视为未占据**）
+inline bool layerCellOcc(const XnStockModelInternal* m, int32_t i, int32_t j,
+                         double zLo, double zHi)
+{
+    if (i < 0 || j < 0 || i >= m->nx || j >= m->ny) {
+        return false;
+    }
+    return layerCellOccupied(m, i, j, zLo, zHi);
+}
+
+/// 顶点 `(a, b)` 处、方向 `dir` 的**有向边**是不是**层边界边**
+///
+/// @param[in] dir 方向：**0 = +X、1 = +Y、2 = −X、3 = −Y**
+///                （⇒ `left(d) = (d+1) % 4`、`right(d) = (d+3) % 4`）
+///
+/// @note **"占据侧在左"**：有向边的左边是占据格、右边是空格时该边才是边界边
+///       ⇒ **外环逆时针、内环顺时针**（同一个遍历约定 ⇒ 洞与外环同规则）。
+bool layerEdgeActive(const XnStockModelInternal* m, int32_t a, int32_t b, int32_t dir,
+                     double zLo, double zHi)
+{
+    if (dir == 0) {          // +X：左邻格 (a, b) 占据、右邻格 (a, b−1) 空
+        return layerCellOcc(m, a, b, zLo, zHi) && !layerCellOcc(m, a, b - 1, zLo, zHi);
+    }
+    if (dir == 1) {          // +Y：左邻格 (a−1, b) 占据、右邻格 (a, b) 空
+        return layerCellOcc(m, a - 1, b, zLo, zHi) && !layerCellOcc(m, a, b, zLo, zHi);
+    }
+    if (dir == 2) {          // −X：左邻格 (a−1, b−1) 占据、右邻格 (a−1, b) 空
+        return layerCellOcc(m, a - 1, b - 1, zLo, zHi) &&
+               !layerCellOcc(m, a - 1, b, zLo, zHi);
+    }
+    // −Y：左邻格 (a, b−1) 占据、右邻格 (a−1, b−1) 空
+    return layerCellOcc(m, a, b - 1, zLo, zHi) && !layerCellOcc(m, a - 1, b - 1, zLo, zHi);
+}
+
+/// 有向边的**归属格**（＝该边的**占据侧**那一格；用于"已走"标记）
+inline void layerEdgeOwner(int32_t a, int32_t b, int32_t dir, int32_t* oi, int32_t* oj)
+{
+    if (dir == 0) {
+        *oi = a;      *oj = b;
+    } else if (dir == 1) {
+        *oi = a - 1;  *oj = b;
+    } else if (dir == 2) {
+        *oi = a - 1;  *oj = b - 1;
+    } else {
+        *oi = a;      *oj = b - 1;
+    }
+}
+
+/// 格 `(i, j)` 的第 `dir` 条边的**起点顶点**
+inline void layerCellEdgeStart(int32_t i, int32_t j, int32_t dir, int32_t* a, int32_t* b)
+{
+    if (dir == 0) {
+        *a = i;      *b = j;
+    } else if (dir == 1) {
+        *a = i + 1;  *b = j;
+    } else if (dir == 2) {
+        *a = i + 1;  *b = j + 1;
+    } else {
+        *a = i;      *b = j + 1;
+    }
+}
+
+/// 顶点沿方向 `dir` 前进一步
+inline void layerVertexAdvance(int32_t* a, int32_t* b, int32_t dir)
+{
+    if (dir == 0) {
+        *a += 1;
+    } else if (dir == 1) {
+        *b += 1;
+    } else if (dir == 2) {
+        *a -= 1;
+    } else {
+        *b -= 1;
+    }
+}
+
+/// 顶点 `(a, b)` 处、沿 `dir` 到达后，**下一条有向边**的方向
+///
+/// @note **转角规则**（先左转、再直行、再右转）：普通顶点只有一条出边 ⇒ 无歧义；
+///       **鞍点**（对角相接的两块）有两条出边 ⇒ 左转优先 ⇒ 两块**各走各的环**
+///       ⇒ 环集与占据位图**一一对应**（不合并、不交叉）。
+int32_t layerNextDir(const XnStockModelInternal* m, int32_t a, int32_t b, int32_t dir,
+                     double zLo, double zHi)
+{
+    const int32_t left = (dir + 1) % 4;
+    if (layerEdgeActive(m, a, b, left, zLo, zHi)) {
+        return left;
+    }
+    if (layerEdgeActive(m, a, b, dir, zLo, zHi)) {
+        return dir;
+    }
+    return (dir + 3) % 4;                    // 右转（必有：出边数 ＝ 入边数）
+}
+
+/// 枚举某 Z 带内的**层轮廓**（**环集**）
+///
+/// @param[in]  m      内部表示。
+/// @param[in]  zLo    层带下沿（mm）。
+/// @param[in]  zHi    层带上沿（mm）。
+/// @param[out] pt     点缓冲（**可为空** ⇒ 只计数，不写）。
+/// @param[out] start  每环的起点下标（**可为空** ⇒ 只计数，不写）。
+/// @param[out] outPt  接收点数合计（可为空）。
+/// @return 环数。
+///
+/// @note **两段式用法**：先以 `pt == nullptr` 计数（得需求数）⇒ 再以真缓冲填充；
+///       两次枚举之间模型**未被改写**（只读查询、同线程内无并发写）⇒ 计数与
+///       实写**逐位相同**（P6 确定性）。
+/// @note **遍历次序**：`j` 外层、`i` 内层（与列数组布局一致）、方向序 0→3 固定
+///       ⇒ **同一模型必给出同一份环集**（无哈希序、无 `sincos`）。
+/// @note 每个环的点列**首尾相同**（显式闭合）⇒ 调用方不必推断环的闭合。
+int32_t enumerateLayerRings(const XnStockModelInternal* m, double zLo, double zHi,
+                             XnVec3* pt, int32_t* start, int32_t* outPt)
+{
+    const int64_t nCell = static_cast<int64_t>(m->nx) * static_cast<int64_t>(m->ny);
+    cellFlagClear(nCell);                   // "已走"标记整段清零
+    int32_t nRing = 0;
+    int32_t nPt = 0;
+    const int64_t maxStep = 4 * nCell + 8;  // 环长上界（边数 ≤ 4·列数）
+    for (int32_t j = 0; j < m->ny; ++j) {
+        for (int32_t i = 0; i < m->nx; ++i) {
+            for (int32_t dir = 0; dir < 4; ++dir) {
+                int32_t a = 0;
+                int32_t b = 0;
+                layerCellEdgeStart(i, j, dir, &a, &b);
+                if (!layerEdgeActive(m, a, b, dir, zLo, zHi)) {
+                    continue;               // 不是边界边
+                }
+                const int64_t seed = static_cast<int64_t>(j) * m->nx + i;
+                if (cellFlagGet(seed, static_cast<uint8_t>(dir))) {
+                    continue;               // 已走过（属于别的环）
+                }
+                // ── 走一个环 ─────────────────────────────────────────────
+                const int32_t startA = a;
+                const int32_t startB = b;
+                const int32_t startDir = dir;
+                const int32_t ringBegin = nPt;
+                int32_t va = a;
+                int32_t vb = b;
+                int32_t vd = dir;
+                int32_t firstA = a;               // 环的**首个拐点**
+                int32_t firstB = b;
+                bool haveFirst = false;
+                bool closed = false;
+                for (int64_t step = 0; step <= maxStep; ++step) {
+                    int32_t oi = 0;
+                    int32_t oj = 0;
+                    layerEdgeOwner(va, vb, vd, &oi, &oj);
+                    cellFlagSet(static_cast<int64_t>(oj) * m->nx + oi,
+                                static_cast<uint8_t>(vd));
+                    int32_t na = va;
+                    int32_t nb = vb;
+                    layerVertexAdvance(&na, &nb, vd);
+                    const int32_t nd = layerNextDir(m, na, nb, vd, zLo, zHi);
+                    if (nd != vd) {
+                        // 转角 ⇒ 该顶点是环上的**拐点**（**共线段合并**：只留拐点）
+                        if (!haveFirst) {
+                            firstA = na;
+                            firstB = nb;
+                            haveFirst = true;
+                        }
+                        if (pt != nullptr) {
+                            pt[nPt].x = gridLineX(m, na);
+                            pt[nPt].y = gridLineY(m, nb);
+                            pt[nPt].z = zLo;
+                        }
+                        ++nPt;
+                    }
+                    va = na;
+                    vb = nb;
+                    vd = nd;
+                    if (va == startA && vb == startB && vd == startDir) {
+                        closed = true;
+                        break;
+                    }
+                }
+                if (!closed) {
+                    // **内部一致性哨兵**（理论上不可达：出边数 ＝ 入边数 ⇒ 走必闭合）
+                    // ⇒ 不可达时**如实中止**（返 -1）而不是给出半截轮廓。
+                    return -1;
+                }
+                if (!haveFirst) {
+                    // 理论上不可达（闭合环至少有 4 个拐点）⇒ 兜底：写起点两点
+                    firstA = startA;
+                    firstB = startB;
+                    if (pt != nullptr) {
+                        pt[nPt].x = gridLineX(m, startA);
+                        pt[nPt].y = gridLineY(m, startB);
+                        pt[nPt].z = zLo;
+                    }
+                    ++nPt;
+                }
+                // 环的**显式闭合**：末点 ＝ 首点（首尾同点 ⇒ 调用方不必推断闭合）
+                if (pt != nullptr) {
+                    pt[nPt].x = gridLineX(m, firstA);
+                    pt[nPt].y = gridLineY(m, firstB);
+                    pt[nPt].z = zLo;
+                }
+                ++nPt;
+                if (start != nullptr) {
+                    start[nRing] = ringBegin;
+                }
+                ++nRing;
+            }
+        }
+    }
+    if (outPt != nullptr) {
+        *outPt = nPt;
+    }
+    return nRing;
 }
 
 /// 取模型的来源字段（**按整数值取**；公共头里 `XnStockModel.source` 的类型是
@@ -1192,6 +1500,275 @@ int32_t sourceOf(const XnStockModel* model)
 /// @note 写入口**不受**本判据约束（`MarkMachined*` 只拒预测来源）：数据先存下，
 ///       调用方声明来源后即可读出——读面收紧、写面不收紧。
 bool sourceCarriesMachined(int32_t srcRaw)
+{
+    return srcRaw == XN_STOCKSRC_SIMULATED || srcRaw == XN_STOCKSRC_MEASURED;
+}
+
+// ── 角区提取（**逐列分类 + 跨列聚合**）────────────────────────────────────
+//
+// **判据（三者同时成立，缺一不可）**：
+//   ① **资格**：该列的已加工标记读出为 `XN_MACHINED_YES`（`XN_MACHINED_NA`
+//      与 `XN_MACHINED_NO` 的列**不参与**判定——06 篇 §4.5："清根只在前刀
+//      **到过**的面上去做，否则会去动没资格动的面"）；
+//   ② **厚度窗口**：残料帽厚度 `t = T − F` 落在 `[tMin, tMax]`，且 `t > 0`
+//      （帽厚为 0 ⇒ 该列在本地基准面之上**无残料** ⇒ 不构成角区）；
+//   ③ **半径（P6）**：`r_ub < prevToolR` ⇒ 前刀**确定进不去** ⇒ 未清 ⇒ 角区。
+//
+// **P6 的口径**（与 `XnStockQuery_Reach` 同源；公共头 rev9 / rev11 / rev12 登记）：
+//   · `r_est` 取 **F 场台阶估计器**（`fFieldStepRadiusAt`）在**列心**的取值
+//     ——**自由半径的下界估计**（不大于真值）；
+//   · `r_ub = r_est + cellXY` ＝ **保守上界**（带宽 ＝ 1 格 ＝ 0.25mm）；
+//   · 判**角区 / 未清**：`r_ub < prevToolR`（前刀**确定**进不去 ⇒ **产出**）；
+//     判**已清**：`r_est >= prevToolR`（前刀**确定**进得去 ⇒ **不产出**）；
+//     **保守带内**（`r_est < prevToolR <= r_ub`）⇒ 两个方向的充分条件**都不成立**
+//     ⇒ 判**不可清** ⇒ **不产出**（**宁可漏清不可过切**）。
+//   ⇒ "已清"与"保守带"都落在**不产出**的一侧 ⇒ 只需一个判据 `r_ub < prevToolR`。
+//
+// **⚠️ `minPocketR` 不参与本判据**：它走 **T 场**（找**更高**的邻居）⇒
+// **帽会把自己的角藏起来**（帽列的邻居都比它低 ⇒ 找不到更高邻居 ⇒ 半径估计被
+// 抬到射线步进上限）⇒ 公共头 rev9 登记"`minPocketR` **不可**用于 P6 判据"⇒
+// 本入口的 P6 判定**一律用 F 场台阶估计器**。该字段的**语义与取值一字未动**：
+// 仍被**有限性校验**，且记录里的 `minPocketR` 报的是 **T 场**量（与
+// `XnStockQuery_Probe` / `_Reach` 同口径）⇒ **与判据用的 F 场值不是同一个数**。
+
+/// 角区列标志的**位号**（单元标志 4 bit 里的 2 个）
+constexpr uint8_t kCornerBit = 0;      ///< 该列是**角区列**
+constexpr uint8_t kCornerSeenBit = 1;  ///< 该列**已归入**某个角区
+
+/// 角区**聚合累加器**（**跨列聚合**的中间量）
+struct XnCornerAgg {
+    int32_t nCell;      ///< 覆盖列数
+    double  sumX;       ///< 覆盖列中心的 X 之和
+    double  sumY;       ///< 覆盖列中心的 Y 之和
+    double  sumZ;       ///< 覆盖列帽中面高度 `(F + T) / 2` 之和
+    double  maxThk;     ///< 角区内**最大**残料帽厚度
+    double  minPocketR; ///< 角区内**最小**口袋半径（**T 场**量）
+};
+
+/// 该列**是否是尚未归入角区**的角区列（4 连通洪泛的"待处理"判据）
+inline bool cornerCellPending(const XnStockModelInternal* m, int32_t i, int32_t j)
+{
+    if (i < 0 || j < 0 || i >= m->nx || j >= m->ny) {
+        return false;
+    }
+    const int64_t cell = static_cast<int64_t>(j) * m->nx + i;
+    return cellFlagGet(cell, kCornerBit) && !cellFlagGet(cell, kCornerSeenBit);
+}
+
+/// 角区**跨度**入栈（**固定容量**；满 ⇒ 返回 0）
+inline bool pushCornerSpan(int32_t j, int32_t i0, int32_t i1, int32_t* depth)
+{
+    if (*depth >= kMaxCornerSpans) {
+        return false;
+    }
+    s_cornerSpan[3 * (*depth) + 0] = j;
+    s_cornerSpan[3 * (*depth) + 1] = i0;
+    s_cornerSpan[3 * (*depth) + 2] = i1;
+    ++(*depth);
+    return true;
+}
+
+/// 把一段**角区列**标记为"已归入"并累加聚合量（**逐列升序**遍历）
+///
+/// @param[in]  m    内部表示。
+/// @param[in]  j    行号。
+/// @param[in]  i0   起始列（含）。
+/// @param[in]  i1   终止列（含）。
+/// @param[out] agg  聚合累加器。
+///
+/// @note **面积 ＝ 覆盖列数 × `cellXY²`**（列是 `cellXY × cellXY` 的方格 ⇒
+///       面积是**真实聚合**，不是单列值）；**中心 ＝ 覆盖列的质心**（XY 取列
+///       中心的均值、Z 取各列帽中面 `(F + T) / 2` 的均值）。
+void markCornerSpan(const XnStockModelInternal* m, int32_t j, int32_t i0, int32_t i1,
+                    XnCornerAgg* agg)
+{
+    for (int32_t i = i0; i <= i1; ++i) {
+        const XnStockColumn* col = columnAt(m, i, j);
+        const double capThk = col->topZ - col->floorZ;
+        const double cx = gridLineX(m, i) + 0.5 * m->cellXY;   // 列中心 X
+        const double cy = gridLineY(m, j) + 0.5 * m->cellXY;   // 列中心 Y
+        const double midZ = 0.5 * (col->topZ + col->floorZ);   // 帽中面高度
+        const double pocket = freeRadiusLowerBound(m, i, j);   // **T 场**口袋半径
+        cellFlagSet(static_cast<int64_t>(j) * m->nx + i, kCornerSeenBit);
+        ++agg->nCell;
+        agg->sumX += cx;
+        agg->sumY += cy;
+        agg->sumZ += midZ;
+        if (capThk > agg->maxThk) {
+            agg->maxThk = capThk;
+        }
+        if (agg->nCell == 1 || pocket < agg->minPocketR) {
+            agg->minPocketR = pocket;
+        }
+    }
+}
+
+/// 分类：标出**角区列**（逐列判据；P6 充分条件方向）
+///
+/// @param[in] m  内部表示。
+/// @param[in] q  角区查询（窗口、前刀半径）。
+/// @return `XN_OK`（判定完成）。
+///
+/// @note 分类结果留在**单元标志暂存区**里（**线程局部**）⇒ 聚合阶段复用，
+///       **不重算**半径估计（省一半算量，且两次口径**逐位相同**）。
+XnStatus classifyCornerColumns(const XnStockModelInternal* m, const XnStockCornerQuery* q)
+{
+    const int64_t nCell = static_cast<int64_t>(m->nx) * static_cast<int64_t>(m->ny);
+    cellFlagClear(nCell);
+    if (!sourceCarriesMachined(sourceOf(&m->head))) {
+        // 来源**不携带**"已加工面标记"（预测来源 / 来源未指定）⇒ 全部列读出
+        // `XN_MACHINED_NA` ⇒ **无资格列** ⇒ 无角区（**不是**"判成已加工"）。
+        return XN_OK;
+    }
+    const double cellXY = m->cellXY;
+    const double half = 0.5 * cellXY;
+    for (int32_t j = 0; j < m->ny; ++j) {
+        for (int32_t i = 0; i < m->nx; ++i) {
+            const XnStockColumn* col = columnAt(m, i, j);
+            if (col->machined == 0) {
+                continue;                    // 资格：无"已加工"标记 ⇒ 不参与判定
+            }
+            const double capThk = col->topZ - col->floorZ;
+            if (!(capThk > 0.0)) {
+                continue;                    // 帽厚为 0 ⇒ 基准面之上**无残料**
+            }
+            if (capThk < q->tMin || capThk > q->tMax) {
+                continue;                    // 厚度窗口外 ⇒ 不参与判定
+            }
+            // **F 场台阶估计器**（**任一 `F` 变化即算台阶**）在**列心**的取值
+            const double rEst = fFieldStepRadiusAt(m, i, j, half, half);
+            const double rUb = rEst + cellXY; // 保守上界（带宽 ＝ 1 格）
+            if (!(rUb < q->prevToolR)) {
+                continue;                    // 非"前刀确定进不去" ⇒ 不产出（含保守带）
+            }
+            cellFlagSet(static_cast<int64_t>(j) * m->nx + i, kCornerBit);
+        }
+    }
+    return XN_OK;
+}
+
+/// 聚合：把**角区列**按 **4 连通**聚成角区，逐区产出记录
+///
+/// @param[in]  m    内部表示。
+/// @param[out] buf  记录缓冲（**可为空** ⇒ 只计数，不写）。
+/// @param[in]  cap  缓冲容量（元素数）。
+/// @return 角区数（需求数）；`-1` ＝ 跨度栈容量不足（实现容量限制）。
+///
+/// @note **4 连通**：仅**共边**相邻的角区列属于同一角区（对角相接**不合并**）
+///       ⇒ 角区是**连通的列集合**，不是"数学上的一个点"。
+/// @note **记录级聚合是真实的**（**跨列聚合**，不是单列值冒充）：面积 ＝ 覆盖
+///       列数 × `cellXY²`；中心 ＝ 覆盖列的**质心**；`maxThk` ＝ 区内**最大**
+///       帽厚；`minPocketR` ＝ 区内**最小**口袋半径（**T 场**量）。
+int32_t aggregateCorners(const XnStockModelInternal* m, XnStockCorner* buf, int32_t cap)
+{
+    const int64_t nCell = static_cast<int64_t>(m->nx) * static_cast<int64_t>(m->ny);
+    cellFlagClearBit(nCell, kCornerSeenBit);
+    const double cellArea = m->cellXY * m->cellXY;
+    int32_t nRec = 0;
+    int32_t depth = 0;                        // 跨度栈深度
+    for (int32_t j = 0; j < m->ny; ++j) {
+        for (int32_t i = 0; i < m->nx; ++i) {
+            const int64_t seed = static_cast<int64_t>(j) * m->nx + i;
+            if (!cellFlagGet(seed, kCornerBit) || cellFlagGet(seed, kCornerSeenBit)) {
+                continue;                    // 不是角区列，或已归入某个角区
+            }
+            XnCornerAgg agg;
+            agg.nCell = 0;
+            agg.sumX = 0.0;
+            agg.sumY = 0.0;
+            agg.sumZ = 0.0;
+            agg.maxThk = 0.0;
+            agg.minPocketR = 0.0;
+            // 种子所在行内的**极大连续角区段**
+            int32_t i0 = i;
+            while (i0 > 0 && cornerCellPending(m, i0 - 1, j)) {
+                --i0;
+            }
+            int32_t i1 = i;
+            while (i1 + 1 < m->nx && cornerCellPending(m, i1 + 1, j)) {
+                ++i1;
+            }
+            if (!pushCornerSpan(j, i0, i1, &depth)) {
+                return -1;                   // 跨度栈满 ⇒ 实现容量不足
+            }
+            markCornerSpan(m, j, i0, i1, &agg);
+            while (depth > 0) {
+                --depth;
+                const int32_t jj = s_cornerSpan[3 * depth + 0];
+                const int32_t a0 = s_cornerSpan[3 * depth + 1];
+                const int32_t a1 = s_cornerSpan[3 * depth + 2];
+                for (int32_t up = 0; up < 2; ++up) {
+                    const int32_t row = (up == 0) ? (jj - 1) : (jj + 1);
+                    if (row < 0 || row >= m->ny) {
+                        continue;
+                    }
+                    int32_t x = a0;
+                    while (x <= a1) {
+                        if (!cornerCellPending(m, x, row)) {
+                            ++x;
+                            continue;
+                        }
+                        int32_t s0 = x;
+                        while (s0 > 0 && cornerCellPending(m, s0 - 1, row)) {
+                            --s0;
+                        }
+                        int32_t s1 = x;
+                        while (s1 + 1 < m->nx && cornerCellPending(m, s1 + 1, row)) {
+                            ++s1;
+                        }
+                        if (!pushCornerSpan(row, s0, s1, &depth)) {
+                            return -1;
+                        }
+                        markCornerSpan(m, row, s0, s1, &agg);
+                        x = s1 + 1;
+                    }
+                }
+            }
+            if (buf != nullptr && nRec < cap) {
+                XnStockCorner rec;
+                rec.face = -1;               // 列模型无"面 → 列"映射 ⇒ **未定面**
+                rec.pad0 = 0;
+                rec.center.x = agg.sumX / static_cast<double>(agg.nCell);
+                rec.center.y = agg.sumY / static_cast<double>(agg.nCell);
+                rec.center.z = agg.sumZ / static_cast<double>(agg.nCell);
+                // **派生法向**（**诚实口径**，不是臆造的几何法向）：角区残料是
+                // **恒着地**的帽柱（`F ≤ B ≤ T` ⇒ 帽 `[F, T]` 之下仍有料）⇒
+                // 它**坐落**在该列的本地已加工基准面 `F` 上；而 `F` 是**一个高度
+                // 值** ⇒ 该处的基准面**就是一个水平面** ⇒ 它的外法向**精确地**
+                // 是 `(0, 0, 1)`（指向帽的一侧）⇒ **从列高度场派生的真实法向**。
+                // ⚠️ 它**只表达**"帽立在哪个水平基准面上"，**不表达**立柱侧壁
+                // 的朝向（后者属边界曲线那半边表示 ⇒ 须 XK）。
+                rec.normal.x = 0.0;
+                rec.normal.y = 0.0;
+                rec.normal.z = 1.0;
+                rec.minPocketR = agg.minPocketR;   // **T 场**量（与判据值不同）
+                rec.maxThk = agg.maxThk;
+                rec.area = static_cast<double>(agg.nCell) * cellArea;
+                buf[nRec] = rec;
+            }
+            ++nRec;
+        }
+    }
+    return nRec;
+}
+
+/// 模型的初始材料体积（mm³；高度场盒近似）
+double initialVolume(const XnStockModelInternal* m)
+{
+    const double height = m->head.bbMax.z - m->head.bbMin.z;
+    const double cellArea = m->cellXY * m->cellXY;
+    return static_cast<double>(m->nx) * static_cast<double>(m->ny) *
+           cellArea * height;
+}
+
+/// 判定来源是否**权威**（仿真权威或实测）
+///
+/// @note 契约的 `@note` 说"等价于「`source != XN_STOCKSRC_PREDICTED`」"，
+///       而 `@param` 说"非 0 = 权威：仿真权威或实测"。两者在"来源未指定"
+///       （`XN_STOCKSRC_NONE`）这一态上不一致：本实现取后者（**未声明来源
+///       不等于权威**），否则一个还没声明来源的模型会被判成"权威残料"。
+///       见文件头缺口 ②。
+bool sourceIsAuthoritative(int32_t srcRaw)
 {
     return srcRaw == XN_STOCKSRC_SIMULATED || srcRaw == XN_STOCKSRC_MEASURED;
 }
@@ -1776,30 +2353,27 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
 
 // ── 提取"前一刀未到"的角区（两段式）────────────────────────────────────────
 //
-// **降级点**：角区判据是三者同时成立——残料帽厚度落在 `[tMin, tMax]`、最小
-// 口袋半径小于阈值、且口袋半径小于 `prevToolR`（前一刀进不去）。后两条要
-// **精确**的内切圆半径，属**边界曲线**那半边表示（06 篇 §4.2），逐列高度场
-// 只给得出下界估计（见文件头缺口 ③）——用下界去判"前一刀进不去"会**误判**
-// （把其实进得去的地方当成角区），那正是过切的来源。故本入口整体降级。
+// **真实实现（W-5，0.7.0 第 5 波）**：本入口此前是**诚实桩**（`XN_NOT_IMPLEMENTED`）。
+// **两条桩原因复核**：
+//   ① "角区列尚无生产者"（分类路径依赖 XK 的扫掠体求交）⇒ **本波改判**：角区列的
+//      **分类只依赖列高度场**（`F` 场台阶估计器，与 `XnStockQuery_Reach` **同源**、
+//      **零 XK 依赖**）⇒ **可算**；
+//   ② "记录级聚合不可得"（`center` / `normal` / `area` 是**跨列聚合**）⇒ **本波
+//      解决**：角区 ＝ **4 连通的角区列集合** ⇒ 面积 ＝ 覆盖列数 × `cellXY²`、
+//      中心 ＝ 覆盖列的**质心**、`maxThk` ＝ 区内最大帽厚、`minPocketR` ＝ 区内
+//      最小口袋半径（**T 场**量）⇒ **真实聚合**，**不是**单列值冒充。
 //
-// **【rev9 / W147 · 桩的原因已收窄】**——**原因一（列模型）已消解**：双底列
-// （`{T, F, B}`）落地后，**角区残料在模型层已可表达**（`F ≠ B` ⇒ 帽厚
-// `T − F` 在角区列上为真值）⇒ 公共头此前那句"**当前列模型无法表达"已加工面
-// 之上的余料"（角区残料）**"**已不再成立**。
-// **剩余的桩原因（两条，均如实登记）**：
-//   ① **角区列尚无生产者**：分类路径（"哪些列是角区列"）依赖 XK 的**扫掠体
-//      求交** ⇒ XK 未接入 ⇒ **零生产调用方**（本波零消费者登记）。
-//   ② **记录级聚合不可得**：`XnStockCorner` 的 `center` / `normal` / `area` 是
-//      **跨列聚合**的结果（角区是一片列的集合，不是单列）⇒ 属**边界曲线**那
-//      半边 ⇒ **不得**用单列的 `center` / `normal` / `area = 0` 去冒充（那是
-//      **假几何**，与 `XnStockQuery_Boundary` 的"不返回空集合冒充没有壁面"
-//      同类缺陷）。
-// ⇒ ⇒ **判据本身（逐列、充分条件方向、含保守带）已可算**（见公共头的 @note），
-// **但入口仍为诚实桩**（`XN_NOT_IMPLEMENTED`）——**不是"功能已交付"**。
+// **判据与口径**：见上方"角区提取"小节（三者同时成立；P6 取 **F 场台阶估计器**、
+// **充分条件方向**、含**保守带** ⇒ **宁可漏清不可过切**）。
 //
-// 接上边界曲线后要做的事：按列高度场筛出厚度落在窗口内的列 → 对每列求精确
-// 最小内切圆半径 → 半径小于 `minPocketR` 且小于 `prevToolR` 的列聚成角区 →
-// 按面归属输出 `XnStockCorner`（代表点 / 外法向 / 面积）。
+// **失败契约**：除 `XN_OVERFLOW`（写出需求数）外，一切失败**不写** `*n` 与 `buf`
+// （空指针 / `cap < 0` / `buf == NULL && cap > 0` / `structSize` 不符 / 浮点入参
+// 非有限 / **负 `prevToolR`** / 窗口倒置 / **面限定** / 模型不是本实现创建的）。
+//
+// **⚠️ 面限定（`query->face >= 0`）不可答**：本实现的残料模型**没有"面 → 列"的
+// 几何映射**（`XnStockModel_MarkMachinedFace` 只登记面标记、**不点亮**它覆盖的
+// 列；见文件头说明 ⑤ / ⑯）⇒ 按面过滤**给不出** ⇒ **不谎称已按面过滤**
+// ⇒ 返 `XN_BAD_PARAM`（**不静默忽略**该限定；见文件头说明 ⑯）。
 XnStatus XnStockQuery_Corner(const XnStockModel* model,
                               const XnStockCornerQuery* query, XnStockCorner* buf,
                               int32_t cap, int32_t* n)
@@ -1810,6 +2384,9 @@ XnStatus XnStockQuery_Corner(const XnStockModel* model,
     if (buf == nullptr && cap > 0) {
         return XN_BAD_PARAM;
     }
+    if (query->structSize != static_cast<int32_t>(sizeof(XnStockCornerQuery))) {
+        return XN_BAD_PARAM;                    // 版本化打头：尺寸须精确匹配
+    }
     if (!cornerQueryFinite(query)) {
         // 窗口/半径字段非有限（**第三类浮点入参**，D-94）：`NaN` 让窗口判据
         // `tMin <= capThk <= tMax` **恒为 false** ⇒ 落在窗口内的角区残料被
@@ -1818,11 +2395,55 @@ XnStatus XnStockQuery_Corner(const XnStockModel* model,
         return XN_BAD_PARAM;
     }
     if (query->tMin > query->tMax) {
+        return XN_BAD_PARAM;                    // 窗口倒置（公共头明写）
+    }
+    if (query->prevToolR < 0.0) {
+        // **负"前刀半径" ＝ 越契约**（与 `XnStockQuery_Reach` 的 `toolR < 0`
+        // **同款**，rev12 / W283）：负半径让"半径条件"失去意义 ⇒ **只报错、
+        // 绝不修正**（不夹 0、不换缺省）；置于**任何落笔之前**。
         return XN_BAD_PARAM;
     }
-    (void)query;
-    (void)buf;
-    return XN_NOT_IMPLEMENTED;                   // 缺边界曲线那半边表示
+    if (query->face >= 0) {
+        // **面限定不可答**（模型无"面 → 列"映射）⇒ **不谎称已按面过滤**。
+        return XN_BAD_PARAM;
+    }
+    if (!modelBoxMinFinite(model)) {
+        // 残料模型的包围盒下界角非有限（**第三类浮点入参**，D-94）：本入口真读
+        // `bbMin.x`/`bbMin.y`（列下标换算）与 `bbMin.z`（判"还有没有料"）
+        // ⇒ 非有限 ⇒ 派生几何恒为 `NaN` ⇒ 静默错判 ⇒ **只报错、绝不修正**。
+        return XN_BAD_PARAM;
+    }
+    const XnStockModelInternal* internal = nullptr;
+    const XnStatus stModel = checkModel(model, &internal);
+    if (stModel != XN_OK) {
+        return stModel;                         // 不是本实现创建的模型
+    }
+    const int64_t nCell = static_cast<int64_t>(internal->nx) *
+                          static_cast<int64_t>(internal->ny);
+    if (nCell > static_cast<int64_t>(kMaxLayerCells)) {
+        // 单元标志暂存区容不下该模型的列数 ⇒ **如实报内存不足**（不静默降级、
+        // 不截断判定 ⇒ 宁可漏清不可过切）。
+        return XN_OOM;
+    }
+    const XnStatus stClass = classifyCornerColumns(internal, query);
+    if (stClass != XN_OK) {
+        return stClass;
+    }
+    // ── 两段式：先数（需求数）⇒ 再填 ──
+    const int32_t need = aggregateCorners(internal, nullptr, 0);
+    if (need < 0) {
+        return XN_OOM;                          // 跨度栈容量不足（实现容量限制）
+    }
+    if (need > cap) {
+        *n = need;                               // `XN_OVERFLOW` 必须写出需求数
+        return XN_OVERFLOW;                      // `buf` 内容**不得依赖**（未写）
+    }
+    const int32_t wrote = aggregateCorners(internal, buf, cap);
+    if (wrote < 0) {
+        return XN_OOM;                          // 同上（两次口径相同 ⇒ 理论不可达）
+    }
+    *n = wrote;
+    return XN_OK;
 }
 
 // ── 角区可达性判定（按刀具半径重算）────────────────────────────────────────
@@ -2135,11 +2756,32 @@ XnStatus XnStockQuery_Boundary(const XnStockModel* model, XnStockBoundary* out)
 
 // ── 取某一层的待加工轮廓（借用视图）─────────────────────────────────────────
 //
-// **降级点**：分层体素 + RLE 的内部结构**尚未冻结**（06 篇 §4.3 / 缺口
-// L5-c），本实现是逐列高度场，**没有"层"这个概念** ⇒ 降级。
+// **真实实现（W-5，0.7.0 第 5 波）**：本入口此前是**诚实桩**（`XN_NOT_IMPLEMENTED`，
+// 理由"分层体素 + RLE 的内部结构尚未冻结"）。**本波改判**：残料模型虽是**Z 向
+// 连续**的高度场（内部结构未冻结这一点**不变**），但"某层的待加工轮廓"**可以
+// 从高度场现算** ⇒ 桩的理由**不成立** ⇒ 改为真实实现。
 //
-// **契约缺口**：同 `XnStockQuery_Boundary`——`XN/Setup/StockQuery.h:435` 提到
-// 的 `out->structSize` 在 `XnStockBoundary` 里并不存在，故不校验。
+// **交付的是哪一半**：ADR-3 的残料模型 ＝ **分层高度场 + 边界曲线**双表示。
+// 本入口交付**分层体素那半边**（"某层的占据位图 ⇒ 其边界环"）；`XnStockQuery_Boundary`
+// 交付**边界曲线那半边**（相邻列台阶导出的竖直壁）⇒ 两者口径**互补、不重叠**。
+//
+// **层网格是查询侧派生的**：本实现没有"层"这个存储概念（`Info` 的 `nLayer` /
+// `layerDZ` 恒为 0 ⇒"模型自身无分层量化"）⇒ 层号 → Z 带由本入口现算：
+// `dz = kLayerDZ`（与 XY 同分辨率）、层带 `[bbMin.z + k·dz, bbMin.z + (k+1)·dz)`、
+// 层数 `nLayer = ceil(h / dz)` ⇒ **层号越界**（`layer < 0` 或 `layer >= nLayer`）
+// ⇒ `XN_BAD_PARAM`（见文件头说明 ⑮：公共头把取值域指向 `Info.nLayer`，须同步）。
+//
+// **轮廓 = 该层占据位图的边界环（环集）**：每个环是一条**闭合**折线（首尾同点），
+// 环上的点都在**层带下沿** `zLo` 上（XY 为网格线坐标 ⇒ 精度 **O(cellXY)**）。
+//   · **占据判据**：列的**残料帽**区间 **[F, T]** ⇒ 与 `Probe` 的 `capThk` 同口径；
+//   · **外环逆时针、内环顺时针**（"占据侧在左"的统一遍历约定）。
+//
+// **失败契约**：除 `XN_OVERFLOW`（写出需求数）外，一切失败**不写** `out`
+// （空指针 / 层号越界 / 模型不是本实现创建的 / 包围盒非有限）。
+//
+// **借用视图**：点数组与起点数组指向**实现私有的暂存区**（**线程局部**）⇒ 视图
+// **在下一次 P4 / P5 调用前有效**、每次调用**整体刷新** ⇒ 调用方**不得**释放
+// 或改写（需跨调用持有请深拷贝）。
 XnStatus XnStockQuery_LayerContour(const XnStockModel* model, int32_t layer,
                                     XnStockBoundary* out)
 {
@@ -2147,9 +2789,57 @@ XnStatus XnStockQuery_LayerContour(const XnStockModel* model, int32_t layer,
         return XN_BAD_PARAM;
     }
     if (layer < 0) {
-        return XN_BAD_PARAM;                      // 层号越界
+        return XN_BAD_PARAM;                      // 层号越界（负）
     }
-    return XN_NOT_IMPLEMENTED;                   // 缺分层体素那半边表示
+    const XnStockModelInternal* internal = nullptr;
+    const XnStatus stModel = checkModel(model, &internal);
+    if (stModel != XN_OK) {
+        return stModel;                           // 不是本实现创建的模型
+    }
+    if (!modelBoxMinFinite(model) || !modelBoxMaxFinite(model)) {
+        // 包围盒是**公共头里的可写字段** ⇒ 非有限 ⇒ 层带坐标恒为 `NaN`
+        // ⇒ 轮廓点恒为 `NaN`（**静默错数**）⇒ **只报错、绝不修正**；置于**任何
+        // 落笔之前** ⇒ 失败时 `out` **逐字节未改写**。
+        return XN_BAD_PARAM;
+    }
+    const int64_t nCell = static_cast<int64_t>(internal->nx) *
+                          static_cast<int64_t>(internal->ny);
+    if (nCell > static_cast<int64_t>(kMaxLayerCells)) {
+        // 单元标志暂存区容不下该模型的列数 ⇒ **如实报内存不足**（不静默降级）。
+        return XN_OOM;
+    }
+    // ── 层网格（查询侧派生）─────────────────────────────────────────────
+    const double dz = kLayerDZ;
+    const double height = model->bbMax.z - model->bbMin.z;
+    const int64_t nLayer = static_cast<int64_t>(std::ceil(height / dz));
+    if (static_cast<int64_t>(layer) >= nLayer) {
+        return XN_BAD_PARAM;                      // 层号越界（超出层数）
+    }
+    const double zLo = model->bbMin.z + static_cast<double>(layer) * dz;
+    const double zHi = (zLo + dz < model->bbMax.z) ? (zLo + dz) : model->bbMax.z;
+    // ── 两段式：先数（需求数）⇒ 再填 ──
+    int32_t nPtNeed = 0;
+    const int32_t nRing = enumerateLayerRings(internal, zLo, zHi, nullptr, nullptr,
+                                               &nPtNeed);
+    if (nRing < 0) {
+        return XN_OVERFLOW;                      // 内部一致性哨兵（理论不可达）
+    }
+    if (nRing > kMaxLayerContour || nPtNeed > kMaxLayerPt) {
+        out->nContour = nRing;                   // 需求数（`XN_OVERFLOW` 必须写出）
+        out->nPt = nPtNeed;
+        return XN_OVERFLOW;                      // 固定容量暂存区已满（不静默丢弃）
+    }
+    int32_t nPtFilled = 0;
+    const int32_t nFilled = enumerateLayerRings(internal, zLo, zHi, s_layerPt,
+                                                 s_layerStart, &nPtFilled);
+    // 两次枚举之间模型**未被改写**（只读查询、同线程内无并发写）
+    // ⇒ `nFilled == nRing`（不变量；不一致即说明实现有缺陷，故此处如实取值）
+    out->nContour = nFilled;
+    out->nPt = nPtFilled;
+    out->pt = s_layerPt;                          // 借用视图（**线程局部暂存区**）
+    out->start = s_layerStart;
+    s_layerStart[nFilled] = nPtFilled;             // 末尾哨兵（便利；契约未要求）
+    return XN_OK;
 }
 
 // ── 声明残料模型的来源（写入面）────────────────────────────────────────────

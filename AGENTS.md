@@ -204,10 +204,10 @@ cmake --build <builddir> -j 8
 
 > ⚠️ **已订正（2026-10-23，D-261；上句原样保留作考古线索）**：上句注释里的「自带 **10** 项自证」
 > ⇒ **实测**（2026-10-23，WSL）：`-DXN_WITH_XK=OFF` 下 demo 末行打印
-> 「**自证合计：通过 33 项 / 失败 0 项**」（毛坯/材料/过切**未执行**，诚实降级）；
-> `-DXN_WITH_XK=ON` 下打印「**通过 42 项 / 失败 0 项**」，链路状态为
+> 「**自证合计：通过 34 项 / 失败 0 项**」（毛坯/材料/过切**未执行**，诚实降级）；
+> `-DXN_WITH_XK=ON` 下打印「**通过 43 项 / 失败 0 项**」，链路状态为
 > 「方料毛坯 → 刀路 → 连刀 → NC → 回读等价 → 工时 → 材料 → 校核 **全链走通**」
-> ⇒ ⇒ **「10 项」是骨架期旧数字**；今日真实数字＝**33（XK=OFF）／42（XK=ON）**
+> ⇒ ⇒ **「10 项」是骨架期旧数字**；今日真实数字＝**34（XK=OFF）／43（XK=ON）**
 > （两构型构建均 **0 error / 0 warning**）。
 
 ---
@@ -343,7 +343,7 @@ docs/ABI/XN_0.6.0-abi.txt`），现处**实现期**：**L0–L12 全层实现已
 
 XK 几何**已可接入且可跑**（`-DXN_WITH_XK=ON`：配置成功、构建 **0 error / 0 warning**、
 demo 走完「方料毛坯 → 刀路 → 连刀 → NC → 回读等价 → 工时 → 材料 → 校核」全链，
-自证 **42** 项）⇒ **不再是「未接入」**。
+自证 **43** 项）⇒ **不再是「未接入」**。
 
 > ⚠️ **已订正（2026-10-23，D-261；上句原样保留作考古线索）**：上句原文为「XK 几何**未接入**
 > （`-DXN_WITH_XK=OFF`）⇒ 重度几何入口只能是诚实桩；**11 个策略族入口全是几何桩** ⇒
@@ -368,11 +368,11 @@ demo 走完「方料毛坯 → 刀路 → 连刀 → NC → 回读等价 → 工
 >
 > | 项 | 唯一真源（**不写死**） | 复算命令 | 今日实测（2026-10-25，**以实测为准**） |
 > |---|---|---|---|
-> | **桩点总数**（口径A 字面 / 口径B 字面 / 真桩点） | `tools/gates/stubclass-expect.txt` 的 `STUBS` 行 | `python3 tools/gates/stubclass.py --root .` | 口径A **51** ／ 口径B **52** ／ 真桩点 **50** |
-> | **三档条目数**（整函数未实现 / 分支拒绝 / 纯 XK 降级） | 同上 `COUNT` 行 | 同上 | **10 / 11 / 8**（对外入口合计 **29**） |
-> | 裸 `return XN_NOT_IMPLEMENTED;` 直返点（**代码级**） | —（无冻结清单 ⇒ 随落码漂） | `grep -rn 'return XN_NOT_IMPLEMENTED' src --include=*.cpp \| wc -l` | 代码级 **41**（grep 字面 **42** ⇒ 差 1 ＝ `src/Setup/Setup.cpp` 中**块注释内**的一处） |
+> | **桩点总数**（口径A 字面 / 口径B 字面 / 真桩点） | `tools/gates/stubclass-expect.txt` 的 `STUBS` 行 | `python3 tools/gates/stubclass.py --root .` | 口径A **49** ／ 口径B **50** ／ 真桩点 **48** |
+> | **三档条目数**（整函数未实现 / 分支拒绝 / 纯 XK 降级） | 同上 `COUNT` 行 | 同上 | **6 / 13 / 8**（对外入口合计 **27**） |
+> | 裸 `return XN_NOT_IMPLEMENTED;` 直返点（**代码级**） | —（无冻结清单 ⇒ 随落码漂） | `grep -rn 'return XN_NOT_IMPLEMENTED' src --include=*.cpp \| wc -l` | 代码级 **39**（grep 字面 **40** ⇒ 差 1 ＝ `src/Setup/Setup.cpp` 中**块注释内**的一处） |
 > | 透传点（`return stRem;`，值**可能**为 `XN_NOT_IMPLEMENTED`） | — | `grep -rn 'return stRem' src --include=*.cpp` | **2**（`src/Sim/Sim.cpp`、`src/Sim/SimStations.cpp`） |
-> | 全文提及数（含头注/注释，**非**返回点） | — | `grep -rn 'XN_NOT_IMPLEMENTED' src include --include=*.cpp --include=*.h \| wc -l` | **184** |
+> | 全文提及数（含头注/注释，**非**返回点） | — | `grep -rn 'XN_NOT_IMPLEMENTED' src include --include=*.cpp --include=*.h \| wc -l` | **204** |
 >
 > - ★ **四个数是四个不同的数，勿混用**：**桩点数**／**裸直返点数**／**透传点数**／**全文提及数**。
 > - ★ **桩点的三档定性以 `tools/gates/stubclass-expect.txt` 为准** ⇒ 任何文档的条数都**不**作为口径依据。

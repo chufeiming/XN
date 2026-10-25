@@ -496,34 +496,33 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
  * @retval XN_BAD_PARAM 参数非法、`cap < 0` 或 `tMin` > `tMax`。
  * @retval XN_BAD_PARAM `query` 的**任一浮点字段非有限**（NaN/±Inf）：
  *              `prevToolR` / `tMin` / `tMax` / `minPocketR`。
- * @retval XN_STALE_HANDLE `query->geomSet` 句柄悬空。
- * @retval XN_NOT_IMPLEMENTED **当前恒返此码**（诚实桩，缺边界曲线那半边表示）：`*n` 与
- *         `buf` **一个字节都不写** ⇒ 返回 `XN_OK` 等于宣告"无角区"，那是**假绿**
- *         （见下方"本期实现为诚实桩"的注记）。
+ * @note ⚠️ **本入口不产生 `XN_STALE_HANDLE`**：查询面**无分区通道** ⇒
+ *        `geomSet` 的存活校验**无处落地**（见实现文件头 ⑤）⇒
+ *        `query->geomSet` 仅作记录用途。
+ * @note **本入口已于 W-5（2026-10-25）真实实现**：**不再**返回
+ *        `XN_NOT_IMPLEMENTED` ⇒ 头承诺的"XN_OK 且 *n == 0"
+ *        （**无角区是正常结果**）**已兑现**。
  * @note **失败契约**：除 `XN_OVERFLOW` 外的一切失败**必须不**写 `*n` 与 `buf`
  *       ——写 0 与"没有角区"不可区分。
  * @note **"没有角区"是正常结果**：返回 `XN_OK` 且 `*n == 0`，表示该刀路
- * @note **⚠ 本期实现为诚实桩（2026-10-20，负责人登记）**：该查询依赖几何内核
- *       （XK 未接入），当前返回 `XN_NOT_IMPLEMENTED` ⇒ **冻结头承诺的
- *       "XN_OK 且 *n == 0"（无角区/无不可达项是正常结果）尚未兑现**。
- *       接入 XK 后必须实现为"无结果即空结果"，而不是"永远失败"。
- *       此为**如实登记**，不是把桩改成假实现。
- *       已把角区清干净，或该区域本就没有落在窗口内的残料。
- * @note 角区判据是三者同时成立：残料帽厚度落在 `[tMin, tMax]`、
- *       最小口袋半径小于 `minPocketR`、且口袋半径小于 `prevToolR`
- *       （即前一刀进不去）。
- * @note 角区判据是三者同时成立：残料帽厚度落在 `[tMin, tMax]`、
- *       最小口袋半径小于 `minPocketR`、且口袋半径小于 `prevToolR`
- *       （即前一刀进不去）。
- * @note **rev9 登记（W147）——桩的原因已收窄**：本入口**仍为诚实桩**
- *       （`XN_NOT_IMPLEMENTED`，既有断言原样绿），但**原因**由**当前列模型无法
- *       表达**（角区残料）**改为两条**：① **角区列尚无生产者**——分类路径
- *       （哪些列是角区列）依赖 XK 的**扫掠体求交** ⇒ XK 未接入 ⇒ **零生产
- *       调用方**；② **记录级聚合不可得**——`XnStockCorner` 的 `center` /
- *       `normal` / `area` 是**跨列聚合**的结果（角区是一片列的集合，不是单列）
- *       ⇒ **不得**用单列的 `center` / `normal` / `area = 0` 冒充（那是**假
- *       几何**，与 `XnStockQuery_Boundary` 的"不返回空集合冒充没有壁面"同类
- *       缺陷）⇒ ⇒ **判据可算 ≠ 功能已交付**。
+ *        已把角区清干净，或该区域本就没有落在窗口内的残料。
+ * @note **实现状态（2026-10-25，W-5 起为真实实现）**：本入口**已实现**，
+ *        判据**只依赖列高度场**（**零 XK 依赖**）⇒ **不再**返回
+ *        `XN_NOT_IMPLEMENTED` ⇒ 头承诺的"XN_OK 且 *n == 0"（无角区是
+ *        正常结果）**已兑现**。
+ * @note 角区判据（口径见下方 P6 登记）是**三者同时成立**：**资格**
+ *        （`machined == XN_MACHINED_YES`）∧ **厚度窗口**（`t = T − F`，
+ *        `t > 0` 且落在 `[tMin, tMax]`）∧ **P6**（`r_ub < prevToolR`，
+ *        即前一刀进不去）。
+ * @note ⚠️ `minPocketR` **不参与 P6 判据**（走 `T` 场会把帽自己的角藏起来）
+ *        ⇒ 记录里的 `minPocketR` 仍报 `T` 场值，与判据所用的 `F` 场值
+ *        **不是同一个数**。
+ * @note **W-5（2026-10-25）——rev9（W147）登记的两条阻塞均已解除**：本入口
+ *        **已真实实现**。① **分类不依赖 XK**（判据只读列高度场，`F` 场台阶
+ *        估计器给出 `r_est`）⇒ 原「角区列尚无生产者」**不成立**；
+ *        ② **记录级聚合真实**（4 连通列集合 ⇒ `area` / `center` / `maxThk` /
+ *        `minPocketR` 均为**跨列聚合**，**不是**单列的 `center` / `normal` /
+ *        `area = 0` 冒充）⇒ 原「记录级聚合不可得」**已解除**。
  * @note **rev9 登记（W147）——P6 判据与保守带（rev12 订正口径）**：
  *       逐列判据一律取**充分条件**方向 ⇒ **宁可漏清不可过切**。记 `r_est` 为
  *       自由半径的**下界估计**——**自特征点在格内的实际位置**起算，沿 **8 条固定
@@ -546,8 +545,8 @@ XnStatus XnStockQuery_Region(const XnStockModel* model,
  *       低 ⇒ 找不到更高邻居 ⇒ 半径估计被抬到射线步进上限）⇒ ⇒ P6 必须另用
  *       **F 场台阶估计器**（任一 `F` 变化即算台阶）⇒ ⇒ 该判据已在**角区可达性
  *       判定入口**（`XnStockQuery_Reach`）**实现**（口径见上方 P6 登记），
- *       **角区提取入口本身仍是诚实桩**（`XN_NOT_IMPLEMENTED`）；`minPocketR` 的
- *       语义与取值**一字未动**。
+ *        **角区提取入口已于 W-5（2026-10-25）真实实现**（P6 口径同上）；
+ *        `minPocketR` 的语义与取值**一字未动**。
  * @see XnStockQuery_Reach
  */
 XnStatus XnStockQuery_Corner(const XnStockModel* model,
@@ -694,25 +693,30 @@ XnStatus XnStockQuery_Boundary(const XnStockModel* model, XnStockBoundary* out);
 /**
  * @brief 取某一层的待加工轮廓（**借用视图**）。[STABLE]
  * @param[in]  model 残料模型（只读）。
- * @param[in]  layer 层号（取值域见 `XnStockModelInfo.nLayer`）。
+ * @param[in]  layer 层号（**层号 < 0 即非法**；取值域 = 查询侧派生的
+ *                    `ceil((bbMax.z - bbMin.z) / dz)`，`dz` = `cellXY`
+ *                    （当前 0.25mm）⇒ 层 0 起且 `<` 该值）。
+ * @note ⚠️ `XnStockModelInfo.nLayer` **恒为 0** ⇒ **不可**用作层号取值域依据。
  * @param[out] out   接收轮廓视图（**`XnStockBoundary` 无 `structSize` 字段** ⇒ 本入口
  *                   **不做版本校验**——该结构体**未版本化**是既有契约的事实，见
  *                   `XnStockQuery_Boundary` 的"未版本化"注记）。
  * @return XnStatus 成功返回 `XN_OK`。
  * @retval XN_BAD_PARAM 参数非法或层号越界（层号 < 0）。
- * @retval XN_NOT_IMPLEMENTED **当前恒返此码**（诚实桩，缺分层体素那半边表示）：`out`
- *         **一个字节都不写**。
+ * @retval XN_OVERFLOW 环数或点数超实现容量：写出**需求数**
+ *          （`out->nContour` / `out->nPt`），`out` 的其余内容**不得依赖**。
+ * @note **本入口已于 W-5（2026-10-25）真实实现**：**不再**返回
+ *        `XN_NOT_IMPLEMENTED`（层轮廓由查询侧派生的层网格给出）。
  * @note **2026-10-25 契约订正（公共头 vs 实现行为审计批）——D-38 补齐第三处**：原文写
  *       的是「`out->structSize` 须为 `sizeof(XnStockBoundary)`」并把"structSize 不符"
  *       列入 `@retval`——**但 `XnStockBoundary` 根本没有 `structSize` 字段**（首字段
  *       是 `nContour`）⇒ 该要求**无法被实现满足** ⇒ 与本头 `XnStockQuery_Boundary`
  *       的同一出参注记**自相矛盾** ⇒ 照 D-38 的裁决（**改契约描述，不改结构体**）
  *       补齐第三处（实现侧亦**不校验**）。
- * @note **借用视图**：本入口**当前为桩**（不产出任何视图）⇒ 视图的寿命口径**随
- *       `XnStockQuery_Boundary`**（同一个 `XnStockBoundary` 出参）：点数组与起点数组
- *       指向**实现私有的暂存区**（**线程局部**）⇒ 视图**在下一次 P4 / P5 调用前有效**
- *       （**不是**"随残料模型存活"——派生壁是**现算**的、**不挂模型**）⇒ 调用方**不得**
- *       释放或改写。
+ * **借用视图**：本入口**已产出视图**（**借用**，不拷贝）⇒ 视图的寿命
+ *        口径**随 `XnStockQuery_Boundary`**（同一个 `XnStockBoundary` 出参）：
+ *        点数组与起点数组指向**实现私有的暂存区**（**线程局部**）⇒ 视图**在下一次
+ *        P4 / P5 调用前有效**（**不是**"随残料模型存活"——派生轮廓是**现算**的、
+ *        **不挂模型**）⇒ 调用方**不得**释放或改写；**每次调用整体刷新**。
  * @note 本入口支撑区域清除策略取"待加工轮廓"（06 篇 §4.5 的第五项）。
  * @see XnStockQuery_Boundary
  */
