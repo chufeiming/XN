@@ -22,9 +22,20 @@
 #   ① `lint`（`tools/lint.py:262` `source_files()`）：遍历 `include` / `src` /
 #      `tests` / `tools` **＋ `bench` / `demo`** 六个子树，收 `.h` / `.cpp`；
 #      **`tools` 子树额外**收 `.py`。
-#      ★ **W601 扩面（bench/demo）**：**只有 L003（行宽）一档**对 bench/demo 生效
+#      ★ **W601 扩面（bench/demo）**：**L003（行宽）一档**对 bench/demo 生效
 #      （`SCOPE["L003"]` 已含这两区；L001/L002/L004/L005/L010/L013 **仍不含** ⇒
 #      ⇒ **零豁免、零放宽、零判据改动**）⇒ ⇒ 扩面即「这两区从此有行宽看守」。
+#      ★ **W602 续扩（G-02b）**：**逐档实测**后**只扩 L004（裸分配）＋ L005（异常/RTTI）**
+#      两档（实测扩面后 **L004 0 条 / L005 0 条** ⇒ 零存量红 ⇒ **零判据改动、
+#      零豁免、零放宽**）⇒ ⇒ 「**禁裸分配**」「**零异常/零 RTTI**」两条工程铁律
+#      从此对 bench/demo 有看守。
+#      ★ **W602 判定「不扩」的各档（逐条实测依据，不许将来「顺手扩」）**：
+#      L001 **7** 条（`bench/Bench.cpp` 的 `Bench.h` 不在 include 白名单 ＋
+#      `bench/BenchMain.cpp`／`demo/xn_demo.cpp` 各一处 include 顺序非层升序）
+#      ⇒ 整改要动 include 形式与架构面；L002 **3** 条（宏／命名前缀）⇒ 改名代价大；
+#      L013 **13** 条（注释引用大量**领域符号**，非公共头符号）⇒ 误报面过大；
+#      L010 判据**只对公共头生效** ⇒ 扩到 bench/demo **不增加任何牙齿**
+#      ⇒ 扩它只会给出「虚假的安全感」⇒ **不扩**。
 #   ② `plancheck`（`tools/plancheck.py:530` `collect_sources()`）：遍历
 #      `include` / `src` / `tests` **＋ `bench` / `demo`** 收 `.h` / `.cpp`；
 #      **`tools` 只取顶层**（`os.listdir`，**不含** `tools/gates/` 等子目录）的 `.py`。
@@ -57,9 +68,9 @@
 #      ② 门禁基线 `docs/LEDGER/ledger-refs-baseline.txt` ⇒ 已显式登记在
 #         `tools/gates/uncovered-files.txt`（基线文件本身不需要再被静态检查）。
 #
-SURFACE | lint | tools/lint.py | for sub in ("include", "src", "tests", "tools", "bench", "demo"): ;; name.endswith((".h", ".cpp")) ;; sub == "tools" and name.endswith(".py") | dir:include@.h,.cpp;dir:src@.h,.cpp;dir:tests@.h,.cpp;dir:tools@.h,.cpp,.py;dir:bench@.h,.cpp;dir:demo@.h,.cpp | G3 静态检查（命名/裸分配/异常/行长/Doxygen 覆盖率）的受检面；★ **bench/demo 仅 L003（行宽）一档生效**（其余规则的 SCOPE 不含这两区） | W601 | 工具组
+SURFACE | lint | tools/lint.py | for sub in ("include", "src", "tests", "tools", "bench", "demo"): ;; name.endswith((".h", ".cpp")) ;; sub == "tools" and name.endswith(".py") | dir:include@.h,.cpp;dir:src@.h,.cpp;dir:tests@.h,.cpp;dir:tools@.h,.cpp,.py;dir:bench@.h,.cpp;dir:demo@.h,.cpp | G3 静态检查（命名/裸分配/异常/行长/Doxygen 覆盖率）的受检面；★ **bench/demo 生效档＝L003（行宽，G-02a/W601）＋ L004（裸分配）＋ L005（异常/RTTI）（G-02b/W602）**；★ **其余各档经 G-02b 逐档实测判定不扩**（L001 7 条 / L002 3 条 / L013 13 条存量红；L010 判据只对公共头生效 ⇒ 扩了不增加牙齿） | W602 | 工具组
 SURFACE | plancheck | tools/plancheck.py | for sub in ("include", "src", "tests", "bench", "demo"): ;; name.endswith((".h", ".cpp")) ;; if name.endswith(".py"): | dir:include@.h,.cpp;dir:src@.h,.cpp;dir:tests@.h,.cpp;dir:bench@.h,.cpp;dir:demo@.h,.cpp;dir1:tools@.py | G4 盒式头/扇出/include 守卫的受检面（★ **W601 起 bench/demo 纳入盒式头面**） | W601 | 工具组
-SURFACE | depscan | tools/depscan.py | inc = os.path.join(root, "include", "XN") ;; src = os.path.join(root, "src") ;; name.endswith((".cpp", ".h", ".hpp", ".cxx", ".cc")) | dir:include/XN@.h;dir:src@.cpp,.h,.hpp,.cxx,.cc | G4 依赖只向下的受检面 | W272 | 工具组
+SURFACE | depscan | tools/depscan.py | inc = os.path.join(root, "include", "XN") ;; src = os.path.join(root, "src") ;; name.endswith((".cpp", ".h", ".hpp", ".cxx", ".cc")) | dir:include/XN@.h;dir:src@.cpp,.h,.hpp,.cxx,.cc | G4 依赖只向下的受检面；★ **bench/demo 不可纳入**（G-02b/W602 实测：扩面后文件数 139→143、源文件 74→78 ⇒ 确已进扫描面，但**存量红 60 项**＝D001 55（含 `bench/Bench.cpp` 的 `Bench.h` 不在白名单）＋ D005 5 ⇒ 整改要动 include 形式与架构面 ⇒ **不扩**，理由据此登记） | W602 | 工具组
 SURFACE | abi | tools/abi.py | os.path.join(root, "include", "XN"), root ;; if not name.endswith(".h"): | dir:include/XN@.h | G5 ABI 快照冻结的受检面 | W272 | 工具组
 SURFACE | ghostapi | tools/ghostapi.py | inc = root / "include" / "XN" ;; src = root / "src" ;; inc.rglob("*.h") ;; src.rglob("*.cpp") | dir:include/XN@.h;dir:src@.cpp | 幽灵 API（公共头有声明、src 无实现）的受检面 | W272 | 工具组
 SURFACE | deadopts | tools/deadopts.py | inc = root / "include" / "XN" ;; src = root / "src" ;; inc.rglob("*.h") ;; src.rglob("*.cpp") | dir:include/XN@.h;dir:src@.cpp | 死选项（写了从不读的字段/形参）的受检面 | W272 | 工具组
